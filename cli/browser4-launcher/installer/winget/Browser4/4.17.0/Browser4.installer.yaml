@@ -1,0 +1,15 @@
+PackageIdentifier: PlatonAI.Browser4
+PackageVersion: 4.17.0
+ManifestType: installer
+ManifestVersion: 1.5.0
+
+Installers:
+  - Architecture: x64
+    InstallerType: inno
+    InstallerUrl: https://github.com/platonai/Browser4/releases/download/v4.17.0/Browser4-Setup-4.17.0-x64.exe
+    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+    ProductCode: "{5C4C7D3B-7A41-4E9C-9E82-8A2F0F172C01}"
+    InstallerSwitches:
+      Silent: /SILENT /SUPPRESSMSGBOXES
+      SilentWithProgress: /VERYSILENT
+      Custom: /SP- /NOCANCEL /NORESTART

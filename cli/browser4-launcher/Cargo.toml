@@ -1,0 +1,27 @@
+[package]
+name = "browser4-launcher"
+version = "4.17.0"
+edition = "2021"
+description = "Browser4 Windows tray launcher — starts the backend and opens the agent web console"
+authors = ["Platon AI <ivincent.zhang@gmail.com>"]
+license = "Apache-2.0"
+publish = false
+
+# Windows-only binary: the prototype targets the tray/shell integration that only
+# exists there. Reusing the CLI library keeps the backend boot logic in one place
+# (`browser4_cli::daemon::ensure_server_running`) instead of duplicating it.
+[[bin]]
+name = "browser4-launcher"
+path = "src/main.rs"
+
+[dependencies]
+browser4-cli = { path = "../browser4-cli" }
+reqwest = { version = "0.13", default-features = false, features = ["blocking"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time"] }
+tray-icon = "0.27"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
