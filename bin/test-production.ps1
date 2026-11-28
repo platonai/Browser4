@@ -41,6 +41,14 @@
     If any of those are needed, the test FAILS — because a real user would hit
     the same broken behavior.
 
+    OUTPUT: quiet by default — one header line per step, one result line per
+    check, one summary line per child process.  The install script, the CLI and
+    the stress suite are captured, not echoed: their raw output goes to
+    <WorkingDir>/logs/ and the whole run transcript to <WorkingDir>/logs/run.log.
+    Failures stay loud (inline reason + a FAILED STEPS block in the summary,
+    plus the tail of the failing child's output).  Pass -ShowDetails to stream
+    every child-output line to the console for debugging.
+
     Running with no arguments shows this help message (safe default).
 
 .PARAMETER WorkingDir
@@ -59,6 +67,13 @@
 
 .PARAMETER RemoveWorkingDir
     Delete the working directory on exit (default: keep it for review).
+    A run with failed steps always keeps it, so <WorkingDir>/logs/ survives.
+
+.PARAMETER ShowDetails
+    Stream every line of child-process output (install script, CLI invocations,
+    stress suite) to the console, and print the full step-header blocks.  This
+    is the pre-4.16 firehose — useful when diagnosing a failure, unreadable for
+    a normal run.  Default: off (compact output, full detail in logs/).
 
 .PARAMETER Version
     Specific release version tag to test (e.g. "v4.12.0-rc.1" or "v4.11.0").
@@ -104,6 +119,7 @@
     (test a prerelease candidate)
 #>
 
+
 [CmdletBinding()]
 param(
     [string] $WorkingDir = '',
@@ -111,6 +127,7 @@ param(
     [switch] $Stress,
     [int] $MultiScenariosIterations = 1,
     [switch] $RemoveWorkingDir,
+    [switch] $ShowDetails,
     [switch] $Run,
     [switch] $Help
 )
@@ -121,7 +138,37 @@ if ($PSBoundParameters.Count -eq 0 -or $Help) {
     Write-Host 'Browser4 Production Acceptance Test' -ForegroundColor Cyan
     Write-Host '────────────────────────────────────' -ForegroundColor Cyan
     Write-Host ''
-    Get-Help -Full $MyInvocation.MyCommand.Path
+
+    # PowerShell only binds comment-based help to a script when the help block
+    # is the very first line of the file, and it must be followed by two blank
+    # lines.  This script leads with a shebang so it stays executable directly
+    # (./bin/test-production.ps1), which makes Get-Help render nothing but the
+    # syntax line and throw the prose away.  Print the block ourselves.
+    $helpText = ''
+    try {
+        $helpSource = Get-Content -LiteralPath $MyInvocation.MyCommand.Path -Raw -Encoding UTF8 -ErrorAction Stop
+        $helpStart = $helpSource.IndexOf('<#')
+        if ($helpStart -ge 0) {
+            $helpEnd = $helpSource.IndexOf('#>', $helpStart)
+            if ($helpEnd -gt $helpStart) {
+                $helpText = $helpSource.Substring($helpStart + 2, $helpEnd - $helpStart - 2).Trim()
+            }
+        }
+    } catch {
+        # Fall through to Get-Help below.
+    }
+
+    if ($helpText) {
+        Write-Host $helpText
+    } else {
+        Get-Help -Full $MyInvocation.MyCommand.Path
+    }
+
+    Write-Host ''
+    Write-Host 'Quick start' -ForegroundColor Cyan
+    Write-Host '  ./bin/test-production.ps1 -Run                 full run, latest stable release'
+    Write-Host '  ./bin/test-production.ps1 -Stress              + multi-scenario stress suite'
+    Write-Host '  ./bin/test-production.ps1 -Run -ShowDetails   stream every child-process line'
     exit 0
 }
 
@@ -147,7 +194,7 @@ try {
 # This script is designed to run from any location with a globally-installed
 # browser4-cli.  Sibling scripts are resolved relative to $ScriptDir, and
 # remote fallbacks are used when they are missing.
-$RepoRoot = if (Test-Path (Join-Path $ScriptDir '..\pom.xml')) {
+$RepoRoot = if (Test-Path (Join-Path $ScriptDir '..' 'pom.xml')) {
     Resolve-Path (Join-Path $ScriptDir '..')
 } else {
     $null
@@ -165,6 +212,25 @@ if (-not $WorkingDir) {
     $randomSuffix = -join ((48..57) + (97..102) | Get-Random -Count 8 | ForEach-Object { [char]$_ })
     $WorkingDir = Join-Path $acceptanceRoot "$timestamp-$randomSuffix"
 }
+
+# ─────────────────────────────────────────────────────
+# Output mode + run log
+#
+# A full acceptance run used to echo every line the install script, the CLI
+# and the stress suite produced — thousands of lines per run, with the one
+# failing check buried in the middle of them.  The default is now compact:
+# one header line per step, one result line per check, one summary line per
+# child process; raw child output is captured under <WorkingDir>/logs/.
+# -ShowDetails restores the old firehose for debugging.
+# ─────────────────────────────────────────────────────
+$script:ShowDetails = [bool]$ShowDetails
+$script:LogDir      = Join-Path $WorkingDir 'logs'
+$script:RunLogPath  = Join-Path $script:LogDir 'run.log'
+$script:RunLogReady = $false
+
+# Failed steps are recorded so the final summary can list them with their
+# reason instead of leaving the operator to scroll back through the output.
+$script:FailedStepRecords = [System.Collections.Generic.List[object]]::new()
 
 # ─────────────────────────────────────────────────────
 # OS detection — use PS7 automatic variables where
@@ -268,12 +334,192 @@ $TotalSteps  = 0
 $PassedSteps = 0
 $FailedSteps = 0
 
+# ─────────────────────────────────────────────────────
+# Output layer
+#
+# Every helper here follows one rule: the console gets what a human needs to
+# follow the run (one line per step / per check / per child process), while the
+# run log gets everything.  Raw child output is never echoed verbatim unless
+# -ShowDetails is set, or unless the child FAILED (then its tail is shown —
+# that is the key information a failure report must not bury).
+# ─────────────────────────────────────────────────────
+
+<#
+.SYNOPSIS
+    Append one line (or a block) to the run transcript.
+
+.DESCRIPTION
+    The transcript is the full-fidelity record of the run; the console is the
+    digest.  Failures, child-process output, and resolved paths all land here
+    even when the console stays quiet.  Tolerates being called before the log
+    directory exists (and in unit tests, where it may not be configured at all).
+#>
+function Add-RunLog {
+    param([string]$Text)
+    if (-not $script:RunLogPath) { return }
+    try {
+        if (-not $script:RunLogReady) {
+            $dir = Split-Path -Parent $script:RunLogPath
+            if ($dir -and -not (Test-Path $dir)) {
+                New-Item -ItemType Directory -Path $dir -Force | Out-Null
+            }
+            $script:RunLogReady = $true
+        }
+        Add-Content -Path $script:RunLogPath -Value $Text -Encoding UTF8 -ErrorAction SilentlyContinue
+    } catch {
+        # Logging must never fail the run.
+    }
+}
+
+<#
+.SYNOPSIS
+    Collapse arbitrary command output into a single readable line.
+
+.DESCRIPTION
+    Child processes emit newlines, Windows CRLF, and — for progress bars —
+    lone CRs followed by a redraw ("▶ scenario … `r⏳ 12s / 600s").  Splitting
+    only on newlines therefore yields a single multi-kilobyte "line" for a
+    spinner.  This keeps the LAST CR segment (the current redraw), flattens
+    whitespace, and truncates with an ellipsis.
+#>
+function Format-OneLine {
+    param(
+        [string]$Text,
+        [int]$MaxChars = 160
+    )
+    if (-not $Text) { return '' }
+    # Keep the last carriage-return segment: progress redraws overwrite in place.
+    $lastCr = $Text.LastIndexOf("`r")
+    if ($lastCr -ge 0 -and $lastCr -lt ($Text.Length - 1)) {
+        $Text = $Text.Substring($lastCr + 1)
+    }
+    $flat = ($Text -replace "`r", ' ' -replace "`n", ' ' -replace '\s+', ' ').Trim()
+    if ($MaxChars -gt 3 -and $flat.Length -gt $MaxChars) {
+        $flat = $flat.Substring(0, $MaxChars - 1) + '…'
+    }
+    return $flat
+}
+
+<#
+.SYNOPSIS
+    Split raw child output into printable lines (CR-aware, blank-stripped).
+#>
+function Get-CleanLines {
+    param(
+        [string]$Text,
+        [int]$MaxChars = 200
+    )
+    if (-not $Text) { return @() }
+    return @(
+        [regex]::Split($Text, "`r`n|`r|`n") |
+            ForEach-Object { Format-OneLine -Text $_ -MaxChars $MaxChars } |
+            Where-Object { $_ }
+    )
+}
+
+<#
+.SYNOPSIS
+    Print a line only when -ShowDetails is set.
+
+.DESCRIPTION
+    For context that is useful while debugging but noise during a normal run
+    (resolved URLs, install paths, poll progress).
+#>
+function Write-Detail {
+    param([string]$Message)
+    Add-RunLog "    · $Message"
+    if ($script:ShowDetails) {
+        Write-Host "    · $Message" -ForegroundColor DarkGray
+    }
+}
+
+<#
+.SYNOPSIS
+    Report a child process's output without flooding the console.
+
+.DESCRIPTION
+    Default: one summary line (line count + last meaningful line).
+    -Failed: the tail of the output, so the actual error is on screen.
+    -ShowDetails: every line.
+
+    -LogFile records where the untouched output lives, so a reader can go from
+    "install script failed" to the exact failure without re-running.
+
+.PARAMETER Label
+    Human name of the child, e.g. 'install script'.  Used in every message.
+
+.PARAMETER Text
+    The captured output (stdout + stderr, either joined or as an array).
+
+.PARAMETER LogFile
+    Path the raw output was written to, if any.
+
+.PARAMETER Failed
+    Show the tail instead of the one-line summary.
+
+.PARAMETER TailLines
+    How many trailing lines to show when -Failed (default 12).
+#>
+function Write-ChildOutput {
+    param(
+        [string]$Label,
+        [string]$Text,
+        [string]$LogFile = '',
+        [switch]$Failed,
+        [int]$TailLines = 12
+    )
+
+    # Accept arrays (e.g. native-command captures) as well as single strings.
+    $raw = if ($Text -is [array]) { ($Text | ForEach-Object { "$_" }) -join "`n" } else { "$Text" }
+    if ($raw.Trim()) { Add-RunLog "--- $Label ---`n$raw" }
+
+    $lines = @(Get-CleanLines -Text $raw)
+    $where = if ($LogFile) { " ($LogFile)" } else { '' }
+
+    if ($lines.Count -eq 0) {
+        if ($Failed) {
+            Write-WarningMsg "$Label produced no output$where"
+        } else {
+            Write-Detail "$Label`: no output"
+        }
+        return
+    }
+
+    if ($script:ShowDetails) {
+        Write-Info "$Label output ($($lines.Count) lines)$where"
+        foreach ($line in $lines) { Write-Host "      $line" -ForegroundColor DarkGray }
+        return
+    }
+
+    if ($Failed) {
+        $tail = @($lines | Select-Object -Last ([Math]::Max(1, $TailLines)))
+        Write-WarningMsg "$Label — failure output, last $($tail.Count) of $($lines.Count) lines$($where):"
+        foreach ($line in $tail) { Write-Host "      $line" -ForegroundColor DarkYellow }
+        return
+    }
+
+    # Compact success: one line that proves something real happened.  The
+    # step-result line next to it already says pass/fail; this says what the
+    # child actually printed, without the other N-1 lines.
+    $unit = if ($lines.Count -eq 1) { 'line' } else { 'lines' }
+    Write-Info "$Label`: $($lines.Count) $unit$where · last: $(Format-OneLine -Text $lines[-1] -MaxChars 100)"
+}
+
 function Write-StepHeader {
     param([string]$Title)
+    Add-RunLog ''
+    Add-RunLog "━━ $Title"
     Write-Host ''
-    Write-Host ('━' * 60) -ForegroundColor Cyan
-    Write-Host "  $Title" -ForegroundColor Cyan
-    Write-Host ('━' * 60) -ForegroundColor Cyan
+    if ($script:ShowDetails) {
+        Write-Host ('━' * 60) -ForegroundColor Cyan
+        Write-Host "  $Title" -ForegroundColor Cyan
+        Write-Host ('━' * 60) -ForegroundColor Cyan
+        return
+    }
+    # One line instead of three: '── CYCLE 1 · STEP H — open (cold start) ──────'
+    $pad = 62 - $Title.Length
+    $rule = if ($pad -gt 0) { ' ' + ('─' * $pad) } else { '' }
+    Write-Host "── $Title$rule" -ForegroundColor Cyan
 }
 
 function Write-StepResult {
@@ -291,20 +537,48 @@ function Write-StepResult {
         $script:FailedSteps++
         $icon = '❌'
         $color = 'Red'
+        # Remember the failure so the summary can list it.  Lazily created so
+        # the AST-extracted unit tests can call this function standalone.
+        if (-not $script:FailedStepRecords) {
+            $script:FailedStepRecords = [System.Collections.Generic.List[object]]::new()
+        }
+        # Tag the record with the cycle so the summary's FAILED STEPS block can
+        # distinguish cycle 1's failure from cycle 2's failure of the same step.
+        $recordStep = if ($script:StepContext) { "$Step [$script:StepContext]" } else { $Step }
+        $script:FailedStepRecords.Add([PSCustomObject]@{ Step = $recordStep; Detail = $Detail })
     }
     $msg = "  $icon $Step"
     if ($Detail) { $msg += "  |  $Detail" }
+    Add-RunLog $msg
     Write-Host $msg -ForegroundColor $color
 }
 
 function Write-Info {
     param([string]$Message)
+    Add-RunLog "    › $Message"
     Write-Host "    › $Message" -ForegroundColor DarkGray
 }
 
 function Write-WarningMsg {
     param([string]$Message)
+    Add-RunLog "    ⚠ $Message"
     Write-Host "    ⚠ $Message" -ForegroundColor Yellow
+}
+
+<#
+.SYNOPSIS
+    True when the console can redraw a line in place.
+
+.DESCRIPTION
+    In-place progress (a `r redraw) is a nice touch on a terminal and pure
+    garbage in a CI log or a redirected transcript, so it is gated on that.
+#>
+function Test-InteractiveHost {
+    try {
+        return (-not [Console]::IsOutputRedirected) -and ($Host.Name -eq 'ConsoleHost')
+    } catch {
+        return $false
+    }
 }
 
 function Assert-OutputContains {
@@ -316,8 +590,10 @@ function Assert-OutputContains {
     if ($Output -match [regex]::Escape($Pattern)) {
         return $true
     }
+    # One line each: a dumped 500-char multi-line blob made every assertion
+    # failure look like a crash instead of "expected 'Usage:', got this".
     Write-WarningMsg "Expected output to contain: $Description"
-    Write-WarningMsg "Actual output (first 500 chars): $($Output.Substring(0, [Math]::Min(500, $Output.Length)))"
+    Write-WarningMsg "Actual output: $(Format-OneLine -Text $Output -MaxChars 220)"
     return $false
 }
 
@@ -671,10 +947,17 @@ function Test-ServerReachable {
     (/actuator/health) with exponential backoff, re-resolving the candidates
     on every attempt so the real endpoint is picked up as soon as the CLI
     records it.  Returns an object with .Healthy (bool), .BaseUrl (the
-    endpoint that answered, or the last one tried), .Elapsed and .Content.
+    endpoint that answered, or the last one tried), .Elapsed, .Content and
+    .LastError.
 
     This replaces brittle Start-Sleep-based polling with a real readiness
     check — exactly what the CLI itself and Docker healthcheck use.
+
+    Quiet by design: a cold start polls for up to two minutes and each failed
+    probe carries a multi-line Invoke-RestMethod exception, which used to be
+    printed once per attempt.  On a terminal the wait is a single redrawn
+    progress line; in a log the interesting facts are the final result and
+    .LastError, which the caller prints only when the wait fails.
 #>
 function Wait-ServerHealthy {
     param(
@@ -686,6 +969,8 @@ function Wait-ServerHealthy {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $lastStatus = ''
     $lastBaseUrl = ''
+    $lastError = ''
+    $interactive = Test-InteractiveHost
 
     while (([DateTime]::UtcNow) -lt $deadline) {
         # Re-resolve on every attempt: `open` writes its state file only after
@@ -704,25 +989,33 @@ function Wait-ServerHealthy {
                 if ($healthData.status -eq 'UP') {
                     $script:ActiveServerBaseUrl = $target
                     $sw.Stop()
+                    if ($interactive) { Clear-ProgressLine }
                     return [PSCustomObject]@{
-                        Healthy  = $true
-                        BaseUrl  = $target
-                        Elapsed  = $sw.Elapsed
-                        Content  = ($healthData | ConvertTo-Json -Compress)
+                        Healthy   = $true
+                        BaseUrl   = $target
+                        Elapsed   = $sw.Elapsed
+                        Content   = ($healthData | ConvertTo-Json -Compress)
+                        LastError = ''
                     }
                 }
 
                 # Status field present but not UP (e.g. DOWN, OUT_OF_SERVICE)
                 $lastStatus = $healthData.status
-                Write-Info "Health status=$lastStatus at $target (waiting for UP)"
+                $lastError = "status=$($healthData.status) at $target"
+                Write-Detail "health: status=$lastStatus at $target (waiting for UP)"
             } catch {
-                # Server not reachable, non-2xx, or invalid JSON —
-                # all expected during startup.  Log the first few times
-                # so the operator can see progress, then go quiet.
-                if ($sleep -le 4) {
-                    Write-Info "Health endpoint not ready at $target : $_"
-                }
+                # Server not reachable, non-2xx, or invalid JSON — all expected
+                # during startup.  Keep the real cause for the caller; do not
+                # print the exception on every poll.
+                $lastError = Format-OneLine -Text "$_" -MaxChars 200
+                Write-Detail "health: not ready at $target — $lastError"
             }
+        }
+
+        if ($interactive) {
+            $waited = [Math]::Floor($sw.Elapsed.TotalSeconds)
+            $label = if ($lastStatus) { "status=$lastStatus" } else { 'waiting for server' }
+            Write-Host "`r    ⏳ $label … ${waited}s / ${TimeoutSeconds}s" -NoNewline -ForegroundColor DarkGray
         }
 
         $remaining = ($deadline - [DateTime]::UtcNow).TotalSeconds
@@ -731,16 +1024,24 @@ function Wait-ServerHealthy {
         Start-Sleep -Seconds ([Math]::Min($sleep, $remaining))
     }
 
+    if ($interactive) { Clear-ProgressLine }
     $sw.Stop()
-    if ($lastStatus) {
-        Write-WarningMsg "Health check timed out. Last status: $lastStatus"
-    }
     return [PSCustomObject]@{
-        Healthy  = $false
-        BaseUrl  = $lastBaseUrl
-        Elapsed  = $sw.Elapsed
-        Content  = ''
+        Healthy   = $false
+        BaseUrl   = $lastBaseUrl
+        Elapsed   = $sw.Elapsed
+        Content   = ''
+        LastError = if ($lastError) { $lastError } else { 'no endpoint answered /actuator/health' }
     }
+}
+
+<#
+.SYNOPSIS
+    End an in-place progress line (no-op when nothing was drawn).
+#>
+function Clear-ProgressLine {
+    if (-not (Test-InteractiveHost)) { return }
+    Write-Host "`r$(' ' * 60)`r" -NoNewline
 }
 
 # ═══════════════════════════════════════════════════════════════
@@ -758,16 +1059,36 @@ function Wait-ServerHealthy {
 
     This replaces the old inline install logic that patched the downloaded
     script, created missing .cmd wrappers, and manually created symlinks.
+
+    The script's own output (download progress, backend install, PATH notes)
+    used to be inherited straight onto the console — several hundred lines per
+    install, four installs per run.  It is captured to -LogFile instead and
+    reduced to one summary line; on failure its tail is printed, because that
+    tail is where the actual error is.
+
+.PARAMETER LogFile
+    Where to write the install script's raw stdout/stderr.  Defaults to a file
+    under <WorkingDir>/logs/.
 #>
 function Invoke-InstallFromRemoteScript {
-    Write-Info 'Downloading and executing remote install script (unmodified) ...'
+    param([string]$LogFile = '')
+
+    if (-not $LogFile) {
+        $LogFile = Join-Path $script:LogDir ("install-{0}.log" -f (Get-Date -Format 'HHmmss-fff'))
+    }
+    if ($script:LogDir -and -not (Test-Path $script:LogDir)) {
+        New-Item -ItemType Directory -Path $script:LogDir -Force | Out-Null
+    }
+
+    Write-Info 'Installing via the remote bootstrap script (unmodified) …'
+    $installOutput = ''
 
     try {
         if ($OSWin) {
-            Write-Info "URL: $InstallPs1Url"
+            Write-Detail "URL: $InstallPs1Url"
             $installScript = Join-Path $TempDir 'install-browser4-cli.ps1'
             Invoke-WebRequest -Uri $InstallPs1Url -OutFile $installScript -UseBasicParsing -ErrorAction Stop
-            Write-Info "Downloaded install script to $installScript"
+            Write-Detail "Downloaded install script to $installScript"
 
             # Run the script AS-IS.  No variable-name patches, no workarounds.
             # If the published script is broken, the test MUST fail.
@@ -775,35 +1096,53 @@ function Invoke-InstallFromRemoteScript {
             # use Start-Process to capture the actual exit code.
             $psArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $installScript)
             if ($Version) {
-                Write-Info "Installing specific version: $Version"
+                Write-Detail "Installing specific version: $Version"
                 $psArgs += @('-Version', $Version)
             }
-            $installProc = Start-Process -FilePath 'powershell.exe' -ArgumentList $psArgs -Wait -NoNewWindow -PassThru
+            # Redirect both streams: the install script downloads a CLI binary
+            # and then a runtime bundle, and would otherwise own the console.
+            $installProc = Start-Process -FilePath 'powershell.exe' -ArgumentList $psArgs -Wait -NoNewWindow -PassThru `
+                -RedirectStandardOutput $LogFile -RedirectStandardError "$LogFile.err"
             $exitCode = $installProc.ExitCode
         } else {
-            Write-Info "URL: $InstallShUrl"
+            Write-Detail "URL: $InstallShUrl"
             $installScript = Join-Path $TempDir 'install-browser4-cli.sh'
             Invoke-WebRequest -Uri $InstallShUrl -OutFile $installScript -UseBasicParsing -ErrorAction Stop
-            Write-Info "Downloaded install script to $installScript"
+            Write-Detail "Downloaded install script to $installScript"
 
+            # 2>&1 keeps $LASTEXITCODE intact (a `*>` redirect does not) and
+            # captures what the script prints, including the backend download.
+            $bashArgs = @()
             if ($Version) {
-                Write-Info "Installing specific version: $Version"
-                bash $installScript --version $Version
-            } else {
-                bash $installScript
+                Write-Detail "Installing specific version: $Version"
+                $bashArgs = @('--version', $Version)
             }
+            $captured = & bash $installScript @bashArgs 2>&1
             $exitCode = $LASTEXITCODE
+            $installOutput = (@($captured) | ForEach-Object { "$_" }) -join "`n"
+            if ($installOutput) {
+                Set-Content -Path $LogFile -Value $installOutput -Encoding UTF8
+            }
+        }
+
+        if ($OSWin) {
+            $installOutput = (@(
+                    (Get-Content -Path $LogFile -Raw -Encoding UTF8 -ErrorAction SilentlyContinue),
+                    (Get-Content -Path "$LogFile.err" -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)
+                ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join "`n"
         }
 
         if ($exitCode -ne 0) {
             Write-WarningMsg "Install script exited with code $exitCode"
+            Write-ChildOutput -Label 'install script' -Text $installOutput -LogFile $LogFile -Failed
             return $false
         }
 
-        Write-Info 'Install script completed successfully'
+        Write-ChildOutput -Label 'install script' -Text $installOutput -LogFile $LogFile
         return $true
     } catch {
         Write-WarningMsg "Install script download/execution failed: $_"
+        Write-ChildOutput -Label 'install script' -Text $installOutput -LogFile $LogFile -Failed
         return $false
     }
 }
@@ -829,7 +1168,7 @@ function Update-SessionPath {
         $userPath   = [System.Environment]::GetEnvironmentVariable('Path', 'User')
         $machinePath = [System.Environment]::GetEnvironmentVariable('Path', 'Machine')
         $env:Path = (@($userPath, $machinePath) | Where-Object { $_ }) -join [System.IO.Path]::PathSeparator
-        Write-Info 'Session PATH refreshed from registry (User + Machine)'
+        Write-Detail 'Session PATH refreshed from registry (User + Machine)'
     } else {
         # ~/.local/bin is the default install location on Linux/macOS.
         # Many distros already include it in PATH via .profile; if not,
@@ -838,7 +1177,7 @@ function Update-SessionPath {
         $pathEntries = $env:Path -split [System.IO.Path]::PathSeparator
         if ((Test-Path $localBin) -and ($localBin -notin $pathEntries)) {
             $env:Path = "$localBin$([System.IO.Path]::PathSeparator)$env:Path"
-            Write-Info "Added ~/.local/bin to session PATH"
+            Write-Detail 'Added ~/.local/bin to session PATH'
         }
     }
 }
@@ -871,22 +1210,20 @@ function Resolve-CliPath {
 # ═══════════════════════════════════════════════════════════════
 Write-StepHeader 'STEP 0 — Setup'
 
-Write-Info "WorkingDir      : $WorkingDir"
-Write-Info "Test state dir  : $Browser4Home  (BROWSER4_CLI_STATE_DIR)"
-Write-Info "Test runtime dir: $RuntimeDataDir  (BROWSER4_RUNTIME_DIR)"
-Write-Info "Target version  : $(if ($Version) { $Version } else { 'latest (stable)' })"
-Write-Info "User home (RO)  : $UserBrowser4Home"
-Write-Info "ServerHealth    : resolved from CLI state (fallback $ServerHealthUrl, legacy $LegacyServerBaseUrl)"
-Write-Info "Server opts     : $env:BROWSER4_SERVER_OPTS"
+Write-Info "Target version : $(if ($Version) { $Version } else { 'latest (stable)' })"
+Write-Info "WorkingDir     : $WorkingDir"
+Write-Info "Sandbox state  : $Browser4Home"
+Write-Info "Sandbox runtime: $RuntimeDataDir"
+Write-Info "Run log        : $script:RunLogPath"
+Write-Detail "User home (read-only): $UserBrowser4Home"
+Write-Detail "ServerHealth fallback: $ServerHealthUrl (legacy $LegacyServerBaseUrl)"
+Write-Detail "Server opts: $env:BROWSER4_SERVER_OPTS"
+Write-Detail "Output mode: $(if ($script:ShowDetails) { 'details (-ShowDetails)' } else { 'compact (pass -ShowDetails for every line)' })"
 
 if (-not (Test-Path $WorkingDir)) {
     New-Item -ItemType Directory -Path $WorkingDir -Force | Out-Null
-    Write-Info "Created working directory"
-} else {
-    Write-Info 'Working directory already exists'
 }
 Push-Location $WorkingDir
-Write-Info "Pushed to $WorkingDir"
 
 # ─────────────────────────────────────────────────────
 # Helper: copy config from the user's real ~/.browser4
@@ -899,13 +1236,13 @@ Write-Info "Pushed to $WorkingDir"
 # ─────────────────────────────────────────────────────
 function Copy-ConfigFromUserHome {
     if (-not (Test-Path $UserBrowser4Home)) {
-        Write-Info 'No real ~/.browser4 — nothing to copy config from'
+        Write-Detail 'No real ~/.browser4 — nothing to copy config from'
         return
     }
 
     $userConfig = Join-Path $UserBrowser4Home 'config'
     if (-not (Test-Path $userConfig)) {
-        Write-Info 'No config directory in real ~/.browser4 — nothing to copy'
+        Write-Detail 'No config directory in real ~/.browser4 — nothing to copy'
         return
     }
 
@@ -915,12 +1252,12 @@ function Copy-ConfigFromUserHome {
 
     $targetConfig = Join-Path $Browser4Home 'config'
     if (Test-Path $targetConfig) {
-        Write-Info "Config already exists at $targetConfig — replacing with user config"
+        Write-Detail "Config already exists at $targetConfig — replacing with user config"
         Remove-Item $targetConfig -Recurse -Force -ErrorAction SilentlyContinue
     }
 
     Copy-Item -Path $userConfig -Destination $targetConfig -Recurse -Force
-    Write-Info "Copied config from user home ($userConfig) to test sandbox ($targetConfig)"
+    Write-Detail "Copied config from $userConfig to $targetConfig"
 }
 
 try {
@@ -930,7 +1267,6 @@ try {
 # and BROWSER4_RUNTIME_DIR env vars (set above).
 # The user's real ~/.browser4 is never touched.
 # ─────────────────────────────────────────────────────
-Write-Info "Test sandbox: state=$Browser4Home runtime=$RuntimeDataDir (user home untouched at $UserBrowser4Home)"
 
 # ═══════════════════════════════════════════════════════════════
 # STEP 1 — Check for existing global browser4-cli and uninstall
@@ -947,22 +1283,21 @@ if (-not $existingCli) {
 if ($existingCli) {
     $existingPath = if ($existingCli -is [string]) { $existingCli } else { $existingCli.Source }
     Write-Info "Found existing global browser4-cli: $existingPath"
-    Write-Info 'Running browser4-cli uninstall …'
+    Write-Info 'Uninstalling it (a real user starts from a clean install) …'
 
     $result = Invoke-CliCommand -Arguments @('uninstall', '--yes') -IgnoreExitCode
     if ($result.Output -match 'too many arguments') {
-        Write-Info "uninstall --yes not supported by this binary; retrying without --yes …"
+        Write-Detail 'uninstall --yes not supported by this binary; retrying without --yes …'
         $result = Invoke-CliCommand -Arguments @('uninstall') -TimeoutSeconds 30 -IgnoreExitCode
     }
-    Write-Info "uninstall output: $($result.Output)"
+    Write-ChildOutput -Label 'browser4-cli uninstall' -Text $result.Output -Failed:($result.ExitCode -ne 0)
 
     # Also use the comprehensive remove script (non-interactive).
-    $removeScript = Join-Path $ScriptDir 'tools\remove-global-browser4-cli.ps1'
+    $removeScript = Join-Path $ScriptDir 'tools' 'remove-global-browser4-cli.ps1'
     if (-not (Test-Path $removeScript) -and $RepoRoot) {
-        $removeScript = Join-Path $RepoRoot 'bin\tools\remove-global-browser4-cli.ps1'
+        $removeScript = Join-Path $RepoRoot 'bin' 'tools' 'remove-global-browser4-cli.ps1'
     }
     if (Test-Path $removeScript) {
-        Write-Info 'Running remove-global-browser4-cli.ps1 for thorough cleanup …'
         # Run under a hard timeout: the script must never be able to hang
         # the whole harness (it no longer prompts, but belt and suspenders).
         $cleanupResult = Invoke-PwshScriptWithTimeout -ScriptPath $removeScript
@@ -972,9 +1307,8 @@ if ($existingCli) {
             } elseif ($cleanupResult.ExitCode -ne 0) {
                 Write-WarningMsg "remove-global-browser4-cli.ps1 exited with code $($cleanupResult.ExitCode)"
             }
-            if (-not [string]::IsNullOrWhiteSpace($cleanupResult.Output)) {
-                Write-Info "remove-global-browser4-cli.ps1 output: $($cleanupResult.Output)"
-            }
+            Write-ChildOutput -Label 'remove-global-browser4-cli.ps1' -Text $cleanupResult.Output `
+                -Failed:($cleanupResult.TimedOut -or $cleanupResult.ExitCode -ne 0)
         }
     }
 
@@ -1013,8 +1347,7 @@ if ($existingCli) {
         Write-StepResult -Step 'Pre-clean' -Passed $true -Detail 'Removed existing global CLI'
     }
 } else {
-    Write-Info 'No existing global browser4-cli found — clean start'
-    Write-StepResult -Step 'Pre-clean' -Passed $true -Detail 'No existing installation'
+    Write-StepResult -Step 'Pre-clean' -Passed $true -Detail 'No existing installation (clean start)'
 }
 
 # ═══════════════════════════════════════════════════════════════
@@ -1042,14 +1375,14 @@ $OssReleases    = "$OssBaseUrl/releases"
 # mirrors.json lives under the runtime data dir.  For the release status
 # report we read from the user's real home (read-only); the test sandbox
 # won't have this file yet.
-$MirrorsConfig  = Join-Path $UserBrowser4Home 'runtime\mirrors.json'
+$MirrorsConfig  = Join-Path $UserBrowser4Home 'runtime' 'mirrors.json'
 
 # ── Build the report table ──────────────────────────
 $reportRows = @()
 
 # 1. GitHub Releases — query /latest AND /tags/:version when a specific
 #    version is requested (so we see prerelease status, assets, etc.)
-Write-Info 'Querying GitHub Releases API …'
+Write-Detail 'Querying GitHub Releases API …'
 try {
     $ghHeaders = @{ 'User-Agent' = 'browser4-test-production/1.0' }
     if ($env:GITHUB_TOKEN) {
@@ -1092,7 +1425,7 @@ $reportRows += [PSCustomObject]@{
 }
 
 # 2. npm Releases
-Write-Info 'Querying npm registry …'
+Write-Detail 'Querying npm registry …'
 try {
     $npmQueryUrl = if ($Version) { $NpmVersionUrl } else { $NpmRegistry }
     $npmResponse = Invoke-WebRequest -Uri $npmQueryUrl -UseBasicParsing -TimeoutSec 15 -ErrorAction Stop
@@ -1124,7 +1457,7 @@ $reportRows += [PSCustomObject]@{
 
 # 3. Aliyun OSS CDN — HEAD known public assets (OSS does not
 #    support directory listing so we can't GET /releases/).
-Write-Info 'Checking Aliyun OSS CDN …'
+Write-Detail 'Checking Aliyun OSS CDN …'
 $ossOk = $false
 $ossDetail = ''
 try {
@@ -1168,7 +1501,7 @@ $reportRows += [PSCustomObject]@{
 }
 
 # 4. Custom mirrors (mirrors.json)
-Write-Info 'Checking custom download mirrors …'
+Write-Detail 'Checking custom download mirrors …'
 $mirrorEntries = @()
 if (Test-Path $MirrorsConfig) {
     try {
@@ -1193,7 +1526,7 @@ foreach ($mirror in ($allMirrors | Sort-Object Name -Unique)) {
         "$($mirror.Name) (custom)"
     }
     $reportRows += [PSCustomObject]@{
-        Channel  = "Mirror: $mirrorLabel"
+        Channel  = $mirrorLabel
         Version  = '-'
         Status   = 'configured'
         Detail   = $mirror.BaseUrl
@@ -1202,28 +1535,24 @@ foreach ($mirror in ($allMirrors | Sort-Object Name -Unique)) {
 }
 
 # ── Print report ────────────────────────────────────
+# One line per channel, no box.  The old boxed layout spent three lines of
+# decoration plus a second wrapped line per channel on a table whose useful
+# content is four short fields.
 Write-Host ''
-Write-Host '  ┌──────────────────────────────────────────────────────────────────────────────┐' -ForegroundColor DarkCyan
-Write-Host '  │                         LATEST RELEASE STATUS REPORT                          │' -ForegroundColor DarkCyan
-Write-Host '  ├──────────────────────────────────────────────────────────────────────────────┤' -ForegroundColor DarkCyan
+Write-Host ("  {0,-26} {1,-18} {2,-12} {3}" -f 'CHANNEL', 'VERSION', 'STATUS', 'DETAIL') -ForegroundColor DarkCyan
+Write-Host ('  ' + ('─' * 96)) -ForegroundColor DarkCyan
 
 foreach ($row in $reportRows) {
-    $channelStr  = "  │ {0,-20}" -f $row.Channel
-    $versionStr  = "  {0,-14}" -f $row.Version
     $statusColor = if ($row.Status -match '^OK|configured$') { 'Green' } else { 'Red' }
-    $statusStr   = "  {0,-10}" -f $row.Status
-
-    Write-Host -NoNewline $channelStr -ForegroundColor White
-    Write-Host -NoNewline $versionStr -ForegroundColor Yellow
-    Write-Host -NoNewline $statusStr -ForegroundColor $statusColor
-    Write-Host "  $($row.Detail)" -ForegroundColor DarkGray
-
+    $detail = Format-OneLine -Text $row.Detail -MaxChars 60
+    Write-Host ("  {0,-26} " -f (Format-OneLine -Text $row.Channel -MaxChars 26)) -NoNewline -ForegroundColor White
+    Write-Host ("{0,-18} " -f (Format-OneLine -Text $row.Version -MaxChars 18)) -NoNewline -ForegroundColor Yellow
+    Write-Host ("{0,-12} " -f (Format-OneLine -Text $row.Status -MaxChars 12)) -NoNewline -ForegroundColor $statusColor
+    Write-Host $detail -ForegroundColor DarkGray
     if ($row.Url -and $row.Url -ne '-') {
-        Write-Host "  │                     └─ $($row.Url)" -ForegroundColor DarkGray
+        Write-Detail "$($row.Channel): $($row.Url)"
     }
 }
-
-Write-Host '  └──────────────────────────────────────────────────────────────────────────────┘' -ForegroundColor DarkCyan
 Write-Host ''
 
 $allChannelsOk = ($reportRows | Where-Object { $_.Status -notmatch '^OK|configured$' }).Count -eq 0
@@ -1264,18 +1593,24 @@ function Invoke-InstallationCycle {
         [switch]$MeasureStartupTime
     )
 
+    $cycleTitle = 'CYCLE {0}: {1}' -f $CycleNumber, $CycleLabel
+    $cyclePad = 62 - $cycleTitle.Length
+    $cycleRule = if ($cyclePad -gt 0) { ' ' + ('═' * $cyclePad) } else { '' }
     Write-Host ''
-    Write-Host ('╔' + ('═' * 58) + '╗') -ForegroundColor Magenta
-    Write-Host ('║  CYCLE {0}: {1}' -f $CycleNumber, $CycleLabel.PadRight(48)) -ForegroundColor Magenta
-    Write-Host ('╚' + ('═' * 58) + '╝') -ForegroundColor Magenta
+    Write-Host "══ $cycleTitle$cycleRule" -ForegroundColor Magenta
+
+    # Failures recorded from here on are tagged with the cycle, so the summary
+    # can tell a cycle-1 failure from a cycle-2 failure of the same step.
+    $script:StepContext = "cycle $CycleNumber"
 
     # ─────────────────────────────────────────────────
     # STEP A — Install browser4-cli from the remote
     #           bootstrap script (NO PATCHING)
     # ─────────────────────────────────────────────────
-    Write-StepHeader "CYCLE $CycleNumber — STEP A: Install browser4-cli from remote script"
+    Write-StepHeader "CYCLE $CycleNumber · STEP A — install browser4-cli (remote script)"
 
-    $installedOk = Invoke-InstallFromRemoteScript
+    $installLog = Join-Path $script:LogDir ("install-cycle{0}.log" -f $CycleNumber)
+    $installedOk = Invoke-InstallFromRemoteScript -LogFile $installLog
 
     if (-not $installedOk) {
         Write-StepResult -Step 'Install' -Passed $false -Detail 'Remote install script failed — a real user would be stuck here'
@@ -1288,7 +1623,7 @@ function Invoke-InstallationCycle {
     # ─────────────────────────────────────────────────
     # STEP B — Verify browser4-cli is on PATH
     # ─────────────────────────────────────────────────
-    Write-StepHeader "CYCLE $CycleNumber — STEP B: Verify browser4-cli on PATH"
+    Write-StepHeader "CYCLE $CycleNumber · STEP B — browser4-cli on PATH"
 
     $cliPath = Resolve-CliPath
     if ($cliPath) {
@@ -1303,7 +1638,7 @@ function Invoke-InstallationCycle {
     # ─────────────────────────────────────────────────
     # STEP C — browser4-cli --help
     # ─────────────────────────────────────────────────
-    Write-StepHeader "CYCLE $CycleNumber — STEP C: browser4-cli --help"
+    Write-StepHeader "CYCLE $CycleNumber · STEP C — browser4-cli --help"
 
     $helpResult = Invoke-CliCommand -Arguments @('--help')
     $helpOk = (Assert-ExitOk $helpResult.ExitCode) -and
@@ -1313,19 +1648,19 @@ function Invoke-InstallationCycle {
         -Detail "exit=$($helpResult.ExitCode) $('{0:F1}s' -f $helpResult.Elapsed.TotalSeconds)"
 
     if ($helpOk) {
-        Write-Info "Help output ($($helpResult.Output.Split("`n").Count) lines)"
-        Write-Info "Version: $($helpResult.Output -split "`n" | Select-Object -First 3 | Out-String)"
+        Write-Detail "Help output: $((Get-CleanLines -Text $helpResult.Output).Count) lines"
+        Write-Detail "Version: $(Format-OneLine -Text $helpResult.Output -MaxChars 100)"
     }
 
     # ─────────────────────────────────────────────────
     # STEP D — browser4-cli --version
     # ─────────────────────────────────────────────────
-    Write-StepHeader "CYCLE $CycleNumber — STEP D: browser4-cli --version"
+    Write-StepHeader "CYCLE $CycleNumber · STEP D — browser4-cli --version"
 
     $versionResult = Invoke-CliCommand -Arguments @('--version')
     $versionOk = Assert-ExitOk $versionResult.ExitCode
     Write-StepResult -Step '--version' -Passed $versionOk `
-        -Detail $versionResult.Output.Trim()
+        -Detail (Format-OneLine -Text $versionResult.Output -MaxChars 80)
 
     # ─────────────────────────────────────────────────
     # STEP E — Invalid command (error handling)
@@ -1333,18 +1668,18 @@ function Invoke-InstallationCycle {
     #           The output must be helpful — not a
     #           stack trace or an empty response.
     # ─────────────────────────────────────────────────
-    Write-StepHeader "CYCLE $CycleNumber — STEP E: Invalid command (error handling)"
+    Write-StepHeader "CYCLE $CycleNumber · STEP E — invalid command (error handling)"
 
     $invalidResult = Invoke-CliCommand -Arguments @('--nonexistent-flag-xyz123') -IgnoreExitCode
     $hasOutput = $invalidResult.Output.Length -gt 0
     $hasHelpfulMessage = $invalidResult.Output -match 'error|unknown|usage|help|invalid|unrecognized|try|see|Usage'
     $invalidOk = ($invalidResult.ExitCode -ne 0) -and $hasOutput -and $hasHelpfulMessage
 
-    $invalidDetail = "exit=$($invalidResult.ExitCode) output="
+    $invalidDetail = "exit=$($invalidResult.ExitCode) "
     if ($hasOutput) {
-        $invalidDetail += "'$($invalidResult.Output.Substring(0, [Math]::Min(100, $invalidResult.Output.Length)))'"
+        $invalidDetail += "output: $(Format-OneLine -Text $invalidResult.Output -MaxChars 100)"
     } else {
-        $invalidDetail += '(empty — bad user experience!)'
+        $invalidDetail += '(no output — bad user experience!)'
     }
 
     Write-StepResult -Step 'Invalid command' -Passed $invalidOk -Detail $invalidDetail
@@ -1353,7 +1688,7 @@ function Invoke-InstallationCycle {
     # STEP F — browser4-cli config --help
     #           Users need to configure API keys.
     # ─────────────────────────────────────────────────
-    Write-StepHeader "CYCLE $CycleNumber — STEP F: browser4-cli config --help"
+    Write-StepHeader "CYCLE $CycleNumber · STEP F — browser4-cli config --help"
 
     $configResult = Invoke-CliCommand -Arguments @('config', '--help') -IgnoreExitCode
     $configOk = ($configResult.ExitCode -eq 0) -and ($configResult.Output.Length -gt 0)
@@ -1364,7 +1699,7 @@ function Invoke-InstallationCycle {
     # STEP G — browser4-cli agent-run --help
     #           Agent is a headline feature.
     # ─────────────────────────────────────────────────
-    Write-StepHeader "CYCLE $CycleNumber — STEP G: browser4-cli agent-run --help"
+    Write-StepHeader "CYCLE $CycleNumber · STEP G — browser4-cli agent-run --help"
 
     $agentResult = Invoke-CliCommand -Arguments @('agent-run', '--help') -IgnoreExitCode
     $agentOk = ($agentResult.ExitCode -eq 0) -and ($agentResult.Output.Length -gt 0)
@@ -1377,87 +1712,75 @@ function Invoke-InstallationCycle {
     #           to health checks — not just that a
     #           bundle directory appeared on disk.
     # ─────────────────────────────────────────────────
-    $startupLabel = if ($CopyConfig) { 'cold start (with config)' } else { 'cold start (clean-room — no config)' }
-    Write-StepHeader "CYCLE $CycleNumber — STEP H: browser4-cli open — $startupLabel"
+    $startupLabel = if ($CopyConfig) { 'cold start, with config' } else { 'cold start, clean room' }
+    Write-StepHeader "CYCLE $CycleNumber · STEP H — open ($startupLabel)"
 
     if ($CopyConfig) {
         Copy-ConfigFromUserHome
     } else {
-        Write-Info 'No config copied — testing what a brand-new user experiences on first run'
+        Write-Detail 'No config copied — testing a brand-new user first run'
     }
 
     # Ensure no runtime bundle is cached so we test the cold-start path
     $bundleBefore = Get-RuntimeBundleDir
     if ($bundleBefore) {
-        Write-Info "Runtime bundle exists before test: $bundleBefore"
-        Write-Info 'Removing to test cold-start download path …'
+        Write-Detail "Removing cached runtime bundle before test: $bundleBefore"
         Remove-Item $bundleBefore -Recurse -Force -ErrorAction SilentlyContinue
     } else {
-        Write-Info 'No runtime bundle cached — will test download path'
+        Write-Detail 'No runtime bundle cached — the download path will be exercised'
     }
 
-    Write-Info 'Launching browser4-cli open (async) …'
+    Write-Info 'Starting server (cold start: runtime bundle download) …'
     $coldStartSw = [Diagnostics.Stopwatch]::StartNew()
     $openProc = Invoke-CliCommandAsync -Arguments @('open')
 
     # Poll the server health endpoint until it responds or we time out.
     # The endpoint is resolved from the CLI's own state because its default
     # port has drifted from the documented 18182 (see Get-ServerBaseUrlCandidates).
-    Write-Info "Polling for readiness (candidates: $((Get-ServerBaseUrlCandidates) -join ', ')) …"
+    Write-Detail "Polling for readiness (candidates: $((Get-ServerBaseUrlCandidates) -join ', ')) …"
     $coldHealth = Wait-ServerHealthy -TimeoutSeconds 120
     $coldStartSw.Stop()
     $coldStartTime = $coldStartSw.Elapsed
 
     $coldStartOk = $coldHealth.Healthy
     if ($coldStartOk) {
-        Write-Info "Server endpoint : $($coldHealth.BaseUrl)"
-        Write-Info "Server healthy after $($coldHealth.Elapsed.TotalSeconds.ToString('F1'))s"
-        Write-Info "Total cold-start time (wall clock): $($coldStartTime.TotalSeconds.ToString('F1'))s"
+        Write-Info "Server healthy at $($coldHealth.BaseUrl) after $($coldHealth.Elapsed.TotalSeconds.ToString('F1'))s (wall clock $($coldStartTime.TotalSeconds.ToString('F1'))s)"
 
-        # Diagnostic: show what the health endpoint returned
-        try {
-            $healthData = $coldHealth.Content | ConvertFrom-Json
-            Write-Info "Health response: status=$($healthData.status)"
-        } catch {
-            Write-Info "Health response: $($coldHealth.Content)"
-        }
-
-        # Show bundle location for diagnostics
+        # Diagnostic: what the health endpoint said, and where the bundle landed.
+        Write-Detail "Health response: $(Format-OneLine -Text $coldHealth.Content -MaxChars 160)"
         $bundleAfter = Get-RuntimeBundleDir
-        if ($bundleAfter) {
-            Write-Info "Runtime bundle at: $bundleAfter"
-        }
+        if ($bundleAfter) { Write-Detail "Runtime bundle at: $bundleAfter" }
     } else {
         Write-WarningMsg "Server did NOT become healthy within $($coldHealth.Elapsed.TotalSeconds.ToString('F1'))s"
         Write-WarningMsg "Last endpoint probed: $($coldHealth.BaseUrl)"
+        Write-WarningMsg "Last probe result: $($coldHealth.LastError)"
 
         # Surface what `open` itself reported.  Without this a failed cold start
         # is undiagnosable: the CLI's own error (download failure, JVM crash,
         # port conflict) goes to the async process's redirect files, which
         # nothing else in this script ever reads.
         $openOutput = Get-CliCommandAsyncOutput -Process $openProc
-        Write-WarningMsg "browser4-cli open exited=$($openOutput.Exited) exitCode=$($openOutput.ExitCode)"
-        foreach ($entry in @(
-                @{ Name = 'stdout'; Text = $openOutput.Stdout },
-                @{ Name = 'stderr'; Text = $openOutput.Stderr })) {
-            if (-not $entry.Text) { continue }
-            Write-WarningMsg "--- open $($entry.Name) (last 20 lines) ---"
-            ($entry.Text -split "`r?`n" | Select-Object -Last 20) |
-                ForEach-Object { Write-Host "      $_" -ForegroundColor DarkYellow }
+        Write-WarningMsg "browser4-cli open: exited=$($openOutput.Exited) exitCode=$($openOutput.ExitCode)"
+        if ($openOutput.Stdout) {
+            Write-ChildOutput -Label 'open stdout' -Text $openOutput.Stdout -Failed -TailLines 10
+        }
+        if ($openOutput.Stderr) {
+            Write-ChildOutput -Label 'open stderr' -Text $openOutput.Stderr -Failed -TailLines 10
         }
 
         # Check if a bundle at least appeared (download/extract may have worked)
         $bundleAfter = Get-RuntimeBundleDir
         if ($bundleAfter) {
-            Write-Info "Runtime bundle exists at $bundleAfter but server is not responding"
+            Write-Info "Runtime bundle exists at $bundleAfter but the server is not responding"
             # Check for server log (nested Join-Path keeps this portable)
             $logPath = Join-Path (Join-Path $bundleAfter 'logs') 'pulsar.log'
+            Add-RunLog "server log: $logPath"
             if (Test-Path $logPath) {
-                $logTail = Get-Content -Path $logPath -Tail 20 -ErrorAction SilentlyContinue | Out-String
-                Write-WarningMsg "pulsar.log tail:`n$logTail"
+                $logTail = Get-Content -Path $logPath -Tail 10 -ErrorAction SilentlyContinue | Out-String
+                Write-ChildOutput -Label 'pulsar.log tail' -Text $logTail -Failed
             }
         } else {
-            Write-WarningMsg 'Runtime bundle also not found — download/extract may have failed'
+            Write-WarningMsg "Runtime bundle not found either — download/extract may have failed (see $script:LogDir)"
         }
     }
 
@@ -1472,12 +1795,12 @@ function Invoke-InstallationCycle {
     #           and measurement is requested)
     # ─────────────────────────────────────────────────
     if ($MeasureStartupTime -and $coldStartOk) {
-        Write-StepHeader "CYCLE $CycleNumber — STEP I: browser4-cli open (warm start — bundle cached)"
+        Write-StepHeader "CYCLE $CycleNumber · STEP I — open (warm start, bundle cached)"
 
         $bundleCached = Get-RuntimeBundleDir
         if ($bundleCached) {
-            Write-Info "Bundle cached at: $bundleCached"
-            Write-Info 'Stopping server before warm-start measurement …'
+            Write-Detail "Bundle cached at: $bundleCached"
+            Write-Detail 'Stopping server before warm-start measurement …'
 
             # Stop the server that cold-start launched.
             # Use Invoke-CliCommand for consistent stdout/stderr capture
@@ -1494,11 +1817,11 @@ function Invoke-InstallationCycle {
                 Write-WarningMsg "Server still reachable at $stillReachable after kill-all — waiting longer"
                 Start-Sleep -Seconds 10
             } else {
-                Write-Info 'Server confirmed stopped'
+                Write-Detail 'Server confirmed stopped'
             }
 
             # Measure warm start
-            Write-Info 'Launching warm start …'
+            Write-Info 'Starting server (warm start: bundle already cached) …'
             $warmStartSw = [Diagnostics.Stopwatch]::StartNew()
             $warmProc = Invoke-CliCommandAsync -Arguments @('open')
             $warmHealth = Wait-ServerHealthy -TimeoutSeconds 60
@@ -1512,7 +1835,9 @@ function Invoke-InstallationCycle {
             $speedupLabel = if ($speedup -gt 0) { "${speedup}% faster" } else { 'no speedup' }
 
             if ($warmOk) {
-                Write-Info "Warm start: $($warmSec.ToString('F1'))s (cold was $($coldSec.ToString('F1'))s, $speedupLabel)"
+                Write-Info "Server healthy at $($warmHealth.BaseUrl) after $($warmSec.ToString('F1'))s ($speedupLabel than the $($coldSec.ToString('F1'))s cold start)"
+            } else {
+                Write-WarningMsg "Warm start did NOT become healthy within $($warmHealth.Elapsed.TotalSeconds.ToString('F1'))s — $($warmHealth.LastError)"
             }
 
             Write-StepResult -Step 'open (warm start)' -Passed $warmOk `
@@ -1526,7 +1851,7 @@ function Invoke-InstallationCycle {
     # ─────────────────────────────────────────────────
     # STEP J — close-all / kill-all + verify shutdown
     # ─────────────────────────────────────────────────
-    Write-StepHeader "CYCLE $CycleNumber — STEP J: browser4-cli close-all / kill-all"
+    Write-StepHeader "CYCLE $CycleNumber · STEP J — close-all / kill-all"
 
     # close-all
     $closeResult = Invoke-CliCommand -Arguments @('close-all') -TimeoutSeconds 30 -IgnoreExitCode
@@ -1545,7 +1870,7 @@ function Invoke-InstallationCycle {
     # Verify the server is no longer reachable.
     # This confirms kill-all actually stopped the server process —
     # a real user expects "kill-all" to mean the server is gone.
-    Write-Info "Verifying the server is no longer reachable (candidates: $((Get-ServerBaseUrlCandidates) -join ', ')) ..."
+    Write-Detail "Verifying the server is no longer reachable (candidates: $((Get-ServerBaseUrlCandidates) -join ', ')) …"
     $reachableAt = Test-ServerReachable -TimeoutSeconds 3
     $serverStillUp = [bool]$reachableAt
     if ($serverStillUp) {
@@ -1558,11 +1883,11 @@ function Invoke-InstallationCycle {
             Get-Process -Name 'java' -ErrorAction SilentlyContinue |
                 Where-Object { $_.CommandLine -match 'browser4|Browser4Bundle' } |
                 ForEach-Object {
-                    Write-Info "  Force-killing PID $($_.Id): $($_.ProcessName)"
+                    Write-Detail "Force-killing PID $($_.Id): $($_.ProcessName)"
                     Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
                 }
         } catch {
-            Write-Info 'Process cleanup skipped (non-fatal)'
+            Write-Detail 'Process cleanup skipped (non-fatal)'
         }
         Start-Sleep -Seconds 2
     }
@@ -1574,20 +1899,21 @@ function Invoke-InstallationCycle {
     # ═══════════════════════════════════════════════════════════════
     # STEP K — browser4-cli uninstall + verify artifacts removed
     # ═══════════════════════════════════════════════════════════════
-    Write-StepHeader "CYCLE $CycleNumber — STEP K: browser4-cli uninstall"
+    Write-StepHeader "CYCLE $CycleNumber · STEP K — uninstall"
 
     # Record pre-uninstall state so we can verify removal
     $hadRuntimeData = Test-Path $RuntimeDataDir
-    Write-Info "Runtime data dir before uninstall: $RuntimeDataDir (exists=$hadRuntimeData)"
+    Write-Detail "Runtime data dir before uninstall: $RuntimeDataDir (exists=$hadRuntimeData)"
 
     # Run uninstall with --yes for non-interactive mode.
     # Older binaries may not support --yes; fall back to bare uninstall.
     $uninstallResult = Invoke-CliCommand -Arguments @('uninstall', '--yes') -TimeoutSeconds 120 -IgnoreExitCode
     if ($uninstallResult.Output -match 'too many arguments') {
-        Write-Info "uninstall --yes not supported by this binary; retrying without --yes …"
+        Write-Detail 'uninstall --yes not supported by this binary; retrying without --yes …'
         $uninstallResult = Invoke-CliCommand -Arguments @('uninstall') -TimeoutSeconds 120 -IgnoreExitCode
     }
-    Write-Info "uninstall output: $($uninstallResult.Output)"
+    Write-ChildOutput -Label 'browser4-cli uninstall' -Text $uninstallResult.Output `
+        -Failed:($uninstallResult.ExitCode -ne 0)
 
     # Allow the filesystem to settle
     Start-Sleep -Seconds 3
@@ -1601,7 +1927,7 @@ function Invoke-InstallationCycle {
         Write-WarningMsg "Runtime data NOT removed by uninstall: $RuntimeDataDir"
         Write-WarningMsg 'This is a bug — a real user would have leftover files'
     } elseif (-not $hadRuntimeData) {
-        Write-Info 'No runtime data existed before uninstall — nothing to verify'
+        Write-Detail 'No runtime data existed before uninstall — nothing to verify'
     }
 
     $uninstallOk = ($uninstallResult.ExitCode -eq 0) -and $runtimeDataGone
@@ -1629,12 +1955,14 @@ function Invoke-InstallationCycle {
 #               Simulates a brand-new user's first experience.
 # ═══════════════════════════════════════════════════════════════
 $cycle1Ok = Invoke-InstallationCycle -CycleNumber 1 -CycleLabel 'FRESH INSTALL (clean-room)'
+$script:StepContext = ''
 
 # ═══════════════════════════════════════════════════════════════
 # Run Cycle 2 — Re-install with config and timing
 #               Simulates a returning user who has config set up.
 # ═══════════════════════════════════════════════════════════════
 $cycle2Ok = Invoke-InstallationCycle -CycleNumber 2 -CycleLabel 'RE-INSTALL (with config + timing)' -CopyConfig -MeasureStartupTime
+$script:StepContext = ''
 
 # ═══════════════════════════════════════════════════════════════
 # FINAL STEP — Multi-scenarios stress test (opt-in via -Stress)
@@ -1648,8 +1976,8 @@ if (-not $Stress) {
     # Ensure browser4-cli is available (cycle 2 may have uninstalled)
     $cliCheck = Resolve-CliPath
     if (-not $cliCheck) {
-        Write-WarningMsg 'browser4-cli not on PATH — re-installing for multi-scenarios test …'
-        $reinstallOk = Invoke-InstallFromRemoteScript
+        Write-WarningMsg 'browser4-cli not on PATH — re-installing for the stress suite …'
+        $reinstallOk = Invoke-InstallFromRemoteScript -LogFile (Join-Path $script:LogDir 'install-stress.log')
         if (-not $reinstallOk) {
             Write-StepResult -Step 'multi-scenarios' -Passed $false -Detail 'reinstall failed — cannot run scenarios'
         } else {
@@ -1674,33 +2002,35 @@ if (-not $Stress) {
         # This mirrors what the install script already does for the CLI
         # itself: pass -Version through as --tag so both halves match.
         if ($Version) {
-            Write-Info "Ensuring the Browser4 runtime matches $Version before the stress suite …"
+            Write-Info "Pinning the Browser4 runtime to $Version before the stress suite …"
             $runtimeInstall = Invoke-CliCommand -Arguments @('install', '--tag', $Version) -TimeoutSeconds 1800 -IgnoreExitCode
             if ($runtimeInstall.ExitCode -eq 0) {
-                Write-Info "Runtime pinned to $Version"
+                Write-Detail "Runtime pinned to $Version"
             } else {
                 Write-WarningMsg "browser4-cli install --tag $Version exited with $($runtimeInstall.ExitCode)"
                 Write-WarningMsg 'The stress suite may run against a different runtime version than the CLI under test.'
-                Write-Info "install output: $($runtimeInstall.Output)"
+                Write-ChildOutput -Label 'browser4-cli install' -Text $runtimeInstall.Output -Failed
             }
         }
 
-        $multiScenariosScript = Join-Path $ScriptDir '..\browser4-tests\tests-production\multi-scenarios.ps1'
+        $multiScenariosScript = Join-Path $ScriptDir '..' 'browser4-tests' 'tests-production' 'multi-scenarios.ps1'
         if (-not (Test-Path $multiScenariosScript) -and $RepoRoot) {
             # Fall back to repo-relative path for bw-compat
-            $multiScenariosScript = Join-Path $RepoRoot 'browser4-tests\tests-production\multi-scenarios.ps1'
+            $multiScenariosScript = Join-Path $RepoRoot 'browser4-tests' 'tests-production' 'multi-scenarios.ps1'
         }
         if (-not (Test-Path $multiScenariosScript)) {
             Write-WarningMsg "multi-scenarios.ps1 not found at: $multiScenariosScript"
             Write-StepResult -Step 'multi-scenarios' -Passed $false -Detail 'script not found'
         } else {
-            Write-Info "Running: $multiScenariosScript -Iterations $MultiScenariosIterations -UseGlobalCli -SkipServerBuild"
-            Write-Info "Working directory: $WorkingDir"
+            Write-Info "Running multi-scenarios.ps1 -Iterations $MultiScenariosIterations -UseGlobalCli -SkipServerBuild"
+            Write-Detail "Working directory: $WorkingDir"
 
-            # Capture stdout/stderr so we can show context on failure
-            $multiStdout = Join-Path $TempDir 'multi-scenarios-stdout.txt'
-            $multiStderr = Join-Path $TempDir 'multi-scenarios-stderr.txt'
+            # Capture stdout/stderr in the run's log dir (not the shared temp
+            # dir) so a failing run leaves the suite's own logs next to ours.
+            $multiStdout = Join-Path $script:LogDir 'multi-scenarios.stdout.log'
+            $multiStderr = Join-Path $script:LogDir 'multi-scenarios.stderr.log'
             Remove-Item $multiStdout, $multiStderr -Force -ErrorAction SilentlyContinue
+            Write-Detail "Suite output: $multiStdout (also mirrored in $script:RunLogPath)"
 
             try {
                 $multiArgs = @(
@@ -1742,22 +2072,31 @@ if (-not $Stress) {
                     $MultiScenariosIterations * $perIterationBudget + 300,
                     3600
                 )
-                Write-Info "Multi-scenarios timeout: ${multiTimeout}s (${MultiScenariosIterations} iter × ${perIterationBudget}s inner budget over ${multiScenarioCount} scenarios + margin)"
+                Write-Detail "Multi-scenarios timeout: ${multiTimeout}s (${MultiScenariosIterations} iter × ${perIterationBudget}s inner budget over ${multiScenarioCount} scenarios + margin)"
 
                 $multiDeadline = [DateTime]::UtcNow.AddSeconds($multiTimeout)
                 $multiStartTime = [DateTime]::UtcNow
                 $stdoutOffset = 0
                 $stderrOffset = 0
                 $multiCompleted = $false
+                # The heartbeat only fires when nothing else has been printed
+                # for a while, so a busy suite does not stack heartbeats on top
+                # of its own progress lines.
                 $lastHeartbeat = [DateTime]::UtcNow
-                $heartbeatInterval = [TimeSpan]::FromSeconds(30)
+                $heartbeatInterval = [TimeSpan]::FromSeconds(60)
+
+                # Progress lines worth echoing while the suite runs: scenario
+                # start/result, iteration banner, per-iteration totals.  Every
+                # other line still goes to the log — the suite's own Write-Host
+                # progress redraws ("▶ … `r⏳ 12s / 600s") would otherwise emit
+                # one multi-kilobyte line per poll and bury the results.
+                # Covers both the per-run line ("Passes: 1 Failures: 0") and the
+                # summary block ("Passes     : 1"), which pads before the colon.
+                $stressKeyPattern = '^(▶|✅|❌|⏱|⚠|Iteration \d|Passes|Failures|Total runs|Failed iterations|MULTI-SCENARIO|Logs directory)'
 
                 while (-not $multiCompleted -and ([DateTime]::UtcNow -lt $multiDeadline)) {
                     $multiCompleted = $multiProc.WaitForExit(10000)
 
-                    # Stream new stdout lines to the console so the user sees
-                    # real-time progress from multi-scenarios.ps1.
-                    $hadOutput = $false
                     if (Test-Path $multiStdout) {
                         try {
                             $outLines = Get-Content -Path $multiStdout -Encoding UTF8 -ErrorAction SilentlyContinue
@@ -1765,9 +2104,12 @@ if (-not $Stress) {
                                 $outLines | Select-Object -Skip $stdoutOffset
                             } else { @() }
                             foreach ($line in $newOut) {
-                                if ($line -ne $null -and $line -ne '') {
-                                    Write-Host "    $line" -ForegroundColor DarkGray
-                                    $hadOutput = $true
+                                $clean = Format-OneLine -Text $line -MaxChars 160
+                                if (-not $clean) { continue }
+                                Add-RunLog "    $clean"
+                                if ($script:ShowDetails -or $clean -match $stressKeyPattern) {
+                                    Write-Host "    $clean" -ForegroundColor DarkGray
+                                    $lastHeartbeat = [DateTime]::UtcNow
                                 }
                             }
                             $stdoutOffset += @($newOut).Count
@@ -1780,9 +2122,11 @@ if (-not $Stress) {
                                 $errLines | Select-Object -Skip $stderrOffset
                             } else { @() }
                             foreach ($line in $newErr) {
-                                if ($line -ne $null -and $line -ne '') {
-                                    Write-Host "    [stderr] $line" -ForegroundColor DarkYellow
-                                    $hadOutput = $true
+                                $clean = Format-OneLine -Text $line -MaxChars 160
+                                if (-not $clean) { continue }
+                                Add-RunLog "    [stderr] $clean"
+                                if ($script:ShowDetails) {
+                                    Write-Host "    [stderr] $clean" -ForegroundColor DarkYellow
                                 }
                             }
                             $stderrOffset += @($newErr).Count
@@ -1797,7 +2141,7 @@ if (-not $Stress) {
                         $elapsed = [DateTime]::UtcNow - $lastHeartbeat
                         if ($elapsed -ge $heartbeatInterval) {
                             $totalElapsed = [Math]::Floor(([DateTime]::UtcNow - $multiStartTime).TotalSeconds)
-                            Write-Info "Multi-scenarios still running … (${totalElapsed}s elapsed, timeout=${multiTimeout}s)"
+                            Write-Info "multi-scenarios still running … ${totalElapsed}s elapsed of ${multiTimeout}s budget"
                             $lastHeartbeat = [DateTime]::UtcNow
                         }
                     }
@@ -1812,14 +2156,17 @@ if (-not $Stress) {
                 $multiOk = ($multiProc.ExitCode -eq 0)
 
                 if (-not $multiOk) {
-                    Write-WarningMsg 'Multi-scenarios failed — showing tail of captured output:'
-                    Write-WarningMsg '--- STDOUT (last 40 lines) ---'
+                    # The failing scenario's own log path is in the suite's
+                    # output, so the tail below is the pointer, not the payload.
                     if (Test-Path $multiStdout) {
-                        Get-Content -Path $multiStdout -Tail 40 | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
+                        Write-ChildOutput -Label 'multi-scenarios stdout' -Text `
+                            ((Get-Content -Path $multiStdout -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)) `
+                            -LogFile $multiStdout -Failed -TailLines 15
                     }
-                    Write-WarningMsg '--- STDERR (last 20 lines) ---'
                     if (Test-Path $multiStderr) {
-                        Get-Content -Path $multiStderr -Tail 20 | ForEach-Object { Write-Host "    $_" -ForegroundColor Red }
+                        Write-ChildOutput -Label 'multi-scenarios stderr' -Text `
+                            ((Get-Content -Path $multiStderr -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)) `
+                            -LogFile $multiStderr -Failed -TailLines 10
                     }
                 }
 
@@ -1829,7 +2176,14 @@ if (-not $Stress) {
             } catch {
                 Write-StepResult -Step 'multi-scenarios' -Passed $false -Detail "Exception: $_"
             } finally {
-                Remove-Item $multiStdout, $multiStderr -Force -ErrorAction SilentlyContinue
+                # A failed (or crashed) suite keeps its captured output: the
+                # failure tail above points at these files, and deleting them
+                # would break the pointer.
+                if ($multiOk -eq $true) {
+                    Remove-Item $multiStdout, $multiStderr -Force -ErrorAction SilentlyContinue
+                } else {
+                    Write-Detail "multi-scenarios output kept: $multiStdout"
+                }
             }
         }
     }
@@ -1846,19 +2200,16 @@ if (-not $Stress) {
 Write-StepHeader 'FINAL STEP — Upgrade browser4-cli to latest version'
 
 Write-Info 'Ensuring browser4-cli is at the latest version after all tests …'
+if ($Version) { Write-Detail "Installing specific version: $Version" }
 
-if ($Version) {
-    Write-Info "Installing specific version: $Version"
-}
-
-$finalUpgradeOk = Invoke-InstallFromRemoteScript
+$finalUpgradeOk = Invoke-InstallFromRemoteScript -LogFile (Join-Path $script:LogDir 'install-final.log')
 if ($finalUpgradeOk) {
     Update-SessionPath
     $finalCliPath = Resolve-CliPath
     if ($finalCliPath) {
         $finalVersionResult = Invoke-CliCommand -Arguments @('--version')
-        $finalVersion = if ($finalVersionResult.ExitCode -eq 0) { $finalVersionResult.Output.Trim() } else { 'unknown' }
-        Write-Info "browser4-cli is now at: $finalVersion"
+        $finalVersion = if ($finalVersionResult.ExitCode -eq 0) { Format-OneLine -Text $finalVersionResult.Output -MaxChars 60 } else { 'unknown' }
+        Write-Detail "browser4-cli is now at: $finalVersion"
 
         # When a specific version was requested, verify the installed
         # version matches.  The CLI outputs "browser4-cli 4.12.0"
@@ -1894,7 +2245,7 @@ if ($finalUpgradeOk) {
     Write-StepHeader 'Cleanup'
 
     # Stop any server processes that are still running
-    Write-Info 'Ensuring no server processes remain …'
+    Write-Detail 'Ensuring no server processes remain …'
     try {
         & 'browser4-cli' 'kill-all' *>$null
     } catch {
@@ -1909,14 +2260,14 @@ if ($finalUpgradeOk) {
         if ($remaining) {
             Write-WarningMsg "Force-killing $($remaining.Count) remaining browser4 processes"
             $remaining | ForEach-Object {
-                Write-Info "  PID $($_.Id): $($_.ProcessName)"
+                Write-Detail "PID $($_.Id): $($_.ProcessName)"
                 Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
             }
         } else {
-            Write-Info 'No remaining browser4 processes found'
+            Write-Detail 'No remaining browser4 processes found'
         }
     } catch {
-        Write-Info 'Process check skipped (non-fatal)'
+        Write-Detail 'Process check skipped (non-fatal)'
     }
 
     # Test sandbox directories are under $WorkingDir and will be
@@ -1927,16 +2278,21 @@ if ($finalUpgradeOk) {
     Pop-Location
 
     # Clean up working directory (kept by default for review;
-    # pass -RemoveWorkingDir to delete it).
-    if ($RemoveWorkingDir) {
-        Write-Info "Removing working directory: $WorkingDir"
+    # pass -RemoveWorkingDir to delete it).  A failing run always keeps it:
+    # the install/CLI/stress logs under logs/ are the only place the full
+    # child-process output exists, and deleting them on failure is how a
+    # diagnosable run becomes a mystery.
+    if ($RemoveWorkingDir -and $FailedSteps -eq 0) {
+        Write-Detail "Removing working directory: $WorkingDir"
         try {
             Remove-Item $WorkingDir -Recurse -Force -ErrorAction SilentlyContinue
         } catch {
             Write-WarningMsg "Could not fully remove $WorkingDir : $_"
         }
+    } elseif ($RemoveWorkingDir) {
+        Write-Info "Working directory kept (failed steps present): $WorkingDir"
     } else {
-        Write-Info "Preserving working directory for review: $WorkingDir"
+        Write-Info "Working directory kept for review: $WorkingDir"
     }
 
     # Clean up temp install scripts
@@ -1945,7 +2301,7 @@ if ($finalUpgradeOk) {
 
     # Restore original env-var values so the test sandbox doesn't leak
     # into the calling shell session.
-    Write-Info 'Restoring original environment variables …'
+    Write-Detail 'Restoring original environment variables …'
     if ($_prevBrowser4CliStateDir) {
         $env:BROWSER4_CLI_STATE_DIR = $_prevBrowser4CliStateDir
     } else {
@@ -1972,19 +2328,47 @@ if ($finalUpgradeOk) {
 # Summary
 # ═══════════════════════════════════════════════════════════════
 Write-Host ''
-Write-Host '╔══════════════════════════════════════════════════════╗' -ForegroundColor Cyan
-Write-Host '║           TEST-PRODUCTION RESULTS                    ║' -ForegroundColor Cyan
-Write-Host '╚══════════════════════════════════════════════════════╝' -ForegroundColor Cyan
-Write-Host "  Total steps : $TotalSteps"
-Write-Host "  Passed      : $PassedSteps" -ForegroundColor $(if ($PassedSteps -gt 0) { 'Green' } else { 'Red' })
-Write-Host "  Failed      : $FailedSteps" -ForegroundColor $(if ($FailedSteps -eq 0) { 'Green' } else { 'Red' })
-Write-Host "  Cycle 1     : $(if ($cycle1Ok) { '✅ Clean-room install' } else { '❌ Clean-room install' })"
-Write-Host "  Cycle 2     : $(if ($cycle2Ok) { '✅ Re-install + timing' } else { '❌ Re-install + timing' })"
-Write-Host "  Final       : $(if ($finalUpgradeOk) { '✅ Upgrade to latest' } else { '❌ Upgrade to latest' })"
+Write-Host ('══ TEST-PRODUCTION RESULTS ' + ('═' * 36)) -ForegroundColor Cyan
+Write-Host "  Steps  : $TotalSteps total · $PassedSteps passed · $FailedSteps failed" `
+    -ForegroundColor $(if ($FailedSteps -eq 0) { 'Green' } else { 'Red' })
+Write-Host "  Cycle 1: $(if ($cycle1Ok) { '✅ clean-room install' } else { '❌ clean-room install' })"
+Write-Host "  Cycle 2: $(if ($cycle2Ok) { '✅ re-install + timing' } else { '❌ re-install + timing' })"
+Write-Host "  Final  : $(if ($finalUpgradeOk) { '✅ upgraded to latest' } else { '❌ upgrade to latest' })"
+
+# The failure list is the whole point of the summary: it names every failed
+# check and its reason, so the operator never has to hunt through the log.
+if ($FailedSteps -gt 0) {
+    Write-Host ''
+    Write-Host '  FAILED STEPS' -ForegroundColor Red
+    $failed = @($script:FailedStepRecords)
+    if ($failed.Count -gt 0) {
+        foreach ($record in $failed) {
+            $detail = if ($record.Detail) { " — $($record.Detail)" } else { '' }
+            Write-Host "    ❌ $($record.Step)$detail" -ForegroundColor Red
+        }
+    } else {
+        Write-Host "    ❌ $FailedSteps step(s) failed (details in the log)" -ForegroundColor Red
+    }
+}
+
+if ($script:RunLogPath -and (Test-Path $script:RunLogPath)) {
+    Write-Host ''
+    Write-Host "  Run log: $script:RunLogPath" -ForegroundColor DarkGray
+    if ($script:LogDir -and (Test-Path $script:LogDir)) {
+        $extra = @(Get-ChildItem -Path $script:LogDir -File -Filter '*.log' -ErrorAction SilentlyContinue |
+                Where-Object { $_.FullName -ne $script:RunLogPath })
+        if ($extra.Count -gt 0) {
+            Write-Host "  Child logs: $($script:LogDir) ($($extra.Count) files)" -ForegroundColor DarkGray
+        }
+    }
+    if (-not $script:ShowDetails) {
+        Write-Host '  Tip: pass -ShowDetails to stream child-process output next time.' -ForegroundColor DarkGray
+    }
+}
 
 if ($FailedSteps -gt 0) {
     Write-Host ''
-    Write-Host 'Some acceptance tests FAILED. Review the output above for details.' -ForegroundColor Red
+    Write-Host '  Some acceptance checks FAILED — see the list above.' -ForegroundColor Red
 }
 
 exit $(if ($FailedSteps -eq 0) { 0 } else { 1 })

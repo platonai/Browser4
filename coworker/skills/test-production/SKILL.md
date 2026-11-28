@@ -42,9 +42,28 @@ Running with no arguments shows help (safe default):
 | `-WorkingDir <path>` | Working directory for temporary artifacts (default: random subdir under system temp) |
 | `-Stress` | Enable the multi-scenario stress suite (opt-in) |
 | `-MultiScenariosIterations <n>` | Iterations for the multi-scenario suite (default: 1, only with `-Stress`) |
-| `-RemoveWorkingDir` | Delete the working directory on exit (default: preserved for review) |
+| `-RemoveWorkingDir` | Delete the working directory on exit (default: preserved for review). A run with failed steps always keeps it so `logs/` survives |
+| `-ShowDetails` | Stream every child-process output line (install script, CLI, stress suite) instead of the compact digest. Use when diagnosing a failure |
 | `-Version <tag>` | Test a specific release version (e.g. `v4.12.0-rc.1`, `v4.11.0`). Default: latest stable |
 | `-Help` | Show help message |
+
+## Output & Logs
+
+The run is **compact by default** — one header line per step, one result line
+per check, one summary line per child process — so a failing `❌` line is not
+buried under thousands of install/download/stress-suite lines.
+
+- Raw child output (install script, CLI invocations, the stress suite) is
+  captured, never echoed: it lands in `<WorkingDir>/logs/`, and the whole run
+  transcript in `<WorkingDir>/logs/run.log`. Both paths are printed at the end
+  (and in Step 0).
+- Failures stay loud: the reason is printed next to the `❌` step, the tail of
+  the failing child's output is shown, and the final summary re-lists every
+  failed step under **FAILED STEPS**.
+- `-ShowDetails` restores the full firehose (the pre-4.16 behaviour) when you
+  need to watch a child process live.
+- On a terminal the cold/warm-start wait is a single redrawn progress line; in
+  CI logs it is silent until the result is known.
 
 ## What It Tests
 

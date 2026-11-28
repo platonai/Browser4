@@ -396,6 +396,131 @@ Assert-Returns -Label 'no detail param: TotalSteps=1' -Actual $script:TotalSteps
 Assert-Returns -Label 'no detail param: PassedSteps=1' -Actual $script:PassedSteps -Expected 1
 
 # ═══════════════════════════════════════════════════════════════════
+# TESTS: output-layer helpers (Format-OneLine / Get-CleanLines)
+#
+# These exist so a child process's output can be shown without flooding the
+# console.  The CR cases matter: the install script and the stress suite
+# redraw progress with '\r', and a naive newline split produced single
+# multi-kilobyte "lines" that buried every result.
+# ═══════════════════════════════════════════════════════════════════
+Write-Host "━━━ Format-OneLine: one-line compaction ━━━" -ForegroundColor Cyan
+
+$actual = Format-OneLine -Text 'plain text'
+Assert-Returns -Label 'FOL: plain text unchanged' -Actual $actual -Expected 'plain text'
+
+$actual = Format-OneLine -Text "  padded   text  "
+Assert-Returns -Label 'FOL: whitespace trimmed and collapsed' -Actual $actual -Expected 'padded text'
+
+$actual = Format-OneLine -Text "line1`nline2"
+Assert-Returns -Label 'FOL: newlines become one space' -Actual $actual -Expected 'line1 line2'
+
+$actual = Format-OneLine -Text "`r  progress 1`r  progress 42`r  progress 100"
+Assert-Returns -Label 'FOL: CR redraw keeps the last frame' -Actual $actual -Expected 'progress 100'
+
+$actual = Format-OneLine -Text ('x' * 50) -MaxChars 20
+Assert-Returns -Label 'FOL: truncates to MaxChars' -Actual $actual.Length -Expected 20
+Assert-Returns -Label 'FOL: truncation ends with an ellipsis' -Actual $actual.EndsWith('…') -Expected $true
+
+$actual = Format-OneLine -Text ''
+Assert-Returns -Label 'FOL: empty input → empty string' -Actual $actual -Expected ''
+
+$actual = Format-OneLine -Text $null
+Assert-Returns -Label 'FOL: null input → empty string' -Actual $actual -Expected ''
+
+Write-Host "━━━ Get-CleanLines ━━━" -ForegroundColor Cyan
+
+$actual = @(Get-CleanLines -Text "a`r`nb`rc`nd")
+Assert-Returns -Label 'GCL: CRLF, lone CR and LF all split' -Actual ($actual -join '|') -Expected 'a|b|c|d'
+
+$actual = @(Get-CleanLines -Text "a`n`n   `n b")
+Assert-Returns -Label 'GCL: blank and whitespace-only lines dropped' -Actual ($actual -join '|') -Expected 'a|b'
+
+$actual = @(Get-CleanLines -Text '')
+Assert-Returns -Label 'GCL: empty input → no lines' -Actual $actual.Count -Expected 0
+
+$actual = @(Get-CleanLines -Text ('y' * 30) -MaxChars 10)
+Assert-Returns -Label 'GCL: every line is truncated' -Actual $actual[0].Length -Expected 10
+
+# ═══════════════════════════════════════════════════════════════════
+# TESTS: Write-StepResult records failures for the summary
+# ═══════════════════════════════════════════════════════════════════
+Write-Host "━━━ Write-StepResult: failure records ━━━" -ForegroundColor Cyan
+
+# Note: @($null).Count is 1 in PowerShell (the null becomes an element), so
+# assert on the list's own .Count instead of wrapping it.
+Reset-Counters
+$script:FailedStepRecords = [System.Collections.Generic.List[object]]::new()
+$null = Write-StepResult -Step 'ok-step' -Passed $true -Detail 'fine'
+Assert-Returns -Label 'WSR: a passing step is not recorded' -Actual $script:FailedStepRecords.Count -Expected 0
+
+$null = Write-StepResult -Step 'bad-step' -Passed $false -Detail 'boom'
+Assert-Returns -Label 'WSR: a failing step is recorded' -Actual $script:FailedStepRecords.Count -Expected 1
+Assert-Returns -Label 'WSR: record keeps the step name' -Actual $script:FailedStepRecords[0].Step -Expected 'bad-step'
+Assert-Returns -Label 'WSR: record keeps the detail' -Actual $script:FailedStepRecords[0].Detail -Expected 'boom'
+
+$null = Write-StepResult -Step 'bad-step-2' -Passed $false
+Assert-Returns -Label 'WSR: a second failure is appended' -Actual $script:FailedStepRecords.Count -Expected 2
+Assert-Returns -Label 'WSR: recorded step with no detail has empty detail' -Actual $script:FailedStepRecords[1].Detail -Expected ''
+
+# The list is created lazily so the AST-extracted functions can run standalone
+# (the acceptance script itself initializes it up front).
+$script:FailedStepRecords = $null
+$null = Write-StepResult -Step 'lazy-step' -Passed $false
+Assert-Returns -Label 'WSR: failure list is created on demand' -Actual ($null -ne $script:FailedStepRecords) -Expected $true
+Assert-Returns -Label 'WSR: lazy list holds the failure' -Actual $script:FailedStepRecords.Count -Expected 1
+
+# ═══════════════════════════════════════════════════════════════════
+# TESTS: Write-ChildOutput (console digest vs full log)
+# ═══════════════════════════════════════════════════════════════════
+Write-Host "━━━ Write-ChildOutput: compact / failed / details ━━━" -ForegroundColor Cyan
+
+function Get-ConsoleText {
+    param([scriptblock]$Block)
+    # Write-Host writes to the information stream, so 6>&1 captures exactly
+    # what the operator would have seen — without printing it during the test.
+    return ((& $Block 6>&1 | ForEach-Object { $_.ToString() }) -join "`n")
+}
+
+$childText = "downloading runtime bundle`n[1/4] 25%`n[2/4] 50%`n[3/4] 75%`n[4/4] done"
+$script:ShowDetails = $false
+
+$out = Get-ConsoleText { Write-ChildOutput -Label 'install script' -Text $childText }
+$consoleLines = @($out -split "`n" | Where-Object { $_ })
+Assert-Returns -Label 'WCO compact: one console line only' -Actual $consoleLines.Count -Expected 1
+Assert-Returns -Label 'WCO compact: names the child' -Actual ($out -match 'install script') -Expected $true
+Assert-Returns -Label 'WCO compact: hides the child lines' -Actual ($out -match '\[2/4\]') -Expected $false
+
+$out = Get-ConsoleText { Write-ChildOutput -Label 'install script' -Text 'only one thing' }
+Assert-Returns -Label 'WCO compact: singular "line"' -Actual ($out -match '1 line') -Expected $true
+
+$out = Get-ConsoleText { Write-ChildOutput -Label 'open stderr' -Text $childText -Failed -TailLines 2 }
+Assert-Returns -Label 'WCO failed: shows the tail' -Actual ($out -match '\[4/4\] done') -Expected $true
+Assert-Returns -Label 'WCO failed: hides the head' -Actual ($out -match 'downloading runtime bundle') -Expected $false
+Assert-Returns -Label 'WCO failed: labels the tail as failure output' -Actual ($out -match 'failure output') -Expected $true
+
+$script:ShowDetails = $true
+$out = Get-ConsoleText { Write-ChildOutput -Label 'install script' -Text $childText }
+Assert-Returns -Label 'WCO details: every line is echoed' -Actual ($out -match '\[2/4\] 50%') -Expected $true
+Assert-Returns -Label 'WCO details: no failure banner on success' -Actual ($out -match 'failure output') -Expected $false
+$script:ShowDetails = $false
+
+# Compact mode still records everything in the run log — the console is a
+# digest, not the record.  Point the log at a temp file for this case.
+$tmpLogRoot = Join-Path ([System.IO.Path]::GetTempPath()) "b4-test-runlog-$([System.IO.Path]::GetRandomFileName())"
+$script:RunLogPath = Join-Path $tmpLogRoot 'logs/run.log'
+$script:RunLogReady = $false
+try {
+    $null = Get-ConsoleText { Write-ChildOutput -Label 'install script' -Text $childText }
+    $logText = if (Test-Path $script:RunLogPath) { Get-Content -Path $script:RunLogPath -Raw } else { '' }
+    Assert-Returns -Label 'WCO log: raw child output is recorded' -Actual ($logText -match '\[2/4\] 50%') -Expected $true
+    Assert-Returns -Label 'WCO log: block is labelled' -Actual ($logText -match '--- install script ---') -Expected $true
+} finally {
+    $script:RunLogPath = ''
+    $script:RunLogReady = $false
+    Remove-Item $tmpLogRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+# ═══════════════════════════════════════════════════════════════════
 # TESTS: Get-RuntimeBundleDir
 # ═══════════════════════════════════════════════════════════════════
 Write-Host "━━━ Get-RuntimeBundleDir: directory discovery ━━━" -ForegroundColor Cyan

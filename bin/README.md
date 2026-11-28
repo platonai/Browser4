@@ -79,14 +79,19 @@ from the public distribution channel. Shows help when called with no arguments
 
 Tests the full lifecycle: install → smoke-test → uninstall → re-install → (with `-Stress`) multi-scenario stress.
 
+Output is compact by default (one line per step, per check, per child process);
+raw install/CLI/stress-suite output is captured to `<WorkingDir>/logs/` and the
+run transcript to `<WorkingDir>/logs/run.log`, and failures are re-listed in a
+`FAILED STEPS` block at the end. `-ShowDetails` streams every child-output line.
+
 | Parameter | Description |
 |---|---|
 | `-Stress` | Enable the multi-scenario stress suite (opt-in) |
-| `-SkipMultiScenarios` | Skip the final `multi-scenarios.ps1` run |
 | `-MultiScenariosIterations N` | Number of iterations (default: 1) |
-| `-KeepWorkingDir` | Do not delete the working directory on exit |
-| `-RemoveWorkingDir` | Delete the working directory on exit |
+| `-RemoveWorkingDir` | Delete the working directory on exit (a failing run always keeps it) |
 | `-WorkingDir <path>` | Override the working directory |
+| `-ShowDetails` | Stream child-process output instead of the compact digest |
+| `-Version <tag>` | Test a specific release tag (default: latest stable) |
 | `-Help` | Show help message |
 
 ### `eval-devtask.ps1`, `eval-devtask.sh`
