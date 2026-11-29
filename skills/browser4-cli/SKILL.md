@@ -22,14 +22,29 @@ Browser automation CLI for AI agents — Chrome/Chromium via CDP with accessibil
 
 ## 1. Core Loop
 
-> **Keep these in mind:**
+> **Keep these in mind — ordered by priority:**
+> - **🔝 Minimize user disturbance (top rule)** — before launching anything new, **always check what already exists** on this machine (`attach --list`, `list`, `status`). If a browser with the right login state is already running, **attach to it** rather than `open` a fresh one. If a named session already drove the target site, `goto` on it instead of `close` + `open`. A new Browser4 browser is a new window or a new background process — both are disturbance. Details: [§2 Browser Source & Connection](#browser-source--connection), [browser-modes.md](references/browser-modes.md).
 > - **Headless default for AI agents** — use `--headed` only when the user asks for a visible window, a human must act, or anti-bot escalation (retry **once**). Details: [browser-modes.md](references/browser-modes.md).
 > - **Backend keeps itself alive** — if a sandbox reaps it, just re-run the command; every command brings it up on demand. `browser4-cli status` confirms health.
 > - **Dev mode** — running from a checkout (`ROOT.md` + `pom.xml`) pins one backend port per checkout; stale bundle → the command names the reason and rebuild hint. See [development-mode.md](references/development-mode.md).
 
 ```
-1. OPEN        browser4-cli open --headless <url>   # headless is the AI default
-              browser4-cli goto <url>               # or goto to navigate within existing session
+0. DISCOVER    browser4-cli attach --list            # → browsers on this machine with CDP ports
+              browser4-cli list                      # → existing Browser4 sessions and their health
+              browser4-cli status                    # → default session: which browser, which page
+   PURPOSE: answer "can I attach/reuse instead of launching something new?" — zero disturbance
+1. CHOOSE      Two dimensions decide — resource (does it spawn something?) x authorization (whose browser?).
+              Route by whether the task needs the user's logins, NOT by which browser happens to be listed first:
+              │
+              ├─ NO logins needed (public pages, docs, price checks, search results)
+              │   ├─ 🟢 attach --list shows a DEDICATED automation browser (profile dir is its own) → attach --cdp <port>
+              │   ├─ 🟡 a healthy Browser4 session already drove this site → -s <name> goto <url> (goto, don't close+open)
+              │   ├─ 🟡 nothing reusable → open --headless <url>  (new process, but zero behavioral footprint)
+              │   └─ ✗ never attach --extension here — taking over the user's daily browser buys nothing
+              │
+              └─ YES logins needed (dashboards, mail, any authenticated page)
+                  ├─ 🟡 attach --extension [channel]  ← the ONLY path to the default profile's logins
+                  └─ ✗ never open / attach --cdp — an isolated profile lands you on a login wall
 2. SNAPSHOT    browser4-cli snapshot -v 0           # capture accessibility tree (viewport 0 = visible screen)
 3. INTERACT    browser4-cli click <ref>             # use refs from the snapshot
               browser4-cli fill <ref> <value>
@@ -38,10 +53,31 @@ Browser automation CLI for AI agents — Chrome/Chromium via CDP with accessibil
 5. EXTRACT     browser4-cli htmlsnapshot get ...      # or eval, or X-SQL (see §4)
 ```
 
+> **§1 CHOOSE is a two-dimension decision, not a preference order.** Resource creation asks "does this path spawn a process/window?"; authorization asks "is the target the user's own daily browser?" The effective tier is the worse of the two, so no amount of resource savings upgrades a 🟡 authorization path to 🟢. This is exactly why login and no-login tasks diverge: `attach --extension` is resource 🟢 but authorization 🟡 — correct only when logins are required, wrong when a public page would do. Full table: [§2 Browser Source & Connection](#browser-source--connection).
+
+> **§0 DISCOVER is not an optional warm-up — it is how you honour the top rule.** Every new browser task should start with these three lightweight commands — they launch no browser, create no session, and return in seconds. Skipping them has real costs: you may `open` a brand-new anonymous browser in front of a site where someone is already logged in (disturbance + login wall), or launch a fourth Browser4 session when three are already running (resource waste + later management pain). The only way to know whether an attachment or session already exists is to run DISCOVER first. Full decision flow at [§2 Browser Source & Connection](#browser-source--connection).
+
 ### Copy-Paste Template
 
 ```bash
-browser4-cli open --headless "https://example.com"   # headless by default for AI agents
+# Step 0: discover what already exists on this machine (lightweight, launches nothing)
+# PURPOSE: find an attachment or reusable session before launching anything new — minimizes disturbance
+browser4-cli attach --list                          # system browsers with CDP ports
+browser4-cli list                                    # existing Browser4 sessions
+browser4-cli status                                  # default session details
+
+# Step 1: pick the LOWEST-disturbance connection method based on what you found
+# A) Attach to user's already-running browser — BEST option if login state is needed
+browser4-cli attach --extension                      # zero setup, via Browser4 Extension (reuses user's daily Chrome/Edge profile)
+browser4-cli attach --cdp 9222                       # or direct CDP port (separate profile — no shared logins)
+
+# B) Reuse an existing Browser4 session (already open, cookies/profile are there)
+browser4-cli -s my-session goto "https://example.com/task"
+
+# C) Fresh launch (last resort — adds a new process/window; only when A and B are unavailable)
+browser4-cli open --headless "https://example.com"   # headless by default; add --headed only when user asks or human must act
+
+# Step 2-5: interaction loop (connection method differs, interaction commands are identical)
 browser4-cli snapshot -v 0 --stdout                 # read the page; note refs
 browser4-cli fill <ref> "<value>"                   # interact
 browser4-cli press Enter
@@ -96,34 +132,55 @@ Refs are **ephemeral** — treat them as single-use handles:
 
 ### Browser Source & Connection
 
-Three ways to get a browser:
+**Two independent disturbance dimensions — effective tier = max(resource creation, authorization). Run §0 DISCOVER first to see what exists and what it is (user's daily browser vs dedicated automation browser).**
 
-| Source | Command | Connection |
-|---|---|---|
-| **Backend-launched** | `open` (or `open --channel ego-lite`) | Browser4 starts Chrome / ego-lite with a random `--remote-debugging-port`, controlled over CDP |
-| **CDP attach** | `attach --cdp <channel\|url\|port>` | Direct CDP over HTTP (`/json`) or WebSocket to any running endpoint (Chrome / Edge / Electron / cloud) |
-| **Extension attach** | `attach --extension [channel]` | Browser4 extension relays CDP over WebSocket from running Chrome / Edge |
+| Source | Command | Resource Creation | Authorization | Effective | What it does |
+|---|---|---|---|---|---|
+| **CDP attach (dedicated)** | `attach --cdp <port>` on a browser with its own `--user-data-dir` | 🟢 Zero — no new process | 🟢 Authorized — was started for automation | **🟢** | Direct CDP to a browser the user knowingly started for automation. No shared logins from user's daily Chrome. |
+| **Reusable Browser4 session** | `-s <name> goto <url>` | 🟡 Low — reuses existing process | 🟢 Authorized — Browser4-managed | **🟡** | An existing Browser4 session already has cookies/profile. `goto` on it directly; don't `close` + `open`. |
+| **Backend launch headless** | `open --headless` | 🔴 Medium+ — new browser process | 🟢 Authorized — creating for automation | **🟡** | Invisible to the user; isolated profile. New process cost is acceptable because behavioral footprint is zero. |
+| **Extension attach** | `attach --extension [channel]` | 🟢 Zero — no new process | 🟡 Risky — hijacks user's daily Chrome/Edge | **🟡** | Reuses user's default profile (all logins intact). **Only pick this when the task needs the user's logged-in state.** A task that does not need logins should not hijack the user's daily browser for it. |
+| **Backend launch headed** | `open --headed` | 🔴 Medium+ — new process + visible window | 🟢 Authorized | **🔴** | Only when user explicitly asks for a visible window, or a human must act (login/CAPTCHA/QR). |
 
-**Quick decision tree:**
+> **How DISCOVER answers the authorization question.** `attach --list` shows each browser's `profile dir` — if it is `--user-data-dir=...` and not the default profile path, it is a dedicated automation browser (authorization 🟢). `list` / `status` show `Connection: Extension` vs `CDP` vs `Managed` — an Extension connection is always to the user's daily browser (authorization 🟡). A CDP connection's authorization depends on whether its profile dir is dedicated; a Managed session is always authorization 🟢.
+
+> **Mandatory before every browser task: the three-step discovery checklist.** All three commands are either client-side scans or read-only queries — they launch no browser, create no session, and return in seconds. They answer both "what exists" (resource dimension) **and** "what kind of resource is it" (authorization dimension):
+>
+> | Command | What it tells you |
+> |---|---|
+> | `browser4-cli attach --list` | Every browser on this machine started with `--remote-debugging-port`: port, browser family, open tab count, **profile dir (reveals dedicated vs default)**. **Client-side only, no backend needed.** |
+> | `browser4-cli list` | Existing Browser4 sessions: per-session name, **connection method (Extension = user's daily vs CDP/Managed = dedicated)**, real browser brand/version, current health. Non-HEALTHY rows say why the connection dropped |
+> | `browser4-cli status` | The default (unnamed) session's current details: which browser it connected to, its connection method, current tab URL |
+>
+> After reading these three outputs, pick the **LOWEST effective tier** that works for your task. The authorization dimension is what prevents you from picking `attach --extension` just because it shows up first — it only wins when the task **needs** the user's logged-in state.
+
+**Quick decision tree — pick the LOWEST effective tier first, and check what the target is before picking an attach path:**
 
 ```text
-Need to drive a browser
-├─ Need the login/state of an already-running browser?
-│   ├─ No debugging-port setup wanted → attach --extension
-│   └─ Happy with a port → attach --cdp
+§0 DISCOVER is done. Now —
+├─ 🟢 Effective: attach --list shows DEDICATED automation browsers
+│   ├─ Port 9222 with profile=/path/to/automation-profile → attach --cdp 9222
+│   └─ ego-lite is the target → attach --cdp ego-lite (CDP only, --extension not supported)
+├─ 🟡 Effective (all three paths below are equally 🟡 effective — pick what fits the task):
+│   ├─ list / status shows HEALTHY Browser4 sessions → -s <name> goto <url>  (most of your tasks)
+│   ├─ Task does NOT need user logins → open --headless <url>  (new process, zero behavioral footprint)
+│   └─ Task NEEDS user's logged-in state → attach --extension [channel]  (only path to default profile)
 ├─ Bulk, throughput → swarm create → swarm query → swarm close
-├─ Several tasks in parallel → one -s <name> per task (isolated profile)
-└─ Otherwise → open --headless <url>
-    ├─ Human must act → open --headed
-    └─ One-shot clean scrape → open --profile-mode TEMPORARY
+├─ Several parallel tasks (each needs isolated profile) → one -s <name> per task
+└─ 🔴 None of the above + special requirement forces visible window → open --headed
+    ├─ Human must act (login/CAPTCHA/QR) → open --headed
+    ├─ Anti-detection needed → open --channel ego-lite
+    └─ One-shot clean scrape → open --profile-mode TEMPORARY  (still 🟡 effective if headless)
 ```
 
-**Key rules:**
-- Only `open` and `open --channel ego-lite` are managed launches. Any other channel name (`msedge`, `chrome-canary`, Electron, cloud) is attach-only — `open` rejects it with a hint to `attach --cdp`.
-- **ego-lite** owns its anti-detection — Browser4 never injects stealth.js, but human-like input still applies. **CDP only.**
-- **`attach` never launches a browser.**
-- **`close` semantics differ:** `open` sessions terminate the browser process; attach sessions only disconnect and close the tab they drove.
-- **Two hard constraints:** SWARM always launches its own browsers (no attach); display mode is fixed at session creation.
+**Key rules (hard constraints you cannot break):**
+- **Only `open` and `open --channel ego-lite` are managed launches.** Any other channel name (`msedge`, `chrome-canary`, Electron, cloud) is attach-only — `open` rejects it with a hint to `attach --cdp`.
+- **`attach` never launches a browser.** If the target browser isn't running, `attach` fails loudly — it will not silently start a new one for you (which would lose login state).
+- **ego-lite** owns its anti-detection — Browser4 never injects stealth.js, but human-like input still applies. **CDP only; no extension transport.**
+- **`close` semantics differ by type:** `open` sessions terminate the browser process; attach sessions only disconnect and close the tab they drove (the user's browser keeps running).
+- **Two hard constraints:** SWARM always launches its own browsers (no attach); display mode (`--headless` vs `--headed`) is fixed at session creation — you must `close` first to change it.
+- **`attach --extension` is the only path to Chrome's default profile.** Chrome refuses debug ports on its default profile, so `attach --cdp` always connects to an isolated profile with no shared logins.
+- **The authorization dimension never goes away.** An attach on the user's daily browser remains 🟡 effective even if no other attach is available — you cannot pretend it is 🟢. The 🟢 path that would work on this task is `open --headless`.
 
 See [browser-modes.md](references/browser-modes.md) for the full three-axis matrix; [attach.md](references/attach.md) for attach transport details and close/disconnect semantics.
 
@@ -134,6 +191,16 @@ Named sessions (`-s <name>`) isolate browser state (cookies, localStorage, tabs)
 > **Concurrent runs — always pass `-s <name>`:** the unnamed DEFAULT session is a singleton shared by every invocation that omits `-s` (last writer wins), so parallel agents navigate each other's pages. Give each run its own `-s job-42`.
 
 > **`-s` is a GLOBAL flag — position matters.** Write it **before** the command: `browser4-cli -s job-42 goto <url>`. Written after the command it is rejected as an unexpected positional. The long form `--session <name>` behaves identically. Other session-pinning ways: `BROWSER4_CLI_SESSION=job-42` (env var), `browser4-cli config set session job-42` (persisted), `browser4-cli session default <name>` (promote an existing one).
+
+**Check what page an existing session is currently looking at:**
+
+```bash
+browser4-cli -s my-session page info    # → URL and title of that session's current tab
+browser4-cli -s my-session tab list     # → all tabs for that session (GUIDs, URLs, titles)
+browser4-cli -s my-session snapshot -v 0 --stdout  # → capture a snapshot directly on that session
+```
+
+None of these require the session to have been created by you just now. As long as `list` shows it as HEALTHY, you can work on it directly. `status` targets the unnamed session by default; add `-s <name> status` to check any named session.
 
 `stop` shuts the backend and marks every session record **stale** — the records stay on disk, cookies and profile survive; next `open`/`goto` revives the same id. `close` removes the record entirely and mints a new session id next time — run `state save` / `state load` around a `close` when browser state must survive.
 
@@ -217,6 +284,9 @@ A trap index — broad warnings that apply across the whole skill or most of it.
 
 | Trap | What happens | Do this |
 |---|---|---|
+| **🔴 Resource dim: launching when something already exists (top trap)** | Three Browser4 sessions or a dedicated CDP browser are already running, but you `open` again — disturbance, login wall (isolated profile = no existing cookies), resource waste | Run §0 DISCOVER (`attach --list`, `list`, `status`) **before** every new browser task, then pick the LOWEST effective tier path from the decision tree |
+| **🔴 Auth dim: hijacking user's daily browser (attach --extension when logins not needed)** | attach --extension on the user's daily Chrome/Edge opens a relay tab, controls their browser, can observe their tabs and pages — this is authorization 🟡 risk, not 🟢, even though no new process was created | attach --extension only when the task **explicitly needs** the user's logged-in default profile. For public-page tasks (no login needed), prefer `open --headless` (🔴 resource but 🟢 authorization = effective 🟡) |
+| **🔴 attach --cdp ≠ reusing user's daily Chrome logins** | Chrome refuses debug ports on its default profile, so `attach --cdp` always connects to an isolated `--user-data-dir` with no shared cookies — the agent lands on a login wall | Need the user's logged-in state? Use `attach --extension [channel]` — it is the **only** path to Chrome's default profile logins |
 | **Reusing a ref** | Refs expire on every DOM-changing command (`click`, `fill`, `goto`, `reload`, tab switch) | Re-snapshot before reusing a ref; `--no-snapshot` skips the automatic one |
 | **Brittle CSS selectors** | A selector tied to today's markup breaks when the site changes its HTML | Discover with `htmlsnapshot inspect` / `summary`; scenario docs are patterns, not recipes |
 | **`is visible/enabled/checked`** | Prints the verdict and exits **0** even when false | Add `--fail-on-false` to make false/null exit 1 |
@@ -230,7 +300,7 @@ A trap index — broad warnings that apply across the whole skill or most of it.
 | **`-s` written after the command** | Rejected as an unexpected positional | Write `-s <name>` **before** the command |
 | **Pagination floods** | `snapshot --stdout` / `snapshot get html` / `snapshot grep` can dump 63KB+ trees and 256KB+ snapshot files | Bound the capture (`-v 0`, `--depth`, `--selector`) or use `snapshot grep` |
 | **Sandboxed host with unwritable log dir** | `open` / `goto` hang until startup timeout with `Access denied` | Point `BROWSER4_RUNTIME_DIR`, `BROWSER4_SERVER_LOG_DIR`, `BROWSER4_CLI_STATE_DIR` at writable directories; `doctor log` reads startup logs |
-| **Landed on a login wall** | A managed launch uses an isolated profile — no cookies for the site; navigation itself succeeded | Drive your logged-in browser instead: `attach --list` → `attach --cdp <port>`. Extend detection patterns with `BROWSER4_CLI_LOGIN_WALL_PATTERNS` |
+| **`close` + `open` when a reusable session would have worked** | You lose that session's cookies, localStorage, tab history — and later on the same site you have to log in again from scratch | Check `list` / `-s <name> page info` first to confirm the session is healthy, then `goto` directly on it; only `close` + `open` when you explicitly want a clean profile |
 | **Localized marketplace** | The **site** localized for this profile — Chinese titles, HKD prices — not a missing flag | Drive the site's own language/currency picker, then verify one product; the profile carries the choice into `crawl --session` |
 | **Git Bash / MSYS path conversion** | Arguments starting with `/` are rewritten into Windows paths **before** PowerShell starts — `./b4w.ps1` refuses them | Invoke `./b4w.sh`, or prefix `MSYS2_ARG_CONV_EXCL='*' ./b4w.ps1`; prefer the slash-free spelling where a substring suffices |
 

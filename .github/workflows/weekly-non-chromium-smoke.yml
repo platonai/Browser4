@@ -50,65 +50,44 @@ jobs:
           skip_tests: 'true'
           timeout_minutes: '15'
 
+      # --- Smoke test -------------------------------------------------------
+      #
+      # 用仓库标准的 run-tests composite action（和 nightly/ci/release 同源）。
+      # -Dtest=ClassName 让 Surefire 只跑这一个类；run-tests 会自动包装 --fail-at-end、
+      #   -B、surefire.excludedGroups、JaCoCo 等参数，reconcile-status 做最终裁决。
+      # test_includes 参数接受 Surefire 的 class pattern；空 excluded_groups
+      # 让 Integration/Heavy/RequiresBrowser 标记的用例也能跑。
+      # 零 surefire XML → reconcile 判 failed（没跑到任何东西不能算绿）。
+      # Runner 没装浏览器 → 3 个 launch case TestAbortedException（JUnit green skip），
+      #   2 个契约断言 pass → surefire 有 XML → reconcile 判 success。
+      #
       - name: Run NonChromiumBrowserSmokeTest
-        id: smoke
+        id: run-tests
         if: success()
-        shell: bash
-        timeout-minutes: 30
-        run: |
-          echo "::group::🧪 Weekly Non-Chromium Browser Smoke"
-          echo "Target classes: NonChromiumBrowserSmokeTest"
-          echo "Expected runners without binaries → all-skip (green)"
-          echo "Expected runners with binaries → real launch + CDP connect"
-          echo "::endgroup::"
+        uses: ./.github/actions/run-tests
+        with:
+          # 标准配置——和 nightly 一致的构建 profile + JaCoCo observe-only
+          maven_profiles: 'all-main-modules'
+          maven_args: '-Djacoco.check.skip=true -Dtest=NonChromiumBrowserSmokeTest -DfailIfNoTests=false'
+          # 空 excluded_groups：Integration / Heavy / RequiresBrowser 标记的用例都要跑
+          excluded_groups: ''
+          test_excludes: ''
+          test_includes: ''
+          run_pulsar_tests: 'false'
+          timeout_minutes: '30'
+          report_name: 'weekly-smoke-test-reports'
 
-          # -Dtest=ClassName 精确过滤，只跑这一个类
-          # -DfailIfNoTests=false：如果 runner 上类不存在（理论上不该）也不 fail
-          # -Dsurefire.failIfNoSpecifiedTests=false：同上，surefire 层面兜底
-          mvn test \
-            -Dtest=NonChromiumBrowserSmokeTest \
-            -DfailIfNoTests=false \
-            -Dsurefire.failIfNoSpecifiedTests=false \
-            -Djacoco.check.skip=true
-
-          EXIT_CODE=$?
-          echo "::group::📊 Result"
-          if [ $EXIT_CODE -eq 0 ]; then
-            echo "✅ NonChromiumBrowserSmokeTest passed (or gracefully skipped)"
-            echo "::endgroup::"
-            echo "SMOKE_STATUS=success" >> "$GITHUB_ENV"
-            exit 0
-          else
-            echo "❌ NonChromiumBrowserSmokeTest failed — see logs above"
-            echo "::endgroup::"
-            echo "SMOKE_STATUS=failure" >> "$GITHUB_ENV"
-            exit 1
-          fi
-
-      - name: Pipeline Summary
+      - name: Summary
         if: always()
         shell: bash
         run: |
           echo "::group::📊 Weekly Non-Chromium Smoke Summary"
-
-          echo "╔══════════════════════════════════════════════╗"
-          echo "║   WEEKLY NON-CHROMIUM SMOKE RESULTS          ║"
-          echo "╠══════════════════════════════════════════════╣"
-
-          build_icon="⏭️"
-          if [ "${{ steps.build.outcome }}" = "success" ]; then build_icon="✅"; fi
-          printf "║  %s %-40s ║\n" "$build_icon" "Maven Build"
-
-          smoke_icon="⏭️"
-          case "${{ steps.smoke.outcome }}" in
-            success) smoke_icon="✅" ;;
-            failure) smoke_icon="❌" ;;
-          esac
-          printf "║  %s %-40s ║\n" "$smoke_icon" "NonChromiumBrowserSmokeTest"
-
-          echo "╚══════════════════════════════════════════════╝"
-          echo ""
-          echo "Target browsers: Lightpanda, Moli, Obscura"
-          echo "Tag: Integration + Heavy + RequiresBrowser"
-          echo "Graceful skip: runner without binaries → green"
+          echo "Platform: ${{ runner.os }} ${{ runner.arch }}"
+          echo "Status:   ${{ steps.run-tests.outputs.test_status }}"
+          echo "Tests:    total=${{ steps.run-tests.outputs.test_count }} passed=${{ steps.run-tests.outputs.passed_count }} failed=${{ steps.run-tests.outputs.failed_count }} skipped=${{ steps.run-tests.outputs.skipped_count }}"
+          if [ -n "${{ steps.run-tests.outputs.failed_test_list }}" ]; then
+            echo ""
+            echo "Failed classes:"
+            echo "${{ steps.run-tests.outputs.failed_test_list }}" | tr ' ' '\n' | sed 's/^/  - /'
+          fi
           echo "::endgroup::"

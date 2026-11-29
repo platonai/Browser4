@@ -148,6 +148,9 @@ class MoliBinaryResolver : BrowserBinaryResolver {
         if (isWin) {
             home?.let { candidates.add(Path.of(it, "moli", "moli.exe")) }
             home?.let { candidates.add(Path.of(it, ".local", "bin", "moli.exe")) }
+            home?.let { candidates.add(Path.of(it, "bin", "moli.exe")) }
+            // Moli 官方 installer 装到 %LOCALAPPDATA%\Moli\bin\moli.exe
+            System.getenv("LOCALAPPDATA")?.let { candidates.add(Path.of(it, "Moli", "bin", "moli.exe")) }
             System.getenv("LOCALAPPDATA")?.let { candidates.add(Path.of(it, "moli", "moli.exe")) }
             candidates.add(Path.of("""C:\Program Files\Moli\moli.exe"""))
         } else {

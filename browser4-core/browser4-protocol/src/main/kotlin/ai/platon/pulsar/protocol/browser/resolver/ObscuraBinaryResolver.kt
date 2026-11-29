@@ -138,6 +138,7 @@ class ObscuraBinaryResolver : BrowserBinaryResolver {
         if (isWin) {
             home?.let { candidates.add(Path.of(it, "obscura", "obscura.exe")) }
             home?.let { candidates.add(Path.of(it, ".local", "bin", "obscura.exe")) }
+            home?.let { candidates.add(Path.of(it, "bin", "obscura.exe")) }
             System.getenv("LOCALAPPDATA")?.let { candidates.add(Path.of(it, "obscura", "obscura.exe")) }
             candidates.add(Path.of("""C:\Program Files\Obscura\obscura.exe"""))
         } else {

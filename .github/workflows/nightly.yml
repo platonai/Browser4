@@ -112,9 +112,12 @@ jobs:
           # NonChromiumBrowserSmokeTest runs weekly only (see weekly.yml) — three
           # non-Chromium binary smoke suites that nightly runners do not have installed,
           # and whose target browsers (Lightpanda/Moli/Obscura) update on a monthly cadence.
+          # NOTE: excluded_groups is JUnit @Tag values. NonChromiumBrowserSmokeTest is
+          # a class name — use test_excludes (Surefire class pattern) for it, not this list.
           # Editing this list? Read docs-dev/copilot/ci-stabilization-4.13.x.md §30.4
           # and §31.3 first — they record why it looked the other way until now.
-          excluded_groups: 'ManualOnly,RequiresAI,NonChromiumBrowserSmokeTest'
+          excluded_groups: 'ManualOnly,RequiresAI'
+          test_excludes: '**integration**,**NonChromiumBrowserSmokeTest*.java'
           run_pulsar_tests: 'true'
           # 150 minutes, not 60.  This run is where the `Heavy` suites live:
           # docs/TESTING.md sends >30 s / resource-hungry classes here, and §33

@@ -1,0 +1,289 @@
+# Browser4 浏览器内核支持全景
+
+Browser4 通过一套 SPI 化的二进制解析器（`BrowserBinaryResolver`）实现浏览器支持，核心设计是 **工厂不硬编码任何浏览器名称**，浏览器差异全部下沉到可插拔的 resolver 实现中。
+
+本文档系统性梳理当前支持的浏览器内核、支持方式、启动路径分流机制，以及新增浏览器的操作路径。
+
+---
+
+## 架构总览
+
+所有浏览器启动经由统一入口 `DefaultBrowserFactory.launch()` 完成。工厂根据 resolver 的 `isChromiumBased` 字段分流：
+
+```
+session 配置 → BrowserBinaryResolverRegistry.select(channel)
+                    │
+                    ├─ isChromiumBased = true  → ChromeLauncher 拼接 Chromium 参数启动
+                    └─ isChromiumBased = false → ProcessBuilder 拉起 CDP server → 端口就绪轮询 → connect
+```
+
+新增浏览器分两种路径：
+- **Chromium 衍生浏览器**：纯配置驱动，`application.properties` 里加几行即可，无需编译
+- **非 Chromium 浏览器**：实现 `BrowserBinaryResolver` 接口，override `isChromiumBased = false` 和 `buildCdpStartCommand()`
+
+---
+
+## 一、Chromium 内核浏览器（6+ 款）
+
+| 浏览器 | 支持方式 | stealthInjectable | 备注 |
+|---|---|---|---|
+| **Google Chrome** | 内置代码 resolver | ✅ | 默认通道，二进制由外部库自动查找 |
+| **Microsoft Edge** | 配置驱动（模板已注释在 application.properties） | ✅ | 取消注释即可使用，无需改代码 |
+| **Brave Browser** | 内置代码 resolver + 配置驱动 | ✅ | 自带跨平台 install-dir 查找逻辑 |
+| **Ego Lite** | 内置代码 resolver | ❌ | 指纹浏览器，自带反检测，Browser4 不注入 stealth.js；WebRTC policy 硬化 |
+| **Vivaldi / 任何 Chromium fork** | 配置驱动 | ✅ | 参考 Edge 模板，改 aliases + install-dirs 即可 |
+| **配置驱动通用通道** | ConfigDrivenBrowserResolver | 可配 | `engine.type = chromium` 时工厂走 ChromeLauncher 分支 |
+
+### 关键实现文件
+
+- `browser4-core/browser4-protocol/.../resolver/DefaultChromiumBinaryResolver.kt` — Chrome 默认 resolver，返回 `null` 交给外部库查找二进制
+- `browser4-core/browser4-protocol/.../resolver/EgoLiteBinaryResolver.kt` — 指纹浏览器，`stealthInjectable = false`，`postLaunchHook` 写入 `webrtc.ip_handling_policy = disable_non_proxied_udp`
+- `browser4-core/browser4-protocol/.../resolver/BraveBinaryResolver.kt` — 跨平台 install-dir 查找（Windows ProgramFiles/LOCALAPPDATA/macOS/Linux/Flatpak）
+- `browser4-core/browser4-protocol/.../resolver/ConfigDrivenBrowserResolver.kt` — 纯配置驱动，支持 post-launch action（`none` / `webrtc_policy` / `write_json_key`）
+
+### 配置示例（以 Edge 为例）
+
+```properties
+browser.channels += edge
+
+browser.channel.edge.aliases = edge, msedge, microsoft-edge
+browser.channel.edge.stealth.injectable = true
+browser.channel.edge.binary.path =
+browser.channel.edge.binary.install-dirs = \
+    ${ProgramFiles}\Microsoft\Edge\Application\msedge.exe, \
+    ${ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe, \
+    ${LOCALAPPDATA}\Microsoft\Edge\Application\msedge.exe
+browser.channel.edge.post-launch.action = none
+```
+
+所有字符串值支持 `${xxx}` 占位符展开（config → system property → env，带 `${name:-default}` 语法）。
+
+---
+
+## 二、非 Chromium 内核浏览器（3 款）
+
+这三款都是用 **Rust 从零构建**的原生 CDP 浏览器，不依赖 Chromium/V8 内核，但 **原生支持 CDP 协议**，Browser4 可以直接连接。
+
+| 浏览器 | 出品方 | stealthInjectable | CDP 启动命令 | 内存占用 | 启动速度 |
+|---|---|---|---|---|---|
+| **Lightpanda** | AI 原生无头浏览器 | ✅ | `lightpanda serve --host X --port Y --obey-robots` | 中等 | 快 |
+| **Moli Engine** | Lexmount | ✅ | `moli serve --host X --port Y --layout` | 较低 | 快 |
+| **Obscura** | h4ckf0r0day (36k★) | ❌ | `obscura serve --host X --port Y --allow-private-network --allow-file-access` | ~30MB | 瞬时 |
+
+### 关键区别
+
+- **Obscura 不注入 stealth**：它自己内置了反检测（`--stealth` 开关 → 随机 UA、拦截 tracker、隐藏 webdriver），Browser4 再注入会造成双层冲突
+- **Lightpanda / Moli 注入 stealth**：它们不带自己的 stealth 层，让 Browser4 的 stealth.js 和 UA 重写正常工作
+
+### 关键实现文件
+
+- `browser4-core/browser4-protocol/.../resolver/LightpandaBinaryResolver.kt` — `isChromiumBased = false`，实现 `buildCdpStartCommand()`，支持 `--obey-robots`、`--log-level`、`--http-proxy` 等可选参数
+- `browser4-core/browser4-protocol/.../resolver/MoliBinaryResolver.kt` — 同样 override `isChromiumBased = false`，默认开启 `--layout` 让 Browser4 的点击/截图/坐标输入正常工作
+- `browser4-core/browser4-protocol/.../resolver/ObscuraBinaryResolver.kt` — `stealthInjectable = false`（内建 stealth），默认开启 `--allow-private-network`（Browser4 自己通过 127.0.0.1 连 CDP，关了会把自己也拦掉）
+
+### 纯配置驱动的非 Chromium 通道
+
+如果不想写 Kotlin，也可以通过配置让 `ConfigDrivenBrowserResolver` 走非 Chromium 路径：
+
+```properties
+browser.channels = my-native-browser
+browser.channel.my-native-browser.aliases = mynb
+browser.channel.my-native-browser.engine.type = native-cdp
+browser.channel.my-native-browser.binary.path = /opt/my-browser/my-browser
+browser.channel.my-native-browser.engine.start-command = serve --host ${cdpHost} --port ${cdpPort} --obey-robots
+```
+
+模板支持 `${cdpHost}`、`${cdpPort}`、`${binary}` 占位符，工厂会在运行时填充。
+
+---
+
+## 三、启动路径分流机制
+
+`DefaultBrowserFactory.launch()` 的核心逻辑极简：
+
+```kotlin
+val resolver = BrowserBinaryResolverRegistry.select(channel)
+
+// Stealth 层由 resolver 决定是否启用
+val stealth = BrowserBehavior.stealth(config)
+stealth.applyLaunchOptions(StealthLaunchContext(launchOptions, settings, channel))
+
+// postLaunchHook 只对 Chromium 有意义（写 Profile Preferences）
+resolver.postLaunchHook(browserId.userDataDir)
+
+return if (!resolver.isChromiumBased) {
+    launchNonChromium(resolver, browserId, launcherOptions)
+} else {
+    launchChromium(resolver, browserId, launcherOptions, launchOptions)
+}
+```
+
+工厂只看 resolver 的一个字段决定走哪条路。**工厂零硬编码**——新增浏览器不碰工厂。
+
+### Chromium 启动路径
+
+ChromeLauncher 拼接 `--remote-debugging-port`、`--user-data-dir` 等 Chromium 专属参数，启动后直接返回 Browser 实例。
+
+| resolver.resolveBinary() | 行为 |
+|---|---|
+| 返回具体路径 | 用 ChromeLauncher.launch(binary, launchOptions) 启动 |
+| 返回 `null` | 交给 PulsarBrowserLauncher 从外部库默认查找（如 Chrome 走 Browsers.searchChromeBinary()） |
+
+### 非 Chromium 启动路径（6 步）
+
+```
+1. 工厂用 ServerSocket(0) 分配一个空闲端口
+2. 调 resolver.buildCdpStartCommand(host, port, config) 拿到命令行
+3. ProcessBuilder 拉起进程，工作目录设为 userDataDir
+4. 轮询等待端口就绪（最多 15s，150ms 间隔）
+5. 注册 JVM shutdown hook 防止进程成为孤儿
+6. launcher.connect(port, settings) 连接 CDP → 返回 Browser 实例
+```
+
+端口就绪判断用的是 150ms 间隔的 Socket connect 轮询，确保进程启动、CDP server 开始监听后再连接。
+
+---
+
+## 四、Resolver SPI 接口详解
+
+`BrowserBinaryResolver` 接口定义了 4 个必选扩展点 + 3 个可选扩展点：
+
+| 接口方法/属性 | 作用 | 默认值 |
+|---|---|---|
+| `id` | 稳定字符串标识，如 `"chrome"`、`"obscura"` | — |
+| `channelAliases` | 小写别名集合，用于路由选择 | — |
+| `stealthInjectable` | Browser4 stealth 层是否注入 | — |
+| `isChromiumBased` | 内核类型，工厂分流依据 | `true` |
+| `resolveBinary(config)` | 解析二进制路径 | `null`（交给外部库默认查找） |
+| `buildCdpStartCommand(host, port, config)` | 构建 CDP 启动命令 | `null`（仅非 Chromium 需实现） |
+| `postLaunchHook(userDataDir)` | Profile 硬化 hook | 空实现 |
+
+`BrowserBinaryResolverRegistry` 按 `id` 去重——**配置驱动的同 id resolver 覆盖代码注册的**，所以可以用配置覆盖任何内置浏览器的属性。
+
+---
+
+## 五、运行时查询接口
+
+其他模块不再硬编码浏览器名称，而是通过 registry 查询 channel 属性：
+
+| 方法 | 返回 | 典型用途 |
+|---|---|---|
+| `Registry.select(channel)` | 匹配的 resolver | 工厂路由、resolver 属性查询 |
+| `Registry.stealthAppliesTo(channel)` | Boolean | 决定是否注入 stealth.js |
+| `Registry.isFingerprintBrowserChannel(channel)` | Boolean | 识别指纹浏览器走特殊逻辑 |
+| `Registry.all()` | List\<BrowserBinaryResolver\> | 诊断/测试时列出所有已注册 resolver |
+
+---
+
+## 六、新增浏览器的操作路径
+
+### 场景 A：新增 Chromium 衍生浏览器（如 Edge、Arc、Zen）
+
+改 `application.properties`：
+
+```properties
+browser.channels += <name>
+browser.channel.<name>.aliases = <alias1>, <alias2>, ...
+browser.channel.<name>.stealth.injectable = true
+browser.channel.<name>.binary.path =
+browser.channel.<name>.binary.install-dirs = ${ProgramFiles}\...\...exe, ...
+browser.channel.<name>.post-launch.action = none   # 或 webrtc_policy / write_json_key
+```
+
+**无需编译、无需写 Kotlin、无需重启服务**——运行时 `reloadFromConfig()` 可刷新。
+
+### 场景 B：新增非 Chromium 浏览器
+
+两步：
+1. 实现 `BrowserBinaryResolver`，override `isChromiumBased = false` + `buildCdpStartCommand()`
+2. 注册到 `BrowserBinaryResolverRegistry.builtInResolvers` 列表
+
+也可以用配置驱动覆盖：
+```properties
+browser.channel.<name>.engine.type = native-cdp
+browser.channel.<name>.engine.start-command = serve --host ${cdpHost} --port ${cdpPort}
+```
+
+### 场景 C：为现有 Chromium 浏览器定制启动行为
+
+用 `post-launch` DSL：
+- `post-launch.action = webrtc_policy` → 写入 `webrtc.ip_handling_policy = disable_non_proxied_udp`
+- `post-launch.action = write_json_key` + `json-path` / `json-value` → 写入任意 Preferences JSON 键值对
+
+---
+
+## 七、stealth 注入策略
+
+Browser4 的 stealth 层包含 page-world stealth.js 和 launch-time UA 重写。是否注入由 resolver 决策，规则如下：
+
+| 类型 | stealthInjectable | 原因 | 示例 |
+|---|---|---|---|
+| 普通 Chromium 浏览器 | ✅ true | 不带自己的 stealth，Browser4 注入是唯一来源 | Chrome、Edge、Brave |
+| 指纹浏览器 | ❌ false | 自带反检测，Browser4 再注入会冲突 | Ego Lite |
+| 内建 stealth 的非 Chromium 浏览器 | ❌ false | 自己有 `--stealth` 开关控制反检测 | Obscura |
+| 无内建 stealth 的非 Chromium 浏览器 | ✅ true | 让 Browser4 补充 stealth 层 | Lightpanda、Moli |
+
+---
+
+## 八、post-launch profile 硬化
+
+仅对 Chromium 内核有意义——写入 `userDataDir/Default/Preferences` JSON 文件。
+
+**ConfigDrivenBrowserResolver DSL 支持的动作：**
+
+| 动作 | 效果 | 覆盖配置 |
+|---|---|---|
+| `none` | 什么都不做 | — |
+| `webrtc_policy` | 写入 `webrtc.ip_handling_policy` | `browser.channel.<name>.post-launch.webrtc.policy` |
+| `write_json_key` | 写入任意 dotted JSON path | `browser.channel.<name>.post-launch.json-path` + `.json-value` |
+
+**通用规则**：值只有在该键**不存在**时才写入，已有值优先保留（不覆盖用户可能的已有配置）。
+
+---
+
+## 九、测试覆盖
+
+`NonChromiumBrowserSmokeTest` 覆盖三款非 Chromium 浏览器的端到端冒烟：
+
+| 验证项 | 说明 |
+|---|---|
+| resolver 能发现二进制 | `resolveBinary` 返回非 null |
+| factory.launch 成功 | 必须设对 channel，否则走不到非 Chromium 分支 |
+| Browser close() 不抛异常 | 进程清理正常 |
+
+**Graceful skip**：任何一款浏览器在当前机器上找不到二进制，对应测试直接 Abort（绿色），不阻塞 CI。
+
+**执行频率**：每周日 00:00 UTC，GitHub Actions `weekly-non-chromium-smoke.yml`。
+
+---
+
+## 十、设计原则
+
+整个集成层遵循以下设计原则：
+
+| 原则 | 体现 |
+|---|---|
+| **工厂零硬编码** | `DefaultBrowserFactory` 不出现任何浏览器名称字符串 |
+| **配置覆盖代码** | 同 id 的 ConfigDriven resolver 覆盖代码注册的 |
+| **单字段分流** | `isChromiumBased` 决定启动路径，工厂只有一个 if 分支 |
+| **stealth 决策下沉** | 是否注入 stealth 由 resolver 声明，其他模块不判断浏览器类型 |
+| **resolver 可独立测试** | 二进制查找、命令构造、profile 硬化都是纯函数，无 CDP 依赖 |
+| **进程生命周期托管** | 非 Chromium 进程有 shutdown hook 确保 JVM 退出时被清理 |
+| **错误直达用户** | 二进制找不到时 resolver 抛出带安装指引的异常，工厂直接透传 |
+
+---
+
+## 附录：完整 resolver 注册表
+
+当前 `BrowserBinaryResolverRegistry.builtInResolvers` 包含：
+
+| id | 类 | isChromiumBased | stealthInjectable |
+|---|---|---|---|
+| `chrome` | DefaultChromiumBinaryResolver | ✅ | ✅ |
+| `ego-lite` | EgoLiteBinaryResolver | ✅ | ❌ |
+| `lightpanda` | LightpandaBinaryResolver | ❌ | ✅ |
+| `moli` | MoliBinaryResolver | ❌ | ✅ |
+| `brave` | BraveBinaryResolver | ✅ | ✅ |
+| `obscura` | ObscuraBinaryResolver | ❌ | ❌ |
+
+外加运行时通过 `browser.channels` 配置动态发现的 ConfigDrivenBrowserResolver 实例。
