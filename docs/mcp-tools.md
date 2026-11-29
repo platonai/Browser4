@@ -538,7 +538,7 @@ call this directly and treat a non-terminal `status` as "not ready".
 ### `command_run`
 
 ```
-command.run(command: String, async: Boolean = true, noopLimit: Int? = null, coding: Boolean? = null, freshWorkspace: Boolean? = null, sharedWorkspace: Boolean? = null, engine: String? = null, access: String? = null, unattended: Boolean? = true, unrestricted: Boolean? = null, resumeTaskId: String? = null, tokenBudget: Long? = null, addDirs: List<String>? = null, workspace: String? = null)
+command.run(command: String, async: Boolean = true, noopLimit: Int? = null, coding: Boolean? = null, freshWorkspace: Boolean? = null, sharedWorkspace: Boolean? = null, engine: String? = null, access: String? = null, unattended: Boolean? = true, unrestricted: Boolean? = null, resumeTaskId: String? = null, tokenBudget: Long? = null, addDirs: List<String>? = null, workspace: String? = null, intent: Boolean? = null, providerName: String? = null, modelName: String? = null, reasoningEffort: String? = null)
 ```
 
 Execute a plain command (URL, instruction, or agent task). When async=true (default), returns a task ID immediately. When async=false, blocks until done and returns the CommandStatus as JSON. noopLimit optionally overrides the consecutive no-op abort threshold for agent tasks. engine is a deprecated compatibility argument: the CLI tool loop is the only engine, and the removed 'observe-act' engine is rejected. coding=true explicitly marks an agent task as a coding task (file/build work, no page); omitted or false means a browser task — the default, and never auto-detected.
@@ -559,6 +559,10 @@ Execute a plain command (URL, instruction, or agent task). When async=true (defa
 | `tokenBudget` | Long? | no | null | **Cache-miss** token budget for THIS task (`agent run --token-budget`), overriding `agent.token.budget.total` for this run only — a per-run override, never a process-wide config write. The charge is uncached prompt + output; prompt-cache reads do not count, and a provider that reports no cache details charges its whole prompt. 0 means unlimited. Omit to use the configured default. |
 | `addDirs` | List<String>? | no | null | Extra folders this task's agent may reach besides its workspace (`agent run --add-dir`, repeatable). Each entry must be an absolute path to an existing directory on the backend machine; relative paths, missing folders and OS credential stores are rejected at submission. An added folder is readable, writable and usable as a shell working directory for this task only (the grant is reset when it ends), while the access preset still decides whether anything may be written there. |
 | `workspace` | String? | no | null | The directory THIS task runs in (`agent run --workspace <dir>`): an absolute path to an existing directory on the backend machine. The task works in it **in place** — no per-task copy, no git worktree, no merge — and the directory is never created, archived or swept by Browser4. Without `coding` it replaces the per-task `<agent data>/workspace.<taskId>` directory; with `coding` the task still runs in place (a non-git corpus is a legitimate coding target), while the backend's own coding checkout is refused: an in-place run there would bypass the isolated worktree and its verify-gated merge. Cannot be combined with `resumeTaskId` or `sharedWorkspace`; omit (or leave empty) to keep the per-task workspace. |
+| `intent` | Boolean? | no | null | Whether this task states the purpose of each next step: the model writes one short `Intent: <what> — <why>` line with every tool call, reported as a `model.intent` step in the task's event log. `false` also drops the instruction from the system prompt, so nothing is paid for a line nobody renders. Omit to use `browser4.agent.intent.enabled` (on by default). |
+| `providerName` | String? | no | null | LLM provider override for this task (e.g. `deepseek`, `openrouter`, `openai`, `anthropic`, `moonshot`). Omit to use the server's default provider (`browser4.agent.llm.defaultProvider`, or the first provider with an API key). Accepted values are the canonical provider names in providers.json. |
+| `modelName` | String? | no | null | LLM model name override for this task (e.g. `deepseek-v4-flash`, `gpt-5.6-sol`, `claude-sonnet-4-6`). Omit to use the selected provider's defaultModel (`browser4.agent.llm.defaultModel`, or the provider's built-in default). |
+| `reasoningEffort` | String? | no | null | Reasoning effort / thinking intensity for this task, when the selected model supports it (`low`, `medium`, `high`, or `off`). Controls how much hidden reasoning the provider performs (and charges for). Omit to use the model's default behaviour. Values are provider-specific; an unsupported value is ignored silently. |
 
 Returns: `String`
 
@@ -613,6 +617,8 @@ workspace names the directory the task runs in ("agent run --workspace
 <dir>"): an existing absolute directory, used in place (no per-task copy,
 no worktree, no merge, never archived), incompatible with resumeTaskId and
 sharedWorkspace. With coding=true the backend's own checkout is refused.
+intent=false hides the purpose line the model states with each tool call
+("model.intent" steps) and drops the instruction that asks for it.
 
 </details>
 
