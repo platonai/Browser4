@@ -28,11 +28,17 @@ object BrowserBinaryResolverRegistry {
 
     private val logger = LoggerFactory.getLogger(BrowserBinaryResolverRegistry::class.java)
 
-    /** 内建代码注册 resolver —— 作为未配置 channel 的兜底 */
+    /**
+     * 内建代码注册 resolver —— 作为未配置 channel 的兜底。
+     *
+     * 只保留两个：Chrome（默认通道，stealthInjectable=true，二进制由外部库查找）
+     * 和 Ego Lite（指纹浏览器，stealthInjectable=false + WebRTC policy 硬化）。
+     * 其余浏览器（Edge / Brave / Vivaldi / 自定义 Chromium build …）
+     * 全部走配置驱动 —— 在 application.properties 加 browser.channel.<name>.* 即可。
+     */
     private val builtInResolvers: List<BrowserBinaryResolver> = listOf(
         DefaultChromiumBinaryResolver(),
         EgoLiteBinaryResolver(),
-        BraveBinaryResolver(),
     )
 
     private val resolversField = mutableListOf<BrowserBinaryResolver>()
