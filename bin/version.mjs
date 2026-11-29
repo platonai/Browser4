@@ -874,6 +874,18 @@ function checkPomVersions(expectedVersion) {
     facts.filter((f) => f.relPath.split(/[\\/]/)[0] === "browser4-plugins").map((f) => f.relPath)
   );
 
+  // The same lock applies to anything that *depends* on a locked plugin: the
+  // artifact really is published at its own version, so a pin such as
+  // `browser4-swarm:4.14.3` in browser4-rest-tests is correct, not drift.  Without
+  // this carve-out the checker demanded ${project.version} (4.17.0-SNAPSHOT), a
+  // coordinate the reactor never produces — the build then failed to resolve it.
+  const lockedPluginArtifacts = new Set(
+    facts
+      .filter((f) => lockedPluginRelPaths.has(f.relPath))
+      .map((f) => f.artifactId)
+      .filter(Boolean)
+  );
+
   for (const f of facts) {
     if (
       f.version !== null &&
@@ -898,7 +910,12 @@ function checkPomVersions(expectedVersion) {
       });
     }
     const stalePins = (f.dependencyVersions || [])
-      .filter((d) => inRepoArtifacts.has(d.artifactId) && d.version !== expectedVersion)
+      .filter(
+        (d) =>
+          inRepoArtifacts.has(d.artifactId) &&
+          !lockedPluginArtifacts.has(d.artifactId) &&
+          d.version !== expectedVersion
+      )
       .map((d) => `${d.artifactId}:${d.version}`);
     if (stalePins.length > 0) {
       problems.push({
