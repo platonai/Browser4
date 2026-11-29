@@ -273,6 +273,7 @@
   ],
   "aliases": {
     "KIMI_API_KEY": "moonshot",
+    "LINGYI_API_KEY": "yi",
     "TENCENT_API_KEY": "hunyuan",
     "BAIDU_API_KEY": "qianfan",
     "GEMINI_API_KEY": "gemini",
