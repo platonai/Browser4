@@ -2324,67 +2324,88 @@ fn conventional_user_data_roots() -> (Option<std::path::PathBuf>, Option<std::pa
     (chrome_root, edge_root)
 }
 
-/// Scans browser user-data directories for a dev-mode ("unpacked") Browser4
-/// Extension and returns its ID. Unpacked extensions record their load path
-/// in `extensions.settings.<id>.path` of the profile's Preferences (or the
-/// encrypted variant, Secure Preferences). The entry is verified against the
-/// extension's on-disk manifest because the preferences copy of `manifest`
-/// is not populated for locally loaded extensions.
-fn detect_unpacked_extension_id(roots: &[std::path::PathBuf]) -> Option<String> {
+/// Scans browser user-data directories for the Browser4 Extension — installed
+/// from the Web Store or loaded unpacked in developer mode — and returns its ID
+/// together with the profile it was found in.
+///
+/// Both installs record `extensions.settings.<id>.path` of the profile's
+/// Preferences (or the encrypted variant, Secure Preferences). The entry is
+/// verified against the extension's on-disk manifest because the preferences
+/// copy of `manifest` is not populated for locally loaded extensions.
+fn find_browser4_extension(roots: &[std::path::PathBuf]) -> Option<(String, std::path::PathBuf)> {
     for root in roots {
         if !root.is_dir() {
             continue;
         }
-        let mut profiles: Vec<std::path::PathBuf> = vec![root.join("Default")];
-        if let Ok(entries) = std::fs::read_dir(&root) {
-            for entry in entries.flatten() {
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                if name.starts_with("Profile ") && entry.path().is_dir() {
-                    profiles.push(entry.path());
-                }
+        for profile in browser_extension_profiles(root) {
+            if let Some(id) = browser4_extension_id_in_profile(&profile) {
+                return Some((id, profile));
             }
         }
-        for profile in profiles {
-            for prefs_file in ["Secure Preferences", "Preferences"] {
-                let preferences = profile.join(prefs_file);
-                let Ok(text) = std::fs::read_to_string(&preferences) else {
-                    continue;
-                };
-                let Ok(json) = serde_json::from_str::<Value>(&text) else {
-                    continue;
-                };
-                let Some(settings) = json
-                    .get("extensions")
-                    .and_then(|v| v.get("settings"))
-                    .and_then(|v| v.as_object())
-                else {
-                    continue;
-                };
-                for (id, meta) in settings {
-                    let Some(path_str) = meta.get("path").and_then(|v| v.as_str()) else {
-                        continue;
-                    };
-                    if path_str.is_empty() || id.len() != 32 {
-                        continue;
-                    }
-                    let path = std::path::PathBuf::from(path_str);
-                    if !path.is_absolute() || !path.is_dir() {
-                        continue;
-                    }
-                    let manifest_ok = std::fs::read_to_string(path.join("manifest.json"))
-                        .ok()
-                        .and_then(|m| serde_json::from_str::<Value>(&m).ok())
-                        .and_then(|m| {
-                            m.get("name")
-                                .and_then(|v| v.as_str())
-                                .map(|n| n == "Browser4 Extension")
-                        })
-                        .unwrap_or(false);
-                    if manifest_ok {
-                        return Some(id.clone());
-                    }
-                }
+    }
+    None
+}
+
+/// ID of the Browser4 Extension found under [roots], if any.
+fn detect_unpacked_extension_id(roots: &[std::path::PathBuf]) -> Option<String> {
+    find_browser4_extension(roots).map(|(id, _)| id)
+}
+
+/// `Default` first, then every `Profile <n>` directory — the same order Chrome
+/// and Edge list the profile a user actually browses in.
+fn browser_extension_profiles(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut profiles: Vec<std::path::PathBuf> = vec![root.join("Default")];
+    if let Ok(entries) = std::fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with("Profile ") && entry.path().is_dir() {
+                profiles.push(entry.path());
+            }
+        }
+    }
+    profiles
+}
+
+/// The Browser4 Extension ID recorded in one browser profile, if any.
+fn browser4_extension_id_in_profile(profile: &std::path::Path) -> Option<String> {
+    for prefs_file in ["Secure Preferences", "Preferences"] {
+        let preferences = profile.join(prefs_file);
+        let Ok(text) = std::fs::read_to_string(&preferences) else {
+            continue;
+        };
+        let Ok(json) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        let Some(settings) = json
+            .get("extensions")
+            .and_then(|v| v.get("settings"))
+            .and_then(|v| v.as_object())
+        else {
+            continue;
+        };
+        for (id, meta) in settings {
+            let Some(path_str) = meta.get("path").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            if path_str.is_empty() || id.len() != 32 {
+                continue;
+            }
+            let path = std::path::PathBuf::from(path_str);
+            if !path.is_absolute() || !path.is_dir() {
+                continue;
+            }
+            let manifest_ok = std::fs::read_to_string(path.join("manifest.json"))
+                .ok()
+                .and_then(|m| serde_json::from_str::<Value>(&m).ok())
+                .and_then(|m| {
+                    m.get("name")
+                        .and_then(|v| v.as_str())
+                        .map(|n| n == "Browser4 Extension")
+                })
+                .unwrap_or(false);
+            if manifest_ok {
+                return Some(id.clone());
             }
         }
     }
@@ -7177,26 +7198,126 @@ fn collect_namespace_sessions(
 }
 
 /// Client-side inventory of every browser family Browser4 cares about —
-/// installed / running / debug port(s) / reachability / CDP identity.  The
-/// dispatcher wraps this in `spawn_blocking` (it spawns a PowerShell/ps call
-/// and probes every debug port).  No backend, no session required.
-fn handle_list_browsers() -> Result<(), String> {
+/// installed / running / debug port(s) / reachability / CDP identity — plus the
+/// two facts that decide *how* this machine can be driven: whether the Browser4
+/// Extension is installed in each browser (`attach --extension`) and where the
+/// `DEFAULT` / `SEQUENTIAL` profile modes keep their data.
+///
+/// Collection is blocking (an OS process query, one CDP probe per debug port and
+/// two profile-tree walks), so [browser_inventory_snapshot] runs on the blocking
+/// pool while [render_browser_inventory] runs on the dispatcher's own thread —
+/// the JSON accumulator is thread-local, and rendering from a pool thread
+/// silently produced an empty `output`.  No backend, no session required.
+struct BrowserInventorySnapshot {
+    rows: Vec<daemon::SystemBrowserRow>,
+    extensions: Vec<BrowserExtensionStatus>,
+    profile_modes: ProfileModeSnapshot,
+}
+
+/// The `DEFAULT` / `SEQUENTIAL` profile directories and what they hold.
+struct ProfileModeSnapshot {
+    default_path: std::path::PathBuf,
+    default_exists: bool,
+    default_bytes: u64,
+    default_files: u64,
+    default_modified: Option<std::time::SystemTime>,
+    sequential: Option<SequentialPoolSnapshot>,
+}
+
+/// The SEQUENTIAL rotation pool, when one exists.
+struct SequentialPoolSnapshot {
+    path: std::path::PathBuf,
+    bytes: u64,
+    files: u64,
+    /// `cx.*` directory names, sorted.
+    rotation_dirs: Vec<String>,
+}
+
+/// Collect everything `list --browsers` reports.  Blocking: call it from the
+/// blocking pool, never from the async runtime's own thread.
+fn browser_inventory_snapshot() -> BrowserInventorySnapshot {
     let rows = daemon::discover_system_browser_inventory();
+    let extensions = browser_extension_statuses(&rows);
+
+    let dirs = daemon::profile_mode_dirs();
+    let default_exists = dirs.default_context_dir.is_dir();
+    let (default_bytes, default_files) = if default_exists {
+        dir_size_and_files(&dirs.default_context_dir)
+    } else {
+        (0, 0)
+    };
+    let default_modified = std::fs::metadata(&dirs.default_context_dir)
+        .ok()
+        .and_then(|m| m.modified().ok());
+
+    let sequential = dirs.sequential_pool_dir.as_ref().map(|pool| {
+        let (bytes, files) = dir_size_and_files(pool);
+        let mut rotation_dirs: Vec<String> = std::fs::read_dir(pool)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|entry| entry.file_name().to_string_lossy().to_string())
+                    .filter(|name| name.starts_with("cx."))
+                    .collect()
+            })
+            .unwrap_or_default();
+        rotation_dirs.sort();
+        SequentialPoolSnapshot {
+            path: pool.clone(),
+            bytes,
+            files,
+            rotation_dirs,
+        }
+    });
+
+    BrowserInventorySnapshot {
+        rows,
+        extensions,
+        profile_modes: ProfileModeSnapshot {
+            default_path: dirs.default_context_dir,
+            default_exists,
+            default_bytes,
+            default_files,
+            default_modified,
+            sequential,
+        },
+    }
+}
+
+/// Print the inventory and record its machine-readable form.
+fn render_browser_inventory(snapshot: &BrowserInventorySnapshot) {
+    let rows = &snapshot.rows;
+    let extensions = &snapshot.extensions;
 
     let mut rows_json: Vec<serde_json::Value> = Vec::new();
+    let mut extensions_json: Vec<serde_json::Value> = Vec::new();
 
     cli_println!("System browser inventory:");
     cli_println!();
     cli_println!(
-        "  {:<12} {:<9} {:<8} {:<13} {:<9} {:<6} {}",
-        "FAMILY", "INSTALLED", "RUNNING", "DEBUG PORT", "REACHABLE", "PAGES", "CDP IDENTITY"
+        "  {:<12} {:<9} {:<8} {:<13} {:<9} {:<6} {:<22} {}",
+        "FAMILY",
+        "INSTALLED",
+        "RUNNING",
+        "DEBUG PORT",
+        "REACHABLE",
+        "PAGES",
+        "CDP IDENTITY",
+        "BROWSER4 EXT"
     );
     cli_println!(
-        "  {:<12} {:<9} {:<8} {:<13} {:<9} {:<6} {}",
-        "--------", "---------", "-------", "----------", "---------", "-----", "-------------"
+        "  {:<12} {:<9} {:<8} {:<13} {:<9} {:<6} {:<22} {}",
+        "--------",
+        "---------",
+        "-------",
+        "----------",
+        "---------",
+        "-----",
+        "-------------",
+        "------------"
     );
 
-    for row in &rows {
+    for (row, extension) in rows.iter().zip(extensions.iter()) {
         let installed = if row.installed { "Yes" } else { "No" };
         let ports = if row.debug_ports.is_empty() {
             "-".to_string()
@@ -7222,16 +7343,18 @@ fn handle_list_browsers() -> Result<(), String> {
             .cdp_identity
             .clone()
             .unwrap_or_else(|| "-".to_string());
+        let extension_cell = extension.table_cell();
 
         cli_println!(
-            "  {:<12} {:<9} {:<8} {:<13} {:<9} {:<6} {}",
+            "  {:<12} {:<9} {:<8} {:<13} {:<9} {:<6} {:<22} {}",
             row.family,
             installed,
             row.running_processes,
             ports,
             reachable,
             pages,
-            identity
+            identity,
+            extension_cell
         );
 
         rows_json.push(json!({
@@ -7243,16 +7366,265 @@ fn handle_list_browsers() -> Result<(), String> {
             "cdp_reachable": row.cdp_reachable,
             "cdp_identity": row.cdp_identity,
             "page_targets": row.page_targets,
+            "user_data_dirs": row.user_data_dirs,
+            "browser4_extension": {
+                "supported": extension.supported,
+                "installed": extension.extension_id.is_some(),
+                "id": extension.extension_id,
+                "profile": extension.profile.as_ref().map(|p| p.display().to_string()),
+            },
+        }));
+        extensions_json.push(json!({
+            "family": extension.family,
+            "supported": extension.supported,
+            "installed": extension.extension_id.is_some(),
+            "id": extension.extension_id,
+            "profile": extension.profile.as_ref().map(|p| p.display().to_string()),
         }));
     }
+
+    print_browser4_extension_section(extensions);
+    let profile_modes_json = render_profile_mode_section(&snapshot.profile_modes);
 
     // Machine-readable form — same structure as the table rows, so scripts
     // never have to parse the printed table.  We record the rows then emit
     // the envelope ourselves because `list --browsers` returns before the
     // dispatcher would otherwise do it.
     json_field("browsers", serde_json::Value::Array(rows_json));
+    json_field(
+        "browser4_extension",
+        json!({
+            "store_id": BROWSER4_EXTENSION_ID,
+            "install_url": browser4_extension_install_url(),
+            "items": extensions_json,
+        }),
+    );
+    json_field("profile_modes", profile_modes_json);
     emit_json_envelope_for_early_return("list");
-    Ok(())
+}
+
+/// One Browser4 Extension probe result for a browser family.
+struct BrowserExtensionStatus {
+    family: &'static str,
+    /// False for families the Chromium extension can never load into.
+    supported: bool,
+    /// Extension id found in one of the family's profiles.
+    extension_id: Option<String>,
+    /// The profile the extension was found in.
+    profile: Option<std::path::PathBuf>,
+}
+
+impl BrowserExtensionStatus {
+    fn table_cell(&self) -> String {
+        if !self.supported {
+            "n/a".to_string()
+        } else if self.extension_id.is_some() {
+            "Yes".to_string()
+        } else {
+            "No".to_string()
+        }
+    }
+}
+
+/// Probe the Browser4 Extension for every family in the inventory.
+///
+/// Running browsers are scanned first (a portable build keeps its profile next
+/// to the program, which no conventional location covers), then the
+/// conventional per-user profile root of the family.
+fn browser_extension_statuses(rows: &[daemon::SystemBrowserRow]) -> Vec<BrowserExtensionStatus> {
+    let (chrome_root, edge_root) = conventional_user_data_roots();
+
+    rows.iter()
+        .map(|row| {
+            if row.family == "firefox" {
+                return BrowserExtensionStatus {
+                    family: row.family,
+                    supported: false,
+                    extension_id: None,
+                    profile: None,
+                };
+            }
+
+            let mut roots: Vec<std::path::PathBuf> = row
+                .user_data_dirs
+                .iter()
+                .map(std::path::PathBuf::from)
+                .collect();
+            let conventional = match row.family {
+                "chrome" => chrome_root.clone(),
+                "edge" => edge_root.clone(),
+                _ => None,
+            };
+            roots.extend(conventional);
+
+            let found = find_browser4_extension(&roots);
+            BrowserExtensionStatus {
+                family: row.family,
+                supported: true,
+                extension_id: found.as_ref().map(|(id, _)| id.clone()),
+                profile: found.map(|(_, profile)| profile),
+            }
+        })
+        .collect()
+}
+
+/// Where the Browser4 Extension is installed, and what to do about the families
+/// that do not have it.
+fn print_browser4_extension_section(extensions: &[BrowserExtensionStatus]) {
+    cli_println!();
+    cli_println!("Browser4 Extension (attach --extension):");
+    cli_println!();
+    cli_println!(
+        "  {:<10} {}  (Chrome Web Store id)",
+        "id",
+        BROWSER4_EXTENSION_ID
+    );
+
+    for extension in extensions {
+        let detail = if !extension.supported {
+            "unsupported — the extension is Chromium-only".to_string()
+        } else {
+            match (&extension.extension_id, &extension.profile) {
+                (Some(id), Some(profile)) => format!(
+                    "installed · {} · id {}",
+                    profile.display(),
+                    id
+                ),
+                _ => "not detected in any profile".to_string(),
+            }
+        };
+        cli_println!("  {:<10} {}", extension.family, detail);
+    }
+
+    // Only offer the install hint when it can still change something.
+    if extensions
+        .iter()
+        .any(|e| e.supported && e.extension_id.is_none())
+    {
+        cli_println!("  {:<10} {}", "install", browser4_extension_install_url());
+    }
+}
+
+/// Web Store listing of the Browser4 Extension.
+fn browser4_extension_install_url() -> String {
+    format!("https://chromewebstore.google.com/detail/browser4-extension/{BROWSER4_EXTENSION_ID}")
+}
+
+/// Print the `DEFAULT` / `SEQUENTIAL` profile directories side by side and
+/// return the same facts as JSON.
+///
+/// The two modes keep their data in different trees (`DEFAULT` under the app
+/// data root, `SEQUENTIAL` in the SDK temp tree), so "where did my login go" and
+/// "what is eating disk" are answered from here rather than by guessing.
+fn render_profile_mode_section(modes: &ProfileModeSnapshot) -> serde_json::Value {
+    cli_println!();
+    cli_println!("Profile modes (browser.profile.mode):");
+    cli_println!();
+
+    cli_println!("  {:<12} {}", "DEFAULT", modes.default_path.display());
+    cli_println!(
+        "  {:<12} {}",
+        "",
+        if modes.default_exists {
+            format!(
+                "exists · {} · {} files · modified {}",
+                crate::agent_trace::format_bytes(modes.default_bytes),
+                modes.default_files,
+                format_modified_time(modes.default_modified)
+            )
+        } else {
+            "not created yet · created on the first DEFAULT launch".to_string()
+        }
+    );
+
+    let sequential_json = match &modes.sequential {
+        Some(pool) => {
+            cli_println!("  {:<12} {}", "SEQUENTIAL", pool.path.display());
+            let rotation_label =
+                match (pool.rotation_dirs.len(), pool.rotation_dirs.first(), pool.rotation_dirs.last()) {
+                    (0, _, _) => "no rotation dirs yet".to_string(),
+                    (1, Some(only), _) => format!("1 rotation dir ({only})"),
+                    (count, Some(first), Some(last)) => {
+                        format!("{count} rotation dirs ({first} … {last})")
+                    }
+                    _ => "-".to_string(),
+                };
+            cli_println!(
+                "  {:<12} exists · {} · {} · {} files",
+                "",
+                rotation_label,
+                crate::agent_trace::format_bytes(pool.bytes),
+                pool.files
+            );
+            json!({
+                "mode": "SEQUENTIAL",
+                "path": pool.path.display().to_string(),
+                "exists": true,
+                "bytes": pool.bytes,
+                "files": pool.files,
+                "rotation_dirs": pool.rotation_dirs.len(),
+            })
+        }
+        None => {
+            cli_println!(
+                "  {:<12} not found · no SEQUENTIAL context has been created on this machine",
+                "SEQUENTIAL"
+            );
+            json!({"mode": "SEQUENTIAL", "path": null, "exists": false})
+        }
+    };
+
+    json!({
+        "default": {
+            "mode": "DEFAULT",
+            "path": modes.default_path.display().to_string(),
+            "exists": modes.default_exists,
+            "bytes": modes.default_bytes,
+            "files": modes.default_files,
+            "modified": modes
+                .default_modified
+                .map(|time| chrono::DateTime::<Local>::from(time).to_rfc3339()),
+        },
+        "sequential": sequential_json,
+    })
+}
+
+/// Total size and file count of a directory tree.  Symlinks are not followed:
+/// a linked profile tree must not be counted twice.
+fn dir_size_and_files(path: &std::path::Path) -> (u64, u64) {
+    let mut stack = vec![path.to_path_buf()];
+    let mut bytes = 0u64;
+    let mut files = 0u64;
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_symlink() {
+                continue;
+            }
+            if file_type.is_dir() {
+                stack.push(entry.path());
+            } else if let Ok(metadata) = entry.metadata() {
+                bytes += metadata.len();
+                files += 1;
+            }
+        }
+    }
+    (bytes, files)
+}
+
+/// `2026-11-29 10:21` in local time, or `-` when the time is unknown.
+fn format_modified_time(time: Option<std::time::SystemTime>) -> String {
+    let Some(time) = time else {
+        return "-".to_string();
+    };
+    chrono::DateTime::<Local>::from(time)
+        .format("%Y-%m-%d %H:%M")
+        .to_string()
 }
 
 async fn handle_list(
@@ -35770,13 +36142,15 @@ async fn run(
                 .unwrap_or(false);
             if browsers {
                 // `list --browsers` is client-side only — no backend, no session,
-                // no network.  Run inside `spawn_blocking` because
-                // `discover_system_browser_inventory` spawns an OS process
-                // (PowerShell / ps) per call and probes every debug port.
-                tokio::task::spawn_blocking(handle_list_browsers)
+                // no network.  The probe itself runs inside `spawn_blocking`
+                // because it spawns an OS process (PowerShell / ps), probes
+                // every debug port and walks both profile trees; rendering and
+                // the JSON envelope stay on this thread because the JSON
+                // accumulator is thread-local.
+                let snapshot = tokio::task::spawn_blocking(browser_inventory_snapshot)
                     .await
-                    .map_err(|e| CliError(ExitCode::General, format!("list --browsers failed: {e}")))?
-                    .map_err(|e| CliError(ExitCode::General, e))?;
+                    .map_err(|e| CliError(ExitCode::General, format!("list --browsers failed: {e}")))?;
+                render_browser_inventory(&snapshot);
             } else {
                 let verbose = tool_params
                     .get("verbose")
@@ -51787,6 +52161,87 @@ linkGroups:
         let id = "c".repeat(32);
         let (_temp, root) = temp_root_with_unpacked_extension(&id, "Browser4 Extension");
         assert_eq!(Some(id), detect_unpacked_extension_id(&[root]));
+    }
+
+    #[test]
+    fn find_browser4_extension_reports_the_profile_it_came_from() {
+        let id = "e".repeat(32);
+        let (_temp, root) = temp_root_with_unpacked_extension(&id, "Browser4 Extension");
+
+        let (found_id, profile) =
+            find_browser4_extension(std::slice::from_ref(&root)).expect("extension must be found");
+        assert_eq!(id, found_id);
+        assert_eq!(root.join("Default"), profile);
+
+        // A browser without the extension reports nothing: `list --browsers`
+        // must not fall back to the store id and claim it is installed.
+        let empty = test_temp_dir();
+        assert!(find_browser4_extension(&[empty.path().to_path_buf()]).is_none());
+    }
+
+    #[test]
+    fn browser_extension_table_cell_distinguishes_missing_from_unsupported() {
+        let installed = BrowserExtensionStatus {
+            family: "chrome",
+            supported: true,
+            extension_id: Some("f".repeat(32)),
+            profile: None,
+        };
+        let missing = BrowserExtensionStatus {
+            family: "edge",
+            supported: true,
+            extension_id: None,
+            profile: None,
+        };
+        let unsupported = BrowserExtensionStatus {
+            family: "firefox",
+            supported: false,
+            extension_id: None,
+            profile: None,
+        };
+
+        assert_eq!("Yes", installed.table_cell());
+        assert_eq!("No", missing.table_cell());
+        assert_eq!("n/a", unsupported.table_cell());
+    }
+
+    #[test]
+    fn dir_size_and_files_sums_nested_files() {
+        let temp = test_temp_dir();
+        let root = temp.path().join("tree");
+        std::fs::create_dir_all(root.join("nested")).unwrap();
+        std::fs::write(root.join("a.bin"), vec![0u8; 5]).unwrap();
+        std::fs::write(root.join("nested").join("b.bin"), vec![0u8; 7]).unwrap();
+
+        assert_eq!((12, 2), dir_size_and_files(&root));
+        // A tree that does not exist yet is empty, not an error.
+        assert_eq!((0, 0), dir_size_and_files(&root.join("absent")));
+    }
+
+    #[test]
+    fn format_modified_time_reports_unknown_as_a_dash() {
+        assert_eq!("-", format_modified_time(None));
+        let now = std::time::SystemTime::now();
+        assert_eq!(16, format_modified_time(Some(now)).len());
+    }
+
+    #[test]
+    fn sequential_pool_candidates_only_match_sdk_temp_roots_with_a_pool() {
+        let temp = test_temp_dir();
+        let base = temp.path().join("tmp");
+        let pool = base
+            .join("browser4-tester")
+            .join("context")
+            .join("groups")
+            .join("default")
+            .join("PULSAR_CHROME");
+        std::fs::create_dir_all(&pool).unwrap();
+        // A sibling SDK temp tree without browser contexts must not match.
+        std::fs::create_dir_all(base.join("browser4").join("cache")).unwrap();
+        // Nor may a non-SDK directory that happens to hold a context tree.
+        std::fs::create_dir_all(base.join("unrelated").join("context")).unwrap();
+
+        assert_eq!(vec![pool], daemon::sequential_pool_candidates(&[base]));
     }
 
     /// Live smoke test: prints the directories scanned for a locally loaded

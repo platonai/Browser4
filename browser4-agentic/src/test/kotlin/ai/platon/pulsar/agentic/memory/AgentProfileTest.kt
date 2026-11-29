@@ -78,9 +78,56 @@ class AgentProfileTest {
         p.increment("domain_count:zhihu.com")
 
         val rendered = p.render(maxChars = 200)!!
-        assertTrue(rendered.contains("语言偏好") || rendered.contains("language=zh"))
+        assertTrue(rendered.contains("输出语言=简体中文"))
         assertTrue(rendered.contains("amazon.com"))
         assertTrue(rendered.length <= 200)
+    }
+
+    @Test
+    @DisplayName("renderPreference humanizes language values")
+    fun testRenderPreferenceLanguageHumanization() {
+        // zh → 简体中文
+        run {
+            val p = profile("zh1")
+            p.set("language", "zh")
+            assertTrue(p.render()!!.contains("输出语言=简体中文"))
+        }
+        // zh-cn → 简体中文
+        run {
+            val p = profile("zh2")
+            p.set("language", "zh-cn")
+            assertTrue(p.render()!!.contains("输出语言=简体中文"))
+        }
+        // zh-tw → 繁體中文
+        run {
+            val p = profile("zh3")
+            p.set("language", "zh-tw")
+            assertTrue(p.render()!!.contains("输出语言=繁體中文"))
+        }
+        // en → English
+        run {
+            val p = profile("en1")
+            p.set("language", "en")
+            assertTrue(p.render()!!.contains("输出语言=English"))
+        }
+        // en-us → English
+        run {
+            val p = profile("en2")
+            p.set("language", "en-us")
+            assertTrue(p.render()!!.contains("输出语言=English"))
+        }
+        // unknown code → raw value preserved
+        run {
+            val p = profile("xx1")
+            p.set("language", "fr")
+            assertTrue(p.render()!!.contains("输出语言=fr"))
+        }
+        // non-language key stays as-is
+        run {
+            val p = profile("nk1")
+            p.set("timezone", "Asia/Shanghai")
+            assertTrue(p.render()!!.contains("timezone=Asia/Shanghai"))
+        }
     }
 
     @Test

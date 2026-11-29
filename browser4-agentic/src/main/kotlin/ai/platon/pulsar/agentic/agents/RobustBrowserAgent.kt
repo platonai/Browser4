@@ -3072,6 +3072,27 @@ open class RobustBrowserAgent(
             append("\n\n")
             append(CLI_STEP_INTENT_INSTRUCTION)
         }
+        // User language preference: inject an explicit output-language directive
+        // so the model's final answers respect what the profile recorded, not just
+        // the prompt's own English framing. A directive is only appended when the
+        // profile carries an explicit preference — no preference means the model
+        // follows the user's input language naturally.
+        agentMemory.profile.get("language")?.let { lang ->
+            val directive = when (lang.lowercase()) {
+                "zh", "zh-cn", "zh-hans" ->
+                    "你必须使用简体中文（zh-CN）输出所有最终报告、总结和回复。" +
+                        "中间思考过程和工具调用说明可以用英文。"
+                "zh-tw", "zh-hant" ->
+                    "你必須使用繁體中文（zh-TW）輸出所有最終報告、總結和回覆。"
+                "en", "en-us", "en-gb" ->
+                    "You MUST output all final reports, summaries, and replies in English."
+                else -> null
+            }
+            if (directive != null) {
+                append("\n\n")
+                append(directive)
+            }
+        }
         // Operator-supplied guidance goes last, after every engine-owned section.
         val externalAppend = CliAgentPrompt.externalAppend(conf)
         if (externalAppend.isNotEmpty()) {

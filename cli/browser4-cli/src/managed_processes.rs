@@ -267,11 +267,12 @@ fn shutdown_managed_server_processes_matching(
         }
 
         if force {
-            force_stop(pid);
+            let reason = force_stop_with_reason(pid);
             result.forced_pids.push(pid);
             if wait_for_exit(pid, timeout_ms, poll_interval_ms) {
                 result.stopped_pids.push(pid);
             } else {
+                warn_kill_failure(pid, reason);
                 registry_after.push(proc);
                 result.remaining_pids.push(pid);
             }
@@ -285,11 +286,12 @@ fn shutdown_managed_server_processes_matching(
             continue;
         }
 
-        force_stop(pid);
+        let reason = force_stop_with_reason(pid);
         result.forced_pids.push(pid);
         if wait_for_exit(pid, timeout_ms, poll_interval_ms) {
             result.stopped_pids.push(pid);
         } else {
+            warn_kill_failure(pid, reason);
             registry_after.push(proc);
             result.remaining_pids.push(pid);
         }
@@ -1449,15 +1451,17 @@ fn force_stop_pids(mut pids: Vec<u32>) -> ServerKillResult {
     }
 
     let mut result = ServerKillResult::default();
+    let mut attempted: Vec<(u32, Option<String>)> = Vec::with_capacity(pids.len());
     for pid in &pids {
-        force_stop(*pid);
+        attempted.push((*pid, force_stop_with_reason(*pid)));
     }
 
-    for pid in &pids {
-        if wait_for_exit(*pid, WAIT_AFTER_KILL_MS, WAIT_POLL_MS) {
-            result.killed_pids.push(*pid);
+    for (pid, reason) in attempted {
+        if wait_for_exit(pid, WAIT_AFTER_KILL_MS, WAIT_POLL_MS) {
+            result.killed_pids.push(pid);
         } else {
-            result.remaining_pids.push(*pid);
+            warn_kill_failure(pid, reason);
+            result.remaining_pids.push(pid);
         }
     }
 
@@ -2424,27 +2428,243 @@ fn graceful_stop(pid: u32) {
     }
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn force_stop(pid: u32) {
+    let _ = force_stop_with_reason(pid);
+}
+
+/// Force-stop [pid], returning why it could not be done (`None` when it was).
+///
+/// The old implementation ran `Stop-Process -Force -ErrorAction
+/// SilentlyContinue` and ignored the exit status, so a *refused* kill was
+/// indistinguishable from a process that merely took its time: `kill all`
+/// reported "forced N, still running N" for a backend that had been started
+/// from an elevated terminal, leaving the operator with no clue that only an
+/// elevated shell can stop it.
+///
+/// The return value never changes what is *attempted*: the kill order, the
+/// fallbacks and the exit code of `kill all` stay exactly as they were.
+fn force_stop_with_reason(pid: u32) -> Option<String> {
     #[cfg(unix)]
     {
-        let _ = std::process::Command::new("kill")
-            .args(["-KILL", &pid.to_string()])
-            .stderr(std::process::Stdio::null())
-            .status();
+        force_stop_unix(pid)
     }
     #[cfg(windows)]
     {
-        let _ = std::process::Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                &format!(
-                    "Stop-Process -Id {} -Force -ErrorAction SilentlyContinue",
-                    pid
-                ),
-            ])
-            .status();
+        force_stop_windows(pid)
+    }
+}
+
+#[cfg(unix)]
+fn force_stop_unix(pid: u32) -> Option<String> {
+    let output = std::process::Command::new("kill")
+        .args(["-KILL", &pid.to_string()])
+        .output();
+    match output {
+        Ok(output) if output.status.success() => None,
+        Ok(output) => {
+            if !is_process_running(pid) {
+                return None;
+            }
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            // A non-ASCII message means the tool answered in a locale encoding
+            // this process cannot read; report a readable reason instead.
+            if stderr.is_ascii() && !stderr.is_empty() {
+                Some(stderr)
+            } else {
+                Some(kill_refusal_reason(pid))
+            }
+        }
+        Err(error) => {
+            if !is_process_running(pid) {
+                return None;
+            }
+            Some(error.to_string())
+        }
+    }
+}
+
+#[cfg(windows)]
+fn force_stop_windows(pid: u32) -> Option<String> {
+    // `taskkill /T /F` is the preferred tool: it tears down the child tree
+    // (browsers spawned by the backend) and carries the OS error text when
+    // refused.  On hosts where the caller lacks privileges against the target
+    // (higher integrity, different user, service account) it still exits
+    // non-zero but leaves the process alive — in that case each fallback below
+    // re-probes the process table to verify actual termination before moving on.
+    if kill_tool_succeeded("taskkill", &["/PID", &pid.to_string(), "/T", "/F"])
+        || !is_process_running(pid)
+    {
+        return None;
+    }
+
+    // `taskkill` without `/T`: tree traversal can fail independently of the
+    // actual termination permission (e.g. when a child belongs to a different
+    // session).  The single-process kill still succeeds in that case.
+    kill_tool_succeeded("taskkill", &["/PID", &pid.to_string(), "/F"]);
+    if !is_process_running(pid) {
+        return None;
+    }
+
+    // WMI `Win32_Process.Terminate()` — a different termination path that goes
+    // through the WMI provider rather than `taskkill.exe`.  The call still
+    // lands in `TerminateProcess` beneath, but the security context and access
+    // pattern differ enough that this can succeed where `taskkill` could not
+    // (e.g. when the process has an unusual ACL on its kernel object).
+    kill_tool_succeeded(
+        "powershell",
+        &[
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!(
+                "$p=Get-CimInstance Win32_Process -Filter 'ProcessId={}' -EA SilentlyContinue; if ($p) {{ $null=$p | Invoke-CimMethod -MethodName Terminate -EA SilentlyContinue }}",
+                pid
+            ),
+        ],
+    );
+    if !is_process_running(pid) {
+        return None;
+    }
+
+    // `Stop-Process -Force` — the PowerShell cmdlet goes through
+    // `Process.Kill()` which opens with `PROCESS_TERMINATE | SYNCHRONIZE`, a
+    // narrower mask than `taskkill` uses.  It has the same integrity-level
+    // ceiling as the tools above, but covers hosts where `taskkill` is missing.
+    kill_tool_succeeded(
+        "powershell",
+        &[
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!("Stop-Process -Id {} -Force -ErrorAction SilentlyContinue", pid),
+        ],
+    );
+    if !is_process_running(pid) {
+        return None;
+    }
+
+    Some(kill_refusal_reason(pid))
+}
+
+/// Run a kill tool, `true` when it reported success.  Its output is discarded:
+/// these tools answer in the system code page, which is not UTF-8 on a Chinese
+/// Windows and would reach the user as mojibake.
+#[cfg(windows)]
+fn kill_tool_succeeded(program: &str, args: &[&str]) -> bool {
+    std::process::Command::new(program)
+        .args(args)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+/// Readable, locale-independent reason for a kill that did not take effect.
+fn kill_refusal_reason(pid: u32) -> String {
+    #[cfg(windows)]
+    {
+        if outranked_by(pid) {
+            return format!(
+                "access denied - the process runs at a higher integrity level than \
+                 this shell.  Manually stop it with an elevated terminal:\n  \
+                 taskkill /PID {pid} /F /T\n  or: Stop-Process -Id {pid} -Force"
+            );
+        }
+    }
+    format!(
+        "the kill tools (taskkill, PowerShell Stop-Process, WMI Terminate) all \
+         failed to terminate pid {pid}"
+    )
+}
+
+/// True when [pid] runs at a higher integrity level than this process.
+///
+/// Comparing the two token integrity levels is the only probe that answers the
+/// question: Windows' mandatory integrity policy happily *opens* an elevated
+/// process with `PROCESS_TERMINATE` (an `OpenProcess` probe therefore reports a
+/// false "no privilege problem") and refuses only when the kill is dispatched.
+#[cfg(windows)]
+fn outranked_by(pid: u32) -> bool {
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    extern "system" {
+        fn OpenProcess(dwDesiredAccess: u32, bInheritHandle: i32, dwProcessId: u32) -> isize;
+        fn GetCurrentProcess() -> isize;
+        fn CloseHandle(hObject: isize) -> i32;
+    }
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle == 0 {
+        return false;
+    }
+    let target = integrity_level(handle);
+    unsafe { CloseHandle(handle) };
+    match (target, integrity_level(unsafe { GetCurrentProcess() })) {
+        (Some(target), Some(own)) => target > own,
+        _ => false,
+    }
+}
+
+/// Integrity level carried by [process]'s token (`SECURITY_MANDATORY_*_RID`).
+#[cfg(windows)]
+fn integrity_level(process: isize) -> Option<u32> {
+    const TOKEN_QUERY: u32 = 0x0008;
+    const TOKEN_INTEGRITY_LEVEL: i32 = 25;
+    extern "system" {
+        fn CloseHandle(hObject: isize) -> i32;
+        fn OpenProcessToken(process: isize, access: u32, token: *mut isize) -> i32;
+        fn GetTokenInformation(
+            token: isize,
+            class: i32,
+            info: *mut std::ffi::c_void,
+            len: u32,
+            returned: *mut u32,
+        ) -> i32;
+        fn GetSidSubAuthorityCount(sid: *mut std::ffi::c_void) -> *mut u8;
+        fn GetSidSubAuthority(sid: *mut std::ffi::c_void, index: u32) -> *mut u32;
+    }
+    let mut token: isize = 0;
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
+        return None;
+    }
+    // `TOKEN_MANDATORY_LABEL` is a `SID_AND_ATTRIBUTES` whose `Sid` points into
+    // this buffer, so it must outlive the sub-authority reads below.
+    let mut buffer = [0u64; 64];
+    let mut returned: u32 = 0;
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TOKEN_INTEGRITY_LEVEL,
+            buffer.as_mut_ptr().cast(),
+            (std::mem::size_of_val(&buffer)) as u32,
+            &mut returned,
+        )
+    };
+    unsafe { CloseHandle(token) };
+    if ok == 0 {
+        return None;
+    }
+
+    let sid = buffer[0] as *mut std::ffi::c_void;
+    if sid.is_null() {
+        return None;
+    }
+    let count = unsafe { GetSidSubAuthorityCount(sid) };
+    if count.is_null() || unsafe { *count } == 0 {
+        return None;
+    }
+    let authority = unsafe { GetSidSubAuthority(sid, (*count - 1) as u32) };
+    if authority.is_null() {
+        return None;
+    }
+    Some(unsafe { *authority })
+}
+
+/// Report a pid that survived a force-kill, with the reason when one is known.
+fn warn_kill_failure(pid: u32, reason: Option<String>) {
+    match reason {
+        Some(reason) => eprintln!("  [kill] pid {pid} could not be stopped: {reason}"),
+        None => eprintln!("  [kill] pid {pid} could not be stopped (reason unknown)"),
     }
 }
 
@@ -2457,19 +2677,10 @@ fn force_stop_browser_process(pid: u32) {
 
     #[cfg(windows)]
     {
-        let taskkill_failed = match std::process::Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-        {
-            Ok(status) => !status.success(),
-            Err(_) => true,
-        };
-
-        if taskkill_failed {
-            force_stop(pid);
-        }
+        // `force_stop_with_reason` already carries the full Windows kill chain
+        // (taskkill /T /F → taskkill /F → WMI Terminate → Stop-Process), so the
+        // browser-specific path no longer needs a bespoke fallback.
+        let _ = force_stop_with_reason(pid);
     }
 }
 
@@ -3560,5 +3771,36 @@ mod tests {
         let result = BrowserKillResult::default();
         assert!(result.killed_pids.is_empty());
         assert!(result.remaining_pids.is_empty());
+    }
+
+    /// A successful kill must stay silent: `kill all` only gained a *reason*
+    /// for the pids it could not stop, and a false complaint on a normal kill
+    /// would turn every run into a warning.
+    #[cfg(windows)]
+    #[test]
+    fn test_force_stop_with_reason_is_silent_for_a_killable_child() {
+        use std::process::{Command, Stdio};
+
+        let mut child = Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep 30"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("the sleeper must start");
+        let pid = child.id();
+
+        assert_eq!(
+            force_stop_with_reason(pid),
+            None,
+            "a same-privilege child is killed without a reason"
+        );
+        let _ = child.wait();
+        // The pid stays openable while this handle lives, and termination is
+        // asynchronous, so poll instead of asserting on the first read.
+        drop(child);
+        assert!(
+            wait_for_exit(pid, 2_000, 50),
+            "the killed child must disappear from the process table"
+        );
     }
 }

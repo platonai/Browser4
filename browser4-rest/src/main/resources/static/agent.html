@@ -3,38 +3,316 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark">
+<meta name="color-scheme" content="light dark">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src http: https:; img-src data:; base-uri 'none'; form-action 'none'">
 <meta name="description" content="Browser4：在浏览器里提交 agent 任务、实时看每一步、插话、停止、读结果。">
 <title>Browser4 · agent run -i 的网页版</title>
+<!-- Theme bootstrap. It runs before the stylesheet is parsed, so the first paint already
+     has the right palette instead of flashing dark on a light page. The main script below
+     keeps these two attributes current; `data-theme-choice` keeps "auto" for the dialog. -->
+<script>
+  (() => {
+    const root = document.documentElement;
+    let choice = 'auto';
+    try { choice = localStorage.getItem('b4.agent.web.theme') || 'auto'; } catch (ignored) { /* file:// */ }
+    if (choice !== 'light' && choice !== 'dark') choice = 'auto';
+    const prefersDark = !window.matchMedia || window.matchMedia('(prefers-color-scheme: dark)').matches;
+    root.dataset.theme = choice === 'auto' ? (prefersDark ? 'dark' : 'light') : choice;
+    root.dataset.themeChoice = choice;
+  })();
+</script>
 <style>
   :root {
+    /* Native form controls, scrollbars and dialogs follow this: the meta tag below only
+       picks the palette for the very first paint, these two blocks own it afterwards. */
+    color-scheme: dark;
+
+    /* One palette, one indirection: nothing below this block (or the light block that
+       follows it) names a colour. Every rule reads a token, so a second theme is a data
+       swap instead of a second stylesheet. */
+
+    /* surfaces */
     --bg: #0f1419;
+    --bg-glow: #17222e;
     --panel: #161d26;
     --panel2: #1c2530;
     --panel3: #212c39;
+    --surface-sunken: #0d131a;
+    --surface-code: #0b1117;
+    --surface-deep: #0a0f14;
+    --surface-input: #0c1218;
+    --surface-hover: #1a2430;
+    --surface-hover2: #16202b;
+    --surface-active: #10202f;
+    --surface-mine: #122131;
+    --surface-section: #121a22;
+    --surface-answer: #101820;
+    --surface-divider: #0d151d;
+    --surface-toast: #1c2a38;
+    --surface-stat: rgba(28, 37, 48, .85);
+    --surface-chip: rgba(12, 18, 24, .7);
+
+    /* lines */
     --border: #2c3a48;
     --border-soft: #22303d;
+    --border-strong: #3a4b5c;
+    --border-step: #141d26;
+    --border-focus: #33506a;
+    --border-accent: #3f6d94;
+    --border-accent-muted: #2f4a63;
+    --border-result: #2d4d67;
+    --border-blue: #1f4c78;
+    --border-purple: #4b3a6b;
+    --border-ex-hover: #3f5568;
+
+    /* text */
     --text: #d7e1ea;
+    --text-soft: #c3d2de;
+    --text-strong: #fff;
+    --text-code: #b9c8d4;
+    --text-answer: #e2eaf1;
+    --text-confirm: #c0d4e6;
+    --text-intent-done: #a9bccb;
+    --text-time: #5d7284;
     --muted: #8ba0b0;
     --muted2: #6d8395;
+    --placeholder: #5f7383;
+    --link-hover: #76b8ec;
+    --brand-mark-fg: #0d1117;
+
+    /* accents: the four status hues, plus the primary action */
     --green: #3fb950;
     --yellow: #d29922;
     --red: #f85149;
     --blue: #58a6ff;
     --purple: #bc8cff;
+    --primary: #1f6feb;
+    --primary-hover: #3b8bfa;
+    --on-primary: #fff;
+
+    /* status tones: a foreground/border/background triple per outcome */
+    --ok-bg: #10241a;
+    --ok-border: #245c33;
+    --ok-fg-soft: #b7f0c3;
+    --err-bg: #2a1211;
+    --err-border: #6a2624;
+    --err-fg-soft: #ffc9c6;
+    --err-code-bg: #1d0d0c;
+    --err-code-border: #5c2220;
+    --err-code-fg: #ffd9d6;
+    --err-btn-fg: #ffb4b0;
+    --err-btn-bg-hover: #3a1715;
+    --err-btn-border-hover: #8a322f;
+    --err-hint-fg: #e8b4b0;
+    --err-live-fg: #ff9c98;
+    --err-clear-fg: #e68888;
+    --warn-bg: #241d0c;
+    --warn-border: #5a4415;
+    --warn-fg-soft: #dcc38a;
+    --warn-fg-strong: #ffdd9a;
+    --warn-countdown-fg: #e6b86a;
+
+    /* washes over the page background */
+    --sidebar-bg: #151c23;
+    --page-bg: #1a2129;
+    --wash: rgba(255, 255, 255, .02);
+    --wash-faint: rgba(255, 255, 255, .018);
+    --wash-strong: rgba(255, 255, 255, .03);
+    --wash-code: rgba(255, 255, 255, .08);
+    --wash-quote: rgba(63, 109, 148, .08);
+    --scrim: rgba(0, 0, 0, .25);
+    --overlay: rgba(5, 8, 11, .7);
+
+    /* gradients */
+    --grad-page: radial-gradient(1200px 600px at 80% -10%, var(--bg-glow) 0%, var(--bg) 55%);
+    --grad-brand: linear-gradient(135deg, var(--blue), var(--green));
+    --grad-primary: linear-gradient(180deg, #2f81f7, #1f6feb);
+    --grad-primary-hover: linear-gradient(180deg, #3b8bfa, #2777f0);
+    --grad-intent: linear-gradient(90deg, rgba(88,166,255,.12), rgba(88,166,255,.03) 70%, transparent);
+    --grad-result: radial-gradient(900px 240px at 15% -20%, rgba(47,129,247,.20), transparent 70%), linear-gradient(180deg, #17232f, var(--panel) 260px);
+    --grad-result-failed: radial-gradient(900px 240px at 15% -20%, rgba(248,81,73,.16), transparent 70%), linear-gradient(180deg, #1f1a1c, var(--panel) 260px);
+    --grad-result-cancelled: radial-gradient(900px 240px at 15% -20%, rgba(210,153,34,.14), transparent 70%), linear-gradient(180deg, #1e1c15, var(--panel) 260px);
+    --grad-composer: linear-gradient(180deg, rgba(15,20,25,0), rgba(15,20,25,.86) 34%, rgba(15,20,25,.97));
+
+    /* elevation + halos: whole shadows, so a light theme can soften them */
+    --shadow-card: 0 10px 30px rgba(0, 0, 0, 0.16);
+    --shadow-sidebar: 8px 0 30px rgba(0, 0, 0, 0.18);
+    --shadow-drawer: 12px 0 44px rgba(0, 0, 0, 0.55);
+    --shadow-brand: 0 10px 30px rgba(63, 185, 80, .18);
+    --shadow-composer: 0 18px 50px rgba(0, 0, 0, .38);
+    --shadow-composer-docked: 0 -12px 44px rgba(0, 0, 0, .42);
+    --shadow-composer-focus: 0 18px 50px rgba(0,0,0,.5), 0 0 0 1px rgba(88,166,255,.18);
+    --shadow-dialog: 0 30px 80px rgba(0, 0, 0, .6);
+    --shadow-toast: 0 12px 30px rgba(0, 0, 0, .4);
+    --ring-ok: 0 0 0 6px rgba(63,185,80,.08);
+    --ring-err: 0 0 0 6px rgba(248,81,73,.08);
+    --ring-warn: 0 0 0 6px rgba(210,153,34,.08);
+
+    /* the example chips: one dashed line + one hover hue per task category */
+    --ex-web-line: #2b5070;
+    --ex-web-accent: #4d9ad2;
+    --ex-web-wash: rgba(77,154,210,.08);
+    --ex-form-line: #3a5a3a;
+    --ex-form-accent: #6db86d;
+    --ex-form-wash: rgba(109,184,109,.08);
+    --ex-sql-line: #6b4d2b;
+    --ex-sql-accent: #d2a66a;
+    --ex-sql-wash: rgba(210,166,106,.08);
+    --ex-file-line: #4a3a5a;
+    --ex-file-accent: #a676d2;
+    --ex-file-wash: rgba(166,118,210,.08);
+    --ex-compare-line: #5a4a2b;
+    --ex-compare-accent: #d2b86a;
+    --ex-compare-wash: rgba(210,184,106,.08);
+    --ex-data-line: #2b5a5a;
+    --ex-data-accent: #6ad2c8;
+    --ex-data-wash: rgba(106,210,200,.08);
+
     --mono: ui-monospace, SFMono-Regular, Consolas, "Courier New", monospace;
     /* Left column width; 0 when the sidebar is collapsed (see body.sidebar-collapsed). */
     --sidebar-w: 288px;
     /* Measured from the docked composer at runtime (see observeComposer). */
     --composer-h: 172px;
   }
+  /* Light: the same token names, re-valued. Every hue that carries text is darkened until
+     it clears 4.5:1 on `--panel`; the dark palette's tinted borders become pale lines and
+     its coloured washes become warm neutrals. No rule below this block changes. */
+  :root[data-theme="light"] {
+    color-scheme: light;
+
+    --bg: #f7f8fa;
+    --bg-glow: #e7eef6;
+    --panel: #ffffff;
+    --panel2: #f4f6f9;
+    --panel3: #eaeef3;
+    --surface-sunken: #f6f8fa;
+    --surface-code: #f1f4f7;
+    --surface-deep: #f6f8fa;
+    --surface-input: #ffffff;
+    --surface-hover: #eef2f6;
+    --surface-hover2: #f1f4f8;
+    --surface-active: #e6f0fb;
+    --surface-mine: #eaf3fe;
+    --surface-section: #f7f9fb;
+    --surface-answer: #f4faf6;
+    --surface-divider: #f0f3f7;
+    --surface-toast: #ffffff;
+    --surface-stat: rgba(244, 246, 249, .92);
+    --surface-chip: rgba(255, 255, 255, .82);
+
+    --border: #d5dbe2;
+    --border-soft: #e4e9ef;
+    --border-strong: #b8c2cd;
+    --border-step: #edf0f4;
+    --border-focus: #8fbdf0;
+    --border-accent: #7fa8cb;
+    --border-accent-muted: #c6d5e2;
+    --border-result: #a9c8e3;
+    --border-blue: #a8c9ea;
+    --border-purple: #d8c6f2;
+    --border-ex-hover: #9fb0c2;
+
+    --text: #1f2733;
+    --text-soft: #37414c;
+    --text-strong: #0b1116;
+    --text-code: #2c3540;
+    --text-answer: #1b2430;
+    --text-confirm: #333d48;
+    --text-intent-done: #4b5764;
+    --text-time: #7b8794;
+    --muted: #5a6673;
+    --muted2: #64707d;
+    --placeholder: #6b7681;
+    --link-hover: #0b5fc0;
+    --brand-mark-fg: #fff;
+
+    /* Same four hues, two steps darker: #58a6ff on white is 2.4:1, #0969da is 4.6:1. */
+    --green: #1a7f37;
+    --yellow: #9a6700;
+    --red: #cf222e;
+    --blue: #0969da;
+    --purple: #8250df;
+    --primary: #1f6feb;
+    --primary-hover: #3b8bfa;
+    --on-primary: #fff;
+
+    --ok-bg: #e9f7ed;
+    --ok-border: #8ed3a1;
+    --ok-fg-soft: #0f5323;
+    --err-bg: #fdf0ef;
+    --err-border: #f3b7b3;
+    --err-fg-soft: #a40e26;
+    --err-code-bg: #ffe7e4;
+    --err-code-border: #f0a9a4;
+    --err-code-fg: #82071e;
+    --err-btn-fg: #a40e26;
+    --err-btn-bg-hover: #ffddda;
+    --err-btn-border-hover: #dd8b87;
+    --err-hint-fg: #9c2b2b;
+    --err-live-fg: #cf222e;
+    --err-clear-fg: #cf222e;
+    --warn-bg: #fff8e3;
+    --warn-border: #e2c97c;
+    --warn-fg-soft: #7d4e00;
+    --warn-fg-strong: #7d4e00;
+    --warn-countdown-fg: #9a6700;
+
+    --sidebar-bg: #e6e8eb;
+    --page-bg: #ffffff;
+
+    --wash: rgba(15, 23, 32, .022);
+    --wash-faint: rgba(15, 23, 32, .016);
+    --wash-strong: rgba(15, 23, 32, .035);
+    --wash-code: rgba(15, 23, 32, .07);
+    --wash-quote: rgba(9, 105, 218, .05);
+    --scrim: rgba(15, 23, 32, .06);
+    --overlay: rgba(15, 23, 32, .38);
+
+    --grad-page: radial-gradient(1200px 600px at 80% -10%, var(--bg-glow) 0%, var(--bg) 55%);
+    --grad-intent: linear-gradient(90deg, rgba(9,105,218,.10), rgba(9,105,218,.02) 70%, transparent);
+    --grad-result: radial-gradient(900px 240px at 15% -20%, rgba(9,105,218,.07), transparent 70%), linear-gradient(180deg, #ffffff, var(--panel) 260px);
+    --grad-result-failed: radial-gradient(900px 240px at 15% -20%, rgba(207,34,46,.07), transparent 70%), linear-gradient(180deg, #fffafa, var(--panel) 260px);
+    --grad-result-cancelled: radial-gradient(900px 240px at 15% -20%, rgba(154,103,0,.07), transparent 70%), linear-gradient(180deg, #fffdf4, var(--panel) 260px);
+    --grad-composer: linear-gradient(180deg, rgba(247,248,250,0), rgba(247,248,250,.86) 34%, rgba(247,248,250,.97));
+
+    --shadow-card: 0 6px 18px rgba(15, 23, 32, .06);
+    --shadow-sidebar: 6px 0 22px rgba(15, 23, 32, .05);
+    --shadow-drawer: 10px 0 34px rgba(15, 23, 32, .18);
+    --shadow-brand: 0 8px 24px rgba(26, 127, 55, .14);
+    --shadow-composer: 0 12px 32px rgba(15, 23, 32, .10);
+    --shadow-composer-docked: 0 -8px 28px rgba(15, 23, 32, .10);
+    --shadow-composer-focus: 0 12px 32px rgba(15, 23, 32, .14), 0 0 0 1px rgba(9, 105, 218, .22);
+    --shadow-dialog: 0 24px 60px rgba(15, 23, 32, .22);
+    --shadow-toast: 0 10px 24px rgba(15, 23, 32, .14);
+    --ring-ok: 0 0 0 6px rgba(26, 127, 55, .10);
+    --ring-err: 0 0 0 6px rgba(207, 34, 46, .10);
+    --ring-warn: 0 0 0 6px rgba(154, 103, 0, .10);
+
+    --ex-web-line: #a8c9ea;
+    --ex-web-accent: #0969da;
+    --ex-web-wash: rgba(9, 105, 218, .07);
+    --ex-form-line: #a9d7ac;
+    --ex-form-accent: #1a7f37;
+    --ex-form-wash: rgba(26, 127, 55, .07);
+    --ex-sql-line: #e0c08a;
+    --ex-sql-accent: #9a6700;
+    --ex-sql-wash: rgba(154, 103, 0, .07);
+    --ex-file-line: #cfb8e8;
+    --ex-file-accent: #8250df;
+    --ex-file-wash: rgba(130, 80, 223, .07);
+    --ex-compare-line: #e3d29d;
+    --ex-compare-accent: #8a6d00;
+    --ex-compare-wash: rgba(138, 109, 0, .07);
+    --ex-data-line: #9ed8d2;
+    --ex-data-accent: #0f766e;
+    --ex-data-wash: rgba(15, 118, 110, .07);
+  }
   * { box-sizing: border-box; }
   html, body { margin: 0; }
   html { scroll-padding-bottom: calc(var(--composer-h) + 28px); }
   body {
     min-height: 100vh;
-    background: radial-gradient(1200px 600px at 80% -10%, #17222e 0%, var(--bg) 55%) fixed;
+    background: var(--page-bg);
     color: var(--text);
     font: 14px/1.6 -apple-system, "Segoe UI", Roboto, "Helvetica Neue", "PingFang SC", "Microsoft YaHei", sans-serif;
     /* Right column: the sidebar offset plus the shell's own padding. */
@@ -45,23 +323,30 @@
   a { color: var(--blue); text-decoration: none; }
   a:hover { text-decoration: underline; }
   code, kbd, pre, .mono { font-family: var(--mono); }
-  code { background: #0b1117; border: 1px solid var(--border-soft); border-radius: 5px; padding: 1px 5px; font-size: 12.5px; }
+  code { background: var(--surface-code); border: 1px solid var(--border-soft); border-radius: 5px; padding: 1px 5px; font-size: 12.5px; }
   kbd {
     font-size: 11px; padding: 1px 5px; border-radius: 4px; color: var(--muted);
     border: 1px solid var(--border); border-bottom-width: 2px; background: var(--panel2);
   }
   .hidden { display: none !important; }
-  .wrap { max-width: 1120px; margin: 0 auto; }
+  .wrap { max-width: 760px; margin: 0 auto; }
+  body.sidebar-collapsed .wrap { margin-left: auto; margin-right: auto; }
 
   /* ---------- header ---------- */
   header.top {
     display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 16px;
   }
+  /* Once a task runs (composer is docked) the top bar tightens so the result owns the page
+     rather than fighting a big header for space. Idle stays relaxed. */
+  body.composer-docked header.top { margin-bottom: 4px; gap: 8px; }
+  body.composer-docked header.top h1 { display: none; }
+  body.composer-docked .top-links { display: none; }
+  body.composer-docked .logo { width: 28px; height: 28px; border-radius: 8px; font-size: 13px; }
   .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
   .logo {
     width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center;
-    font: 800 15px/1 -apple-system, "Segoe UI", Roboto, sans-serif; letter-spacing: .3px; color: #0d1117;
-    background: linear-gradient(135deg, #58a6ff, #3fb950); flex: none;
+    font: 800 15px/1 -apple-system, "Segoe UI", Roboto, sans-serif; letter-spacing: .3px; color: var(--brand-mark-fg);
+    background: var(--grad-brand); flex: none;
   }
   h1 { font-size: 18px; line-height: 1.25; margin: 0; font-weight: 650; }
   .top-right { margin-left: auto; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 12.5px; }
@@ -83,14 +368,14 @@
   .idle-hero { text-align: center; max-width: 680px; margin: 0 auto 22px; }
   .idle-logo {
     width: 46px; height: 46px; margin: 0 auto 14px; border-radius: 14px; display: grid; place-items: center;
-    font: 800 17px/1 -apple-system, "Segoe UI", Roboto, sans-serif; letter-spacing: .3px; color: #0d1117;
-    background: linear-gradient(135deg, #58a6ff, #3fb950); box-shadow: 0 10px 30px rgba(63, 185, 80, .18);
+    font: 800 17px/1 -apple-system, "Segoe UI", Roboto, sans-serif; letter-spacing: .3px; color: var(--brand-mark-fg);
+    background: var(--grad-brand); box-shadow: var(--shadow-brand);
   }
   .idle-hero h2 { margin: 0 0 8px; font-size: 24px; line-height: 1.3; font-weight: 680; letter-spacing: .2px; }
   .idle-hero p { margin: 0; color: var(--muted); font-size: 13.5px; line-height: 1.6; }
   .card {
     background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
-    padding: 14px 16px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.16);
+    padding: 14px 16px; box-shadow: var(--shadow-card);
   }
 
   /* ---------- layout: a fixed session column on the left, content on the right ---------- */
@@ -98,30 +383,29 @@
     position: fixed; top: 0; bottom: 0; left: 0; z-index: 40;
     width: var(--sidebar-w); display: flex; flex-direction: column; gap: 9px;
     padding: 16px 12px 14px; overflow: hidden;
-    background: var(--panel); border-right: 1px solid var(--border);
-    box-shadow: 8px 0 30px rgba(0, 0, 0, 0.18);
+    background: var(--sidebar-bg);
   }
   body.sidebar-collapsed .sidebar { display: none; }
   .sidebar-head { display: flex; align-items: center; gap: 6px; flex: none; }
-  .sidebar-title { font-size: 12.5px; font-weight: 650; letter-spacing: .2px; }
+  .sidebar-title { font-size: 13.5px; font-weight: 650; letter-spacing: .2px; }
   .sidebar-head .spacer { flex: 1; }
   .sidebar-head .btn { padding: 2px 7px; }
   .btn.spin { animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
   .session-tree { flex: 1 1 auto; overflow-y: auto; display: flex; flex-direction: column; gap: 7px; min-height: 40px; }
-  .ws-group { border: 1px solid var(--border-soft); border-radius: 10px; overflow: hidden; background: #0d131a; }
+  .ws-group { border: 1px solid var(--border-soft); border-radius: 10px; overflow: hidden; background: var(--surface-sunken); }
   .ws-head {
     width: 100%; display: flex; align-items: center; gap: 6px; padding: 6px 8px;
-    background: var(--panel2); color: var(--text); border: 0; font: inherit; font-size: 12px;
+    background: var(--panel2); color: var(--text); border: 0; font: inherit; font-size: 13px;
     font-weight: 600; cursor: pointer; text-align: left;
   }
-  .ws-head:hover { background: #1a2430; }
-  .ws-head .chev { color: var(--muted); font-size: 10px; transition: transform .12s ease; flex: none; }
+  .ws-head:hover { background: var(--surface-hover); }
+  .ws-head .chev { color: var(--muted); font-size: 11px; transition: transform .12s ease; flex: none; }
   .ws-group.collapsed .ws-head .chev { transform: rotate(-90deg); }
   .ws-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .ws-badge { margin-left: auto; font-size: 10.5px; color: var(--muted); font-weight: 500; }
+  .ws-badge { margin-left: auto; font-size: 11.5px; color: var(--muted); font-weight: 500; }
   .ws-path {
-    padding: 0 8px 5px; font-size: 10.5px; color: var(--muted2);
+    padding: 0 8px 5px; font-size: 11.5px; color: var(--muted2);
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .ws-group.collapsed .ws-path, .ws-group.collapsed .ws-body { display: none; }
@@ -132,37 +416,74 @@
     background: transparent; border: 0; border-top: 1px solid var(--border-soft); font: inherit;
   }
   .sess:hover { background: var(--panel2); }
-  .sess.active { background: #10202f; box-shadow: inset 2px 0 0 var(--blue); }
+  .sess.active { background: var(--surface-active); box-shadow: inset 2px 0 0 var(--blue); }
   .sess-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
   .sess-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); flex: none; }
   .sess-dot.live { background: var(--green); }
   .sess-dot.running { background: var(--blue); animation: pulse 1.4s ease-in-out infinite; }
-  .sess-name { font-family: var(--mono); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .sess-now { margin-left: auto; font-size: 10px; color: var(--blue); flex: none; }
-  .sess-meta { font-size: 10.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .sidebar-empty { font-size: 11.5px; color: var(--muted); padding: 6px 2px; line-height: 1.5; }
+  .sess-name { font-family: var(--mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* A task title is prose, not an id: only the unnamed fallback is monospaced. */
+  .sess-name.friendly { font-family: inherit; font-size: 13px; font-weight: 500; }
+  .sess-now { margin-left: auto; font-size: 11px; color: var(--blue); flex: none; }
+  .sess-meta { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sidebar-empty { font-size: 12.5px; color: var(--muted); padding: 6px 2px; line-height: 1.5; }
   .sidebar-foot { display: flex; gap: 7px; }
   .sidebar-foot .btn { flex: 1; justify-content: center; }
   /* A restored session reads like a transcript, not like a live run. */
   .restore-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 2px 2px 8px; }
-  .restore-title { font-size: 12.5px; font-weight: 650; }
+  .restore-title { font-size: 13.5px; font-weight: 650; }
   .restore-actions { margin-left: auto; display: flex; gap: 7px; flex-wrap: wrap; }
   .turn-role {
     font-size: 10px; font-weight: 600; letter-spacing: .3px; text-transform: uppercase;
     color: var(--muted); border: 1px solid var(--border-soft); border-radius: 5px; padding: 0 5px;
   }
-  .turn-role.task { color: var(--green); border-color: #245c33; }
-  .turn-role.model { color: var(--purple); border-color: #4b3a6b; }
-  .turn-role.tool { color: var(--blue); border-color: #1f4c78; }
+  .turn-role.task { color: var(--green); border-color: var(--ok-border); }
+  .turn-role.model { color: var(--purple); border-color: var(--border-purple); }
+  .turn-role.tool { color: var(--blue); border-color: var(--border-blue); }
   .turn-role.result { color: var(--muted2); }
-  .turn-role.user { color: var(--yellow); border-color: #5a4415; }
+  .turn-role.user { color: var(--yellow); border-color: var(--warn-border); }
   .turn-role.outcome { color: var(--muted); }
-  .turn-text { font-size: 12.5px; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .turn-text { font-size: 13.5px; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+  /* ---------- task nav: dots that switch between tasks inside the active session ---------- */
+  .task-nav {
+    position: fixed; top: 50%; transform: translateY(-50%);
+    /* Dots float in the gutter between sidebar and main content, clear of both surfaces. */
+    left: calc(var(--sidebar-w) + 10px); z-index: 35;
+    display: flex; flex-direction: column; gap: 10px;
+    padding: 8px 4px 8px 0;
+    transition: left .16s ease;
+  }
+  .task-nav.hidden { display: none !important; }
+  .task-nav .dot {
+    appearance: none; border: 0; background: var(--panel3);
+    width: 10px; height: 10px; border-radius: 50%;
+    padding: 0; cursor: pointer; position: relative;
+    transition: width .15s ease, height .15s ease, background .15s ease, box-shadow .15s ease;
+  }
+  .task-nav .dot:hover { background: var(--text); transform: scale(1.2); }
+  .task-nav .dot.active {
+    background: var(--blue); width: 14px; height: 14px;
+    box-shadow: 0 0 0 3px var(--surface-active);
+  }
+  .task-nav .dot .tip {
+    position: absolute; left: 18px; top: 50%; transform: translateY(-50%);
+    background: var(--panel3); color: var(--text); padding: 4px 8px; border-radius: 5px;
+    font-size: 11px; white-space: nowrap; pointer-events: none; opacity: 0;
+    transition: opacity .12s ease; border: 1px solid var(--border-soft);
+    max-width: 200px; overflow: hidden; text-overflow: ellipsis;
+  }
+  .task-nav .dot:hover .tip { opacity: 1; }
+  /* Hide dot rail when sidebar is gone or when the viewport is too narrow. */
+  body.sidebar-collapsed .task-nav { display: none !important; }
+  @media (max-width: 940px) {
+    .task-nav { display: none !important; }
+  }
 
   @media (max-width: 940px) {
     /* Narrow screens: the sidebar becomes a drawer over the content instead of a column. */
     body { --sidebar-w: 0px; padding-left: 22px; }
-    .sidebar { width: min(330px, 86vw); z-index: 50; box-shadow: 12px 0 44px rgba(0, 0, 0, 0.55); }
+    .sidebar { width: min(330px, 86vw); z-index: 50; box-shadow: var(--shadow-drawer); }
   }
 
   /* ---------- pills / badges / buttons ---------- */
@@ -172,10 +493,10 @@
     background: var(--panel2); white-space: nowrap;
   }
   .pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; opacity: .9; }
-  .pill.ok { color: var(--green); border-color: #245c33; background: #10241a; }
-  .pill.busy { color: var(--blue); border-color: #1f4c78; background: #10202f; }
-  .pill.warn { color: var(--yellow); border-color: #5a4415; background: #241d0c; }
-  .pill.err { color: var(--red); border-color: #6a2624; background: #2a1211; }
+  .pill.ok { color: var(--green); border-color: var(--ok-border); background: var(--ok-bg); }
+  .pill.busy { color: var(--blue); border-color: var(--border-blue); background: var(--surface-active); }
+  .pill.warn { color: var(--yellow); border-color: var(--warn-border); background: var(--warn-bg); }
+  .pill.err { color: var(--red); border-color: var(--err-border); background: var(--err-bg); }
   .pill.idle { color: var(--muted); }
   .pill.pulse::before { animation: pulse 1.4s ease-in-out infinite; }
   @keyframes pulse { 0%,100% { opacity: .35; } 50% { opacity: 1; } }
@@ -185,10 +506,10 @@
     font-size: 11px; font-weight: 600; border: 1px solid var(--border); color: var(--muted);
     background: var(--panel2); white-space: nowrap;
   }
-  .badge.ok { color: var(--green); border-color: #245c33; }
-  .badge.err { color: var(--red); border-color: #6a2624; }
-  .badge.busy { color: var(--blue); border-color: #1f4c78; }
-  .badge.info { color: var(--purple); border-color: #4b3a6b; }
+  .badge.ok { color: var(--green); border-color: var(--ok-border); }
+  .badge.err { color: var(--red); border-color: var(--err-border); }
+  .badge.busy { color: var(--blue); border-color: var(--border-blue); }
+  .badge.info { color: var(--purple); border-color: var(--border-purple); }
 
   .btn {
     appearance: none; display: inline-flex; align-items: center; justify-content: center; gap: 7px;
@@ -196,18 +517,18 @@
     border-radius: 9px; padding: 8px 13px; font: inherit; font-size: 13px; cursor: pointer;
     transition: background .12s ease, border-color .12s ease, transform .05s ease;
   }
-  .btn:hover:not(:disabled) { background: var(--panel3); border-color: #3a4b5c; }
+  .btn:hover:not(:disabled) { background: var(--panel3); border-color: var(--border-strong); }
   .btn:active:not(:disabled) { transform: translateY(1px); }
   .btn:disabled { opacity: .55; cursor: not-allowed; }
   .btn:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible {
     outline: 2px solid var(--blue); outline-offset: 2px;
   }
   .btn.primary {
-    background: linear-gradient(180deg, #2f81f7, #1f6feb); border-color: #1f6feb; color: #fff; font-weight: 600;
+    background: var(--grad-primary); border-color: var(--primary); color: var(--on-primary); font-weight: 600;
   }
-  .btn.primary:hover:not(:disabled) { background: linear-gradient(180deg, #3b8bfa, #2777f0); border-color: #3b8bfa; }
-  .btn.danger { color: #ffb4b0; border-color: #6a2624; background: #2a1211; }
-  .btn.danger:hover:not(:disabled) { background: #3a1715; border-color: #8a322f; }
+  .btn.primary:hover:not(:disabled) { background: var(--grad-primary-hover); border-color: var(--primary-hover); }
+  .btn.danger { color: var(--err-btn-fg); border-color: var(--err-border); background: var(--err-bg); }
+  .btn.danger:hover:not(:disabled) { background: var(--err-btn-bg-hover); border-color: var(--err-btn-border-hover); }
   .btn .spinner {
     display: inline-block; width: 12px; height: 12px; border: 2px solid currentColor;
     border-right-color: transparent; border-radius: 50%;
@@ -218,6 +539,12 @@
   .btn.ghost:hover:not(:disabled) { background: var(--panel2); }
   .btn.small { padding: 5px 10px; font-size: 12px; border-radius: 8px; }
   .btn.big { padding: 11px 18px; font-size: 14.5px; border-radius: 10px; }
+  /* Arrow-only submit: a fixed square so the label never reflows the row. */
+  .btn.icon { width: 36px; height: 36px; padding: 0; font-size: 17px; line-height: 1; }
+  .btn.icon .spinner { margin-right: 0; }
+  /* While a task runs the same button is the stop control, so it reads as one. */
+  .btn.icon.stop { background: var(--err-bg); border-color: var(--err-border); color: var(--err-btn-fg); }
+  .btn.icon.stop:hover:not(:disabled) { background: var(--err-btn-bg-hover); border-color: var(--err-btn-border-hover); }
   .linkbtn {
     appearance: none; border: 0; background: none; color: var(--blue); cursor: pointer;
     font: inherit; font-size: 12px; padding: 0;
@@ -227,19 +554,19 @@
   /* ---------- banner ---------- */
   .banner {
     display: flex; gap: 10px; align-items: flex-start; padding: 11px 13px;
-    border-radius: 10px; background: #2a1211; border: 1px solid #6a2624; color: #ffc9c6; font-size: 12.5px;
+    border-radius: 10px; background: var(--err-bg); border: 1px solid var(--err-border); color: var(--err-fg-soft); font-size: 12.5px;
   }
   .banner .grow { flex: 1; min-width: 0; }
-  .banner b { color: #fff; }
-  .banner code { background: #1d0d0c; border-color: #5c2220; color: #ffd9d6; }
+  .banner b { color: var(--text-strong); }
+  .banner code { background: var(--err-code-bg); border-color: var(--err-code-border); color: var(--err-code-fg); }
   .banner .actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 7px; }
 
   /* ---------- run panel (the execution log, collapsible) ---------- */
   .run {
-    padding: 12px 14px 14px;
-    display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0;
+    padding: 10px 14px;
+    display: flex; flex-direction: column;
+    flex: 0 0 auto;              /* 不再吃满主区高度，把阅读空间还给结果面板 */
   }
-  .run.collapsed { flex: 0 0 auto; }
   .run-head { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; }
   .run-head .spacer { flex: 1; }
   .run-toggle {
@@ -252,7 +579,6 @@
   /* Kicker + title stack. The title is the model's name for the task (task.titled); the
      kicker only says which panel this is, so the strip still reads when collapsed. */
   .run-name { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
-  .run-kicker { color: var(--muted2); font-size: 10.5px; letter-spacing: .6px; }
   .run-title {
     font-size: 15px; font-weight: 650; color: var(--text);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -267,32 +593,46 @@
   }
   @keyframes titleShimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
   .run-toggle:hover .run-title { color: var(--blue); }
-  .run.collapsed .run-body { display: none; }
-  .run.collapsed { padding-bottom: 12px; }
-  .run-hint { display: none; }
-  .run.collapsed .run-hint { display: inline; }
+  .run.collapsed,
+  body.run-minimal .run { padding-bottom: 12px; }
+  .run.collapsed .run-body,
+  body.run-minimal .run-body { display: none; }
   .run-elapsed { color: var(--muted); font-size: 12px; }
+  /* One-line digest of the latest model.intent, living right in the run head so the operator
+     sees what is about to happen without opening the body. Only shown when the intent switch
+     is on — controlled via JS by `updateRunIntentLine()`. */
+  .run-intent {
+    flex: 1 1 auto; min-width: 0; max-width: 340px;
+    padding: 2px 9px; border-radius: 999px;
+    font-size: 11.5px; color: var(--muted);
+    background: var(--wash); border: 1px solid var(--border-soft);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
 
   .switch { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 12px; cursor: pointer; user-select: none; }
-  .switch input { accent-color: #1f6feb; }
+  .switch input { accent-color: var(--primary); }
   .toggle-hint { color: var(--muted2); font-size: 10.5px; opacity: .75; }
   .taskchip {
     display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 7px;
     border: 1px solid var(--border); background: var(--panel2); color: var(--muted);
     font: inherit; font-size: 11.5px; cursor: pointer;
   }
-  .taskchip:hover { color: var(--text); border-color: #3a4b5c; }
+  .taskchip:hover { color: var(--text); border-color: var(--border-strong); }
   .taskchip .copyhint { color: var(--blue); }
   .live-note { margin: 9px 0 4px; font-size: 12.5px; color: var(--muted); min-height: 1.4em; }
-  .live-note.err { color: #ff9c98; }
+  .live-note.err { color: var(--err-live-fg); }
   .heartbeat { font-size: 11.5px; color: var(--muted2); min-height: 1.2em; margin-bottom: 4px; }
 
-  .run-body { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+  .run-body {
+    display: flex; flex-direction: column;
+    /* 让执行过程只露出少量步骤，结果面板独占主阅读区；打开时可更高。 */
+    max-height: 260px; overflow: auto; min-height: 0;
+  }
   .steps {
     flex: 1 1 auto; position: relative;
-    border: 1px solid var(--border); border-radius: 11px; background: #0b1117;
-    max-height: calc(100vh - var(--composer-h) - 250px);
-    min-height: 160px; overflow: auto; padding: 4px 2px; scroll-behavior: smooth;
+    border: 1px solid var(--border); border-radius: 11px; background: var(--surface-code);
+    max-height: none;          /* 外层 run-body 已经限制 */
+    min-height: 120px; overflow: auto; padding: 4px 2px; scroll-behavior: smooth;
   }
   .empty {
     position: absolute; inset: 0;
@@ -305,7 +645,7 @@
 
   .step {
     display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 8px; align-items: start;
-    padding: 8px 10px; border-bottom: 1px solid #141d26; font-size: 12.5px;
+    padding: 8px 10px; border-bottom: 1px solid var(--border-step); font-size: 12.5px;
   }
   .step:last-child { border-bottom: 0; }
   .step.tech { display: none; }
@@ -318,7 +658,7 @@
   /* Intent-first reading (the default: tool calls off). Each intent row is the head of a
      group, and the tool calls that follow it fold underneath: they stay hidden with every
      other tool row until that one group is opened (`group-open`). */
-  .steps.hide-toolcalls .step-tool.group-open { display: grid; box-shadow: inset 3px 0 0 #22303d; background: #0a0f14; }
+  .steps.hide-toolcalls .step-tool.group-open { display: grid; box-shadow: inset 3px 0 0 var(--border-soft); background: var(--surface-deep); }
   /* With every tool row shown the per-group fold says nothing new. */
   .steps:not(.hide-toolcalls) .group-toggle { display: none; }
   .steps:not(.hide-toolcalls) .step-group { display: none; }
@@ -337,15 +677,15 @@
   .step-name.mono { font-size: 12px; }
   .step-badges { display: inline-flex; gap: 4px; flex-wrap: wrap; }
   .step-detail { margin-top: 2px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; white-space: pre-wrap; max-height: 4.6em; overflow: hidden; }
-  .step-text { margin-top: 2px; color: #c3d2de; font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .step-text { margin-top: 2px; color: var(--text-soft); font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
   .step-text.clamped {
     display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden;
   }
-  .step-time { color: #5d7284; font-size: 10.5px; padding-top: 2px; white-space: nowrap; }
+  .step-time { color: var(--text-time); font-size: 10.5px; padding-top: 2px; white-space: nowrap; }
   .step.lifecycle .step-name { color: var(--blue); }
   .step.good .step-name { color: var(--green); }
   .step.bad .step-name { color: var(--red); }
-  .step.mine { background: #122131; }
+  .step.mine { background: var(--surface-mine); }
   .step.mine .step-name { color: var(--blue); }
 
   /* An intent row is the one thing the default view is made of, so it reads as a card:
@@ -353,31 +693,31 @@
   .step-intent {
     margin-top: 4px; padding: 11px 10px 10px 12px;
     border-left: 3px solid var(--blue);
-    background: linear-gradient(90deg, rgba(88,166,255,.12), rgba(88,166,255,.03) 70%, transparent);
+    background: var(--grad-intent);
   }
   .step-intent:first-child { margin-top: 0; }
   .step-intent .step-name { color: var(--blue); font-size: 11px; letter-spacing: .5px; }
   .step-intent .step-text { margin-top: 3px; color: var(--text); font-size: 14px; line-height: 1.55; }
   /* Once the next intent opens, the previous one is history: dim it, it was done. */
-  .step-intent.done { border-left-color: #2f4a63; background: rgba(255,255,255,.018); }
-  .step-intent.done .step-text { color: #a9bccb; }
+  .step-intent.done { border-left-color: var(--border-accent-muted); background: var(--wash-faint); }
+  .step-intent.done .step-text { color: var(--text-intent-done); }
   .step-intent.done > .step-icon, .step-intent.done .step-name { opacity: .55; }
   /* Tool calls that arrive with no intent above them fold under a plain head instead. */
-  .step-group { margin-top: 4px; border-left: 3px solid #3a4b5c; background: rgba(255,255,255,.02); }
+  .step-group { margin-top: 4px; border-left: 3px solid var(--border-strong); background: var(--wash); }
   .step-group .step-name { color: var(--muted); }
   .group-foot { margin-top: 7px; }
   .group-foot:empty { display: none; }
   .group-toggle {
     appearance: none; font: inherit; font-size: 11.5px; cursor: pointer;
     display: inline-flex; align-items: center; gap: 5px; padding: 2px 10px; border-radius: 999px;
-    color: var(--muted); background: rgba(12,18,24,.7); border: 1px solid var(--border-soft);
+    color: var(--muted); background: var(--surface-chip); border: 1px solid var(--border-soft);
   }
-  .group-toggle:hover { color: var(--text); border-color: #3a4b5c; }
-  .group-toggle[aria-expanded="true"] { color: var(--blue); border-color: #1f4c78; }
+  .group-toggle:hover { color: var(--text); border-color: var(--border-strong); }
+  .group-toggle[aria-expanded="true"] { color: var(--blue); border-color: var(--border-blue); }
 
   .step.divider {
     display: block; padding: 6px 10px; color: var(--muted2); font-size: 10.5px;
-    background: #0d151d; border-bottom: 1px solid #141d26; letter-spacing: .3px;
+    background: var(--surface-divider); border-bottom: 1px solid var(--border-step); letter-spacing: .3px;
   }
   /* A round divider is a technical landmark; the intent cards already tell the story. */
   .step.divider.tech { display: none; }
@@ -388,82 +728,73 @@
   details.more > summary:hover { text-decoration: underline; }
   details.more pre {
     margin: 5px 0 0; padding: 8px 10px; max-height: 260px; overflow: auto; border-radius: 8px;
-    background: #0a0f14; border: 1px solid var(--border-soft); color: #b9c8d4;
+    background: var(--surface-deep); border: 1px solid var(--border-soft); color: var(--text-code);
     font-size: 11.5px; white-space: pre-wrap; overflow-wrap: anywhere;
   }
   .steps-foot { display: flex; justify-content: center; margin-top: 7px; min-height: 0; }
 
   /* ---------- result (the payoff) ---------- */
   .result {
-    border-color: #2d4d67;
-    background:
-      radial-gradient(900px 240px at 15% -20%, rgba(47,129,247,.20), transparent 70%),
-      linear-gradient(180deg, #17232f, var(--panel) 260px);
-    padding: 18px 20px 20px;
+    /* Flow layout instead of a card: one container, sections separated only by thin dividers.
+       The hero (title + task line + buttons) stays as a distinct region above the body. */
+    padding: 0; border: 0; background: transparent;
   }
-  /* The card itself wears the outcome: a failed run must not look like a green one. */
-  .result.is-failed {
-    border-color: #6a2624;
-    background:
-      radial-gradient(900px 240px at 15% -20%, rgba(248,81,73,.16), transparent 70%),
-      linear-gradient(180deg, #1f1a1c, var(--panel) 260px);
+  body.composer-docked .result.card {
+    border: 0; box-shadow: none; border-radius: 0; padding: 0; margin: 0; background: transparent;
   }
-  .result.is-cancelled {
-    border-color: #5a4415;
-    background:
-      radial-gradient(900px 240px at 15% -20%, rgba(210,153,34,.14), transparent 70%),
-      linear-gradient(180deg, #1e1c15, var(--panel) 260px);
-  }
-  .result-hero { border-bottom: 1px solid var(--border-soft); padding-bottom: 14px; }
+  .result-hero { border-bottom: 1px solid var(--border); padding-bottom: 14px; margin-bottom: 4px; }
   .result-hero-main { display: flex; align-items: flex-start; gap: 14px; flex-wrap: wrap; }
   /* Outcome icon: one glance tells "done" from "failed" from "stopped" before a word is read. */
   .result-icon {
     flex: none; width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center;
     font-size: 22px; font-weight: 800; line-height: 1;
-    background: #10241a; color: var(--green); border: 1px solid #245c33;
-    box-shadow: 0 0 0 6px rgba(63,185,80,.08);
+    background: var(--ok-bg); color: var(--green); border: 1px solid var(--ok-border);
+    box-shadow: var(--ring-ok);
   }
-  .result-icon.err { background: #2a1211; color: var(--red); border-color: #6a2624; box-shadow: 0 0 0 6px rgba(248,81,73,.08); }
-  .result-icon.warn { background: #241d0c; color: var(--yellow); border-color: #5a4415; box-shadow: 0 0 0 6px rgba(210,153,34,.08); }
+  .result-icon.err { background: var(--err-bg); color: var(--red); border-color: var(--err-border); box-shadow: var(--ring-err); }
+  .result-icon.warn { background: var(--warn-bg); color: var(--yellow); border-color: var(--warn-border); box-shadow: var(--ring-warn); }
   .result-heading { flex: 1 1 240px; min-width: 0; }
-  .result-heading h2 { margin: 7px 0 0; font-size: 20px; font-weight: 700; line-height: 1.3; overflow-wrap: anywhere; }
-  .result-heading h2.fallback { color: var(--muted); font-size: 16px; font-weight: 500; }
+  .result-heading h2 { margin: 7px 0 0; font-size: 22px; font-weight: 700; line-height: 1.3; overflow-wrap: anywhere; }
+  .result-heading h2.fallback { color: var(--muted); font-size: 17px; font-weight: 500; }
   .result-task { margin-top: 4px; color: var(--muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .result-task:empty { display: none; }
   .result-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; margin-left: auto; }
+
   .result-stats { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 12px; }
   .stat-chip {
     display: inline-flex; align-items: baseline; gap: 5px; padding: 3px 11px; border-radius: 999px;
-    background: rgba(28, 37, 48, .85); border: 1px solid var(--border-soft);
+    background: var(--surface-stat); border: 1px solid var(--border-soft);
     font-size: 11.5px; color: var(--muted2); white-space: nowrap;
   }
   .stat-chip b { color: var(--text); font-size: 12.5px; font-weight: 650; }
   .alert {
     padding: 12px 14px; border-radius: 10px; font-size: 12.5px; margin-top: 12px;
-    background: #2a1211; border: 1px solid #6a2624; color: #ffc9c6;
+    background: var(--err-bg); border: 1px solid var(--err-border); color: var(--err-fg-soft);
   }
-  .alert b { color: #fff; }
+  .alert b { color: var(--text-strong); }
   .alert .alert-actions { margin-top: 9px; }
   .alert .alert-reason { margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12em; overflow: auto; }
-  .alert .alert-hint { margin-top: 6px; color: #e8b4b0; }
+  .alert .alert-hint { margin-top: 6px; color: var(--err-hint-fg); }
   .alert .alert-code {
     display: inline-block; margin-top: 8px; padding: 1px 8px; border-radius: 6px;
-    background: rgba(0,0,0,.25); font-family: var(--mono); font-size: 11.5px;
+    background: var(--scrim); font-family: var(--mono); font-size: 11.5px;
   }
-  .alert.warn { background: #241d0c; border-color: #5a4415; color: #dcc38a; }
-  .alert.warn b { color: #ffdd9a; }
+  .alert.warn { background: var(--warn-bg); border-color: var(--warn-border); color: var(--warn-fg-soft); }
+  .alert.warn b { color: var(--warn-fg-strong); }
   .result-section {
-    margin-top: 14px; padding: 12px 14px; border-radius: 11px;
-    background: #121a22; border: 1px solid var(--border-soft);
+    /* Each section is now a flat segment: no card, no background, no rounded corners.
+       A thin top border is enough to separate evidence chunks from each other. */
+    margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border-soft);
   }
   .result-section > h3 {
-    margin: 0 0 8px; font-size: 11.5px; font-weight: 650; letter-spacing: .5px; color: var(--muted);
-    text-transform: uppercase;
+    margin: 0 0 8px; font-size: 13px; font-weight: 650; letter-spacing: .3px; color: var(--muted);
   }
   /* The one text the task was for. It is the result; everything below it is evidence. */
-  .result-section.answer-section { margin-top: 14px; padding: 16px 18px; background: #101820; border-left: 3px solid var(--green); }
+  .result-section.answer-section {
+    margin-top: 8px; padding: 14px 0 0; border-top: 2px solid var(--green); background: transparent; border-radius: 0;
+  }
   .result-section.answer-section > h3 { color: var(--green); }
-  .answer-body { font-size: 15px; line-height: 1.75; color: #e2eaf1; }
+  .answer-body { font-size: 16px; line-height: 1.8; color: var(--text-answer); }
   .answer-body > :last-child { margin-bottom: 0; }
   .answer-empty { margin: 0; color: var(--muted); font-size: 13.5px; }
   /* Secondary evidence in a two-up grid; wide tables and logs span it. */
@@ -485,6 +816,14 @@
   .result-section.sec-evidence > h3::before { content: '🧾'; }
   .result-section.sec-summary > h3::before { content: '📎'; }
 
+  /* Secondary evidence sections are collapsed by default — the answer above is what the
+     reader needs first. Click the h3 to peek. `collapsed` hides everything under h3; the
+     chevron flips so a glance at the title says whether the body is open. */
+  .result-section.collapsed > *:not(h3) { display: none !important; }
+  .result-section.collapsed > h3 { cursor: pointer; }
+  .result-section > h3::after { content: '▾'; margin-left: 6px; font-size: 10px; color: var(--muted); transition: transform .15s ease; }
+  .result-section.collapsed > h3::after { transform: rotate(180deg); }
+
   /* Markdown rendering (tinyMarkdown) — used for the answer and the section bodies. */
   .md-p { margin: 0 0 8px; overflow-wrap: anywhere; }
   .md-h { margin: 12px 0 6px; font-weight: 650; }
@@ -494,11 +833,11 @@
   .md-h.md-h4, .md-h.md-h5, .md-h.md-h6 { font-size: 13px; }
   .md-code {
     font-family: var(--mono); font-size: 12px; padding: 1px 5px; border-radius: 4px;
-    background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.08);
+    background: var(--wash-code); border: 1px solid var(--wash-code);
   }
   pre.md-pre {
     margin: 8px 0; padding: 10px 12px; border-radius: 9px; overflow: auto;
-    background: #0a0f14; border: 1px solid var(--border-soft);
+    background: var(--surface-deep); border: 1px solid var(--border-soft);
   }
   pre.md-pre code.md-code-block {
     display: block; font-family: var(--mono); font-size: 11.5px;
@@ -507,8 +846,8 @@
   .md-list { margin: 6px 0 8px; padding-left: 22px; }
   .md-list li { margin: 3px 0; overflow-wrap: anywhere; }
   blockquote.md-bq {
-    margin: 8px 0; padding: 6px 12px; border-left: 3px solid #3f6d94;
-    background: rgba(63,109,148,.08); color: var(--muted2); border-radius: 0 6px 6px 0;
+    margin: 8px 0; padding: 6px 12px; border-left: 3px solid var(--border-accent);
+    background: var(--wash-quote); color: var(--muted2); border-radius: 0 6px 6px 0;
   }
   table.md-table {
     border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 12.5px;
@@ -517,9 +856,9 @@
   table.md-table th, table.md-table td {
     padding: 6px 10px; border-bottom: 1px solid var(--border-soft); text-align: left;
   }
-  table.md-table thead th { color: var(--muted); font-weight: 600; background: rgba(255,255,255,.03); }
-  .markdown a { color: var(--blue, #4d9ad2); text-decoration: underline; text-underline-offset: 2px; }
-  .markdown a:hover { color: #76b8ec; }
+  table.md-table thead th { color: var(--muted); font-weight: 600; background: var(--wash-strong); }
+  .markdown a { color: var(--blue); text-decoration: underline; text-underline-offset: 2px; }
+  .markdown a:hover { color: var(--link-hover); }
 
   .result-section ul { margin: 0; padding-left: 20px; }
   .result-section li { margin: 4px 0; overflow-wrap: anywhere; }
@@ -534,7 +873,7 @@
     display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-radius: 10px; color: var(--text);
     background: var(--panel2); border: 1px solid var(--border); transition: border-color .12s ease, background .12s ease;
   }
-  .next:hover { border-color: #3f6d94; background: var(--panel3); }
+  .next:hover { border-color: var(--border-accent); background: var(--panel3); }
   .next .next-text { flex: 1; min-width: 0; }
   .next .next-go { color: var(--blue); font-size: 11.5px; white-space: nowrap; opacity: .85; }
   .next:hover .next-go { opacity: 1; }
@@ -543,42 +882,59 @@
   details.raw > summary:hover { color: var(--text); }
   details.raw pre {
     margin: 7px 0 0; padding: 10px 12px; max-height: 320px; overflow: auto; border-radius: 9px;
-    background: #0a0f14; border: 1px solid var(--border-soft); font-size: 11.5px;
+    background: var(--surface-deep); border: 1px solid var(--border-soft); font-size: 11.5px;
     white-space: pre-wrap; overflow-wrap: anywhere;
   }
 
-  /* ---------- composer: centered while idle, docked to the bottom once a task runs ---------- */
+  /* ---------- composer: centered while idle, docked once a task runs ---------- */
   .composer-wrap { position: static; padding: 0; background: none; }
   body.composer-docked .composer-wrap {
-    position: fixed; left: var(--sidebar-w); right: 0; bottom: 0; z-index: 40;
-    padding: 12px 22px 16px;
-    background: linear-gradient(180deg, rgba(15,20,25,0), rgba(15,20,25,.86) 34%, rgba(15,20,25,.97));
-    backdrop-filter: blur(8px);
-    transition: left .16s ease;
+    /* Float as a right-bottom pill so the result panel reads down to the viewport bottom. */
+    position: fixed; right: 24px; bottom: 24px; z-index: 50;
+    padding: 0; background: transparent;
+    /* --sidebar-w is only used by the idle centered state; here the wrap is anchored to right. */
+    width: 500px; max-width: calc(100vw - 48px);
+    transition: bottom .16s ease, transform .16s ease, width .16s ease, opacity .16s ease;
   }
+  /* A minimized dock: one thin bar that expands back to the full composer when clicked. */
+  body.composer-docked.composer-minimized .composer-wrap {
+    width: 300px;
+  }
+  /* Even before explicit minimize, a docked composer hides the LLM override row and the
+     hint text — they are not what the user typed here for. That makes the docked pill a
+     pure input box with controls, not a settings panel. */
+  body.composer-docked .composer .llm-picks,
+  body.composer-docked .composer .hint { display: none; }
+  /* Minimization works in both idle and docked states: hide textarea, workspace picker,
+     refresh button, example chips, and the LLM override row. */
+  body.composer-minimized .composer textarea,
+  body.composer-minimized .composer .llm-picks,
+  body.composer-minimized .composerControls .ws-pick,
+  body.composer-minimized .composerControls #refreshWorkspacesBtn,
+  body.composer-minimized .examples { display: none; }
   .composer {
     max-width: 780px; margin: 0 auto;
     background: var(--panel); border: 1px solid var(--border); border-radius: 16px;
-    padding: 9px 12px 10px; box-shadow: 0 18px 50px rgba(0, 0, 0, .38);
+    padding: 9px 12px 10px; box-shadow: var(--shadow-composer);
     transition: border-color .12s ease, box-shadow .12s ease, max-width .16s ease;
   }
-  body.composer-docked .composer { max-width: 1120px; box-shadow: 0 -12px 44px rgba(0, 0, 0, .42); }
+  body.composer-docked .composer { max-width: none; box-shadow: var(--shadow-composer-docked); border: 1px solid var(--border-soft); background: var(--panel); }
+  body.composer-docked.composer-minimized .composer { padding: 7px 12px 8px; border: 1px solid var(--border-soft); box-shadow: var(--shadow-composer-docked); }
+  body.composer-docked #taskInput {
+    background: var(--panel2); border: 0; border-radius: 8px; padding: 8px 10px;
+    scrollbar-width: none; -ms-overflow-style: none;
+  }
+  body.composer-docked #taskInput::-webkit-scrollbar { display: none; }
   .composer:focus-within {
-    border-color: #33506a;
-    box-shadow: 0 18px 50px rgba(0, 0, 0, .5), 0 0 0 1px rgba(88, 166, 255, .18);
+    border-color: var(--border-focus);
+    box-shadow: var(--shadow-composer-focus);
   }
-  .tips {
-    display: flex; align-items: center; gap: 7px; padding: 1px 3px 7px;
-    font-size: 12px; color: var(--muted2); min-height: 19px; transition: opacity .3s ease;
-  }
-  .tips.fade { opacity: .12; }
-  .tip-spark { color: var(--purple); font-size: 11px; flex: none; }
   #taskInput {
-    width: 100%; background: #0c1218; color: var(--text); border: 1px solid var(--border);
+    width: 100%; background: var(--surface-input); color: var(--text); border: 1px solid var(--border);
     border-radius: 11px; padding: 10px 12px; font: inherit; line-height: 1.55;
     resize: none; min-height: 56px; max-height: 168px; overflow-y: auto; display: block;
   }
-  #taskInput::placeholder { color: #5f7383; }
+  #taskInput::placeholder { color: var(--placeholder); }
   .examples { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 8px; align-items: center; }
   .ex-hint { color: var(--muted2); font-size: 11.5px; margin-right: 4px; }
   .ex {
@@ -587,21 +943,21 @@
     font: inherit; font-size: 11.5px; cursor: pointer; text-align: left;
     transition: color .12s, border-color .12s, background .12s, transform .08s;
   }
-  .ex:hover { color: var(--text); border-color: #3f5568; background: var(--panel2); }
+  .ex:hover { color: var(--text); border-color: var(--border-ex-hover); background: var(--panel2); }
   .ex:active { transform: scale(.97); }
   /* Category-tinted chips: still subtle, but a color cue helps scan the options. */
-  .ex.ex-web     { border-color: #2b5070; }
-  .ex.ex-web:hover     { border-color: #4d9ad2; background: rgba(77,154,210,.08); }
-  .ex.ex-form    { border-color: #3a5a3a; }
-  .ex.ex-form:hover    { border-color: #6db86d; background: rgba(109,184,109,.08); }
-  .ex.ex-sql     { border-color: #6b4d2b; }
-  .ex.ex-sql:hover     { border-color: #d2a66a; background: rgba(210,166,106,.08); }
-  .ex.ex-file    { border-color: #4a3a5a; }
-  .ex.ex-file:hover    { border-color: #a676d2; background: rgba(166,118,210,.08); }
-  .ex.ex-compare { border-color: #5a4a2b; }
-  .ex.ex-compare:hover { border-color: #d2b86a; background: rgba(210,184,106,.08); }
-  .ex.ex-data    { border-color: #2b5a5a; }
-  .ex.ex-data:hover    { border-color: #6ad2c8; background: rgba(106,210,200,.08); }
+  .ex.ex-web     { border-color: var(--ex-web-line); }
+  .ex.ex-web:hover     { border-color: var(--ex-web-accent); background: var(--ex-web-wash); }
+  .ex.ex-form    { border-color: var(--ex-form-line); }
+  .ex.ex-form:hover    { border-color: var(--ex-form-accent); background: var(--ex-form-wash); }
+  .ex.ex-sql     { border-color: var(--ex-sql-line); }
+  .ex.ex-sql:hover     { border-color: var(--ex-sql-accent); background: var(--ex-sql-wash); }
+  .ex.ex-file    { border-color: var(--ex-file-line); }
+  .ex.ex-file:hover    { border-color: var(--ex-file-accent); background: var(--ex-file-wash); }
+  .ex.ex-compare { border-color: var(--ex-compare-line); }
+  .ex.ex-compare:hover { border-color: var(--ex-compare-accent); background: var(--ex-compare-wash); }
+  .ex.ex-data    { border-color: var(--ex-data-line); }
+  .ex.ex-data:hover    { border-color: var(--ex-data-accent); background: var(--ex-data-wash); }
   /* The composer's control row: the workspace the next task runs in (the one dropdown this
      layout keeps in the dialog), plus the send action on the right. */
   .composer-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 9px; }
@@ -615,7 +971,7 @@
     font-family: var(--mono); color: var(--text); background: var(--panel2);
     border: 1px solid var(--border); border-radius: 999px; text-overflow: ellipsis;
   }
-  .ws-pick select:focus-visible { outline: 2px solid #1f4c78; outline-offset: 1px; }
+  .ws-pick select:focus-visible { outline: 2px solid var(--border-blue); outline-offset: 1px; }
   /* Task-scoped LLM overrides (provider / model / effort) — same visual language as
      .ws-pick but smaller and stacked on the composer's second row so a session that
      never changed them stays clean. */
@@ -631,7 +987,7 @@
     text-overflow: ellipsis; max-width: 220px; min-width: 70px;
     cursor: pointer;
   }
-  .llm-pick select:focus-visible { outline: 2px solid #1f4c78; outline-offset: 1px; }
+  .llm-pick select:focus-visible { outline: 2px solid var(--border-blue); outline-offset: 1px; }
   .llm-pick .llm-pick-label { color: var(--muted2); font-size: 11px; }
   .llm-pick-wrap {
     display: inline-flex; align-items: center; gap: 4px;
@@ -644,7 +1000,7 @@
     opacity: 0; transition: opacity .15s, color .15s;
   }
   .llm-pick-wrap.has-value .llm-pick-clear { opacity: .55; }
-  .llm-pick-wrap.has-value:hover .llm-pick-clear { opacity: 1; color: #e68888; }
+  .llm-pick-wrap.has-value:hover .llm-pick-clear { opacity: 1; color: var(--err-clear-fg); }
   .llm-pick-clear:active { transform: scale(.9); }
   .btn.tiny { padding: 2px 8px; font-size: 11px; line-height: 1.2; border-radius: 999px; }
   .ex:disabled { opacity: .5; cursor: not-allowed; }
@@ -652,40 +1008,93 @@
   .composer-actions .spacer { flex: 1; }
   .composer-actions .hint { color: var(--muted2); font-size: 12px; }
   .composer-actions .hint b { color: var(--muted); }
-  #submitBtn { min-width: 96px; }
 
   /* ---------- settings dialog ---------- */
   dialog.settings {
     width: min(640px, calc(100vw - 32px)); margin: 9vh auto auto;
     background: var(--panel); color: var(--text); border: 1px solid var(--border);
-    border-radius: 16px; padding: 18px 20px; box-shadow: 0 30px 80px rgba(0, 0, 0, .6);
+    border-radius: 16px; padding: 18px 20px; box-shadow: var(--shadow-dialog);
   }
-  dialog.settings::backdrop { background: rgba(5, 8, 11, .7); backdrop-filter: blur(3px); }
+  dialog.settings::backdrop { background: var(--overlay); backdrop-filter: blur(3px); }
   dialog.confirm { max-width: 420px; }
-  .confirm-body { margin: 0 0 14px; font-size: 13px; line-height: 1.6; color: #c0d4e6; }
+  .confirm-body { margin: 0 0 14px; font-size: 13px; line-height: 1.6; color: var(--text-confirm); }
   .confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
-  #confirmCountdown { margin-left: auto; font-size: 12px; color: #e6b86a; }
+  #confirmCountdown { margin-left: auto; font-size: 12px; color: var(--warn-countdown-fg); }
   .settings-head { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
   .settings-head h2 { margin: 0; font-size: 15px; font-weight: 650; }
   .settings-head .btn { margin-left: auto; }
+
+  /* ---------- browsers dialog ---------- */
+  dialog.browsers { width: min(560px, calc(100vw - 32px)); }
+  .browsers-sub { margin: -4px 0 10px; }
+  .browsers-sub code { background: var(--surface-code); border: 1px solid var(--border-soft); border-radius: 4px; padding: 0 4px; font-size: 11px; }
+  .browsers-list {
+    max-height: min(56vh, 420px); overflow: auto; display: grid; align-content: start; gap: 6px;
+    border: 1px solid var(--border); border-radius: 10px; padding: 8px; background: var(--surface-input);
+  }
+  .browsers-loading, .browsers-empty {
+    padding: 18px 10px; text-align: center; color: var(--muted2); font-size: 12px;
+  }
+  .browsers-error { padding: 14px 10px; color: var(--err-fg-soft); font-size: 12px; text-align: center; }
+  .browser-card {
+    display: flex; flex-direction: column; gap: 6px;
+    padding: 9px 11px; border: 1px solid var(--border-soft); border-radius: 9px;
+    background: var(--panel2);
+  }
+  .browser-card-header { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .browser-icon {
+    width: 28px; height: 28px; border-radius: 7px; display: grid; place-items: center;
+    font-size: 14px; flex: none;
+    background: var(--surface-hover); border: 1px solid var(--border-soft);
+  }
+  .browser-name { font-size: 14px; font-weight: 600; color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .browser-badges { margin-left: auto; display: inline-flex; gap: 4px; flex-wrap: wrap; }
+  .browser-badges .badge { font-size: 10.5px; padding: 0 6px; }
+  .browser-card-meta { display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; color: var(--muted); }
+  .browser-aliases { display: flex; flex-wrap: wrap; gap: 4px; }
+  .browser-alias {
+    font-family: var(--mono); font-size: 11px; padding: 1px 6px; border-radius: 4px;
+    background: var(--surface-sunken); border: 1px solid var(--border-soft); color: var(--muted2);
+  }
+  .browser-path {
+    font-family: var(--mono); font-size: 11px; color: var(--muted2);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .browser-path.exists { color: var(--green); }
+  .browser-path.missing { color: var(--red); }
+  .browser-path.unknown { color: var(--muted2); font-style: italic; }
+  .browser-path-label { color: var(--muted); margin-right: 4px; }
+  /* Extension browser section */
+  .browser-section-title {
+    font-size: 11.5px; font-weight: 600; letter-spacing: 0.4px; text-transform: uppercase;
+    color: var(--muted2); padding: 6px 2px 2px; border-top: 1px dashed var(--border-soft);
+    margin-top: 2px;
+  }
+  .browser-section-title:first-child { border-top: none; padding-top: 0; margin-top: 0; }
+  .browser-ext-badge { font-size: 10.5px; padding: 0 6px; background: linear-gradient(135deg,#6366f1,#8b5cf6); color:#fff; border-radius: 999px; }
+  .browser-ext-connected { color: var(--green); }
+  .browser-ext-pending { color: var(--orange, #e67e22); }
+  .browser-ext-wait { font-size: 11px; color: var(--muted2); font-style: italic; }
+
+
   /* ---------- workspace folder picker ---------- */
   dialog.folder-picker { width: min(680px, calc(100vw - 32px)); }
   .folder-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; min-width: 0; }
   .folder-path {
     flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     font-family: var(--mono); font-size: 11.5px; color: var(--muted);
-    background: #0c1218; border: 1px solid var(--border); border-radius: 8px; padding: 5px 9px;
+    background: var(--surface-input); border: 1px solid var(--border); border-radius: 8px; padding: 5px 9px;
   }
   .folder-list {
     height: min(46vh, 360px); overflow: auto; display: grid; align-content: start; gap: 2px;
-    border: 1px solid var(--border); border-radius: 10px; padding: 6px; background: #0c1218;
+    border: 1px solid var(--border); border-radius: 10px; padding: 6px; background: var(--surface-input);
   }
   .folder-row {
     display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
     padding: 6px 9px; border: none; border-radius: 7px; background: transparent;
     color: var(--text); font: inherit; font-size: 12.5px; cursor: pointer; min-width: 0;
   }
-  .folder-row:hover { background: #16202b; }
+  .folder-row:hover { background: var(--surface-hover2); }
   .folder-row .folder-row-name {
     flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     font-family: var(--mono);
@@ -699,11 +1108,15 @@
   .adv-grid label { font-size: 12px; color: var(--muted); display: block; }
   .adv-grid label > .mono { color: var(--text); }
   .adv-grid .hint { font-size: 11.5px; color: var(--muted2); }
+  /* The run panel's view switches live here now: one titled row of checkboxes. */
+  .adv-group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+  .adv-group label { display: inline-flex; }
+  .adv-group-title { flex: 1 0 100%; font-size: 12px; color: var(--muted); }
   .input-row { display: flex; gap: 6px; margin-top: 6px; }
   .input-row input { flex: 1; min-width: 0; padding: 7px 10px; font-size: 12.5px; }
   .input-row select {
     flex: 1; min-width: 0; padding: 7px 10px; font-size: 12.5px; font-family: var(--mono);
-    background: #0c1218; color: var(--text); border: 1px solid var(--border); border-radius: 9px;
+    background: var(--surface-input); color: var(--text); border: 1px solid var(--border); border-radius: 9px;
   }
   .input-row .btn { flex: none; }
   .note {
@@ -711,22 +1124,22 @@
     background: var(--panel2); border: 1px solid var(--border-soft); color: var(--muted);
   }
   .note b { color: var(--text); }
-  .note.warn { border-color: #5a4415; background: #241d0c; color: #dcc38a; }
-  .note.warn b { color: #ffdd9a; }
+  .note.warn { border-color: var(--warn-border); background: var(--warn-bg); color: var(--warn-fg-soft); }
+  .note.warn b { color: var(--warn-fg-strong); }
 
   /* ---------- toast ---------- */
   #toast {
     position: fixed; right: 18px; bottom: calc(var(--composer-h) + 16px); z-index: 50;
     max-width: min(420px, calc(100vw - 36px));
     padding: 10px 14px; border-radius: 10px; font-size: 12.5px; line-height: 1.5;
-    background: #1c2a38; border: 1px solid #2f4a63; color: var(--text);
-    box-shadow: 0 12px 30px rgba(0, 0, 0, .4); opacity: 0; transform: translateY(8px);
+    background: var(--surface-toast); border: 1px solid var(--border-accent-muted); color: var(--text);
+    box-shadow: var(--shadow-toast); opacity: 0; transform: translateY(8px);
     transition: opacity .16s ease, transform .16s ease; pointer-events: none;
   }
   #toast.show { opacity: 1; transform: translateY(0); }
-  #toast.ok { border-color: #245c33; background: #10241a; color: #b7f0c3; }
-  #toast.warn { border-color: #5a4415; background: #241d0c; color: #ffdd9a; }
-  #toast.err { border-color: #6a2624; background: #2a1211; color: #ffc9c6; }
+  #toast.ok { border-color: var(--ok-border); background: var(--ok-bg); color: var(--ok-fg-soft); }
+  #toast.warn { border-color: var(--warn-border); background: var(--warn-bg); color: var(--warn-fg-strong); }
+  #toast.err { border-color: var(--err-border); background: var(--err-bg); color: var(--err-fg-soft); }
 
   @media (max-width: 720px) {
     body { padding-left: 12px; padding-right: 12px; }
@@ -759,6 +1172,9 @@
   </div>
 </aside>
 
+<!-- ---------- floating dot nav: one dot per task in the active session ---------- -->
+<nav id="taskNav" class="task-nav hidden" aria-label="任务切换"></nav>
+
 <!-- ---------- right column: header, run panel, result ---------- -->
 <div class="wrap">
   <header class="top">
@@ -770,6 +1186,7 @@
       <button id="sidebarToggle" class="btn small ghost" type="button" aria-expanded="true" aria-controls="sidebar"
         title="收起 / 展开左侧的工作区与会话">☰ 收起会话</button>
       <span id="backendPill" class="pill idle">正在检查后端…</span>
+      <button id="openBrowsersBtn" class="btn small ghost" type="button" title="查看所有可用浏览器通道">🌐 浏览器</button>
       <div class="top-links">
         <a id="linkStatus" href="/status.html" target="_blank" rel="noopener">状态面板</a>
         <a id="linkPages" href="/pages.html" target="_blank" rel="noopener">页面截图</a>
@@ -810,31 +1227,20 @@
         <button id="runToggle" type="button" class="run-toggle" aria-expanded="true" title="收起 / 展开执行过程">
           <span class="chev" aria-hidden="true">▾</span>
           <span class="run-name">
-            <span class="run-kicker">执行过程</span>
             <span id="runTitle" class="run-title idle">还没有任务</span>
           </span>
         </button>
         <span id="runPill" class="pill idle">空闲</span>
         <span id="stepCount" class="hint"></span>
         <span id="sourceBadge" class="badge info hidden" title="步骤的传输方式"></span>
-        <span class="hint run-hint">点标题展开每一步</span>
-        <button type="button" id="taskChip" class="taskchip hidden" title="点击复制完整任务 ID">
-          <span class="mono" id="taskIdShort"></span><span class="copyhint">复制</span>
-        </button>
+        <span id="runIntentLine" class="run-intent hidden" title="下一步意图"></span>
         <span class="spacer"></span>
         <span id="elapsed" class="mono run-elapsed">—</span>
-        <label class="switch" title="显示模型为下一步写的目的与动机；关闭可以节省 ~20% token 和步骤数">
-          <input type="checkbox" id="intentToggle" checked> 下一步意图
-          <span class="toggle-hint">(关闭省 token)</span>
-        </label>
-        <label class="switch" title="展开每一次工具调用的参数与结果；默认折叠，只看意图，点意图卡片可以单独展开"><input type="checkbox" id="toolToggle"> 工具调用</label>
-        <label class="switch"><input type="checkbox" id="verboseToggle"> 技术细节</label>
-        <label class="switch"><input type="checkbox" id="autoScroll" checked> 自动滚动</label>
         <button id="cancelBtn" type="button" class="btn danger small hidden">停止任务</button>
       </div>
 
       <div id="runBody" class="run-body">
-        <div id="liveNote" class="live-note" aria-live="polite">还没有任务。在下面写一句话，按 Ctrl+Enter 开始。</div>
+        <div id="liveNote" class="live-note" aria-live="polite">还没有任务。在下面写一句话就开始。</div>
         <div id="heartbeat" class="heartbeat"></div>
 
         <div id="steps" class="steps" role="log" aria-label="任务的实时步骤">
@@ -859,10 +1265,8 @@
           <div class="result-heading">
             <span id="resultBadge" class="pill idle">—</span>
             <h2 id="resultTitle">结果</h2>
-            <div id="resultTaskLine" class="result-task" title=""></div>
           </div>
           <div class="result-actions">
-            <button id="retryLastTaskBtn" type="button" class="btn small ghost" title="用刚才跑的那段任务文本重新开一轮">🔄 再跑一次</button>
             <button id="copyTextBtn" type="button" class="btn small ghost" title="把结论 + 所有分区拼成人类可读的纯文本复制">复制文本</button>
             <button id="downloadMdBtn" type="button" class="btn small ghost" title="下载一份 Markdown 文件">下载 .md</button>
             <button id="copyResultBtn" type="button" class="btn small ghost" title="原始 JSON（给脚本用）">复制 JSON</button>
@@ -880,10 +1284,6 @@
     <!-- ---------- the one composer: centered while idle, docked once a task runs ---------- -->
     <div id="composerWrap" class="composer-wrap">
       <div id="composer" class="composer">
-        <div id="tips" class="tips" aria-live="off">
-          <span class="tip-spark" aria-hidden="true">✦</span>
-          <span id="tipText"></span>
-        </div>
         <textarea id="taskInput" rows="2" spellcheck="false" aria-label="任务描述"
           placeholder="用一句话说清要它做什么，例如：打开 https://example.com ，把页面标题和第一段文字告诉我。"></textarea>
         <div id="composerControls" class="composer-controls">
@@ -895,8 +1295,8 @@
           </label>
           <button id="refreshWorkspacesBtn" class="btn small ghost" type="button" title="重新读取工作区列表">⟳</button>
           <span class="spacer"></span>
-          <span id="submitHint" class="hint"><b>Ctrl+Enter</b> 开始任务</span>
-          <button id="submitBtn" class="btn primary" type="button">开始任务</button>
+          <button id="minComposerBtn" class="btn small ghost" type="button" title="最小化输入框" aria-label="最小化">—</button>
+          <button id="submitBtn" class="btn primary icon" type="button" title="开始任务（Ctrl+Enter / Shift+Enter）" aria-label="开始任务">↑</button>
         </div>
         <!-- Task-scoped LLM overrides.  There is no separate provider picker: every model
              is grouped under its provider with <optgroup>, so picking a model IS picking the
@@ -974,6 +1374,25 @@
         <button id="loadTaskBtn" type="button" class="btn small ghost">查看</button>
       </div>
     </label>
+    <label>界面外观：<span class="hint">跟随系统时，系统切换深浅色这里会立刻跟上；选择会记住</span>
+      <div class="input-row">
+        <select id="themeSelect" class="mono">
+          <option value="auto">跟随系统</option>
+          <option value="light">浅色</option>
+          <option value="dark">深色</option>
+        </select>
+      </div>
+    </label>
+    <div class="adv-group">
+      <div class="adv-group-title">执行过程显示</div>
+      <label class="switch" title="显示模型为下一步写的目的与动机；关闭可以节省 ~20% token 和步骤数">
+        <input type="checkbox" id="intentToggle" checked> 下一步意图
+        <span class="toggle-hint">(关闭省 token)</span>
+      </label>
+      <label class="switch" title="展开每一次工具调用的参数与结果；默认折叠，只看意图，点意图卡片可以单独展开"><input type="checkbox" id="toolToggle"> 工具调用</label>
+      <label class="switch" title="显示步骤的原始技术细节（引擎事件、耗时等）"><input type="checkbox" id="verboseToggle"> 技术细节</label>
+      <label class="switch" title="出现新步骤时自动滚到底部"><input type="checkbox" id="autoScroll" checked> 自动滚动</label>
+    </div>
   </div>
   <p class="note">
     <b>不会弹逐项审批。</b>这个页面按「无人值守」方式提交：写文件、跑命令会按后端的
@@ -1015,10 +1434,22 @@
   </div>
 </dialog>
 
+<!-- All available browser channels registered in BrowserBinaryResolverRegistry -->
+<dialog id="browsersDialog" class="settings browsers" aria-labelledby="browsersTitle">
+  <div class="settings-head">
+    <h2 id="browsersTitle">可用浏览器通道</h2>
+    <button id="closeBrowsersBtn" type="button" class="btn small ghost">关闭</button>
+  </div>
+  <p class="hint browsers-sub">Browser4 已注册 <span id="browsersCount" class="mono"></span> 个浏览器通道，在启动任务时通过 <code>--browser</code> 或会话 capability <code>browser</code> 选择。通过 Browser4 Extension 接入的浏览器也列在下方。</p>
+  <div id="browsersList" class="browsers-list" role="listbox" aria-label="浏览器列表">
+    <div class="browsers-loading">加载中…</div>
+  </div>
+</dialog>
+
 <div id="toast" role="status" aria-live="polite"></div>
 
 <noscript>
-  <div class="wrap" style="padding:20px;color:#ffc9c6;">这个页面需要启用 JavaScript 才能提交任务。</div>
+  <div class="wrap" style="padding:20px;color:var(--err-fg-soft);">这个页面需要启用 JavaScript 才能提交任务。</div>
 </noscript>
 
 <script>
@@ -1038,6 +1469,10 @@
   const STORE_WORKSPACE = 'b4.agent.web.workspace';
   /** Live-view switch: render the purpose the model states for each next step. */
   const STORE_INTENT = 'b4.agent.web.intent';
+  /** Durable preference for a shrunk composer dock while it is floating bottom-right. */
+  const STORE_COMPOSER_MIN = 'b4.agent.web.composer.min';
+  /** Auto-saved composer draft — survives reload so nothing is lost on a crash/refresh. */
+  const STORE_COMPOSER_TEXT = 'b4.agent.web.composer.text';
   /**
    * Live-view switch: render the tool call/result rows. Off by default — the log then
    * reads as the model's stated intents, with each intent's tool calls folded under it
@@ -1050,6 +1485,8 @@
   const STORE_EFFORT = 'b4.agent.web.effort';
   /** How often the workspace/session tree refreshes while the tab is visible. */
   const SIDEBAR_REFRESH_MS = 15000;
+  /** Palette choice: `auto` (follow the OS), `light` or `dark`. */
+  const STORE_THEME = 'b4.agent.web.theme';
 
   /**
    * Each provider → a curated list of well-known model names users can pick from.
@@ -1103,32 +1540,39 @@
   const TASK_PLACEHOLDER = '用一句话说清要它做什么，例如：打开 https://example.com ，把页面标题和第一段文字告诉我。';
   const STEER_PLACEHOLDER = '插一句话：agent 会在下一轮看到它，不会打断当前任务。例如：用中文回答 · 只看前 3 条 · 结果整理成表格。';
 
-  /**
-   * Short hints rotated above the composer. They are deliberately not a fixed
-   * tutorial: the page shows one at a time and swaps it every few seconds.
-   */
-  const TIPS_IDLE = [
-    '写一句话说清要它做什么，例如：打开 example.com，告诉我页面标题。',
-    '也可以让它搜索、点按钮、填表单、翻页，用人话描述就行。',
-    '任务写得越具体，结果越好；需要的话把完整网址一起写上。',
-    '第一次运行要先启动浏览器，10–60 秒才开始出步骤，不是卡死。',
-    '结果里的「接着做」点一下就直接执行，同一个会话还记得上文。',
-    'Ctrl+Enter 也能开始任务。',
-  ];
-  const TIPS_RUNNING = [
-    '插一句话不会打断任务：agent 会在下一轮看到它。',
-    '勾选「等当前步骤结束后再继续」，它会在收尾前读你的补充。',
-    '🧭 卡片是模型为下一步写的目的；点卡片里的「N 次工具调用」可以看它具体做了什么。',
-    '超过 20 秒没有新步骤通常是在等页面或模型，不是卡死。',
-    '点「执行过程」的标题可以收起这块，专心看结果。',
-  ];
-
   /** Storage that never throws: file:// pages and private modes can refuse it. */
   function readStore(key) {
     try { return localStorage.getItem(key); } catch (ignored) { return null; }
   }
   function writeStore(key, value) {
     try { localStorage.setItem(key, value); } catch (ignored) { /* memory-only session */ }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Appearance
+  // ---------------------------------------------------------------------------
+  // The palette is two token blocks in the stylesheet (`:root` and
+  // `:root[data-theme="light"]`), and the head bootstrap has already set the attribute
+  // before the first paint. These two functions only keep it, the stored choice and the
+  // dialog in step; "auto" resolves against the OS every time it is applied, so a system
+  // switch is picked up without a reload.
+
+  /** The stored choice, normalized: anything unrecognized means "follow the system". */
+  function themeChoice() {
+    const stored = readStore(STORE_THEME);
+    return stored === 'light' || stored === 'dark' ? stored : 'auto';
+  }
+
+  /** Apply and persist a choice (`auto` | `light` | `dark`). */
+  function applyThemeChoice(choice) {
+    const next = choice === 'light' || choice === 'dark' ? choice : 'auto';
+    writeStore(STORE_THEME, next);
+    const prefersDark = !window.matchMedia || window.matchMedia('(prefers-color-scheme: dark)').matches;
+    const root = document.documentElement;
+    root.dataset.theme = next === 'auto' ? (prefersDark ? 'dark' : 'light') : next;
+    root.dataset.themeChoice = next;
+    const select = $('themeSelect');
+    if (select) select.value = next;
   }
 
   // ---------------------------------------------------------------------------
@@ -1163,8 +1607,13 @@
     sessionTreeSignature: '',
     /** Whether the whole sidebar is collapsed (persisted, see [STORE_SIDEBAR]). */
     sidebarCollapsed: false,
+    /** Whether the run body is folded down to its title bar (run-minimal). Default on, so the
+        result panel owns the main reading area during and after a run. */
+    runMinimal: true,
     /** Folded workspace groups, keyed by group id (persisted with [STORE_SIDEBAR]). */
     sidebarGroups: {},
+    /** Whether the floating composer dock is shrunk down to a one-row pill. */
+    composerMinimized: false,
     /** The workspace new tasks run in: an absolute directory, or `''` for the per-task default. */
     workspace: '',
     /** The last `model.text` event we saw while running — that's the agent's full natural-language answer. */
@@ -1179,6 +1628,9 @@
     currentGroup: null,
     /** The outcome word of the result on screen (`done` / `failed` / `cancelled`), for late re-renders. */
     resultWord: 'done',
+    /** When non-null, the result panel is showing a historical task fetched on demand.
+        `state.taskId` still points to the active/latest task; this is purely a view override. */
+    viewingTaskId: null,
   };
 
   // ---------------------------------------------------------------------------
@@ -1402,9 +1854,13 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Layout: the collapsible run panel, the docked composer and the rotating tips
+  // Layout: the collapsible run panel and the docked composer
   // ---------------------------------------------------------------------------
-  /** Collapse the execution log so the result owns the main area. */
+  /** Collapse the execution log so the result owns the main area.
+   *
+   *  This toggles a transient `.collapsed` class (e.g. after a task ends). It does **not**
+   *  touch the durable minimal-view preference on `<body>` — see `setRunMinimal()` for that.
+   */
   function setRunCollapsed(collapsed) {
     const panel = $('runPanel');
     if (!panel) return;
@@ -1414,12 +1870,73 @@
     if (toggle) toggle.setAttribute('aria-expanded', next ? 'false' : 'true');
   }
 
+  /**
+   * Toggle the durable minimal-view preference. True = the run panel is a slim title
+   * bar, everything else in the main area is for the result. This is what the result
+   * panel's "执行过程" button flips; it survives across tasks.
+   *
+   *  When turning minimal OFF we also clear the transient `.collapsed` class on the run
+   *  panel — otherwise a task-ending collapse (setRunCollapsed(true)) would keep the
+   *  body hidden even after the user clicks to open it.
+   */
+  function setRunMinimal(minimal) {
+    const next = !!minimal;
+    state.runMinimal = next;
+    document.body.classList.toggle('run-minimal', next);
+    if (!next) setRunCollapsed(false);
+  }
+
+  /**
+   * Shrink the floating composer dock to a one-row pill (or expand it). The state is
+   * persisted so the user's preference survives task transitions; it only visibly takes
+   * effect while the body also bears `.composer-docked`.
+   */
+  function setComposerMinimized(min) {
+    const next = !!min;
+    state.composerMinimized = next;
+    document.body.classList.toggle('composer-minimized', next);
+    writeStore(STORE_COMPOSER_MIN, next ? '1' : '0');
+    const btn = $('minComposerBtn');
+    if (btn) {
+      btn.textContent = next ? '▴' : '—';
+      btn.title = next ? '展开输入框' : '最小化输入框';
+      btn.setAttribute('aria-label', next ? '展开输入框' : '最小化输入框');
+    }
+  }
+
   /** Grow the one textarea to its content, up to a cap, so it stays a small dock. */
   function autoGrow() {
     const input = $('taskInput');
     if (!input) return;
     input.style.height = 'auto';
     input.style.height = Math.min(input.scrollHeight, 168) + 'px';
+  }
+
+  /** Single entry point to persist whatever is in the composer right now.
+   *  All callers funnel through this so `localStorage` failures are caught in one place. */
+  function saveComposerDraft() {
+    const input = $('taskInput');
+    if (!input) return;
+    const text = input.value || '';
+    try {
+      if (text) localStorage.setItem(STORE_COMPOSER_TEXT, text);
+      else localStorage.removeItem(STORE_COMPOSER_TEXT);
+    } catch (ignored) { /* private mode / file:// — silently forget */ }
+  }
+
+  /** Restore the last draft into the composer (if there is one and it's not empty).
+   *  Called once at init. If there was no draft the input stays blank. */
+  function restoreComposerDraft() {
+    const input = $('taskInput');
+    if (!input) return;
+    const saved = readStore(STORE_COMPOSER_TEXT);
+    if (saved) input.value = saved;
+  }
+
+  /** Drop the saved draft — used after the user successfully submits a task. */
+  function clearComposerDraft() {
+    writeStore(STORE_COMPOSER_TEXT, '');
+    try { localStorage.removeItem(STORE_COMPOSER_TEXT); } catch (ignored) { /* noop */ }
   }
 
   /**
@@ -1436,38 +1953,6 @@
     apply();
     if (typeof ResizeObserver === 'function') new ResizeObserver(apply).observe(wrap);
     window.addEventListener('resize', apply);
-  }
-
-  let tipTimer = null;
-  let tipIndex = 0;
-  let tipSet = TIPS_IDLE;
-
-  function renderTip() {
-    const node = $('tipText');
-    if (!node) return;
-    node.textContent = tipSet[tipIndex % tipSet.length];
-  }
-
-  function setTipsMode(mode) {
-    tipSet = mode === 'running' ? TIPS_RUNNING : TIPS_IDLE;
-    tipIndex = 0;
-    renderTip();
-  }
-
-  /** Rotate one hint at a time — guidance that never turns into a fixed wall of text. */
-  function startTips() {
-    renderTip();
-    if (tipTimer) return;
-    tipTimer = setInterval(() => {
-      const strip = $('tips');
-      if (!strip) return;
-      strip.classList.add('fade');
-      setTimeout(() => {
-        tipIndex += 1;
-        renderTip();
-        strip.classList.remove('fade');
-      }, 320);
-    }, 7000);
   }
 
   // ---------------------------------------------------------------------------
@@ -1489,6 +1974,19 @@
     const minutes = Math.floor(seconds / 60);
     const rest = seconds % 60;
     return minutes + ' 分 ' + String(rest).padStart(2, '0') + ' 秒';
+  }
+
+  /** 实时计时：0.1 秒跳动，给进度区增加动态感。超过 10 分钟后回落为整秒。 */
+  function fmtElapsedLive(ms) {
+    const total = Math.max(0, ms);
+    const totalSec = total / 1000;
+    if (totalSec < 60) return totalSec.toFixed(1) + ' 秒';
+    const minutes = Math.floor(totalSec / 60);
+    const rest = totalSec - minutes * 60;
+    if (minutes < 10) return minutes + ' 分 ' + rest.toFixed(1).padStart(4, '0') + ' 秒';
+    // 超过 10 分钟，整秒足够
+    const restInt = Math.round(rest);
+    return minutes + ' 分 ' + String(restInt).padStart(2, '0') + ' 秒';
   }
 
   function fmtTokens(n) {
@@ -1614,6 +2112,81 @@
       .slice(0, 48);
   }
 
+  /** Pick the session whose tasks the dot rail should show right now. */
+  function getActiveSession() {
+    const groups = (state.sessionTree && state.sessionTree.workspaces) || [];
+    for (const group of groups) {
+      for (const session of group.sessions || []) {
+        if (session.sessionId === state.session) return session;
+      }
+    }
+    return null;
+  }
+
+  /** Rebuild the floating dot rail that sits just outside the sidebar. One dot per
+   *  task in the active session; the current `state.taskId` gets the active class. */
+  function renderTaskNav() {
+    const nav = $('taskNav');
+    if (!nav) return;
+    clear(nav);
+    const session = getActiveSession();
+    const tasks = (session && session.tasks) || [];
+    if (!state.session || tasks.length < 2) { show(nav, false); return; }
+    show(nav, true);
+    // The dot rail mirrors the session tree order. Most-recent-first matches how the
+    // sidebar labels the session (it walks from newest back to find a titled task).
+    const ordered = tasks.slice().sort((a, b) => {
+      const ta = a.lastActivity || 0, tb = b.lastActivity || 0;
+      if (ta !== tb) return tb - ta;
+      return String(b.id).localeCompare(String(a.id));
+    });
+    ordered.forEach((task) => {
+      const dot = el('button', 'dot');
+      dot.type = 'button';
+      dot.dataset.taskId = task.id;
+      const activeTaskId = state.viewingTaskId || state.taskId;
+      if (task.id === activeTaskId) dot.classList.add('active');
+      const tip = el('span', 'tip', shorten(task.title || task.instruction || task.id, 60));
+      dot.appendChild(tip);
+      dot.addEventListener('click', () => jumpToTask(task.id));
+      nav.appendChild(dot);
+    });
+  }
+
+  /** Swap the result panel to show a historical task from this session. We fetch its
+   *  result + stats through the same endpoints the live run uses, and render them.
+   *  The composer does not dock for a pure result swap — this is a read-only view. */
+  async function jumpToTask(taskId) {
+    const alreadyViewing = state.viewingTaskId || state.taskId;
+    if (!taskId || taskId === alreadyViewing) return;
+    const prevRunning = state.running;
+    // Freeze the live run while viewing history, so an arriving model event
+    // does not clobber the historical result we're about to show.
+    state.running = false;
+    try {
+      const result = await apiJson('/api/commands/' + enc(taskId) + '/result?sessionId=' + enc(state.session), {}, 10000);
+      if (result) {
+        state.viewingTaskId = taskId;
+        const task = findKnownTask(taskId);
+        const status = task ? { statusCode: 200, isDone: true } : null;
+        state.failure = null;
+        renderResult(result, status);
+        void renderTaskNav();
+        scrollTo({ top: 0, behavior: 'smooth' });
+      } else {
+        toast('这个任务还没有结果（可能刚跑完或已过期）', 'warn');
+      }
+    } catch (error) {
+      toast('切不到那个任务：' + friendlyError(error), 'err');
+    } finally {
+      // Only ever restore running state — state.taskId still tracks the active task
+      // throughout (we never repointed it), so restoring running lets the live follow
+      // resume on the real task id.
+      state.running = prevRunning;
+      void renderTaskNav();
+    }
+  }
+
   /** The task as the session tree knows it (instruction and title), when it is listed. */
   function findKnownTask(taskId) {
     const groups = (state.sessionTree && state.sessionTree.workspaces) || [];
@@ -1694,8 +2267,6 @@
     const badgeText = (($('resultBadge') || {}).textContent || '').trim();
     const title = (($('resultTitle') || {}).textContent || '').trim();
     if (title) parts.push('# ' + title + (badgeText ? ' — ' + badgeText : '') + '\n');
-    const task = (($('resultTaskLine') || {}).textContent || '').trim();
-    if (task) parts.push(task + '\n');
     const stats = $('resultStats');
     if (stats) {
       const chips = stats.querySelectorAll('.stat-chip');
@@ -1724,8 +2295,6 @@
     const title = (($('resultTitle') || {}).textContent || '').trim();
     const chips = ($('resultStats') || {}).querySelectorAll ? Array.from($('resultStats').querySelectorAll('.stat-chip')).map((c) => c.textContent.trim()) : [];
     out.push((title ? title + ' · ' : '') + '结果: ' + badgeText);
-    const task = (($('resultTaskLine') || {}).textContent || '').trim();
-    if (task) out.push(task);
     if (chips.length) out.push('统计: ' + chips.join(' · '));
     const body = $('resultBody');
     if (body) {
@@ -1908,6 +2477,17 @@
     const steps = $('steps');
     steps.classList.toggle('hide-intent', !$('intentToggle').checked);
     steps.classList.toggle('hide-toolcalls', !$('toolToggle').checked);
+    // The run-head intent pill rides the same switch. When the user turns intent off while a
+    // task is running, the pill should disappear — and turning it back on should pick up
+    // the latest intent already in the log, so the row stays in sync without waiting for a
+    // new model.intent event.
+    const on = $('intentToggle').checked;
+    if (!on) {
+      updateRunIntentLine('');
+    } else {
+      const last = steps.querySelector('.step-intent .step-text:last-of-type');
+      if (last) updateRunIntentLine(last.textContent || '');
+    }
   }
 
   function afterAppend(row) {
@@ -2106,7 +2686,31 @@
   }
 
   /**
-   * The purpose the model stated with its tool calls ("what happens next, and why").
+   * One-line digest of the latest `model.intent`, living in the run head so the operator
+   * sees what is about to happen without opening the body. Hidden when the intent switch is
+   * off (or when there is no intent yet).
+   *
+   * Called from three places: renderIntent() pushes new text, applyViewSwitches() reacts to
+   * the toggle being flipped, and resetTask() clears it.
+   */
+  function updateRunIntentLine(text) {
+    const line = $('runIntentLine');
+    if (!line) return;
+    const on = $('intentToggle').checked;
+    if (!on || !text) {
+      line.classList.add('hidden');
+      line.textContent = '';
+      line.removeAttribute('title');
+      return;
+    }
+    // The pill reads "下一步：…" so a glance says what it is — no room for a label.
+    const digest = '下一步：' + String(text).trim().slice(0, 140);
+    line.textContent = digest;
+    line.title = digest;
+    line.classList.remove('hidden');
+  }
+
+  /** The purpose the model stated with its tool calls ("what happens next, and why").
    *
    * In the default view this card IS the step: the tool calls it announces fold under it
    * (see `openGroup`). A separate row from 模型的思路 on purpose: this one belongs to the
@@ -2137,6 +2741,8 @@
     const foot = el('div', 'group-foot');
     parts.content.appendChild(foot);
     openGroup({ head: parts.row, foot, stateBadge });
+    // The run-head digest only cares about the *latest* intent, not the full log.
+    updateRunIntentLine(text);
   }
 
   function renderModelText(ev) {
@@ -2323,17 +2929,18 @@
     state.source = 'idle';
   }
 
-  /** One interval for the whole page: it only re-renders text, never talks to the backend. */
+  /** One interval for the whole page: it only re-renders text, never talks to the backend.
+   *  100ms 间隔让时间以 0.1 秒跳动，增加运行中的动态感。 */
   function startTicker() {
     if (state.ticker) return;
     state.ticker = setInterval(() => {
       if (!state.running) return;
-      if (state.startedAt) $('elapsed').textContent = '⏱ ' + fmtDuration(Date.now() - state.startedAt);
+      if (state.startedAt) $('elapsed').textContent = '⏱ ' + fmtElapsedLive(Date.now() - state.startedAt);
       const idle = Date.now() - (state.lastEventAt || state.startedAt || Date.now());
       $('heartbeat').textContent = idle > 20000
         ? '还在运行：最近 ' + Math.round(idle / 1000) + ' 秒没有新步骤（模型思考或长工具调用），不是卡死。'
         : '';
-    }, 1000);
+    }, 100);
   }
 
   function startFollowing() {
@@ -2478,8 +3085,8 @@
     setRunningUi(true);
     setRunPill('queued');
     setLiveNote('正在提交任务…');
-    setSubmitButton('提交中…', true, true);
-    $('elapsed').textContent = '⏱ 0 秒';
+    setSubmitButton('', true, true);
+    $('elapsed').textContent = '⏱ 0.0 秒';
     window.scrollTo({ top: 0, behavior: 'smooth' });
 
     try {
@@ -2516,10 +3123,10 @@
       if (!taskId) throw new Error('后端没有返回任务 ID：' + shorten(raw || '(空响应)', 300));
 
       state.taskId = taskId;
+      state.viewingTaskId = null; // new run wins over any history view
       $('taskInput').value = '';
       autoGrow();
-      $('taskIdShort').textContent = taskId.slice(0, 8) + '…';
-      show($('taskChip'), true);
+      clearComposerDraft();
       syncUrl();
       setRunPill('queued');
       setLiveNote('任务已提交，正在等第一步…（第一次运行要先启动浏览器，可能 10–60 秒）');
@@ -2542,7 +3149,7 @@
     } finally {
       state.submitting = false;
       $('submitBtn').disabled = false;
-      $('submitBtn').textContent = state.running ? '发送' : '开始任务';
+      syncSubmitButton();
     }
   }
 
@@ -2572,14 +3179,13 @@
     setRunPill(word === 'unknown' ? 'done' : word);
     // The run's own length, not "now minus the start": a view attached to an old task
     // must not report the time passed since it ran.
-    $('elapsed').textContent = state.startedAt ? '⏱ ' + fmtDuration((state.finishedAt || Date.now()) - state.startedAt) : '—';
+    $('elapsed').textContent = state.startedAt ? '⏱ ' + fmtElapsedLive((state.finishedAt || Date.now()) - state.startedAt) : '—';
     $('heartbeat').textContent = '';
     setLiveNote(word === 'failed' ? '任务失败，原因见结果的红色提示。' :
       word === 'cancelled' ? '任务已停止。已经完成的步骤仍保留在上面。' : '任务结束，正在读取结果…');
     // Keep the form locked until the result is rendered: submitting another task
     // mid-load would race the outcome of the previous one into the new view.
-    $('submitBtn').disabled = true;
-    $('submitBtn').textContent = '读取结果…';
+    setSubmitButton('', true, true);
 
     try {
       let status = null;
@@ -2612,7 +3218,8 @@
       else if (finalWord === 'failed') toast('任务失败，看看结果里的原因', 'err');
     } finally {
       if (state.taskId === taskId) {
-        setSubmitButton('开始任务', false, false);
+        // The result phase locked the button; the run is over, so give it back.
+        $('submitBtn').disabled = false;
         // Put the task text back into the composer so the user can tweak and re-run.
         // If they start fresh, they'll just overwrite it — but having it there is strictly
         // better than a blank box when the failure was "try again with a tweak".
@@ -2620,6 +3227,7 @@
           $('taskInput').value = state.lastTaskText;
           autoGrow();
         }
+        syncSubmitButton();
       }
       // The task's terminal row is what the sidebar shows; refresh it now instead of
       // waiting for the next poll.
@@ -2680,11 +3288,15 @@
     });
   }
 
-  /** One titled block of the result. `cls` adds its icon class, `wide` spans the evidence grid. */
+  /** One titled block of the result. `cls` adds its icon class, `wide` spans the evidence grid.
+   *  Passing `collapsed: true` tucks the body under its h3 by default; the h3 becomes a clickable toggle. */
   function section(title, content, options) {
     const extra = options ? options.cls : '';
-    const wrap = el('div', 'result-section' + (extra ? ' ' + extra : '') + (options && options.wide ? ' wide' : ''));
-    wrap.appendChild(el('h3', '', title));
+    const collapsed = !!(options && options.collapsed);
+    const wrap = el('div', 'result-section' + (extra ? ' ' + extra : '') + (collapsed ? ' collapsed' : '') + (options && options.wide ? ' wide' : ''));
+    const h3 = el('h3', '', title);
+    h3.addEventListener('click', () => wrap.classList.toggle('collapsed'));
+    wrap.appendChild(h3);
     wrap.appendChild(content);
     return wrap;
   }
@@ -2719,10 +3331,6 @@
     heading.textContent = state.taskTitle || shorten(state.taskText, 80) || '结果';
     heading.classList.toggle('fallback', !state.taskTitle);
     heading.title = state.taskText || '';
-    // "任务：…" gives the title its context — only when the heading is not already the instruction.
-    const taskLine = $('resultTaskLine');
-    taskLine.textContent = state.taskTitle && state.taskText ? '任务：' + state.taskText : '';
-    taskLine.title = state.taskText || '';
   }
 
   /** Why the task failed, in the reader's terms: the reason first, then what to do about it. */
@@ -2775,13 +3383,20 @@
     }
 
     // The answer is the result: one primary text, not two competing ones. The model's own
-    // closing words (the last model.text, richer Markdown) win; the engine's summary
-    // stands in when there are none, and follows in a fold when it says something else.
-    const answer = (state.finalModelText || '').trim();
+    // closing words (`result.finalModelText`) win — verbatim full-length Markdown written
+    // before the run ended — and the engine's `summary` is the fallback when the model
+    // never produced a text-only answer (a tool-loop-only run, a task that failed mid-round,
+    // etc.). A differing summary still follows in a fold so the reader can compare.
+    //
+    // Same source for both the live-run finish path (finishTask → fetchResultWithRetry)
+    // and the history-view path (jumpToTask → fetch /result directly) — the backend now
+    // carries finalModelText on every CommandResult, so the two paths finally agree.
+    const answer = String(result.finalModelText || '').trim();
     const summary = String(result.summary || '').trim();
-    if (answer || summary) {
+    const primaryText = answer || summary;
+    if (primaryText) {
       const md = el('div', 'markdown answer-body');
-      md.appendChild(renderMarkdown(answer || summary));
+      md.appendChild(renderMarkdown(primaryText));
       body.appendChild(section(word === 'failed' ? '中断前的输出' : '结论', md, { cls: 'answer-section' }));
     } else if (word !== 'failed') {
       body.appendChild(section('结论', el('p', 'answer-empty', '模型没有留下文字结论，下面是它整理出的结构化结果。'),
@@ -2821,7 +3436,7 @@
     if (Array.isArray(result.keyFindings) && result.keyFindings.length) {
       const list = el('ul');
       result.keyFindings.forEach((item) => list.appendChild(el('li', '', item)));
-      grid.appendChild(section('关键发现', list, { cls: 'sec-findings' }));
+      grid.appendChild(section('关键发现', list, { cls: 'sec-findings', wide: true }));
     }
     if (result.fields && Object.keys(result.fields).length) {
       const table = el('table');
@@ -2836,12 +3451,12 @@
     if (Array.isArray(result.filesChanged) && result.filesChanged.length) {
       const list = el('ul');
       result.filesChanged.forEach((file) => list.appendChild(el('li', 'files', file)));
-      grid.appendChild(section('写出的文件', list, { cls: 'sec-files' }));
+      grid.appendChild(section('写出的文件', list, { cls: 'sec-files', collapsed: true }));
     }
     if (Array.isArray(result.problems) && result.problems.length) {
       const list = el('ul');
       result.problems.forEach((problem) => list.appendChild(el('li', '', problem)));
-      grid.appendChild(section('遗留问题', list, { cls: 'sec-problems' }));
+      grid.appendChild(section('遗留问题', list, { cls: 'sec-problems', wide: true }));
     }
     if (Array.isArray(result.links) && result.links.length) {
       const list = el('ul');
@@ -2869,7 +3484,7 @@
         toast((await copyText(result.workspace)) ? '路径已复制' : '复制失败，请手动选中', 'ok');
       });
       path.appendChild(copy);
-      grid.appendChild(section('工作目录', path, { cls: 'sec-workspace' }));
+      grid.appendChild(section('工作目录', path, { cls: 'sec-workspace', collapsed: true }));
     }
 
     // --- Fields the backend already computed ---
@@ -2925,7 +3540,7 @@
       });
       const box = document.createDocumentFragment();
       box.appendChild(chips);
-      grid.appendChild(section('耗时拆分', box, { cls: 'sec-timings' }));
+      grid.appendChild(section('耗时拆分', box, { cls: 'sec-timings', collapsed: true }));
     }
 
     // failureDetail — structured failure evidence from the finish gate / repair loop.
@@ -2942,6 +3557,7 @@
 
     if (grid.children.length) body.appendChild(grid);
     $('rawJson').textContent = JSON.stringify(result, null, 2);
+    renderTaskNav();
     finishResultLayout();
   }
 
@@ -2994,7 +3610,7 @@
     if (state.steering) return false;
     state.steering = true;
     const deliverAs = $('followupToggle').checked ? 'followUp' : 'steer';
-    setSubmitButton('发送中…', true, true);
+    setSubmitButton('', true, true);
     try {
       const payload = await apiJson(inputPath(), {
         method: 'POST',
@@ -3015,9 +3631,9 @@
       return false;
     } finally {
       state.steering = false;
-      // Still running → "发送"; if the task ended mid-steer, setRunningUi(false)
-      // will put "开始任务" back once that flow lands.
-      if (state.running) setSubmitButton('发送', false, false);
+      // The box was emptied on success, so this also turns the button back into the stop
+      // control the run started with.
+      syncSubmitButton();
     }
   }
 
@@ -3113,16 +3729,33 @@
     show($('cancelBtn'), running);
     show($('runningOptions'), running);
     show($('examples'), !running);
-    setSubmitButton(running ? '发送' : '开始任务', false);
     $('submitBtn').disabled = false;
     $('taskInput').placeholder = running ? STEER_PLACEHOLDER : TASK_PLACEHOLDER;
-    $('submitHint').innerHTML = running
-      ? '<b>Enter</b> 发送 · <b>Shift+Enter</b> 换行 · 插话不会打断当前任务'
-      : '<b>Ctrl+Enter</b> 开始任务 · 写得越具体，结果越好';
     $('runPill').classList.toggle('pulse', running);
     document.querySelectorAll('#examples .ex').forEach((button) => { button.disabled = running; });
-    setTipsMode(running ? 'running' : 'idle');
+    syncSubmitButton();
     autoGrow();
+  }
+
+  /**
+   * The composer's single button, in its three states: ↑ starts a task (or sends a steer
+   * while one runs), ■ stops the running task, and a spinner replaces both while a
+   * request is in flight.
+   */
+  function syncSubmitButton() {
+    const btn = $('submitBtn');
+    if (!btn) return;
+    // A request in flight owns the button; the input's events must not overwrite the spinner.
+    if (state.submitting || state.steering) return;
+    const running = !!state.running;
+    const hasText = !!($('taskInput').value || '').trim();
+    const stop = running && !hasText;
+    btn.classList.toggle('stop', stop);
+    btn.textContent = stop ? '■' : '↑';
+    btn.title = stop
+      ? '停止任务'
+      : (running ? '发送插话（Ctrl+Enter / Shift+Enter）' : '开始任务（Ctrl+Enter / Shift+Enter）');
+    btn.setAttribute('aria-label', stop ? '停止任务' : (running ? '发送' : '开始任务'));
   }
 
   /** Control the submit button text + optional spinner for loading states. */
@@ -3137,6 +3770,7 @@
   function resetRunUi() {
     stopFollowing();
     state.taskId = null;
+    state.viewingTaskId = null;
     state.running = false;
     state.finished = false;
     state.lastSeq = 0;
@@ -3162,7 +3796,6 @@
     empty.appendChild(el('p', 'muted', '模型每一步打算做什么会出现在这里；具体的工具调用折叠在每一步里，想看再展开。'));
     $('steps').appendChild(empty);
 
-    show($('taskChip'), false);
     show($('resultCard'), false);
     show($('jumpBtn'), false);
     show($('cancelBtn'), false);
@@ -3170,11 +3803,12 @@
     $('elapsed').textContent = '';
     $('heartbeat').textContent = '';
     $('stepCount').textContent = '';
-    setLiveNote('还没有任务。在下面写一句话，按 Ctrl+Enter 开始。');
+    setLiveNote('还没有任务。在下面写一句话就开始。');
     $('resultBody').innerHTML = '';
     $('resultStats').innerHTML = '';
     $('rawJson').textContent = '';
     resetTaskTitle();
+    updateRunIntentLine('');
     $('taskInput').placeholder = TASK_PLACEHOLDER;
     setRunPill('idle');
     setRunningUi(false);
@@ -3196,8 +3830,6 @@
     state.finished = false;
     state.startedAt = Date.now();
     state.lastEventAt = Date.now();
-    $('taskIdShort').textContent = taskId.slice(0, 8) + '…';
-    show($('taskChip'), true);
     setRunningUi(true);
     setLiveNote('正在读取任务 ' + taskId.slice(0, 8) + '…');
     // The session tree already knows what this task was asked to do: name the panel with
@@ -3278,7 +3910,10 @@
 
   function initSidebar() {
     const prefs = readSidebarPrefs();
-    state.sidebarCollapsed = prefs.collapsed === undefined ? window.innerWidth < 940 : !!prefs.collapsed;
+    // Default collapsed on first visit — the main area is always for the result, so the
+    // sidebar only opens when the operator actually wants to resume a session. Opening
+    // it once writes the preference, and we always respect what the user last chose.
+    state.sidebarCollapsed = prefs.collapsed === undefined ? true : !!prefs.collapsed;
     state.sidebarGroups = prefs.groups && typeof prefs.groups === 'object' ? prefs.groups : {};
     applySidebarLayout();
   }
@@ -3315,7 +3950,7 @@
       hint.value = '';
       hint.disabled = true;
       hint.textContent = '（还没有历史工作区）';
-      hint.style.color = '#888';
+      hint.style.color = 'var(--muted2)';
       select.appendChild(hint);
     }
     if (current && !paths.includes(current)) {
@@ -3327,6 +3962,177 @@
     browse.value = '__browse__';
     select.appendChild(browse);
     select.value = current;
+  }
+
+  /**
+   * 拉取 /api/system/browsers 并渲染浏览器列表 dialog。
+   * 每次打开 dialog 时调用（不是周期性刷新）。
+   *
+   * 分两块展示：
+   * - Extension 已连接 / 等待中的浏览器（WebSocket relay 接入）
+   * - 已注册的二进制解析器通道（BrowserBinaryResolverRegistry）
+   */
+  let _browsersCache = null;
+  async function renderBrowsersDialog() {
+    const list = $('browsersList');
+    const count = $('browsersCount');
+    if (!list) return;
+
+    // Loading placeholder
+    list.innerHTML = '<div class="browsers-loading">加载中…</div>';
+
+    let data;
+    try {
+      const resp = await apiFetch('/api/system/browsers');
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      data = await resp.json();
+      _browsersCache = data;
+    } catch (err) {
+      // Fallback to cached data if a previous fetch succeeded
+      if (_browsersCache) data = _browsersCache;
+      else {
+        list.innerHTML = '<div class="browsers-error">加载失败：' + (err && err.message ? err.message : String(err)) + '</div>';
+        if (count) count.textContent = '—';
+        return;
+      }
+    }
+
+    const binaryItems = (data && data.items) || [];
+    const ext = (data && data.extension) || {};
+    const extItems = ext.items || [];
+    if (count) count.textContent = binaryItems.length;
+
+    // Browser icon mapping — a simple emoji per family
+    const iconFor = (id) => {
+      const lower = String(id).toLowerCase();
+      if (lower.includes('chrome')) return '🟦';
+      if (lower.includes('edge')) return '🟩';
+      if (lower.includes('brave')) return '🦁';
+      if (lower.includes('ego')) return '🕵️';
+      if (lower.includes('firefox')) return '🦊';
+      if (lower.includes('safari')) return '🧭';
+      return '🌐';
+    };
+    const iconForFamily = (family) => {
+      if (!family) return '🌐';
+      return iconFor(family);
+    };
+
+    list.innerHTML = '';
+
+    // ---------- Section 1: Extension 已连接浏览器 ----------
+    if (extItems.length > 0) {
+      list.appendChild(el('div', 'browser-section-title',
+        'Browser4 Extension 接入 · ' + extItems.length + ' 个' +
+        (ext.connectedCount ? '（已连接 ' + ext.connectedCount : '') +
+        (ext.pendingCount ? '，等待中 ' + ext.pendingCount : '') +
+        (ext.connectedCount || ext.pendingCount ? '）' : '')));
+
+      extItems.forEach((e) => {
+        const card = el('div', 'browser-card' + (e.connected ? '' : ' pending'), '');
+        const header = el('div', 'browser-card-header', '');
+        header.appendChild(el('div', 'browser-icon', iconForFamily(e.family)));
+        const displayName = e.name || (e.family ? (e.family.charAt(0).toUpperCase() + e.family.slice(1)) : '浏览器');
+        header.appendChild(el('div', 'browser-name', displayName));
+        const badges = el('div', 'browser-badges', '');
+        badges.appendChild(el('span', 'browser-ext-badge', 'Extension'));
+        if (e.connected) {
+          badges.appendChild(el('span', 'badge ok', '已连接'));
+        } else {
+          badges.appendChild(el('span', 'badge busy', '等待中'));
+        }
+        header.appendChild(badges);
+        card.appendChild(header);
+
+        const meta = el('div', 'browser-card-meta', '');
+        if (e.version || e.family) {
+          const verRow = el('div', 'browser-path', '');
+          verRow.appendChild(el('span', 'browser-path-label', '版本:'));
+          verRow.appendChild(el('span', 'browser-path exists',
+            (e.name || e.family || '浏览器') + (e.version ? ' ' + e.version : '')));
+          meta.appendChild(verRow);
+        }
+        const sessionRow = el('div', 'browser-path', '');
+        sessionRow.appendChild(el('span', 'browser-path-label', '会话:'));
+        sessionRow.appendChild(el('span', 'browser-path unknown',
+          e.sessionId.slice(0, 8) + '…'));
+        meta.appendChild(sessionRow);
+        if (e.attachChannel) {
+          const hintRow = el('div', 'browser-path', '');
+          hintRow.appendChild(el('span', 'browser-path-label', '请求通道:'));
+          hintRow.appendChild(el('span', 'browser-path unknown', e.attachChannel));
+          meta.appendChild(hintRow);
+        }
+        if (!e.connected) {
+          const tipRow = el('div', 'browser-ext-wait',
+            'Browser4 Extension 尚未连接，在浏览器中打开扩展并点「连接」按钮。');
+          meta.appendChild(tipRow);
+        }
+        card.appendChild(meta);
+        list.appendChild(card);
+      });
+    } else {
+      // 提示：还没有 Extension 连接
+      list.appendChild(el('div', 'browser-section-title', 'Browser4 Extension 接入'));
+      const hint = el('div', 'browser-ext-wait',
+        '通过 Browser4 Chrome/Edge 扩展连接后，这里会显示它接入的浏览器。' +
+        ' 可用 browser4-cli attach --extension 创建等待连接的会话。');
+      hint.style.border = '1px dashed var(--border-soft)';
+      hint.style.borderRadius = '9px';
+      hint.style.padding = '10px 12px';
+      hint.style.background = 'var(--surface-input)';
+      list.appendChild(hint);
+    }
+
+    // ---------- Section 2: 已注册二进制通道 ----------
+    if (binaryItems.length > 0) {
+      list.appendChild(el('div', 'browser-section-title', '已注册浏览器通道 · ' + binaryItems.length + ' 个'));
+      binaryItems.forEach((b) => {
+        const card = el('div', 'browser-card', '');
+        // header row: icon + name + badges
+        const header = el('div', 'browser-card-header', '');
+        header.appendChild(el('div', 'browser-icon', iconFor(b.id)));
+        header.appendChild(el('div', 'browser-name', b.id));
+        const badges = el('div', 'browser-badges', '');
+        // Stealth badge
+        const stealth = el('span', 'badge ' + (b.stealthInjectable ? 'busy' : 'info'),
+          b.stealthInjectable ? 'Stealth' : '指纹');
+        badges.appendChild(stealth);
+        // Source badge
+        const src = el('span', 'badge', b.source === 'config' ? '配置' : '内建');
+        badges.appendChild(src);
+        // Binary exists badge
+        if (b.binaryExists === true) badges.appendChild(el('span', 'badge ok', '已安装'));
+        else if (b.binaryExists === false) badges.appendChild(el('span', 'badge err', '未找到'));
+        header.appendChild(badges);
+        card.appendChild(header);
+
+        // meta row: aliases + binary path
+        const meta = el('div', 'browser-card-meta', '');
+        const aliasesRow = el('div', 'browser-aliases', '');
+        ((b.aliases) || []).forEach((alias) => {
+          aliasesRow.appendChild(el('span', 'browser-alias', alias));
+        });
+        meta.appendChild(aliasesRow);
+        const pathRow = el('div', 'browser-path', '');
+        const label = el('span', 'browser-path-label', '二进制:');
+        pathRow.appendChild(label);
+        if (b.binaryPath) {
+          pathRow.appendChild(el('span',
+            'browser-path ' + (b.binaryExists ? 'exists' : 'missing'),
+            b.binaryPath));
+        } else {
+          const tip = b.binaryExists === null ? '（由外部库自动查找，未显式配置路径）' : '（二进制不可访问）';
+          pathRow.appendChild(el('span', 'browser-path unknown', tip));
+        }
+        meta.appendChild(pathRow);
+        card.appendChild(meta);
+
+        list.appendChild(card);
+      });
+    } else if (extItems.length === 0) {
+      list.appendChild(el('div', 'browsers-empty', '还没有注册的浏览器通道'));
+    }
   }
 
   function setWorkspace(workspace) {
@@ -3363,7 +4169,7 @@
     const hint = $('folderHint');
     if (!hint) return;
     hint.textContent = text || '';
-    hint.style.color = isError ? '#ffc9c6' : '';
+    hint.style.color = isError ? 'var(--err-fg-soft)' : '';
   }
 
   function renderFolderEntries(listing) {
@@ -3562,6 +4368,31 @@
     });
     // Paging through a long list must survive the 15s refresh.
     tree.scrollTop = scrollTop;
+    // Rebuild the dot rail — active session/task info may have just changed.
+    renderTaskNav();
+  }
+
+  /** The friendly name of a session: the **first (oldest)** task in that session, once
+   *  its model-written title lands. If a session has never titled a task we fall back to
+   *  the oldest instruction text and only then to the very newest task — but the intent is
+   *  that a session keeps its first task's name forever, even as follow-up tasks land. */
+  function sessionTaskLabel(session) {
+    if (!session) return '';
+    const tasks = session.tasks || [];
+    // Walk the whole list, find the first task that already has a title written by the
+    // model — earliest to claim a title wins permanently. If none are titled yet, fall
+    // back to the oldest instruction and then to whatever sits in lastTask.
+    let firstTitled = null;
+    for (let i = tasks.length - 1; i >= 0; i--) {
+      const t = tasks[i];
+      if (t && t.title && t.title.trim()) { firstTitled = t; break; }
+    }
+    if (firstTitled) return shorten(firstTitled.title, 60);
+    const oldestInstruction = tasks.length ? tasks[tasks.length - 1].instruction : null;
+    if (oldestInstruction) return shorten(oldestInstruction, 60);
+    const last = session.lastTask || (tasks[0] || null);
+    if (!last) return '';
+    return shorten(last.title || last.instruction || '', 60);
   }
 
   function sessionRow(session) {
@@ -3569,11 +4400,13 @@
     const row = el('button', 'sess' + (active ? ' active' : ''));
     row.type = 'button';
     row.setAttribute('role', 'treeitem');
-    row.title = session.sessionId;
+    const label = sessionTaskLabel(session);
+    // The session id stays reachable, but the row is named by what the session ran.
+    row.title = label ? label + '\n会话 ' + session.sessionId : session.sessionId;
     const top = el('div', 'sess-top');
     const dotClass = session.running ? ' running' : (session.live ? ' live' : '');
     top.appendChild(el('span', 'sess-dot' + dotClass));
-    top.appendChild(el('span', 'sess-name', sessionDisplayName(session.sessionId)));
+    top.appendChild(el('span', 'sess-name' + (label ? ' friendly' : ''), label || sessionDisplayName(session.sessionId)));
     if (active) top.appendChild(el('span', 'sess-now', '当前'));
     row.appendChild(top);
     const meta = [];
@@ -3832,26 +4665,22 @@
   }
 
   function bindEvents() {
-    $('submitBtn').addEventListener('click', () => { void submitTask(); });
+    $('submitBtn').addEventListener('click', () => {
+      // The button is the stop control while a task runs with nothing staged to send.
+      if (state.running && !($('taskInput').value || '').trim()) { void cancelTask(); return; }
+      void submitTask();
+    });
 
     const input = $('taskInput');
-    input.addEventListener('input', autoGrow);
+    input.addEventListener('input', () => { autoGrow(); syncSubmitButton(); saveComposerDraft(); });
     input.addEventListener('keydown', (event) => {
       if (event.isComposing) return;
-      const enter = event.key === 'Enter';
-      const withModifier = event.ctrlKey || event.metaKey;
-      if (!enter && !withModifier) return;
-      if (withModifier) {
-        event.preventDefault();
-        void submitTask();
-        return;
-      }
-      // While a task runs the box behaves like a chat line: Enter sends,
-      // Shift+Enter is a newline. Idle, Enter keeps making a new paragraph.
-      if (state.running && !event.shiftKey) {
-        event.preventDefault();
-        void submitTask();
-      }
+      if (event.key !== 'Enter') return;
+      // Ctrl+Enter (⌘+Enter) and Shift+Enter submit; a bare Enter stays a newline so a
+      // multi-line task can be written without sending it half-way through.
+      if (!event.ctrlKey && !event.metaKey && !event.shiftKey) return;
+      event.preventDefault();
+      void submitTask();
     });
     $('examples').addEventListener('click', (event) => {
       const button = event.target.closest('.ex');
@@ -3864,9 +4693,24 @@
     $('cancelBtn').addEventListener('click', cancelTask);
 
     $('runToggle').addEventListener('click', () => {
-      const panel = $('runPanel');
-      setRunCollapsed(!panel.classList.contains('collapsed'));
+      // The big header toggle on the run panel is how the reader "peeks at the process":
+      // it flips the durable minimal preference, not the transient collapsed class.
+      setRunMinimal(!state.runMinimal);
     });
+
+    const toggleRunMinimalBtn = $('toggleRunMinimalBtn');
+    if (toggleRunMinimalBtn) {
+      toggleRunMinimalBtn.addEventListener('click', () => { setRunMinimal(!state.runMinimal); });
+    }
+
+    const minComposerBtn = $('minComposerBtn');
+    if (minComposerBtn) {
+      minComposerBtn.addEventListener('click', () => {
+        setComposerMinimized(!state.composerMinimized);
+        // Restore focus into the input so the user can keep typing after re-expanding.
+        if (!state.composerMinimized) $('taskInput').focus();
+      });
+    }
 
     $('autoScroll').addEventListener('change', () => {
       if ($('autoScroll').checked) scrollToBottom(true);
@@ -3999,10 +4843,6 @@
     });
     $('jumpBtn').addEventListener('click', () => scrollToBottom(true));
 
-    $('taskChip').addEventListener('click', async () => {
-      if (!state.taskId) return;
-      toast((await copyText(state.taskId)) ? '任务 ID 已复制' : '复制失败，请手动选中', 'ok');
-    });
     $('copyResultBtn').addEventListener('click', async () => {
       const raw = $('rawJson').textContent;
       if (!raw) { toast('还没有结果', 'warn'); return; }
@@ -4013,7 +4853,8 @@
       if (!text) { toast('还没有结果', 'warn'); return; }
       toast((await copyText(text)) ? '结果文本已复制' : '复制失败，请手动选中', 'ok');
     });
-    $('retryLastTaskBtn').addEventListener('click', () => {
+    const retryLastTaskBtn = $('retryLastTaskBtn');
+    if (retryLastTaskBtn) retryLastTaskBtn.addEventListener('click', () => {
       if (state.running) { toast('先等当前任务结束', 'warn'); return; }
       const last = state.lastTaskText;
       if (!last) { toast('没有记住上次的任务文本', 'warn'); return; }
@@ -4134,6 +4975,32 @@
       });
     }
 
+    // --- browsers dialog ---
+    const browsersDialog = $('browsersDialog');
+    const openBrowsers = async () => {
+      if (!browsersDialog) return;
+      renderBrowsersDialog();
+      if (typeof browsersDialog.showModal === 'function') browsersDialog.showModal();
+      else browsersDialog.setAttribute('open', '');
+    };
+    const closeBrowsers = () => {
+      if (!browsersDialog) return;
+      if (typeof browsersDialog.close === 'function') browsersDialog.close();
+      else browsersDialog.removeAttribute('open');
+    };
+    $('openBrowsersBtn').addEventListener('click', openBrowsers);
+    $('closeBrowsersBtn').addEventListener('click', closeBrowsers);
+    if (browsersDialog && browsersDialog.addEventListener) {
+      browsersDialog.addEventListener('click', (event) => {
+        if (event.target === browsersDialog) closeBrowsers();
+      });
+    }
+    $('themeSelect').addEventListener('change', (event) => {
+      applyThemeChoice(event.target.value);
+      toast(event.target.value === 'light' ? '外观：浅色' :
+        event.target.value === 'dark' ? '外观：深色' : '外观：跟随系统', 'ok');
+    });
+
     document.addEventListener('keydown', (event) => {
       if (event.key === 'Escape') {
         document.activeElement && document.activeElement.blur && document.activeElement.blur();
@@ -4144,14 +5011,28 @@
   async function init() {
     const { taskParam } = readInitialState();
     initSidebar();
+    // Default: the run panel lives as a slim title bar so the result owns the main area.
+    setRunMinimal(state.runMinimal);
+    // If the user previously shrank the floating composer dock, restore that preference.
+    state.composerMinimized = readStore(STORE_COMPOSER_MIN) === '1';
+    setComposerMinimized(state.composerMinimal);
     bindEvents();
+    // The head bootstrap already painted one palette; this only syncs the dialog's choice and
+    // follows later OS switches while the choice is "auto".
+    applyThemeChoice(themeChoice());
+    if (window.matchMedia) {
+      const preference = window.matchMedia('(prefers-color-scheme: dark)');
+      const follow = () => { if (themeChoice() === 'auto') applyThemeChoice('auto'); };
+      if (preference.addEventListener) preference.addEventListener('change', follow);
+      else if (preference.addListener) preference.addListener(follow);
+    }
     bindFolderPicker();
     renderWorkspaceOptions();
     resetRunUi();
     // Restore the empty state's text after resetRunUi rebuilt it.
-    setLiveNote('还没有任务。在下面写一句话，按 Ctrl+Enter 开始。');
-    startTips();
+    setLiveNote('还没有任务。在下面写一句话就开始。');
     observeComposer();
+    restoreComposerDraft();
     autoGrow();
     probeBackend(true);
     void loadSessions(true);

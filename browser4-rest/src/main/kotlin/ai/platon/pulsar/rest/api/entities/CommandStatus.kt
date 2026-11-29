@@ -492,6 +492,11 @@ fun AgentTaskStatus.toCommandStatus(): CommandStatus {
     // A client that only reads `result` (the CLI's `agent result --json`) must get the
     // same structured failure evidence: that is where "which rule / which check" lives.
     result.failureDetail = this.failureDetail
+    // The model's own closing words, verbatim. Unlike `summary` (engine-composed), this
+    // is the Markdown the model intended to be readable — headings, lists, code fences
+    // included. Set live in the runner's MODEL_TEXT event handler so the result endpoint
+    // always carries it, even after the 1000-event ring buffer evicts older steps.
+    result.finalModelText = this.finalModelText
     // An aborted run's summary must carry what it DID produce, not only the
     // exception text: "wrote top20.csv, resume with …" is what tells the operator
     // whether the work is lost. The files were already there; the summary just did

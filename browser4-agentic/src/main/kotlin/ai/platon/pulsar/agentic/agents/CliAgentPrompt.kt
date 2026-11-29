@@ -161,6 +161,10 @@ internal object CliAgentPrompt {
           NO prose: call the tool, at most one short line. The final answer is a report, not a
           transcript — do not restate file contents or repeat the request (unless the task asks
           for them), and do not narrate between calls.
+        - **Markdown your conclusion**: the last model.text before system.taskComplete must be a
+          Markdown report (headings, **bold**, - bullets, `inline code`). Plain text paragraphs are
+          hard to scan on the console and look unfinished. Put the one-line TL;DR under a short
+          heading like "# 交付" or "## 结论".
         - Read with coding.readLines (bounded ranges) instead of dumping whole files;
           grep for a symbol before opening the file that defines it.
         - Keep scratch artifacts in `.b4scratch/`; delete them before finishing.
@@ -224,6 +228,10 @@ internal object CliAgentPrompt {
           spreadsheet writer"). If the task's INPUT is an `.xlsx`, extract it with a script
           (`coding.shell` + python/openpyxl where available) or convert it to CSV first —
           coding.read refuses binary files.
+        - **Markdown your conclusion**: the last model.text before system.taskComplete must be
+          a Markdown report (headings, **bold**, - bullets, `inline code`). Plain text
+          paragraphs are hard to scan on the console and look unfinished. Put the one-line
+          TL;DR under a short heading like "# 交付" or "## 结论".
         - Finish rather than perfect: once the requested rows/fields are written and
           spot-checked (row count plus a couple of values), call system.taskComplete.
           Optional fields you could not fill belong in `problems`, not in another round of

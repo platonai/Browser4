@@ -1288,6 +1288,206 @@ jobs:
           echo "📊 Status: ${{ job.status }}"
           echo "::endgroup::"
 
+  build-windows-installer:
+    name: Build Windows installer
+    needs: [prepare, build-cli-binaries, build-runtime-bundles]
+    # Mirrors the gates of the jobs it consumes: a dry run, a bundle-only run or
+    # a CLI-less run has nothing to package. When this job is skipped,
+    # publish-github-release tolerates the skip and simply ships no installer.
+    #
+    # A *failure* here blocks the release on purpose: the installer is listed in
+    # the release asset manifest, so shipping without it would leave the release
+    # (and anything that links to the Setup.exe) pointing at nothing. Flip
+    # publish-github-release's gate to tolerate 'failure' if a launcher-only
+    # defect must never hold back the JAR and CLI binaries.
+    if: |
+      needs.prepare.outputs.dry_run != 'true' &&
+      needs.prepare.outputs.bundle_only != 'true' &&
+      needs.prepare.outputs.cli_should_build == 'true' &&
+      needs.build-cli-binaries.result == 'success' &&
+      needs.build-runtime-bundles.result == 'success'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    # Mapped to env so the signing step can test for presence: `secrets.*` is not
+    # allowed directly in an `if:` expression. Missing secrets simply mean an
+    # unsigned installer, which is still a usable (if SmartScreen-warned) build.
+    env:
+      WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      # The Windows CLI binary is cross-compiled on ubuntu-latest by
+      # build-cli-binaries; the installer only consumes the finished artifact.
+      - name: Download Windows CLI binary
+        uses: actions/download-artifact@v7
+        with:
+          name: browser4-cli-win32-x64.exe
+          path: installer-input/
+
+      - name: Download Windows runtime bundle
+        uses: actions/download-artifact@v7
+        with:
+          name: browser4-bundle-runtime-windows-x64
+          path: installer-input/
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9  # v1
+        with:
+          toolchain: stable
+
+      # Workspace is the launcher crate, but it path-depends on browser4-cli, so
+      # the cache covers the CLI's dependency tree too.
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4  # v2.9.1
+        with:
+          workspaces: cli/browser4-launcher
+
+      - name: Build launcher (release)
+        run: cargo build --release --manifest-path cli/browser4-launcher/Cargo.toml
+
+      # Runs the same script developers run locally, so the CI path and the
+      # local path cannot drift. `-Version` comes from the release tag.
+      - name: Generate installer version include
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File cli/browser4-launcher/installer/initialize_version.ps1 `
+            -Version "${{ needs.prepare.outputs.version }}"
+          if ($LASTEXITCODE -ne 0) { throw "initialize_version.ps1 failed" }
+
+      # windows-latest images bundle Inno Setup 6, but the path and version vary
+      # by image; fall back to Chocolatey rather than pinning a runner label.
+      - name: Resolve Inno Setup compiler
+        shell: pwsh
+        run: |
+          $candidates = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
+            "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+
+          $iscc = $candidates | Select-Object -First 1
+          if (-not $iscc) {
+            Write-Host "Inno Setup not found; installing via Chocolatey"
+            choco install innosetup --yes --no-progress
+            $iscc = @(
+              "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+              "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+            ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          }
+
+          if (-not $iscc) { throw "ISCC.exe not found after installation" }
+          "ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Using $iscc"
+
+      - name: Compile installer
+        shell: pwsh
+        run: |
+          $outputDir = Join-Path $env:GITHUB_WORKSPACE 'dist/installer'
+          New-Item -ItemType Directory -Force -Path $outputDir | Out-Null
+
+          $launcher = (Resolve-Path 'cli/browser4-launcher/target/release/browser4-launcher.exe').Path
+          $cli = (Resolve-Path 'installer-input/browser4-cli-win32-x64.exe').Path
+          $runtime = (Resolve-Path 'installer-input/browser4-bundle-runtime-windows-x64.zip').Path
+
+          & $env:ISCC `
+            "/DSOURCE_LAUNCHER=$launcher" `
+            "/DSOURCE_CLI=$cli" `
+            "/DSOURCE_RUNTIME=$runtime" `
+            "/O$outputDir" `
+            "cli/browser4-launcher/installer/Browser4.iss"
+
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+          Get-ChildItem $outputDir -Filter *.exe | Format-Table Name, Length
+
+      # Signing is skipped while the secrets are absent, so the pipeline keeps
+      # working before a certificate is procured. winget-pkgs moderation
+      # rejects unsigned installers, so this must be enabled before the first
+      # winget submission.
+      - name: Sign installer
+        if: env.WINDOWS_CERT_PFX_BASE64 != ''
+        shell: pwsh
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
+
+          $signtool = (Get-Command signtool.exe -ErrorAction SilentlyContinue).Source
+          if (-not $signtool) {
+            $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse `
+              -Filter signtool.exe -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match '\\x64\\' } |
+              Select-Object -First 1 -ExpandProperty FullName
+          }
+          if (-not $signtool) { throw "signtool.exe not found" }
+
+          Get-ChildItem dist/installer -Filter *.exe | ForEach-Object {
+            & $signtool sign /f $pfx /p $env:WINDOWS_CERT_PASSWORD `
+              /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $_.FullName
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed for $($_.Name)" }
+          }
+        env:
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+
+      # winget-pkgs moderation verifies InstallerSha256 against the published
+      # asset, so the placeholder in the checked-in manifest must be replaced
+      # with the hash of the binary this job just built. A locally built
+      # installer hashes differently, which is why this cannot be done by hand.
+      # Prereleases are not submitted to winget and keep the placeholder.
+      - name: Stamp winget installer hash
+        if: needs.prepare.outputs.is_prerelease != 'true'
+        shell: pwsh
+        run: |
+          $version = '${{ needs.prepare.outputs.version }}'
+          $manifestDir = "cli/browser4-launcher/installer/winget/Browser4/$version"
+          $manifest = Join-Path $manifestDir 'Browser4.installer.yaml'
+
+          if (-not (Test-Path -LiteralPath $manifest)) {
+            throw "No winget manifest for $version. Copy winget/Browser4/4.17.0/ to winget/Browser4/$version/ and update PackageVersion in all four files before releasing."
+          }
+
+          $content = Get-Content -LiteralPath $manifest -Raw
+          if ($content -notmatch "(?m)^PackageVersion:\s*$([regex]::Escape($version))\s*$") {
+            throw "PackageVersion in $manifest does not match the release version $version."
+          }
+
+          $setup = Get-ChildItem 'dist/installer' -Filter 'Browser4-Setup-*.exe' | Select-Object -First 1
+          if (-not $setup) { throw "No installer found to hash under dist/installer" }
+
+          $hash = (Get-FileHash -LiteralPath $setup.FullName -Algorithm SHA256).Hash
+
+          # Line-based so nothing else in the manifest is reformatted.
+          $lines = Get-Content -LiteralPath $manifest
+          $stamped = $false
+          for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($lines[$i] -match '^\s*InstallerSha256:\s*') {
+              $lines[$i] = $lines[$i] -replace '[0-9A-Fa-f]{64}', $hash
+              $stamped = $true
+              break
+            }
+          }
+          if (-not $stamped) { throw "InstallerSha256 not found in $manifest" }
+
+          Set-Content -LiteralPath $manifest -Value $lines -Encoding utf8
+          Write-Host "Stamped $($setup.Name) -> $hash"
+
+          # Shipped next to the installer so the submitter never recomputes the
+          # hash by hand (and cannot submit a stale one).
+          Compress-Archive -Path (Join-Path $manifestDir '*') `
+            -DestinationPath "dist/installer/Browser4-$version-winget-manifests.zip" -Force
+
+      - name: Upload installer artifact
+        if: needs.prepare.outputs.should_publish_artifacts == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: browser4-windows-installer
+          # Includes the winget manifest bundle when the stamp step ran.
+          path: dist/installer/*
+          retention-days: 7
+
   publish-cli-npm:
     name: Publish browser4-cli to npm
     needs: [prepare, build-core-and-docker, build-cli-binaries]
@@ -1488,6 +1688,7 @@ jobs:
       - build-core-and-docker
       - build-cli-binaries
       - build-runtime-bundles
+      - build-windows-installer
       - smoke-test-runtime-bundle
       - publish-cli-npm
     if: |
@@ -1497,6 +1698,7 @@ jobs:
       needs.build-core-and-docker.result == 'success' &&
       (needs.build-cli-binaries.result == 'success' || needs.build-cli-binaries.result == 'skipped') &&
       needs.build-runtime-bundles.result == 'success' &&
+      (needs.build-windows-installer.result == 'success' || needs.build-windows-installer.result == 'skipped') &&
       (needs.smoke-test-runtime-bundle.result == 'success' || needs.smoke-test-runtime-bundle.result == 'skipped') &&
       (needs.publish-cli-npm.result == 'success' || needs.publish-cli-npm.result == 'skipped')
     runs-on: ubuntu-latest
@@ -1542,6 +1744,15 @@ jobs:
           path: release-assets/
           merge-multiple: true
 
+      # Optional: absent when build-windows-installer was skipped (dry run,
+      # bundle-only run, or a CLI-less run).
+      - name: Download Windows installer artifact
+        if: needs.build-windows-installer.result == 'success'
+        uses: actions/download-artifact@v7
+        with:
+          name: browser4-windows-installer
+          path: release-assets/
+
       - name: List release assets
         shell: bash
         run: |
@@ -1575,6 +1786,18 @@ jobs:
             exit 1
           fi
 
+          # The installer is optional per the job gate, but when the job ran the
+          # artifact must be here — a silently missing installer is worse than a
+          # failed release.
+          if [ "${{ needs.build-windows-installer.result }}" = "success" ]; then
+            INSTALLER_COUNT=$(find release-assets -maxdepth 1 -type f -name 'Browser4-Setup-*.exe' | wc -l)
+            if [ "$INSTALLER_COUNT" -lt 1 ]; then
+              echo "❌ build-windows-installer succeeded but no Browser4-Setup-*.exe is present"
+              ls -la release-assets/
+              exit 1
+            fi
+          fi
+
           echo "✅ Release assets verified"
 
       - name: Build release asset manifest
@@ -1588,6 +1811,9 @@ jobs:
               find release-assets -maxdepth 1 -type f -name 'browser4-cli-*' | sort
             fi
             find release-assets -maxdepth 1 -type f \( -name 'browser4-bundle-runtime-*.zip' -o -name 'browser4-bundle-runtime-*.tar.gz' \) | sort
+            if [ "${{ needs.build-windows-installer.result }}" = "success" ]; then
+              find release-assets -maxdepth 1 -type f -name 'Browser4-Setup-*.exe' | sort
+            fi
             echo 'EOF'
           } >> "$GITHUB_OUTPUT"
 
@@ -1734,6 +1960,7 @@ jobs:
       - build-core-and-docker
       - build-cli-binaries
       - build-runtime-bundles
+      - build-windows-installer
       - smoke-test-runtime-bundle
       - publish-cli-npm
       - publish-github-release

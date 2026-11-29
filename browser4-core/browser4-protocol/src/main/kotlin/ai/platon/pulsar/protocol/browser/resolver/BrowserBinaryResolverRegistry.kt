@@ -32,6 +32,7 @@ object BrowserBinaryResolverRegistry {
     private val builtInResolvers: List<BrowserBinaryResolver> = listOf(
         DefaultChromiumBinaryResolver(),
         EgoLiteBinaryResolver(),
+        BraveBinaryResolver(),
     )
 
     private val resolversField = mutableListOf<BrowserBinaryResolver>()
@@ -123,6 +124,11 @@ object BrowserBinaryResolverRegistry {
     /** Ego Lite resolver，便于直接引用。 */
     val egoLiteResolver: BrowserBinaryResolver by lazy {
         resolvers.first { it.id == "ego-lite" }
+    }
+
+    /** Brave resolver，便于直接引用。 */
+    val braveResolver: BrowserBinaryResolver by lazy {
+        resolvers.first { it.id == "brave" }
     }
 
     /**

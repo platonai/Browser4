@@ -6297,6 +6297,11 @@ pub struct SystemBrowserRow {
     /// Page targets reported by the reachable endpoint.  `None` when no port
     /// answered — could also be `Some(0)` when the browser has no open tabs.
     pub page_targets: Option<usize>,
+    /// `--user-data-dir` directories this family's running processes report,
+    /// deduplicated.  The Browser4 Extension probe scans these first: a
+    /// portable build keeps its profile next to the program, which no
+    /// conventional location covers.  Empty when the family is not running.
+    pub user_data_dirs: Vec<String>,
 }
 
 /// Enumerate every browser family Browser4 cares about and report its state:
@@ -6389,7 +6394,7 @@ pub fn discover_system_browser_inventory() -> Vec<SystemBrowserRow> {
         .iter()
         .map(|spec| {
             let path = (spec.find_installed)();
-            let running = process_lines
+            let family_lines: Vec<&String> = process_lines
                 .iter()
                 .filter(|line| {
                     let lower = line.to_ascii_lowercase();
@@ -6397,7 +6402,15 @@ pub fn discover_system_browser_inventory() -> Vec<SystemBrowserRow> {
                         .iter()
                         .any(|name| lower.contains(&name.to_ascii_lowercase()))
                 })
-                .count();
+                .collect();
+            let running = family_lines.len();
+            let mut user_data_dirs: Vec<String> = family_lines
+                .iter()
+                .flat_map(|line| parse_user_data_dirs_from_line(line.as_str()))
+                .map(|dir| dir.display().to_string())
+                .collect();
+            user_data_dirs.sort();
+            user_data_dirs.dedup();
             // Only match debug browsers whose family is positively classified
             // as this one — unknown families go to the `unknown` catch-all row
             // at the end, not to every known family.
@@ -6425,6 +6438,7 @@ pub fn discover_system_browser_inventory() -> Vec<SystemBrowserRow> {
                 cdp_reachable,
                 cdp_identity: first_reachable.and_then(|d| d.browser.clone()),
                 page_targets: first_reachable.and_then(|d| d.page_targets),
+                user_data_dirs,
             }
         })
         .collect();
@@ -6452,10 +6466,119 @@ pub fn discover_system_browser_inventory() -> Vec<SystemBrowserRow> {
             cdp_reachable: first.reachable,
             cdp_identity: first.browser.clone(),
             page_targets: first.page_targets,
+            user_data_dirs: Vec::new(),
         });
     }
 
     rows
+}
+
+/// App data root this checkout's backend writes to: the workspace-scoped one in
+/// development mode, the user-global `~/.browser4` otherwise.
+///
+/// Pure path computation — [workspace_app_data_path] only reports the dev-mode
+/// root, so it never creates it.
+pub fn effective_app_data_root() -> PathBuf {
+    workspace_app_data_path().unwrap_or_else(production_app_data_dir)
+}
+
+/// The on-disk directories behind the two profile modes `list --browsers`
+/// compares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileModeDirs {
+    /// `DEFAULT` mode: one shared context dir, kept across runs, so logins
+    /// survive.  The path is reported even before it exists — it is created on
+    /// the first DEFAULT launch.
+    pub default_context_dir: PathBuf,
+    /// `SEQUENTIAL` mode: the rotation-pool root holding one `cx.<n>` context
+    /// per launch.  `None` before the first SEQUENTIAL launch.
+    pub sequential_pool_dir: Option<PathBuf>,
+}
+
+/// Resolve the `DEFAULT` and `SEQUENTIAL` profile directories without asking
+/// the backend.
+///
+/// The two live in different trees and both move with `-Dapp.data.dir` /
+/// `-Dapp.tmp.base.dir`, so neither path is hardcoded:
+///
+/// - `DEFAULT` is `<app data>/browser/chrome/default` (`AppPaths.CONTEXT_DEFAULT_DIR`).
+/// - `SEQUENTIAL` is `<app name>-<user>/context/groups/default/PULSAR_CHROME`
+///   under the SDK temp root — `<app data>/tmp` in development mode, the OS
+///   temp dir for an installed backend.
+///
+/// The pool is found by scanning for `<tmp root>/*/context/groups/default/PULSAR_CHROME`
+/// rather than by rebuilding the SDK's naming rule, so a legacy `pulsar-<user>`
+/// tree and a renamed app directory are both reported, and the most recently
+/// used one wins.
+pub fn profile_mode_dirs() -> ProfileModeDirs {
+    let app_data = effective_app_data_root();
+    let default_context_dir = app_data.join("browser").join("chrome").join("default");
+
+    // Development mode scopes the SDK temp tree under the app data root, so a
+    // pool found there is the one this checkout's backend writes.  Only an
+    // installed backend (no `-Dapp.tmp.base.dir`) keeps its pool in the OS temp
+    // dir — and that tree is shared by every install, which is why it is the
+    // fallback rather than the first choice.
+    let mut candidates = sequential_pool_candidates(&[app_data.join("tmp")]);
+    if candidates.is_empty() {
+        candidates = sequential_pool_candidates(&[std::env::temp_dir()]);
+    }
+    let sequential_pool_dir = candidates
+        .into_iter()
+        .max_by_key(|pool| newest_entry_mtime(pool));
+
+    ProfileModeDirs {
+        default_context_dir,
+        sequential_pool_dir,
+    }
+}
+
+/// Rotation-pool roots (`…/context/groups/default/PULSAR_CHROME`) directly
+/// under each SDK temp base.
+///
+/// The base's per-user child (`browser4-<user>`, legacy `pulsar-<user>`) is
+/// matched by name prefix only, so a rename or a second app name still gets
+/// reported; a child without a pool is skipped, which filters out the SDK's
+/// non-context temp trees (`cache`, `report`, `scripts`, `test`).
+pub(crate) fn sequential_pool_candidates(bases: &[PathBuf]) -> Vec<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    for base in bases {
+        let Ok(entries) = std::fs::read_dir(base) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if !entry.path().is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !(name.starts_with("browser4") || name.starts_with("pulsar")) {
+                continue;
+            }
+            let pool = entry
+                .path()
+                .join("context")
+                .join("groups")
+                .join("default")
+                .join("PULSAR_CHROME");
+            if pool.is_dir() {
+                candidates.push(pool);
+            }
+        }
+    }
+    candidates.sort();
+    candidates.dedup();
+    candidates
+}
+
+/// Most recent modification time of the entries directly under `dir` — the
+/// "last used" signal for a rotation pool, where every `cx.<n>` is touched on
+/// the launch that consumed it.
+fn newest_entry_mtime(dir: &std::path::Path) -> Option<std::time::SystemTime> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    entries
+        .flatten()
+        .filter_map(|entry| entry.metadata().ok()?.modified().ok())
+        .max()
 }
 
 /// Concurrent scan of `start..=end` for the first endpoint that lists a page

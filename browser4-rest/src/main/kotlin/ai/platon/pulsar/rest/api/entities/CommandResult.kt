@@ -38,6 +38,19 @@ package ai.platon.pulsar.rest.api.entities
  */
 data class CommandResult(
     var summary: String? = null,
+    /**
+     * The **verbatim, full-length** natural-language conclusion the model wrote
+     * before the task ended — the last `model.text` event of the run. Unlike
+     * [summary], which is engine-composed ("engine's best guess at what happened"),
+     * this is the model's own closing words, including Markdown headings / lists
+     * / code fences. `null` when the model never produced a text-only answer (a
+     * tool-loop-only run, a task that failed mid-round, etc.).
+     *
+     * Frontend callers should prefer this over [summary] when present, because it
+     * carries the Markdown the model intended to be readable; [summary] is the
+     * fallback when the event log no longer retains the model.text tail.
+     */
+    var finalModelText: String? = null,
     var pageSummary: String? = null,
     var fields: Map<String, String>? = null,
     var links: List<String>? = null,

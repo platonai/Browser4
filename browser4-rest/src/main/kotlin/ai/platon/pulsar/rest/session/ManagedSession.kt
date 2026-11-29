@@ -147,8 +147,10 @@ data class BrowserIdentity(
          * token, so Edge-family markers must be checked FIRST — otherwise every
          * Edge would be classified as Chrome.  Android Edge is `EdgA/`, iOS
          * Edge is `EdgiOS/`; the legacy EdgeHTML UA used a plain `Edge/`.
-         * Chromium forks without an Edge marker (Brave/Opera/Vivaldi) carry
-         * `Chrome/` and are conservatively bucketed as `chromium-other`.
+         * Brave UAs carry a distinct `Brave/` token so they get their own
+         * family.  The remaining Chromium forks (Opera/Vivaldi) carry
+         * `Chrome/` without an Edge or Brave marker and are conservatively
+         * bucketed as `chromium-other`.
          */
         fun parse(raw: String?): BrowserIdentity {
             val ua = raw?.trim().orEmpty()
@@ -163,7 +165,7 @@ data class BrowserIdentity(
                     )
                 }
                 Regex("""Brave/""", RegexOption.IGNORE_CASE).containsMatchIn(ua) -> {
-                    BrowserIdentity("chromium-other", "Brave", extractVersion(ua, Regex("""Chrome/([\d.]+)""")), ua)
+                    BrowserIdentity("brave", "Brave", extractVersion(ua, Regex("""Chrome/([\d.]+)""")), ua)
                 }
                 Regex("""OPR/|Opera/""", RegexOption.IGNORE_CASE).containsMatchIn(ua) -> {
                     BrowserIdentity("chromium-other", "Opera", extractVersion(ua, Regex("""(?:OPR|Chrome)/([\d.]+)""")), ua)

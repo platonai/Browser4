@@ -304,6 +304,20 @@ data class AgentTaskStatus(
     var failureDetail: Map<String, Any?>? = null
 
     /**
+     * The verbatim full-length natural-language conclusion the model wrote last
+     * (`model.text`). Unlike the engine-composed `summary` / `agentHistory.last.summary`,
+     * this is the raw model answer including Markdown; set live while the run is in
+     * flight so `GET /api/commands/{id}/result` can return it even after the in-memory
+     * event log evicts the tail of older steps.
+     *
+     * Populated by [ai.platon.pulsar.agentic.tools.advanced.agent.StatefulAgentRunner]
+     * in its `runEventListener` on every [ai.platon.pulsar.agentic.agents.AgentRunEvent.MODEL_TEXT]
+     * event, so later model answers overwrite earlier ones — the last text is what the
+     * run ends with. `null` when the model never produced a text-only answer.
+     */
+    var finalModelText: String? = null
+
+    /**
      * Live progress gauge: the run's cumulative file-mutation count as of its newest
      * round (`null` = never reported, e.g. a browsing task).
      *

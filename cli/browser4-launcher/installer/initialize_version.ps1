@@ -69,7 +69,10 @@ if ([string]::IsNullOrWhiteSpace($scriptDirectory)) {
 }
 
 if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
-    $RepoRoot = Join-Path $scriptDirectory '..\..\..'
+    # Forward slashes on purpose: PowerShell's provider and .NET both accept them
+    # on Windows, and '..\..\..' would be a single literal file name on Linux,
+    # where ps1-tests.yml runs this suite.
+    $RepoRoot = Join-Path $scriptDirectory '../../..'
 }
 
 if ([string]::IsNullOrWhiteSpace($OutputPath)) {
@@ -170,7 +173,7 @@ $resolvedFrom = '-Version parameter'
 
 if ([string]::IsNullOrWhiteSpace($resolvedVersion)) {
     $pomPath = Join-Path $RepoRoot 'pom.xml'
-    $cargoPath = Join-Path $RepoRoot 'cli\browser4-launcher\Cargo.toml'
+    $cargoPath = Join-Path $RepoRoot 'cli/browser4-launcher/Cargo.toml'
 
     if (Test-Path -LiteralPath $pomPath) {
         $resolvedVersion = Get-PomProjectVersion -Path $pomPath

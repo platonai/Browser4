@@ -118,7 +118,9 @@ class AgentProfile(
     /** Rendered preference line for the recall injection, or null when empty. */
     fun render(maxChars: Int = 300): String? {
         val parts = mutableListOf<String>()
-        values.entries.sortedBy { it.key }.forEach { (k, v) -> parts.add("$k=$v") }
+        values.entries.sortedBy { it.key }.forEach { (k, v) ->
+            parts.add(renderPreference(k, v))
+        }
         counters.entries
             .filter { it.key.startsWith("domain_count:") }
             .sortedByDescending { it.value }
@@ -126,6 +128,17 @@ class AgentProfile(
             .forEach { (k, v) -> parts.add("常访问 ${k.substringAfter(':')}×$v") }
         if (parts.isEmpty()) return null
         return ("- 用户偏好: " + parts.joinToString(" · ")).take(maxChars)
+    }
+
+    /** Human-readable label for a preference key/value pair. */
+    private fun renderPreference(key: String, value: String): String = when (key) {
+        "language" -> when (value.lowercase()) {
+            "zh", "zh-cn", "zh-hans" -> "输出语言=简体中文"
+            "zh-tw", "zh-hant" -> "输出语言=繁體中文"
+            "en", "en-us", "en-gb" -> "输出语言=English"
+            else -> "输出语言=$value"
+        }
+        else -> "$key=$value"
     }
 
     private fun save() {

@@ -10,7 +10,9 @@ import ai.platon.pulsar.boot.plugin.PluginService
 import ai.platon.pulsar.boot.skill.SkillService
 import ai.platon.pulsar.browser.privacy.PrivacyManager
 import ai.platon.pulsar.external.ChatModelFactory
+import ai.platon.pulsar.common.config.ImmutableConfig
 import ai.platon.pulsar.protocol.browser.driver.WebDriverPoolManager
+import ai.platon.pulsar.protocol.browser.resolver.BrowserBinaryResolverRegistry
 import ai.platon.pulsar.rest.api.service.ScrapeService
 import ai.platon.pulsar.rest.session.ManagedSession
 import ai.platon.pulsar.rest.session.PulsarSessionManager
@@ -308,6 +310,67 @@ class SystemStatusController(
             "total" to items.size,
             "tabTotal" to items.sumOf { (it["tabCount"] as? Int) ?: 0 },
             "items" to items,
+        )
+    }
+
+    /**
+     * 所有已注册浏览器通道的元数据 —— 来自 [BrowserBinaryResolverRegistry]。
+     *
+     * 每条记录包含：
+     * - [resolver id]、接受的 channel aliases
+     * - 是否允许 Browser4 注入 stealth 层
+     * - 解析出的二进制路径（若可判定）和文件是否存在
+     * - 是否为配置驱动的 resolver
+     *
+     * 这是纯内存查询，没有 CDP 往返。
+     */
+    @GetMapping("browsers")
+    fun browsers(): Map<String, Any?> {
+        val globalConf = ImmutableConfig(loadDefaults = true)
+        val items = BrowserBinaryResolverRegistry.all().map { resolver ->
+            val binaryPath = runCatching { resolver.resolveBinary(globalConf) }.getOrNull()
+            val pathStr = binaryPath?.toString()
+            val pathExists = binaryPath?.let { java.nio.file.Files.isExecutable(it) }
+            mapOf(
+                "id" to resolver.id,
+                "aliases" to resolver.channelAliases.sorted(),
+                "stealthInjectable" to resolver.stealthInjectable,
+                "binaryPath" to pathStr,
+                "binaryExists" to pathExists,
+                "source" to when (resolver::class.simpleName) {
+                    "ConfigDrivenBrowserResolver" -> "config"
+                    "DefaultChromiumBinaryResolver" -> "builtin"
+                    "EgoLiteBinaryResolver" -> "builtin"
+                    else -> "builtin"
+                },
+            )
+        }
+
+        // Browser4 Extension 已连接的浏览器 —— 通过 WebSocket relay 接入，
+        // 不走本地二进制解析路径，所以单独列出。
+        val extSummary = sessionManager.listExtensionBrowserInfo()
+        val extItems = extSummary.items.map { e ->
+            mapOf(
+                "sessionId" to e.sessionId,
+                "status" to e.status,
+                "connected" to e.connected,
+                "family" to e.family,
+                "name" to e.name,
+                "version" to e.version,
+                "attachChannel" to e.attachChannel,
+                "createdAt" to e.createdAt,
+            )
+        }
+
+        return mapOf(
+            "total" to items.size,
+            "items" to items,
+            "extension" to mapOf(
+                "connectedCount" to extSummary.connectedCount,
+                "pendingCount" to extSummary.pendingCount,
+                "total" to extSummary.items.size,
+                "items" to extItems,
+            ),
         )
     }
 

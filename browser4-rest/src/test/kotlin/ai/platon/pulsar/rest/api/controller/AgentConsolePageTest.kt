@@ -73,12 +73,15 @@ class AgentConsolePageTest {
             "runPanel",       // the collapsible execution panel
             "runToggle",      // collapse / expand it
             "resultCard",     // the payoff
-            "tipText",        // the rotating hint strip
         ).forEach { id ->
             assertTrue(html.contains("id=\"$id\""), "missing control #$id")
         }
         assertTrue(html.contains("agent run -i"), "the page explains what it mirrors")
-        assertTrue(html.contains("开始任务"), "the primary action keeps its plain-language label")
+        // The primary action is an arrow-only button now: the words moved to its accessible
+        // name, and the composer's visible hint strip (Ctrl+Enter / 写得越具体…) was removed.
+        assertTrue(html.contains("aria-label=\"开始任务\""), "the arrow keeps a readable accessible name")
+        assertFalse(html.contains("id=\"tips\""), "the rotating hint strip is gone")
+        assertFalse(html.contains("id=\"submitHint\""), "the keyboard hint beside the arrow is gone")
     }
 
     @Test
@@ -102,6 +105,105 @@ class AgentConsolePageTest {
         // prompt asks for it, so hiding it must stop the request (and its token cost).
         assertTrue(html.contains("&intent=false"), "hiding the intent line must reach the backend")
         assertTrue(html.contains("b4.agent.web.intent"), "the switch is remembered across visits")
+        // The view switches live in the settings dialog now: the run panel is only about
+        // watching the run, so its header must not grow a control bar again.
+        val runHead = html.substringAfter("id=\"runPanel\"").substringBefore("id=\"runBody\"")
+        val settings = html.substringAfter("id=\"settingsDialog\"").substringBefore("</dialog>")
+        listOf("intentToggle", "toolToggle", "verboseToggle", "autoScroll").forEach { id ->
+            assertTrue(settings.contains("id=\"$id\""), "the view switch #$id belongs to the settings dialog")
+            assertFalse(runHead.contains("id=\"$id\""), "the run panel must not keep the switch #$id")
+        }
+    }
+
+    @Test
+    @DisplayName("the one composer button submits or stops, and a bare Enter never sends")
+    fun consolePageUsesOneButtonForSubmitAndStop() {
+        assertTrue(html.contains("function syncSubmitButton("), "one place decides the button's state")
+        assertTrue(
+            html.contains("btn.textContent = stop ? '■' : '↑'"),
+            "the button is an up arrow, and the stop mark while a task runs",
+        )
+        assertTrue(
+            html.contains("void cancelTask(); return;"),
+            "clicking the stop mark must stop the running task",
+        )
+        // A bare Enter stays a newline; the task is submitted by click or a modified Enter.
+        assertTrue(
+            html.contains("if (!event.ctrlKey && !event.metaKey && !event.shiftKey) return;"),
+            "Ctrl/⌘/Shift+Enter submit, a bare Enter does not",
+        )
+    }
+
+    @Test
+    @DisplayName("the run body is minimal by default so the result owns the main area")
+    fun consolePageDefaultsToMinimalRunView() {
+        // The durable preference lives on state so init can respect it and toggling survives
+        // across tasks. The body class is what actually hides the run body.
+        assertTrue(html.contains("runMinimal: true"), "minimal is the default")
+        assertTrue(html.contains("function setRunMinimal("), "one helper owns the state + body class")
+        assertTrue(html.contains("document.body.classList.toggle('run-minimal', next)"))
+        // The run panel no longer flexes its way to match the result — both sections are in
+        // a column but the run asks for auto height, so the result gets the stretch.
+        assertTrue(html.contains(".run {") && html.contains("flex: 0 0 auto"), "run asks for no extra height")
+        assertTrue(html.contains(".run-body {") && html.contains("max-height: 260px; overflow: auto"),
+            "when opened, the run body is bounded so the result remains the primary column")
+        // The only entry point to peek at the process is the run panel header itself; the
+        // result hero no longer carries a toggle button (it was removed for visual clarity).
+        assertTrue(html.contains("id=\"runToggle\""), "the run panel header toggles minimal on click")
+    }
+
+    @Test
+    @DisplayName("the sidebar defaults to collapsed — the operator resumes a session by choice")
+    fun consolePageDefaultsToCollapsedSidebar() {
+        assertTrue(
+            html.contains("state.sidebarCollapsed = prefs.collapsed === undefined ? true : !!prefs.collapsed"),
+            "first visit lands with the sidebar out of the way",
+        )
+        // Opening it once writes the preference and we honour whatever the user last picked.
+        assertTrue(html.contains("function applySidebarLayout("), "one helper reads the state into the body class")
+        assertTrue(html.contains("document.body.classList.toggle('sidebar-collapsed', !!state.sidebarCollapsed)"))
+    }
+
+    @Test
+    @DisplayName("the docked composer floats bottom-right and can be shrunk")
+    fun consolePageFloatsComposerBottomRight() {
+        // The dock no longer spans the full bottom — it's a fixed pill in the bottom-right
+        // corner so the result panel reads down to the viewport.
+        assertTrue(html.contains("body.composer-docked .composer-wrap"), "docked is still the trigger class")
+        assertTrue(html.contains("right: 24px"), "floated from the right")
+        assertTrue(html.contains("bottom: 24px"), "floated from the bottom")
+        assertTrue(html.contains("width: 500px"), "bounded width")
+        // The shrink toggle is wired up and persists.
+        assertTrue(html.contains("id=\"minComposerBtn\""), "dock carries its own shrink button")
+        assertTrue(html.contains("function setComposerMinimized("), "one helper owns the shrink state")
+        assertTrue(html.contains("STORE_COMPOSER_MIN"), "the shrink choice is remembered")
+        // Idle (centered) state is untouched — only the docked float responds to composer-minimized.
+        assertTrue(html.contains("body.composer-docked.composer-minimized"), "minimized state only takes effect docked")
+    }
+
+    @Test
+    @DisplayName("the top bar tightens once a task runs — the result owns the page")
+    fun consolePageSlimsHeaderWhenDocked() {
+        // Idle keeps a relaxed header (brand title visible, 16px bottom margin). Once docked,
+        // we collapse it to a tight pill so the breathing room goes to the result card.
+        assertTrue(html.contains("body.composer-docked header.top { margin-bottom: 4px; gap: 8px; }"))
+        assertTrue(html.contains("body.composer-docked header.top h1 { display: none; }"))
+        assertTrue(html.contains("body.composer-docked .top-links { display: none; }"))
+    }
+
+    @Test
+    @DisplayName("the result card is a flat container — evidence sections separate by thin dividers")
+    fun consolePageUsesFlatResultLayout() {
+        // The hero (title + task line + buttons) is still the first visual anchor; below it
+        // evidence sections no longer nest inside their own cards — they stack as flat segments
+        // separated only by a top border.
+        assertTrue(html.contains(".result {") && html.contains("padding: 0; border: 0; background: transparent"),
+            "the result container is no longer a card")
+        assertTrue(html.contains(".result-section {") && html.contains("border-top: 1px solid var(--border-soft)"),
+            "each evidence section is separated from the one above by a thin line")
+        // The answer (the one text the task was for) is visually distinct — green top border.
+        assertTrue(html.contains(".result-section.answer-section") && html.contains("border-top: 2px solid var(--green)"),
+            "the answer section keeps its visual weight via a green top divider")
     }
 
     @Test
@@ -220,6 +322,16 @@ class AgentConsolePageTest {
         // The two labels an operator must not have to guess.
         assertTrue(html.contains("工作区"), "the sidebar names the workspace grouping")
         assertTrue(html.contains("临时工作区"), "a session without --workspace is a temporary workspace")
+        // A row is named by the task the session ran (the model's title, the instruction as
+        // fallback), never by the opaque session id alone.
+        assertTrue(
+            html.contains("function sessionTaskLabel("),
+            "the sidebar needs a friendly name for a session",
+        )
+        assertTrue(
+            html.contains("task.title || task.instruction"),
+            "the row keeps the model's title with the instruction as fallback",
+        )
     }
 
     @Test
@@ -232,12 +344,13 @@ class AgentConsolePageTest {
             body.indexOf("id=\"sidebar\"") in 0 until body.indexOf("class=\"wrap\""),
             "the sidebar must be a body-level sibling of the content column, not nested in it",
         )
-        assertTrue(html.contains("--sidebar-w"), "the content column and composer offset by the sidebar width")
+        assertTrue(html.contains("--sidebar-w"), "the content column still offsets by the sidebar width")
         assertTrue(html.contains("body.sidebar-collapsed"), "one class collapses the whole layout")
-        assertTrue(
-            html.contains("left: var(--sidebar-w)"),
-            "the docked composer belongs to the content column, not the whole page",
-        )
+        // The docked composer is now a floating bottom-right pill, not a full-width bar tied
+        // to the content column's left edge. Its DOM still lives in <main> (see below), so
+        // it logically belongs to the content — just visually detached.
+        assertTrue(html.contains("body.composer-docked .composer-wrap"), "the dock state still has its own body-triggered layout rule")
+        assertTrue(html.contains("right: 24px") && html.contains("bottom: 24px"), "the dock anchors bottom-right as a pill, not as a full-width strip")
         // The composer lives inside <main> so the idle mode can center it with the headline.
         val main = html.indexOf("<main class=\"main\">")
         assertTrue(main in 0 until html.indexOf("id=\"composerWrap\""), "the composer must be inside the main column")
@@ -286,5 +399,34 @@ class AgentConsolePageTest {
         assertTrue(html.contains("b4.agent.web.sidebar"), "sidebar prefs need their own storage key")
         assertTrue(html.contains("sidebarGroups"), "folded workspaces are remembered per group")
         assertTrue(html.contains("localStorage"), "layout prefs are client-side")
+    }
+
+    @Test
+    @DisplayName("both palettes are token blocks and no rule below them names a colour")
+    fun consolePageDeclaresBothPalettesAsTokens() {
+        assertTrue(
+            html.contains(":root[data-theme=\"light\"]"),
+            "the light palette must be a second token block, not a second stylesheet",
+        )
+        // Everything after the light block is rules. A hex/rgba literal there would stay dark
+        // (or stay light) no matter what the attribute says, so the theme would rot silently.
+        val style = html.substringAfter("<style>").substringBefore("</style>")
+        val rules = style.substringAfter(":root[data-theme=\"light\"]").substringAfter("}")
+        assertFalse(Regex("""#[0-9a-fA-F]{3,8}\b""").containsMatchIn(rules), "raw hex outside the token blocks")
+        assertFalse(Regex("""rgba?\(""").containsMatchIn(rules), "raw rgba outside the token blocks")
+        assertTrue(html.contains("color-scheme"), "native controls and scrollbars follow the palette")
+        assertTrue(html.contains("data-theme"), "the resolved theme drives the light block")
+    }
+
+    @Test
+    @DisplayName("the appearance switch follows the system by default and is remembered")
+    fun consolePageOffersTheAppearanceSwitch() {
+        assertTrue(html.contains("id=\"themeSelect\""), "the settings dialog needs the appearance control")
+        listOf("auto", "light", "dark").forEach { choice ->
+            assertTrue(html.contains("value=\"$choice\""), "missing appearance choice $choice")
+        }
+        assertTrue(html.contains("b4.agent.web.theme"), "the choice is remembered across visits")
+        assertTrue(html.contains("prefers-color-scheme: dark"), "auto has to resolve against the system")
+        assertTrue(html.contains("applyThemeChoice("), "the attribute is applied from one place")
     }
 }

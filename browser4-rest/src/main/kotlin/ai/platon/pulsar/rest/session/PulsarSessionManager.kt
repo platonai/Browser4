@@ -1202,17 +1202,23 @@ class PulsarSessionManager(
         }
 
         /**
-         * The browser family a channel name selects: `"edge"`, `"chrome"`, or
-         * null for a name that selects neither (a raw endpoint, a custom name).
+         * The browser family a channel name selects: `"edge"`, `"brave"`,
+         * `"chrome"`, or null for a name that selects neither (a raw endpoint,
+         * a custom name).
          *
          * Token-based like the CLI's own channel parser, so `msedge-dev` and
-         * `edge` are Edge while `chrome-canary` is Chrome. The backend does not
-         * import the CLI's channel enum: the wire value is a plain string.
+         * `edge` are Edge while `chrome-canary` is Chrome and `brave-beta`
+         * is Brave. The backend does not import the CLI's channel enum:
+         * the wire value is a plain string.
+         *
+         * Order matters: "edge" before "chrome" (Chrome substring is in
+         * "msedge"), and "brave" before "chrome" (same reason).
          */
         fun channelFamily(channel: String): String? {
             val lower = channel.trim().lowercase()
             return when {
                 "edge" in lower -> "edge"
+                "brave" in lower -> "brave"
                 "chrome" in lower || "chromium" in lower -> "chrome"
                 else -> null
             }
@@ -1222,11 +1228,15 @@ class PulsarSessionManager(
          * Why a requested channel does not match the browser that answered, or
          * `null` when there is nothing to object to.
          *
-         * Chrome and Edge share the conventional debugging port 9222, so a
-         * channel name can resolve the other family's browser — the attach must
-         * say so instead of binding it. A chrome request accepts Chromium forks
-         * (Brave/Opera/Vivaldi: family `chromium-other`) because there is no
-         * closer channel name for them; an edge request accepts Edge only.
+         * Chrome, Edge, and Brave all share the conventional debugging port
+         * 9222, so a channel name can resolve another family's browser —
+         * the attach must say so instead of binding it. Family matching
+         * rules:
+         *
+         * - Edge request → Edge only
+         * - Brave request → Brave only
+         * - Chrome request → Chrome + generic Chromium forks (Opera/Vivaldi)
+         *   but NOT Edge or Brave (each has its own channel now)
          *
          * Pure so the decision is unit-testable without a browser.
          */
@@ -1241,18 +1251,19 @@ class PulsarSessionManager(
             // No identity reported (an older endpoint, or a socket that refused
             // Browser.getVersion): nothing was observed, so nothing is refused.
             if (identity.family == "unknown") return null
-            val matches = if (requestedFamily == "edge") {
-                identity.family == "edge"
-            } else {
-                identity.family != "edge"
+            val matches = when (requestedFamily) {
+                "edge" -> identity.family == "edge"
+                "brave" -> identity.family == "brave"
+                "chrome" -> identity.family in setOf("chrome", "chromium-other")
+                else -> true // unknown requested family = no constraint
             }
             if (matches) return null
             val reported = identity.name ?: identity.family
             return "attach refused: channel '$channel' was requested, but $endpointDescription " +
                 "reports $reported (${actualBrowser ?: identity.family}) — a different browser family. " +
-                "Chrome and Edge share the conventional debugging port, so a channel name can resolve " +
-                "the wrong browser. Name the channel you meant (`--cdp msedge` / `--cdp chrome`), or " +
-                "pass that browser's exact endpoint so the wrong instance cannot be picked."
+                "Chrome, Edge, and Brave share the conventional debugging port, so a channel name can resolve " +
+                "the wrong browser. Name the channel you meant (`--cdp brave` / `--cdp chrome` / `--cdp msedge`), " +
+                "or pass that browser's exact endpoint so the wrong instance cannot be picked."
         }
 
         /**
@@ -1579,6 +1590,66 @@ class PulsarSessionManager(
     fun isExtensionSessionReady(sessionId: String): Boolean {
         return extensionBrowsers.containsKey(sessionId)
     }
+
+    /**
+     * 所有已连接 Extension 浏览器的汇总 —— 供 UI 面板展示。
+     *
+     * 每条记录来自一个 [ManagedSession]（SessionKind.EXTENSION_ATTACHED）：
+     * - 是否已建立 WebSocket 连接
+     * - 连接后观察到的浏览器身份（family / name / version）
+     * - 用户请求的 channel hint
+     * - 对应 sessionId 和当前状态
+     *
+     * 同时包含仍在等待 Extension 连接的 pending session。
+     */
+    fun listExtensionBrowserInfo(): ExtensionBrowserInfoSummary {
+        val connected = extensionBrowsers.keys.mapNotNull { sid -> sessions[sid] }.map { s ->
+            ExtensionBrowserInfo(
+                sessionId = s.sessionId,
+                status = s.status.wire,
+                connected = true,
+                family = s.browserIdentity?.family,
+                name = s.browserIdentity?.name,
+                version = s.browserIdentity?.version,
+                attachChannel = s.attachChannel,
+                createdAt = s.createdAt,
+            )
+        }
+        val pending = pendingExtensionConnections.keys.mapNotNull { sid -> sessions[sid] }.map { s ->
+            ExtensionBrowserInfo(
+                sessionId = s.sessionId,
+                status = s.status.wire,
+                connected = false,
+                family = s.browserIdentity?.family,
+                name = s.browserIdentity?.name,
+                version = s.browserIdentity?.version,
+                attachChannel = s.attachChannel,
+                createdAt = s.createdAt,
+            )
+        }
+        return ExtensionBrowserInfoSummary(
+            connectedCount = connected.size,
+            pendingCount = pending.size,
+            items = connected + pending,
+        )
+    }
+
+    data class ExtensionBrowserInfo(
+        val sessionId: String,
+        val status: String,
+        val connected: Boolean,
+        val family: String?,
+        val name: String?,
+        val version: String?,
+        val attachChannel: String?,
+        val createdAt: Long,
+    )
+
+    data class ExtensionBrowserInfoSummary(
+        val connectedCount: Int,
+        val pendingCount: Int,
+        val items: List<ExtensionBrowserInfo>,
+    )
 
     // ------------------------------------------------------------------
     // Internal data classes

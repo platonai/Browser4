@@ -3784,7 +3784,7 @@ pub fn all_commands() -> Vec<CommandDef> {
             options: &[
                 OptionDef { name: "all", description: "Also list the sessions persisted by every other workspace on this machine (adds a Workspace column)", is_bool: true, short: None },
                 OptionDef { name: "verbose", description: "Show full page URLs and session IDs without column width truncation", is_bool: true, short: None },
-                OptionDef { name: "browsers", description: "List every browser family Browser4 cares about (chrome, edge, firefox, ego-lite) with installed / running / debug port / reachability / CDP identity state instead of sessions. Client-side only — no backend, no session required", is_bool: true, short: None },
+                OptionDef { name: "browsers", description: "List every browser family Browser4 cares about (chrome, edge, firefox, ego-lite) with installed / running / debug port / reachability / CDP identity state, whether the Browser4 Extension is installed for attach --extension, and where the DEFAULT / SEQUENTIAL profile modes keep their data instead of sessions. Client-side only — no backend, no session required", is_bool: true, short: None },
             ],
             e2e_coverage: E2eCoverage::Tested,
             tool_name_fn: |_| String::new(),
@@ -8891,11 +8891,13 @@ mod tests {
         let cmd = map.get("list").expect("list command must exist");
         assert!(!cmd.hidden);
         assert_eq!(cmd.args.len(), 0);
-        assert_eq!(cmd.options.len(), 2);
+        assert_eq!(cmd.options.len(), 3);
         assert_eq!(cmd.options[0].name, "all");
         assert!(cmd.options[0].is_bool);
         assert_eq!(cmd.options[1].name, "verbose");
         assert!(cmd.options[1].is_bool);
+        assert_eq!(cmd.options[2].name, "browsers");
+        assert!(cmd.options[2].is_bool);
     }
 
     /// `list` is handled CLI-side, and the handler reads both flags from the

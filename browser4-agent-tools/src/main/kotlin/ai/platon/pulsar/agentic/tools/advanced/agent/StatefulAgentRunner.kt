@@ -1863,6 +1863,14 @@ open class StatefulAgentRunner(
                 // every other caller of the session.
                 it.runEventListener = { event ->
                     recordRunEvent(status.id, event)
+                    // Stash the last model.text verbatim on the live status so the
+                    // terminal `/api/commands/{id}/result` response can carry it even
+                    // if the bounded event log (1000-event ring) later evicts it —
+                    // the model's full Markdown conclusion must not disappear just
+                    // because a long coding run happened afterwards.
+                    if (event.type == AgentRunEvent.MODEL_TEXT && !event.text.isNullOrBlank()) {
+                        status.finalModelText = event.text
+                    }
                     // The same events are the session's conversation: every model
                     // message, tool call and tool result is remembered for the next
                     // task. Steering arrives as a STEER event, so it is recorded once.
