@@ -31,14 +31,20 @@ object BrowserBinaryResolverRegistry {
     /**
      * 内建代码注册 resolver —— 作为未配置 channel 的兜底。
      *
-     * 只保留两个：Chrome（默认通道，stealthInjectable=true，二进制由外部库查找）
-     * 和 Ego Lite（指纹浏览器，stealthInjectable=false + WebRTC policy 硬化）。
-     * 其余浏览器（Edge / Brave / Vivaldi / 自定义 Chromium build …）
+     * 保留四个：
+     * - Chrome（默认通道，stealthInjectable=true，二进制由外部库查找）
+     * - Ego Lite（指纹浏览器，stealthInjectable=false + WebRTC policy 硬化）
+     * - Lightpanda（非 Chromium 内核的 Rust 浏览器，stealthInjectable=true）
+     * - Brave（Chromium fork，stealthInjectable=true，跨平台查找）
+     *
+     * 其余 Chromium 衍生浏览器（Edge / Vivaldi / 自定义 build …）
      * 全部走配置驱动 —— 在 application.properties 加 browser.channel.<name>.* 即可。
      */
     private val builtInResolvers: List<BrowserBinaryResolver> = listOf(
         DefaultChromiumBinaryResolver(),
         EgoLiteBinaryResolver(),
+        LightpandaBinaryResolver(),
+        BraveBinaryResolver(),
     )
 
     private val resolversField = mutableListOf<BrowserBinaryResolver>()
@@ -130,6 +136,11 @@ object BrowserBinaryResolverRegistry {
     /** Ego Lite resolver，便于直接引用。 */
     val egoLiteResolver: BrowserBinaryResolver by lazy {
         resolvers.first { it.id == "ego-lite" }
+    }
+
+    /** Lightpanda resolver，便于直接引用。 */
+    val lightpandaResolver: BrowserBinaryResolver by lazy {
+        resolvers.first { it.id == "lightpanda" }
     }
 
     /** Brave resolver，便于直接引用。 */
