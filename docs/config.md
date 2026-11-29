@@ -527,6 +527,81 @@ location and the effective property that won the priority chain.
   page-world payload is registered and its user agent is left untouched regardless of
   this switch — nothing needs to be configured for that case.
 
+### Browser channels
+
+Browser4 drives any Chromium-kernel browser through CDP. Which browser a session picks
+is controlled by `browser.channel` on the session capability. By default only Chrome
+and ego lite are wired in code — every other Chromium variant (Edge, Brave, Vivaldi,
+custom builds) is enabled purely through configuration, no Kotlin code or rebuild is
+required.
+
+* **`browser.channels`** *(default: not set = fall back to built-in Chrome + ego lite)*
+  Comma-separated list of channel names to declare. Each entry must have a matching
+  `browser.channel.<name>.*` config block below (at least `.aliases`).
+  Example: `browser.channels=chrome, edge, brave, ego-lite`
+
+* **`browser.channel.<name>.aliases`** *(required when `<name>` is in `browser.channels`)*
+  Comma-separated channel aliases (matched case-insensitively). CLI `--channel` values
+  resolve against this list. The first alias typically equals `<name>` itself.
+
+* **`browser.channel.<name>.stealth.injectable`** *(default: `true`)*
+  Whether Browser4's stealth layer (page-world `stealth.js` + launch-time UA rewrite)
+  applies to this browser. Fingerprint browsers that own their own anti-detection
+  behaviour should set `false`. Built-in examples: Chrome = `true`, ego lite = `false`.
+
+* **`browser.channel.<name>.binary.path`** *(default: empty)*
+  Explicit path to the browser executable, highest priority. Supports `${VAR}`
+  placeholders resolved from config → JVM system property → environment variable,
+  plus `${VAR:-default}` fallback syntax. Empty means "let the default lookup handle it"
+  (Chrome = `Browsers.searchChromeBinary()`; other browsers fall through to
+  `binary.install-dirs`).
+
+* **`browser.channel.<name>.binary.install-dirs`** *(default: empty)*
+  Comma-separated list of candidate install paths, evaluated in order. Supports the
+  same `${VAR}` placeholder expansion. Example (Windows):
+  ```
+  browser.channel.edge.binary.install-dirs=${ProgramFiles}\Microsoft\Edge\Application\msedge.exe, ${LOCALAPPDATA}\Microsoft\Edge\Application\msedge.exe
+  ```
+
+* **`browser.channel.<name>.post-launch.action`** *(default: `none`)*
+  Optional profile-hardening hook run once before the browser process starts.
+  Supported values:
+  - `none` — no hook (Chrome, Edge, Brave default)
+  - `webrtc_policy` — writes `webrtc.ip_handling_policy` to `Default/Preferences`,
+    controlled by `browser.channel.<name>.post-launch.webrtc.policy`
+  - `write_json_key` — generic JSON key/value write, controlled by
+    `browser.channel.<name>.post-launch.json-path` and `.json-value`
+
+* **`browser.channel.<name>.post-launch.webrtc.policy`** *(only used with `action=webrtc_policy`)*
+  WebRTC IP handling policy string. Defaults to `disable_non_proxied_udp` if unset.
+
+* **`browser.channel.<name>.post-launch.json-path`** / **`.json-value`** *(only used with `action=write_json_key`)*
+  Arbitrary dotted JSON path (e.g. `profile.default_content_setting_values.notifications`)
+  and value to write into `Default/Preferences`. Existing keys are never overwritten —
+  only absent keys are filled in.
+
+All placeholders resolve in the order: config value → JVM `-Dproperty` → environment
+variable (both `NAME` and `name` are tried, on Windows env vars are case-insensitive).
+
+Complete example (see the commented block at the top of `application.properties` for
+the full cross-platform reference):
+
+```properties
+browser.channels=chrome, edge, brave, ego-lite
+
+browser.channel.edge.aliases=edge, msedge, microsoft-edge
+browser.channel.edge.stealth.injectable=true
+browser.channel.edge.binary.install-dirs=${ProgramFiles}\Microsoft\Edge\Application\msedge.exe, ${LOCALAPPDATA}\Microsoft\Edge\Application\msedge.exe
+browser.channel.edge.post-launch.action=none
+
+browser.channel.ego-lite.aliases=ego-lite, egolite, ego lite, ego
+browser.channel.ego-lite.stealth.injectable=false
+browser.channel.ego-lite.binary.path=${ego.path}
+browser.channel.ego-lite.binary.install-dirs=${ProgramFiles}\Citro Labs\ego lite\Application\ego.exe, ${LOCALAPPDATA}\Citro Labs\ego lite\Application\ego.exe
+browser.channel.ego-lite.post-launch.action=webrtc_policy
+browser.channel.ego-lite.post-launch.webrtc.policy=disable_non_proxied_udp
+```
+
 * **Lazy browser launch (session behaviour, no key to set)**
   Creating a session — including the agent session created for `agent run`, `open`
   or `chat` — does **not** launch a browser. The browser is started by the first
