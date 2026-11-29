@@ -5128,7 +5128,7 @@ pub fn find_browser_executable() -> Option<PathBuf> {
 /// The channel names `--cdp <channel>` accepts, as one string for error
 /// messages and help text.
 pub const SUPPORTED_BROWSER_CHANNELS: &str = "chrome, chrome-beta, chrome-dev, chrome-canary, \
-     msedge, msedge-beta, msedge-dev, msedge-canary, ego-lite";
+     msedge, msedge-beta, msedge-dev, msedge-canary, brave, brave-beta, ego-lite";
 
 /// The channel names `--extension <channel>` accepts, as one string for error
 /// messages and help text.
@@ -5151,6 +5151,10 @@ pub enum BrowserChannel {
     MsEdgeBeta,
     MsEdgeDev,
     MsEdgeCanary,
+    /// Brave Browser — Chromium fork with privacy/shield defaults; supports
+    /// standard CDP debugging port like Chrome/Edge.
+    Brave,
+    BraveBeta,
     /// Citro Labs "ego (lite)" — a Chromium fork (verified Chromium 156) that
     /// serves CDP but neither writes a `DevToolsActivePort` file nor announces
     /// itself under a product name of its own (`/json/version` reports
@@ -5172,6 +5176,8 @@ impl BrowserChannel {
             "msedge-canary" | "edge-canary" | "microsoft-edge-canary" => {
                 Some(BrowserChannel::MsEdgeCanary)
             }
+            "brave" | "brave-browser" | "brave browser" => Some(BrowserChannel::Brave),
+            "brave-beta" | "brave-browser-beta" => Some(BrowserChannel::BraveBeta),
             "ego-lite" | "ego" | "ego lite" | "egolite" => Some(BrowserChannel::EgoLite),
             _ => None,
         }
@@ -5188,6 +5194,8 @@ impl BrowserChannel {
             BrowserChannel::MsEdgeBeta => 9223,
             BrowserChannel::MsEdgeDev => 9224,
             BrowserChannel::MsEdgeCanary => 9225,
+            BrowserChannel::Brave => 9222,
+            BrowserChannel::BraveBeta => 9226,
             // Not a conventional port (ego lite has none); this is only the
             // value the "start it with a debug port" recipes suggest.
             BrowserChannel::EgoLite => 9222,
@@ -5205,6 +5213,7 @@ impl BrowserChannel {
             | BrowserChannel::MsEdgeBeta
             | BrowserChannel::MsEdgeDev
             | BrowserChannel::MsEdgeCanary => "msedge",
+            BrowserChannel::Brave | BrowserChannel::BraveBeta => "brave",
             // `ego.exe` — the launcher of a normal ego (lite) install.
             BrowserChannel::EgoLite => "ego",
         }
@@ -5240,6 +5249,8 @@ impl std::fmt::Display for BrowserChannel {
             BrowserChannel::MsEdgeBeta => "msedge-beta",
             BrowserChannel::MsEdgeDev => "msedge-dev",
             BrowserChannel::MsEdgeCanary => "msedge-canary",
+            BrowserChannel::Brave => "brave",
+            BrowserChannel::BraveBeta => "brave-beta",
             BrowserChannel::EgoLite => "ego-lite",
         };
         write!(f, "{}", s)
@@ -5253,11 +5264,11 @@ impl BrowserChannel {
     /// (Playwright downloads, snap/flatpak wrappers, custom PATH entries); a
     /// Beta/Dev/Canary build is a DIFFERENT browser, never a substitute for it.
     pub fn is_stable(&self) -> bool {
-        matches!(self, BrowserChannel::Chrome | BrowserChannel::MsEdge)
+        matches!(self, BrowserChannel::Chrome | BrowserChannel::MsEdge | BrowserChannel::Brave)
     }
 
-    /// Browser family this channel belongs to: `"chrome"`, `"edge"`, or
-    /// `"ego"`.
+    /// Browser family this channel belongs to: `"chrome"`, `"edge"`, `"brave"`,
+    /// or `"ego"`.
     pub fn family(&self) -> &'static str {
         match self {
             BrowserChannel::Chrome
@@ -5268,6 +5279,7 @@ impl BrowserChannel {
             | BrowserChannel::MsEdgeBeta
             | BrowserChannel::MsEdgeDev
             | BrowserChannel::MsEdgeCanary => "edge",
+            BrowserChannel::Brave | BrowserChannel::BraveBeta => "brave",
             BrowserChannel::EgoLite => "ego",
         }
     }
@@ -5309,6 +5321,17 @@ fn channel_executable_candidates(channel: &BrowserChannel) -> Vec<PathBuf> {
             BrowserChannel::MsEdgeCanary => local
                 .map(|base| vec![base.join(r"Microsoft\Edge SxS\Application\msedge.exe")])
                 .unwrap_or_default(),
+            // Brave — stable install lives in BraveSoftware\Brave-Browser
+            // under both Program Files and Program Files (x86). Beta shares
+            // the same directory on Windows (side-loaded release channel).
+            BrowserChannel::Brave | BrowserChannel::BraveBeta => vec![
+                PathBuf::from(format!(
+                    r"{program_files}\BraveSoftware\Brave-Browser\Application\brave.exe"
+                )),
+                PathBuf::from(format!(
+                    r"{program_files_x86}\BraveSoftware\Brave-Browser\Application\brave.exe"
+                )),
+            ],
             // ego (lite) ships a per-machine install only; the executable lives
             // one level above its versioned `Application\<version>` payload.
             BrowserChannel::EgoLite => vec![
@@ -5349,6 +5372,11 @@ fn channel_executable_candidates(channel: &BrowserChannel) -> Vec<PathBuf> {
             BrowserChannel::MsEdgeCanary => {
                 vec![PathBuf::from(format!("{apps}/Microsoft Edge Canary.app/Contents/MacOS/Microsoft Edge Canary"))]
             }
+            // Brave installs as "Brave Browser.app" on macOS; there is no
+            // separate beta app bundle — Beta is a release channel.
+            BrowserChannel::Brave | BrowserChannel::BraveBeta => {
+                vec![PathBuf::from(format!("{apps}/Brave Browser.app/Contents/MacOS/Brave Browser"))]
+            }
             // ego (lite) is distributed for Windows only.
             BrowserChannel::EgoLite => Vec::new(),
         }
@@ -5364,6 +5392,11 @@ fn channel_executable_candidates(channel: &BrowserChannel) -> Vec<PathBuf> {
             BrowserChannel::MsEdgeBeta => vec![PathBuf::from("/opt/microsoft/msedge-beta/msedge")],
             BrowserChannel::MsEdgeDev => vec![PathBuf::from("/opt/microsoft/msedge-dev/msedge")],
             BrowserChannel::MsEdgeCanary => vec![PathBuf::from("/opt/microsoft/msedge-canary/msedge")],
+            // Brave on Linux ships under /opt/brave.com/brave, plus snap/flatpak
+            // fallbacks handled by the generic finder downstream.
+            BrowserChannel::Brave | BrowserChannel::BraveBeta => {
+                vec![PathBuf::from("/opt/brave.com/brave/brave-browser")]
+            }
             // ego (lite) is distributed for Windows only.
             BrowserChannel::EgoLite => Vec::new(),
         }
@@ -5379,10 +5412,11 @@ fn channel_path_names(channel: &BrowserChannel) -> &'static [&'static str] {
         BrowserChannel::MsEdgeBeta => &["microsoft-edge-beta"],
         BrowserChannel::MsEdgeDev => &["microsoft-edge-dev"],
         BrowserChannel::MsEdgeCanary => &["microsoft-edge-canary"],
+        BrowserChannel::BraveBeta => &["brave-browser-beta"],
         // ego (lite) has no PATH entry; it resolves from its install directory.
         BrowserChannel::EgoLite => &[],
         // Stable channels have richer finders (Playwright, PATH, install roots).
-        BrowserChannel::Chrome | BrowserChannel::MsEdge => &[],
+        BrowserChannel::Chrome | BrowserChannel::MsEdge | BrowserChannel::Brave => &[],
     }
 }
 

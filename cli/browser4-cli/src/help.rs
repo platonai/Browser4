@@ -2919,7 +2919,7 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
             4,
         ));
         lines.push(wrap_text(
-            "`--channel chrome|brave|ego-lite` picks which browser the backend launches and manages: "chrome" (the default), an installed Brave Browser, or ego lite. Like the display mode, the channel is fixed when the session is created — reconnecting ignores it; use `close` or `--fresh` to switch. When Brave or ego lite are not in their standard install locations, point the backend at the binary with the `brave.path` or `ego.path` system property respectively.",
+            "`--channel chrome|brave|ego-lite` picks which browser the backend launches and manages: Chrome (the default), an installed Brave Browser, or ego lite. Like the display mode, the channel is fixed when the session is created — reconnecting ignores it; use `close` or `--fresh` to switch. When Brave or ego lite are not in their standard install locations, point the backend at the binary with the `brave.path` or `ego.path` system property respectively.",
             "  - ",
             4,
         ));

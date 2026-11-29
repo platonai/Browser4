@@ -33225,25 +33225,27 @@ fn validate_command_semantics(
 ) -> Result<(), String> {
     if command == "open" {
         // A managed launch can only start channels the backend knows how to
-        // resolve: Chrome (the default) and ego lite. Everything else — e.g.
-        // `msedge`, which `attach` accepts — has no managed-launch support and
-        // would fail at launch time inside the backend, after the session was
-        // already created; reject it here instead.
+        // resolve: Chrome (the default), Brave, and ego lite. Everything else —
+        // e.g. `msedge`, which `attach` accepts — has no managed-launch support
+        // and would fail at launch time inside the backend, after the session
+        // was already created; reject it here instead.
         if let Some(raw) = parsed.get("channel") {
             match raw {
                 Value::String(value) => match daemon::BrowserChannel::from_str(value.trim()) {
-                    Some(daemon::BrowserChannel::Chrome) | Some(daemon::BrowserChannel::EgoLite) => {}
+                    Some(daemon::BrowserChannel::Chrome)
+                    | Some(daemon::BrowserChannel::Brave)
+                    | Some(daemon::BrowserChannel::EgoLite) => {}
                     Some(other) => {
                         return Err(format!(
                             "invalid --channel '{value}' for open: managed launch supports only \
-                             'chrome' (the default) and 'ego-lite'; '{other}' can only be used \
+                             'chrome' (the default), 'brave', and 'ego-lite'; '{other}' can only be used \
                              with attach --cdp"
                         ))
                     }
                     None => {
                         return Err(format!(
                             "invalid --channel '{value}' for open: managed launch supports only \
-                             'chrome' (the default) and 'ego-lite'"
+                             'chrome' (the default), 'brave', and 'ego-lite'"
                         ))
                     }
                 },
@@ -33251,7 +33253,7 @@ fn validate_command_semantics(
                 // can be a channel name either.
                 _ => {
                     return Err(
-                        "invalid --channel for open: expected a channel name (e.g. --channel=ego-lite)"
+                        "invalid --channel for open: expected a channel name (e.g. --channel=brave)"
                             .to_string(),
                     )
                 }
