@@ -18,7 +18,8 @@ import ai.platon.pulsar.common.config.ImmutableConfig
 object PlaceholderExpander {
 
     /** 匹配 `${name}` 或 `${name:-default}` 的正则 */
-    private val PLACEHOLDER_RE = Regex("""\$\{([A-Za-z_][A-Za-z0-9_.]*)(?::-([^}]*))?\}""")
+    // 捕获组1 (变量名) 放宽到包括括号，支持 Windows env vars 如 ProgramFiles(x86)
+    private val PLACEHOLDER_RE = Regex("""\$\{([A-Za-z_][A-Za-z0-9_.()]*)(?::-([^}]*))?\}""")
 
     /**
      * 对 [input] 中的所有 `${xxx}` 占位符做展开。
