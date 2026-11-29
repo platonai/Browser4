@@ -30007,6 +30007,263 @@ async fn handle_stop(base_url: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// One-shot browser discovery for external agents.
+///
+/// Three sections — two always work (client-side, no backend), one gracefully
+/// skips when the backend is down. A final P7 two-dimension recommendation
+/// picks paths by effective tier (resource × authorization), not by which
+/// browser happens to be listed first.
+async fn handle_discover(
+    client: &Client,
+    base_url: &str,
+    no_recommend: bool,
+) -> Result<(), String> {
+    // Client-side probes use reqwest::blocking (CDP discovery), which creates
+    // its own tokio runtime internally — it must not run inside the current
+    // runtime's async context or you get "Cannot drop a runtime in a context
+    // where blocking is not allowed". spawn_blocking puts it on the blocking
+    // thread pool exactly like attach --list does.
+    let snapshot = tokio::task::spawn_blocking(|| {
+        let cdp_browsers = daemon::discover_debuggable_browsers();
+        let inventory = browser_inventory_snapshot();
+        (cdp_browsers, inventory)
+    })
+    .await
+    .map_err(|e| format!("client-side discovery failed: {e}"))?;
+
+    let (cdp_browsers, inv_snapshot) = snapshot;
+
+    // ---- Section 1: CDP browsers (client-side, always works) ----
+    cli_println!("== CDP-ready browsers (client-side scan) ==");
+    cli_println!();
+    if cdp_browsers.is_empty() {
+        cli_println!("  None. Start a browser with --remote-debugging-port=<port> to attach to it.");
+    } else {
+        cli_println!(
+            "  {:<6} {:<9} {:<6} {:<44} {:<11} {}",
+            "PORT", "FAMILY", "PAGES", "PROFILE", "AUTH", "ATTACH-VIA"
+        );
+        for b in &cdp_browsers {
+            let pages = b
+                .page_targets
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "-".to_string());
+            let (profile_label, auth_label) = classify_cdp_profile(b.user_data_dir.as_deref());
+            let attach_via = if b.family == "ego-lite" {
+                "attach --cdp ego-lite"
+            } else {
+                &format!("attach --cdp {}", b.port)
+            };
+            cli_println!(
+                "  {:<6} {:<9} {:<6} {:<44} {:<11} {}",
+                b.port, b.family, pages, profile_label, auth_label, attach_via
+            );
+        }
+    }
+
+    // ---- Section 2: Browser inventory (client-side, always works) ----
+    cli_println!();
+    cli_println!("== Browser family inventory (client-side scan) ==");
+    cli_println!();
+    cli_println!(
+        "  {:<12} {:<9} {:<8} {:<13} {:<11}",
+        "FAMILY", "INSTALLED", "RUNNING", "DEBUG PORT", "EXTENSION"
+    );
+    for (row, ext) in inv_snapshot.rows.iter().zip(inv_snapshot.extensions.iter()) {
+        let installed = if row.installed { "Yes" } else { "No" };
+        let running = if row.running_processes > 0 { "Yes" } else { "No" };
+        let ports = if row.debug_ports.is_empty() {
+            "-".to_string()
+        } else {
+            row.debug_ports
+                .iter()
+                .map(|p| p.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let ext_label = ext.table_cell();
+        cli_println!(
+            "  {:<12} {:<9} {:<8} {:<13} {:<11}",
+            row.family, installed, running, ports, ext_label
+        );
+    }
+
+    // ---- Section 3: Managed sessions (needs backend — graceful skip) ----
+    let managed_sessions: Vec<(String, String, String, String, String)> = match call_tool(
+        client,
+        base_url,
+        "list_sessions",
+        json!({}),
+    )
+    .await
+    {
+        Ok(result) => {
+            let records = parse_backend_session_records(&result);
+            cli_println!();
+            cli_println!("== Browser4 managed sessions ==");
+            cli_println!();
+            if records.is_empty() {
+                cli_println!("  None.");
+                Vec::new()
+            } else {
+                let mut summary = Vec::new();
+                cli_println!(
+                    "  {:<36} {:<14} {:<20} {:<10} {}",
+                    "SESSION ID", "KIND", "BROWSER", "HEALTH", "LAST URL"
+                );
+                for r in records {
+                    let conn = match r.kind.as_deref() {
+                        Some("BROWSER4_LAUNCHED") => "managed",
+                        Some("CDP_ATTACHED") => "cdp",
+                        Some("EXTENSION_ATTACHED") => "extension",
+                        Some(other) => other,
+                        None => "?",
+                    };
+                    let browser = r
+                        .browser_name
+                        .as_deref()
+                        .or(r.browser_family.as_deref())
+                        .unwrap_or("?");
+                    let health = r
+                        .healthy
+                        .map(|h| if h { "healthy".to_string() } else { "unhealthy".to_string() })
+                        .unwrap_or_else(|| "stale".to_string());
+                    let url = r.url.clone().unwrap_or_else(|| "-".to_string());
+                    let url_display = if url.len() > 50 {
+                        format!("{}…", &url[..47])
+                    } else {
+                        url.clone()
+                    };
+                    cli_println!(
+                        "  {:<36} {:<14} {:<20} {:<10} {}",
+                        r.session_id, conn, browser, health, url_display
+                    );
+                    summary.push((r.session_id.clone(), conn.to_string(), browser.to_string(), health, url));
+                }
+                summary
+            }
+        }
+        Err(e) if is_backend_unreachable_error(&e) => {
+            cli_println!();
+            cli_println!(
+                "== Browser4 managed sessions (skipped — backend down at {}) ==",
+                base_url
+            );
+            Vec::new()
+        }
+        Err(e) => return Err(e),
+    };
+
+    // ---- Section 4: P7 two-dimension recommendation ----
+    if !no_recommend {
+        emit_p7_recommendation(&cdp_browsers, &managed_sessions);
+    }
+
+    Ok(())
+}
+
+/// Classify a CDP browser's profile path into a human-readable label and
+/// its authorization tier per P7 Dimension B.
+///
+/// - `"default profile"` → authorization 🟡 (user's daily browser, risky to hijack)
+/// - anything else       → authorization 🟢 (dedicated automation browser)
+fn classify_cdp_profile(user_data_dir: Option<&str>) -> (&'static str, &'static str) {
+    match user_data_dir {
+        // Chrome/Edge default profile sits under `.../Chrome/User Data` or
+        // `.../Edge/User Data` — no `--user-data-dir` flag was passed when it
+        // started, so CDP would have been opened against the user's daily
+        // browser. This is authorization 🟡 (hijack risk).
+        Some(dir) if dir.contains("Chrome/User Data") || dir.contains("Edge/User Data") => {
+            ("default profile", "🟡 risky")
+        }
+        // Anything else was started with an explicit --user-data-dir → dedicated
+        // automation browser → authorization 🟢.
+        Some(_) => ("dedicated (custom)", "🟢 ok"),
+        // No path reported — cannot tell; treat as risky to be conservative.
+        None => ("(unknown)", "🟡 unknown"),
+    }
+}
+
+/// Print the P7 effective-tier recommendation for login-needed vs no-login
+/// tasks based on the inventory we just collected.
+fn emit_p7_recommendation(
+    cdp_browsers: &[daemon::DiscoveredBrowser],
+    managed_sessions: &[(String, String, String, String, String)],
+) {
+    cli_println!();
+    cli_println!("== P7 two-dimension recommendation (minimize user disturbance) ==");
+    cli_println!("");
+    cli_println!("  Effective tier = max(resource creation, authorization & ownership).");
+    cli_println!("  🟢 = best (no new process AND dedicated automation resource)");
+    cli_println!("  🟡 = acceptable (one dimension is worse but still zero behavioral footprint)");
+    cli_println!("  ✗ = do not pick (hijacks user's daily browser when it buys nothing)");
+    cli_println!("");
+
+    let dedicated_cdp: Vec<&daemon::DiscoveredBrowser> = cdp_browsers
+        .iter()
+        .filter(|b| {
+            classify_cdp_profile(b.user_data_dir.as_deref()).1.starts_with("🟢")
+        })
+        .collect();
+    let healthy_managed: Vec<&String> = managed_sessions
+        .iter()
+        .filter(|(_, _, _, health, _)| health == "healthy")
+        .map(|(name, _, _, _, _)| name)
+        .collect();
+    let daily_available = cdp_browsers
+        .iter()
+        .any(|b| classify_cdp_profile(b.user_data_dir.as_deref()).1.starts_with("🟡"));
+
+    cli_println!("  --- No login needed (public pages, docs, price checks) ---");
+    cli_println!("");
+    if !dedicated_cdp.is_empty() {
+        let first = dedicated_cdp[0];
+        cli_println!(
+            "  🟢 attach --cdp {}  (dedicated automation browser already running)",
+            first.port
+        );
+    }
+    if !healthy_managed.is_empty() {
+        cli_println!("  🟡 -s {} goto <url>  (reuse healthy managed session)", healthy_managed[0]);
+    }
+    cli_println!("  🟡 open --headless <url>  (new process, zero behavioral footprint)");
+    if daily_available {
+        cli_println!("  ✗ attach --extension here is hijacking — do NOT");
+    }
+    cli_println!("");
+
+    cli_println!("  --- Login needed (dashboards, mail, authenticated pages) ---");
+    cli_println!("");
+    // When logins are required we prioritize: already-logged-in dedicated CDP
+    // browser → warm managed session → state file → attach extension (only
+    // the default-profile path). A brand-new profile is always a login wall
+    // on the first visit — the agent must let the human log in once and then
+    // persist it (named session keeps the profile; state save captures cookies).
+    let mut had_something = false;
+    if !dedicated_cdp.is_empty() {
+        let first = dedicated_cdp[0];
+        cli_println!(
+            "  🟢 attach --cdp {}  (dedicated browser may already hold this site's login)",
+            first.port
+        );
+        had_something = true;
+    }
+    if !healthy_managed.is_empty() {
+        cli_println!("  🟡 -s {} goto <url>  (named session persists its login profile)", healthy_managed[0]);
+        had_something = true;
+    }
+    cli_println!("  🟡 state load <file>  (restore cookies from a saved state file)");
+    if daily_available {
+        cli_println!("  🟡 attach --extension [channel]  (login ONLY lives in the user's daily browser — highest auth risk, lowest resource)");
+        had_something = true;
+    }
+    if !had_something {
+        cli_println!("  ✗ Nothing logged in anywhere yet — any fresh profile is a login wall");
+        cli_println!("    open --headed, let the human log in once, then persist it");
+        cli_println!("    (-s <name> keeps the profile; state save captures cookies for later)");
+    }
+}
+
 async fn handle_status(
     client: &Client,
     base_url: &str,
@@ -36137,6 +36394,13 @@ async fn run(
         }
         "session-default" => {
             handle_session_default(&tool_params).await?;
+        }
+        "discover" => {
+            let no_recommend = tool_params
+                .get("no_recommend")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            handle_discover(&client, &base_url, no_recommend).await?;
         }
         "list" => {
             let browsers = tool_params

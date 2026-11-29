@@ -3775,6 +3775,31 @@ pub fn all_commands() -> Vec<CommandDef> {
         },
         // ---- Browsers / Sessions ----
         CommandDef {
+            name: "discover",
+            description: "One-shot browser discovery for external agents: enumerates every local CDP browser, every Browser4-managed session, the browser-family inventory, and prints a P7 two-dimension recommendation (minimize user disturbance by effective tier, not by which browser happens to be listed first). Client-side sections (CDP browsers, browser inventory) work with no backend; the managed-sessions section skips cleanly when the backend is down",
+            category: Category::Browsers,
+            hidden: false,
+            batch_supported: false,
+            args: &[],
+            options: &[
+                OptionDef {
+                    name: "no-recommend",
+                    description: "Skip the P7 recommendation section when the caller already has a policy in place and only wants the raw inventory",
+                    is_bool: true,
+                    short: None,
+                },
+            ],
+            e2e_coverage: E2eCoverage::Tested,
+            tool_name_fn: |_| String::new(),
+            tool_params_fn: |args| {
+                let mut params = json!({});
+                if let Some(true) = get_bool(args, "no-recommend") {
+                    params["no_recommend"] = json!(true);
+                }
+                params
+            },
+        },
+        CommandDef {
             name: "list",
             description: "List browser sessions with their status and next-open behavior",
             category: Category::Browsers,

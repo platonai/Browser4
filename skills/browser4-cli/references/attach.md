@@ -230,21 +230,25 @@ Then verify the connection shows the browser you expect (use `browser4-cli list`
 
 ## Patterns
 
-### 0. Discover a Browser That Already Accepts CDP (`attach --list`)
+### 0. Discover a Browser — start with `discover`, fall back to `attach --list`
 
-The browser you are logged in to is often already running with a debug port, but its port number is
-only visible in the process command line. `attach --list` enumerates those browsers for you — no
-backend, no session, nothing attached:
+`browser4-cli discover` is the one-shot entry point: every CDP-ready browser (profile dir + P7 auth tier), every browser-family inventory (debug port + extension status), every managed session (health + last URL), and a **P7 two-dimension recommendation** routing no-login vs login-needed tasks by effective tier. Client-side sections work with no backend and return in seconds.
+
+```bash
+browser4-cli discover
+#   == CDP-ready browsers ==
+#     PORT  FAMILY  PAGES  PROFILE            AUTH  ATTACH-VIA
+#     9222  chrome  3      dedicated (custom)  🟢 ok  attach --cdp 9222
+#   ... (browser inventory + managed sessions + P7 recommendation) ...
+```
+
+For only the raw CDP scan, use `attach --list` — the client-side probe that `discover` calls internally:
 
 ```bash
 browser4-cli attach --list
-#
 #   PORT   BROWSER  PAGES  CDP IDENTITY              PROFILE
 #   9222   chrome   3      Chrome/141.0.7390.55      /home/me/.config/google-chrome-debug
-#
-# Attach to one of them:
-#   browser4-cli attach --cdp <port>            # e.g. browser4-cli attach --cdp 9222
-#   browser4-cli -s <name> attach --cdp <port>  # keep the binding under a named session
+# Attach: browser4-cli attach --cdp <port>   or   browser4-cli -s <name> attach --cdp <port>
 ```
 
 The scan reads every `chrome`/`chromium`/`msedge`/`ego` process command line for

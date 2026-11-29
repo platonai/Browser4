@@ -29,22 +29,30 @@ Browser automation CLI for AI agents — Chrome/Chromium via CDP with accessibil
 > - **Dev mode** — running from a checkout (`ROOT.md` + `pom.xml`) pins one backend port per checkout; stale bundle → the command names the reason and rebuild hint. See [development-mode.md](references/development-mode.md).
 
 ```
-0. DISCOVER    browser4-cli attach --list            # → browsers on this machine with CDP ports
-              browser4-cli list                      # → existing Browser4 sessions and their health
-              browser4-cli status                    # → default session: which browser, which page
+0. DISCOVER    browser4-cli discover                 # → one-shot inventory: CDP browsers + family state + managed sessions + P7 recommendation
+              # Or — run the three probes yourself when you need the raw data for something specific:
+              browser4-cli attach --list              # → browsers on this machine with CDP ports + profile dir
+              browser4-cli list                       # → existing Browser4 sessions and their health
+              browser4-cli status                     # → default session: which browser, which page
    PURPOSE: answer "can I attach/reuse instead of launching something new?" — zero disturbance
 1. CHOOSE      Two dimensions decide — resource (does it spawn something?) x authorization (whose browser?).
               Route by whether the task needs the user's logins, NOT by which browser happens to be listed first:
               │
               ├─ NO logins needed (public pages, docs, price checks, search results)
-              │   ├─ 🟢 attach --list shows a DEDICATED automation browser (profile dir is its own) → attach --cdp <port>
+              │   ├─ 🟢 discover shows DEDICATED automation browser (profile dir is its own, auth 🟢 ok) → attach --cdp <port>
               │   ├─ 🟡 a healthy Browser4 session already drove this site → -s <name> goto <url> (goto, don't close+open)
               │   ├─ 🟡 nothing reusable → open --headless <url>  (new process, but zero behavioral footprint)
               │   └─ ✗ never attach --extension here — taking over the user's daily browser buys nothing
               │
               └─ YES logins needed (dashboards, mail, any authenticated page)
-                  ├─ 🟡 attach --extension [channel]  ← the ONLY path to the default profile's logins
-                  └─ ✗ never open / attach --cdp — an isolated profile lands you on a login wall
+                  Find where the login ALREADY lives before planning a fresh login:
+                  ├─ 🟢 a dedicated CDP browser already holds this site's login → attach --cdp <port>
+                  ├─ 🟡 a named managed session was logged in here before → -s <name> goto <url> (profile persists)
+                  ├─ 🟡 a state file holds the login → state load <file> (after open / goto)
+                  ├─ 🟡 the login lives only in the user's daily browser → attach --extension [channel]
+                  └─ ✗ no login anywhere yet → any fresh profile is a login wall:
+                       open --headed, let the human log in once, then persist it
+                       (-s <name> keeps the profile; state save captures cookies for later)
 2. SNAPSHOT    browser4-cli snapshot -v 0           # capture accessibility tree (viewport 0 = visible screen)
 3. INTERACT    browser4-cli click <ref>             # use refs from the snapshot
               browser4-cli fill <ref> <value>
@@ -53,7 +61,7 @@ Browser automation CLI for AI agents — Chrome/Chromium via CDP with accessibil
 5. EXTRACT     browser4-cli htmlsnapshot get ...      # or eval, or X-SQL (see §4)
 ```
 
-> **§1 CHOOSE is a two-dimension decision, not a preference order.** Resource creation asks "does this path spawn a process/window?"; authorization asks "is the target the user's own daily browser?" The effective tier is the worse of the two, so no amount of resource savings upgrades a 🟡 authorization path to 🟢. This is exactly why login and no-login tasks diverge: `attach --extension` is resource 🟢 but authorization 🟡 — correct only when logins are required, wrong when a public page would do. Full table: [§2 Browser Source & Connection](#browser-source--connection).
+> **§1 CHOOSE is a two-dimension decision, not a preference order.** Resource creation asks "does this path spawn a process/window?"; authorization asks "is the target the user's own daily browser?" The effective tier is the worse of the two, so no amount of resource savings upgrades a 🟡 authorization path to 🟢. This is why login and no-login tasks diverge: `attach --extension` is resource 🟢 but authorization 🟡 — correct only when the login lives nowhere else, wrong when a public page would do. `--profile-mode SYSTEM_DEFAULT` is **deprecated** (Chrome ≥143), so an `open` session can never borrow the everyday profile; logins reach a managed session only through a warmed named session or `state save` / `state load`. Full table: [§2 Browser Source & Connection](#browser-source--connection).
 
 > **§0 DISCOVER is not an optional warm-up — it is how you honour the top rule.** Every new browser task should start with these three lightweight commands — they launch no browser, create no session, and return in seconds. Skipping them has real costs: you may `open` a brand-new anonymous browser in front of a site where someone is already logged in (disturbance + login wall), or launch a fourth Browser4 session when three are already running (resource waste + later management pain). The only way to know whether an attachment or session already exists is to run DISCOVER first. Full decision flow at [§2 Browser Source & Connection](#browser-source--connection).
 
@@ -62,8 +70,10 @@ Browser automation CLI for AI agents — Chrome/Chromium via CDP with accessibil
 ```bash
 # Step 0: discover what already exists on this machine (lightweight, launches nothing)
 # PURPOSE: find an attachment or reusable session before launching anything new — minimizes disturbance
-browser4-cli attach --list                          # system browsers with CDP ports
-browser4-cli list                                    # existing Browser4 sessions
+browser4-cli discover                                # one-shot inventory + P7 recommendation — this is enough for most tasks
+# Or run the three probes yourself when you need raw data for something specific:
+browser4-cli attach --list                           # system browsers with CDP ports + profile dir (🟢/🟡 auth classification)
+browser4-cli list                                    # existing Browser4 sessions + connection type
 browser4-cli status                                  # default session details
 
 # Step 1: pick the LOWEST-disturbance connection method based on what you found
@@ -142,23 +152,24 @@ Refs are **ephemeral** — treat them as single-use handles:
 | **Extension attach** | `attach --extension [channel]` | 🟢 Zero — no new process | 🟡 Risky — hijacks user's daily Chrome/Edge | **🟡** | Reuses user's default profile (all logins intact). **Only pick this when the task needs the user's logged-in state.** A task that does not need logins should not hijack the user's daily browser for it. |
 | **Backend launch headed** | `open --headed` | 🔴 Medium+ — new process + visible window | 🟢 Authorized | **🔴** | Only when user explicitly asks for a visible window, or a human must act (login/CAPTCHA/QR). |
 
-> **How DISCOVER answers the authorization question.** `attach --list` shows each browser's `profile dir` — if it is `--user-data-dir=...` and not the default profile path, it is a dedicated automation browser (authorization 🟢). `list` / `status` show `Connection: Extension` vs `CDP` vs `Managed` — an Extension connection is always to the user's daily browser (authorization 🟡). A CDP connection's authorization depends on whether its profile dir is dedicated; a Managed session is always authorization 🟢.
+> **How DISCOVER answers the authorization question.** `browser4-cli discover` is the one-shot entry point that prints all four sections — CDP browsers (with profile dir + auth 🟢/🟡 tier already computed), browser-family inventory, managed sessions, and a P7 two-dimension recommendation. The client-side sections never need a backend and return in seconds; the managed-sessions section hits the backend and gracefully skips with a one-line message when it is down. For granular probes you still have the three lower-level commands below — each is useful when you need just one slice of the inventory for something specific.
 
-> **Mandatory before every browser task: the three-step discovery checklist.** All three commands are either client-side scans or read-only queries — they launch no browser, create no session, and return in seconds. They answer both "what exists" (resource dimension) **and** "what kind of resource is it" (authorization dimension):
+> **Mandatory before every browser task: the discovery checklist.** All commands are read-only probes — they launch no browser, create no session, and return in seconds. They answer both "what exists" (resource dimension) **and** "what kind of resource is it" (authorization dimension):
 >
 > | Command | What it tells you |
 > |---|---|
-> | `browser4-cli attach --list` | Every browser on this machine started with `--remote-debugging-port`: port, browser family, open tab count, **profile dir (reveals dedicated vs default)**. **Client-side only, no backend needed.** |
-> | `browser4-cli list` | Existing Browser4 sessions: per-session name, **connection method (Extension = user's daily vs CDP/Managed = dedicated)**, real browser brand/version, current health. Non-HEALTHY rows say why the connection dropped |
-> | `browser4-cli status` | The default (unnamed) session's current details: which browser it connected to, its connection method, current tab URL |
+> | `browser4-cli discover` | **One-shot entry point — run this first.** Every CDP-ready browser (port, family, **profile dir, auth 🟢/🟡 tier**), every installed/running browser family with debug-port + extension status, every existing Browser4 session (connection method, health, last URL), and a **P7 two-dimension recommendation** that routes no-login vs login-needed tasks by effective tier. Client-side sections work with no backend. |
+> | `browser4-cli attach --list` | Raw CDP browser scan only: port, family, open tab count, **profile dir (reveals dedicated vs default)**. Client-side only, no backend. |
+> | `browser4-cli list` | Existing Browser4 sessions: per-session name, **connection method (Extension = user's daily vs CDP/Managed = dedicated)**, browser brand/version, health. |
+> | `browser4-cli status` | Default (unnamed) session details: browser, connection method, current tab URL. |
 >
-> After reading these three outputs, pick the **LOWEST effective tier** that works for your task. The authorization dimension is what prevents you from picking `attach --extension` just because it shows up first — it only wins when the task **needs** the user's logged-in state.
+> After reading the output, pick the **LOWEST effective tier** that works for your task. The authorization dimension is what prevents you from picking `attach --extension` just because it shows up first — it only wins when the task **needs** the user's logged-in state.
 
 **Quick decision tree — pick the LOWEST effective tier first, and check what the target is before picking an attach path:**
 
 ```text
 §0 DISCOVER is done. Now —
-├─ 🟢 Effective: attach --list shows DEDICATED automation browsers
+├─ 🟢 Effective: discover shows DEDICATED automation browsers
 │   ├─ Port 9222 with profile=/path/to/automation-profile → attach --cdp 9222
 │   └─ ego-lite is the target → attach --cdp ego-lite (CDP only, --extension not supported)
 ├─ 🟡 Effective (all three paths below are equally 🟡 effective — pick what fits the task):
@@ -234,7 +245,8 @@ Element commands resolve CSS selectors against the main document by default. For
 | `crawl`, `swarm`, `loop` | Recursive crawling, parallel scraping, scheduled repeats | [crawl.md](references/crawl.md), [swarm.md](references/swarm.md), [loop.md](references/loop.md) |
 | `webminer install`, `webminer all`, `webminer views` | Structure pages you already have (`webminer all --max-files 900` raises the default 40-file cap; see §4d) | [browser4-web-miner](../browser4-web-miner/SKILL.md) |
 | `state save`, `state load`, `cookie-*`, `*-storage-*` | Browser storage management | [storage-state.md](references/storage-state.md) |
-| `attach`, `attach --list` | Connect to an existing browser via CDP or Browser4 Extension | [attach.md](references/attach.md) |
+| `browser4-cli discover` | One-shot browser discovery: CDP browsers + browser-family inventory + managed sessions + P7 two-dimension recommendation. **Run this before every browser task to honor Minimize User Disturbance.** | (built-in; see §0 and §2 "Discovery checklist") |
+| `attach`, `attach --list` | Connect to an existing browser via CDP or Browser4 Extension. `attach --list` is the raw CDP scan that `discover` calls internally. | [attach.md](references/attach.md) |
 | `webdb export`, `webdb normalize` | Export cached pages, normalize URLs | [webdb.md](references/webdb.md) |
 | `screenshot`, `scroll`, `wait`, `resize` | Visual capture & viewport control | [snapshot.md](references/snapshot.md) |
 | `download`, `wait --download` | Download management — `wait --download` only counts files created/changed **after** the call starts | [snapshot.md](references/snapshot.md) |

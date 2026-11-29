@@ -3085,6 +3085,33 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
         lines.push("  browser4-cli uninstall --dry-run".to_string());
     }
 
+    if cmd.name == "discover" {
+        lines.push("Notes:".to_string());
+        lines.push(wrap_text(
+            "The output has four sections. The first two (CDP browsers, browser-family inventory) are pure client-side probes — no backend is required and they return in under two seconds. The third section (managed sessions) hits the backend; if the backend is down, that section prints a one-line skip message and the rest still works. The fourth section (P7 recommendation) picks paths by effective tier — max(resource creation, authorization & ownership) — so it can tell you when attach --extension would be hijacking the user's daily browser for zero benefit.",
+            "  - ",
+            4,
+        ));
+        lines.push(wrap_text(
+            "Use the three sections as a decision table. For a task that needs no login, a row with profile='dedicated (custom)' and auth='🟢 ok' is always better than a row with auth='🟡 risky' — the latter takes over the user's daily browser for a page that did not need it. For a task that needs logins, the recommendation prints every place the login might already live (dedicated CDP browser, warm managed session, state file, user's daily browser) and only picks attach --extension when no other source exists.",
+            "  - ",
+            4,
+        ));
+        lines.push(wrap_text(
+            "--no-recommend skips section 4 entirely when the caller already has a policy in place — e.g. when you wrap discover inside a larger agent framework that enforces its own rules about which resources to touch.",
+            "  - ",
+            4,
+        ));
+        lines.push(String::new());
+        lines.push("Examples:".to_string());
+        lines.push("  browser4-cli discover".to_string());
+        lines.push("  browser4-cli discover --no-recommend".to_string());
+        lines.push(
+            "  browser4-cli discover  # then pick the 🟢 or lowest 🟡 path from the recommendation"
+                .to_string(),
+        );
+    }
+
     if cmd.name == "list" {
         lines.push("Notes:".to_string());
         lines.push(
