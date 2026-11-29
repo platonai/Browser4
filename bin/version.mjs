@@ -864,8 +864,22 @@ function checkPomVersions(expectedVersion) {
   const inRepoArtifacts = new Set(facts.map((f) => f.artifactId).filter(Boolean));
   const problems = [];
 
+  // Plugins under browser4-plugins/ ship to Maven Central on their own
+  // cadence — their <version> pins are intentionally decoupled from the
+  // host repo's version.  The comment at the top of each plugin pom says
+  // "Locked plugin version; does not follow repo version bumps."  We still
+  // verify they resolve their parent (browser4-pdk) at the current version,
+  // but we do not flag the plugin's own <version> element.
+  const lockedPluginRelPaths = new Set(
+    facts.filter((f) => f.relPath.split(/[\\/]/)[0] === "browser4-plugins").map((f) => f.relPath)
+  );
+
   for (const f of facts) {
-    if (f.version !== null && f.version !== expectedVersion) {
+    if (
+      f.version !== null &&
+      f.version !== expectedVersion &&
+      !lockedPluginRelPaths.has(f.relPath)
+    ) {
       problems.push({
         relPath: f.relPath,
         message: `${f.version} (expected ${expectedVersion})`,

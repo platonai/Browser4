@@ -33569,6 +33569,7 @@ const SPACED_PREFIXES: &[(&str, &[&str])] = &[
     ("kill", &["all"]),
     ("localstorage", &["clear", "delete", "get", "list", "set"]),
     ("page", &["info"]),
+    ("relocate", &["data"]),
     ("session", &["default"]),
     ("sessionstorage", &["clear", "delete", "get", "list", "set"]),
     ("skill", &["info", "install", "list", "reload", "uninstall"]),
