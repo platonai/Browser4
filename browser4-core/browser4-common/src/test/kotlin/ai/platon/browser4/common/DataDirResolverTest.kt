@@ -44,7 +44,11 @@ class DataDirResolverTest {
         System.setProperty(DataDirResolver.PROPERTY_LEGACY_PARENT, "D:/legacy-parent")
 
         val root = DataDirResolver.resolveRoot()
-        assertEquals("D:\\b4-root", root.toString().replace('/', '\\'))
+        // Normalize both sides to forward slashes — Path.toString() returns OS-native
+        // separators (backslash on Windows, forward slash on Linux/Mac), and we want
+        // the assertion to be platform-independent.  Path.of("D:/b4-root") parses
+        // identically on every JVM, so a forward-slash compare is the canonical form.
+        assertEquals("D:/b4-root", root.toString().replace('\\', '/'))
     }
 
     @Test
@@ -54,7 +58,7 @@ class DataDirResolverTest {
         System.setProperty(DataDirResolver.PROPERTY_LEGACY_PARENT, "D:/legacy-parent")
 
         val root = DataDirResolver.resolveRoot()
-        assertEquals("D:\\app-data", root.toString().replace('/', '\\'))
+        assertEquals("D:/app-data", root.toString().replace('\\', '/'))
     }
 
     @Test
@@ -88,15 +92,15 @@ class DataDirResolverTest {
     fun subDirsDeriveFromRoot() {
         System.setProperty(DataDirResolver.PROPERTY_ROOT, "D:/b4")
 
-        assertEquals("D:\\b4\\data\\crawl", DataDirResolver.crawlDir().toString())
-        assertEquals("D:\\b4\\data\\agent", DataDirResolver.agentDir().toString())
-        assertEquals("D:\\b4\\data\\swarm", DataDirResolver.swarmDir().toString())
-        assertEquals("D:\\b4\\knowledge", DataDirResolver.knowledgeDir().toString())
-        assertEquals("D:\\b4\\logs", DataDirResolver.logsDir().toString())
-        assertEquals("D:\\b4\\memory", DataDirResolver.memoryDir().toString())
-        assertEquals("D:\\b4\\browser", DataDirResolver.browserDir().toString())
-        assertEquals("D:\\b4\\config", DataDirResolver.configDir().toString())
-        assertEquals("D:\\b4\\coworker", DataDirResolver.coworkerDir().toString())
+        assertEquals("D:/b4/data/crawl", DataDirResolver.crawlDir().toString().replace('\\', '/'))
+        assertEquals("D:/b4/data/agent", DataDirResolver.agentDir().toString().replace('\\', '/'))
+        assertEquals("D:/b4/data/swarm", DataDirResolver.swarmDir().toString().replace('\\', '/'))
+        assertEquals("D:/b4/knowledge", DataDirResolver.knowledgeDir().toString().replace('\\', '/'))
+        assertEquals("D:/b4/logs", DataDirResolver.logsDir().toString().replace('\\', '/'))
+        assertEquals("D:/b4/memory", DataDirResolver.memoryDir().toString().replace('\\', '/'))
+        assertEquals("D:/b4/browser", DataDirResolver.browserDir().toString().replace('\\', '/'))
+        assertEquals("D:/b4/config", DataDirResolver.configDir().toString().replace('\\', '/'))
+        assertEquals("D:/b4/coworker", DataDirResolver.coworkerDir().toString().replace('\\', '/'))
     }
 
     @Test
@@ -104,7 +108,7 @@ class DataDirResolverTest {
     fun knowledgeOverrideHonoursLegacyProperty() {
         System.setProperty(DataDirResolver.PROPERTY_KNOWLEDGE_DIR, "E:/pem-store")
 
-        assertEquals("E:\\pem-store", DataDirResolver.knowledgeDir().toString())
+        assertEquals("E:/pem-store", DataDirResolver.knowledgeDir().toString().replace('\\', '/'))
     }
 
     // ---------------------------------------------------------------------
@@ -117,10 +121,10 @@ class DataDirResolverTest {
         System.setProperty(DataDirResolver.PROPERTY_ROOT, "C:/Users/me/.browser4")
         System.setProperty(DataDirResolver.PROPERTY_CRAWL_DIR, "D:/b4-crawl")
 
-        assertEquals("D:\\b4-crawl", DataDirResolver.crawlDir().toString())
-        assertEquals("C:\\Users\\me\\.browser4\\data\\agent", DataDirResolver.agentDir().toString())
-        assertEquals("C:\\Users\\me\\.browser4\\data\\swarm", DataDirResolver.swarmDir().toString())
-        assertEquals("C:\\Users\\me\\.browser4\\knowledge", DataDirResolver.knowledgeDir().toString())
+        assertEquals("D:/b4-crawl", DataDirResolver.crawlDir().toString().replace('\\', '/'))
+        assertEquals("C:/Users/me/.browser4/data/agent", DataDirResolver.agentDir().toString().replace('\\', '/'))
+        assertEquals("C:/Users/me/.browser4/data/swarm", DataDirResolver.swarmDir().toString().replace('\\', '/'))
+        assertEquals("C:/Users/me/.browser4/knowledge", DataDirResolver.knowledgeDir().toString().replace('\\', '/'))
     }
 
     @Test
@@ -133,11 +137,11 @@ class DataDirResolverTest {
         System.setProperty(DataDirResolver.PROPERTY_KNOWLEDGE_DIR, "E:/knowledge")
         System.setProperty(DataDirResolver.PROPERTY_LOGS_DIR, "F:/logs")
 
-        assertEquals("D:\\crawl", DataDirResolver.crawlDir().toString())
-        assertEquals("D:\\agent", DataDirResolver.agentDir().toString())
-        assertEquals("E:\\swarm", DataDirResolver.swarmDir().toString())
-        assertEquals("E:\\knowledge", DataDirResolver.knowledgeDir().toString())
-        assertEquals("F:\\logs", DataDirResolver.logsDir().toString())
+        assertEquals("D:/crawl", DataDirResolver.crawlDir().toString().replace('\\', '/'))
+        assertEquals("D:/agent", DataDirResolver.agentDir().toString().replace('\\', '/'))
+        assertEquals("E:/swarm", DataDirResolver.swarmDir().toString().replace('\\', '/'))
+        assertEquals("E:/knowledge", DataDirResolver.knowledgeDir().toString().replace('\\', '/'))
+        assertEquals("F:/logs", DataDirResolver.logsDir().toString().replace('\\', '/'))
     }
 
     // ---------------------------------------------------------------------
