@@ -57,6 +57,7 @@ $ErrorActionPreference = 'Stop'
 
 if (-not $Path) { $Path = Join-Path $PSScriptRoot '..\skills' }
 $Path = (Resolve-Path $Path).Path
+$PathIsFile = (Test-Path -LiteralPath $Path -PathType Leaf)
 
 # M6 budget — three numbers, for the reason spelled out in the M6 block below.
 $script:ManifestCap      = 500   # SKILL.md: loads in full on activation
@@ -196,12 +197,37 @@ function Test-Template([string[]]$headings, [string[]]$template, [hashtable]$ali
 
 # --- scan ------------------------------------------------------------------
 
-$files = Get-ChildItem -Path $Path -Recurse -Filter *.md | Sort-Object FullName
+if ($PathIsFile) {
+    $files = @([System.IO.FileInfo]::new($Path))
+} else {
+    $files = Get-ChildItem -Path $Path -Recurse -Filter *.md | Sort-Object FullName
+}
 $skipM8 = $false
 
+# Normalize the root used for Substring computation: ensure a trailing
+# separator, so $f.FullName.Substring($root.Length) always yields a relative
+# path (never an overlength argument).
+$rootForRel = if ($PathIsFile) {
+    $Path
+} else {
+    if ($Path.EndsWith([System.IO.Path]::DirectorySeparatorChar) -or
+        $Path.EndsWith([System.IO.Path]::AltDirectorySeparatorChar)) {
+        $Path
+    } else {
+        $Path + [System.IO.Path]::DirectorySeparatorChar
+    }
+}
+
 foreach ($f in $files) {
-    $rel = $f.FullName.Substring($Path.Length + 1)
-    $lines = Get-Content $f.FullName
+    $full = $f.FullName
+    if ($PathIsFile) {
+        # File mode: the "relative" label is just the filename — we're scanning
+        # exactly one file, and there is no multi-level hierarchy to report.
+        $rel = [System.IO.Path]::GetFileName($full)
+    } else {
+        $rel = $full.Substring($rootForRel.Length)
+    }
+    $lines = Get-Content $full
     $text = $lines -join "`n"
     $base = [System.IO.Path]::GetFileName($f.FullName)
     $dirName = [System.IO.Path]::GetFileName([System.IO.Path]::GetDirectoryName($f.FullName))
