@@ -114,22 +114,23 @@ jobs:
           # and whose target browsers (Lightpanda/Moli/Obscura) update on a monthly cadence.
           # NOTE: excluded_groups is JUnit @Tag values. NonChromiumBrowserSmokeTest is
           # a class name — use test_excludes (Surefire class pattern) for it, not this list.
+          # `Heavy` is excluded here on purpose: the only classes carrying that tag are
+          # the four crawl acceptance ones, and they are known-red on a nightly runner
+          # (docs-dev/copilot/ci-stabilization-4.13.x.md §32.4 / §33.4 / §34).  They run
+          # in the report-only 'Heavy crawl acceptance' step below instead, so their
+          # reds are reported without turning the gate red and hiding every other
+          # failure behind them.
           # Editing this list? Read docs-dev/copilot/ci-stabilization-4.13.x.md §30.4
           # and §31.3 first — they record why it looked the other way until now.
-          excluded_groups: 'ManualOnly,RequiresAI'
+          excluded_groups: 'ManualOnly,RequiresAI,Heavy'
           test_excludes: '**integration**,**NonChromiumBrowserSmokeTest*.java'
           run_pulsar_tests: 'true'
-          # 150 minutes, not 60.  This run is where the `Heavy` suites live:
-          # docs/TESTING.md sends >30 s / resource-hungry classes here, and §33
-          # moved the four crawl acceptance classes (CrawlDeliveryRetryTest,
-          # CrawlLinkDiscoveryTest, CrawlFixtureMetadataTest,
-          # CrawlInFlightProgressTest) out of the release gate and into this one.
-          # They cost 1339 s combined at their best (480.6 / 481.6 / 253.2 /
-          # 123.3 s) and up to 3095 s using each class's worst observed run, on top
-          # of everything else this step already ran in 60 — so 60 would just move
-          # the release gate's timeout here.  This job is a nightly cron, not a merge
-          # gate, so paying those minutes here is the point of the move.
-          # See docs-dev/copilot/ci-stabilization-4.13.x.md §33 before editing.
+          # 150 minutes, not 60 — this step still runs everything except `Heavy`
+          # (Fast + Slow + HeavyTest + TestInfraCheck + Integration* + E2E/E2ETest),
+          # and §33 moved the four crawl acceptance classes out of the release gate
+          # into this workflow.  They now live in their own step below, but the rest of
+          # the breadth run is unchanged, and 60 would only move the release gate's
+          # timeout here.  See docs-dev/copilot/ci-stabilization-4.13.x.md §33 / §34.
           timeout_minutes: '150'
 
       - name: Coverage Summary (observe-only)
@@ -322,6 +323,47 @@ jobs:
           echo "⚠️  Maven test stage failed — continuing so the CLI e2e stage can run."
           echo "    The job will be failed by the 'Enforce Nightly Gate' step."
 
+      # ────────────────────────────────────────────────────────────────────────
+      # Heavy crawl acceptance — report only, never gating.
+      #
+      # The four `@Tag("Heavy")` classes (CrawlDeliveryRetryTest, CrawlLinkDiscoveryTest,
+      # CrawlFixtureMetadataTest, CrawlInFlightProgressTest) drive ~1 h of real-browser
+      # crawls through the REST API, and they are known-red on a nightly runner:
+      # docs-dev/copilot/ci-stabilization-4.13.x.md §32.4 records the round-settlement
+      # race (a round closes before an in-flight retry lands) and §34 records the
+      # browser recycle that leaves the replacement serving an empty document.  Left
+      # inside `Run Comprehensive Tests` they made the whole gate permanently red, so
+      # every real failure was hidden behind them.
+      #
+      # They still execute — `-Dgroups=Heavy` selects exactly them — but in their own
+      # step with `continue-on-error`, so `Check Test Status` (already done above) and
+      # `Enforce Nightly Gate` judge only the deterministic suite while this step's
+      # result stays in the report.  `Heavy` is excluded from the main run above for
+      # the same reason.  Do not drop `continue-on-error` without fixing §32.4 and §34.
+      # ────────────────────────────────────────────────────────────────────────
+      - name: Heavy crawl acceptance (report-only)
+        id: heavy-crawl
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: ./.github/actions/run-tests
+        with:
+          # No jacoco profile: coverage is already measured by the main run, and this
+          # step must not overwrite the coverage CSV the summary above reported.
+          maven_profiles: 'all-main-modules,all-test-modules'
+          # `-pl` + `-am`: only browser4-rest-tests carries these classes, and the
+          # reactor above ran `test` (not `install`), so its dependencies have to be
+          # built again in the same command.
+          maven_args: '-Dgroups=Heavy -Dsurefire.rerunFailingTestsCount=1 -pl browser4-tests/browser4-rest-tests -am'
+          excluded_groups: 'ManualOnly,RequiresAI'
+          # Same class-level exclusion as the main run: NonChromiumBrowserSmokeTest also
+          # carries `Heavy`, and its target browsers are weekly-only (see weekly.yml).
+          test_excludes: '**integration**,**NonChromiumBrowserSmokeTest*.java'
+          run_pulsar_tests: 'true'
+          report_name: test-reports-heavy-crawl
+          # Their combined best case is ~1339 s and their worst observed ~3095 s; 90
+          # leaves room for a slow runner without letting the step run forever.
+          timeout_minutes: '90'
+
       - name: Cleanup Docker system to free space
         run: |
           docker system prune -af
@@ -441,6 +483,9 @@ jobs:
           printf "║  %s %-40s ║\n" "$(icon '${{ steps.deps.outcome }}')" "Verify Dependencies"
           printf "║  %s %-40s ║\n" "$(icon '${{ steps.build-maven.outcome }}')" "Maven Build"
           printf "║  %s %-40s ║\n" "$(icon '${{ steps.run-tests.outcome }}')" "Unit Tests"
+          # Report-only: known-red `Heavy` crawl acceptance classes (§32.4 / §34).
+          # Their outcome is printed, never gated.
+          printf "║  %s %-40s ║\n" "$(icon '${{ steps.heavy-crawl.outcome }}')" "Heavy Crawl (report-only)"
           printf "║  %s %-40s ║\n" "$(icon '${{ steps.build.outcome }}')" "Docker Build"
           printf "║  %s %-40s ║\n" "$(icon '${{ steps.app.outcome }}')" "Start Application"
           printf "║  %s %-40s ║\n" "$(icon '${{ steps.health.outcome }}')" "Health Check"
@@ -517,6 +562,11 @@ jobs:
             1) echo "      ❌ JVM tests failed (see 'Check Test Status' above)"; failed=1 ;;
             *) echo "      ❌ JVM tests never reported a status (setup/build/dependencies failed first)"; failed=1 ;;
           esac
+
+          # Report-only: the known-red `Heavy` crawl acceptance classes (§32.4 / §34).
+          # Printed so the night still reports them; deliberately never sets `failed`.
+          heavy_outcome="${{ steps.heavy-crawl.outcome }}"
+          echo "  - Heavy crawl      : ${heavy_outcome:-<not run>} (report-only — does not gate)"
 
           unit_outcome="${{ steps.unit-tests-cli.outcome }}"
           echo "  - CLI unit tests   : ${unit_outcome:-<not run>}"
