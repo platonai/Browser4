@@ -12,7 +12,7 @@ import kotlin.test.assertTrue
 /**
  * `attach_browser` with a channel must not bind the wrong browser family.
  *
- * Chrome and Edge share the conventional debugging port (9222), so
+ * Chrome, Edge, and Brave all share the conventional debugging port (9222), so
  * `--cdp msedge` can resolve a Chrome instance. The backend compares the
  * channel with the product `/json/version` (or `Browser.getVersion`) reports
  * **before** creating the session, the driver or any tab — these tests pin the
@@ -30,11 +30,17 @@ class AttachChannelFamilyTest {
     private val braveUa =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
             "Chrome/141.0.0.0 Safari/537.36 Brave/1.68.0"
+    private val operaUa =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
+            "Chrome/141.0.0.0 Safari/537.36 OPR/124.0.0.0"
 
     @Test
-    fun channelFamilyRecognisesBothFamiliesAndTheirVariants() {
+    fun channelFamilyRecognisesAllFamiliesAndTheirVariants() {
         for (channel in listOf("msedge", "MsEdge", "msedge-beta", "msedge-dev", "msedge-canary", "edge", "microsoft-edge")) {
             assertEquals("edge", channelFamily(channel), "channel '$channel' must be Edge")
+        }
+        for (channel in listOf("brave", "Brave", "brave-beta", "brave-browser")) {
+            assertEquals("brave", channelFamily(channel), "channel '$channel' must be Brave")
         }
         for (channel in listOf("chrome", "chrome-beta", "chrome-dev", "chrome-canary", "google-chrome")) {
             assertEquals("chrome", channelFamily(channel), "channel '$channel' must be Chrome")
@@ -68,14 +74,31 @@ class AttachChannelFamilyTest {
     }
 
     @Test
-    fun aChromeRequestRefusesEdgeButAcceptsChromiumForks() {
-        val refusal = assertNotNull(channelMismatch("chrome", edgeUa, "endpoint http://localhost:9222"))
-        assertTrue(refusal.contains("channel 'chrome'"), refusal)
-        assertTrue(refusal.contains("Microsoft Edge"), refusal)
+    fun aChromeRequestRefusesEdgeAndBraveButAcceptsOtherChromiumForks() {
+        val edgeRefusal = assertNotNull(channelMismatch("chrome", edgeUa, "endpoint http://localhost:9222"))
+        assertTrue(edgeRefusal.contains("channel 'chrome'"), edgeRefusal)
+        assertTrue(edgeRefusal.contains("Microsoft Edge"), edgeRefusal)
 
-        // Brave/Opera/Vivaldi report `Chrome/` without an Edge marker; there is
-        // no closer channel name, so a chrome request must keep working.
-        assertNull(channelMismatch("chrome", braveUa, "endpoint http://localhost:9222"))
+        // Brave now has its own channel — chrome must refuse Brave too.
+        val braveRefusal = assertNotNull(channelMismatch("chrome", braveUa, "endpoint http://localhost:9222"))
+        assertTrue(braveRefusal.contains("channel 'chrome'"), braveRefusal)
+        assertTrue(braveRefusal.contains("Brave"), braveRefusal)
+
+        // Opera/Vivaldi are still generic Chromium forks — no dedicated channel,
+        // so a chrome request must keep working.
+        assertNull(channelMismatch("chrome", operaUa, "endpoint http://localhost:9222"))
+        assertNull(channelMismatch("chrome", chromeUa, "endpoint http://localhost:9222"))
+    }
+
+    @Test
+    fun aBraveRequestAcceptsBraveAndRefusesOthers() {
+        assertNull(channelMismatch("brave", braveUa, "endpoint http://localhost:9222"))
+        assertNull(channelMismatch("brave-beta", braveUa, "endpoint http://localhost:9222"))
+
+        // Brave channel must refuse non-Brave browsers.
+        assertNotNull(channelMismatch("brave", chromeUa, "endpoint http://localhost:9222"))
+        assertNotNull(channelMismatch("brave", edgeUa, "endpoint http://localhost:9222"))
+        assertNotNull(channelMismatch("brave", operaUa, "endpoint http://localhost:9222"))
     }
 
     @Test
@@ -88,5 +111,8 @@ class AttachChannelFamilyTest {
         assertNull(channelMismatch("msedge", null, "endpoint http://localhost:9222"))
         assertNull(channelMismatch("msedge", "", "endpoint http://localhost:9222"))
         assertNull(channelMismatch("msedge", "totally-not-a-browser", "endpoint http://localhost:9222"))
+        // Same for brave and chrome — unknown browser is never refused.
+        assertNull(channelMismatch("brave", "totally-not-a-browser", "endpoint http://localhost:9222"))
+        assertNull(channelMismatch("chrome", "totally-not-a-browser", "endpoint http://localhost:9222"))
     }
 }

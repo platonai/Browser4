@@ -38,13 +38,19 @@ class BrowserIdentityTest {
 
     @Test
     fun `parses chromium forks conservatively`() {
+        // Brave now has its own family — it carries a distinct Brave/ token.
         val brave = BrowserIdentity.parse("Mozilla/5.0 ... Chrome/138.0.0.0 Safari/537.36 Brave/1.68.0")
-        assertEquals("chromium-other", brave.family)
+        assertEquals("brave", brave.family)
         assertEquals("Brave", brave.name)
 
+        // Opera/Vivaldi remain generic Chromium forks (chromium-other).
         val opera = BrowserIdentity.parse("Mozilla/5.0 ... Chrome/138.0.0.0 Safari/537.36 OPR/124.0.0.0")
         assertEquals("chromium-other", opera.family)
         assertEquals("Opera", opera.name)
+
+        val vivaldi = BrowserIdentity.parse("Mozilla/5.0 ... Chrome/138.0.0.0 Safari/537.36 Vivaldi/6.8.0")
+        assertEquals("chromium-other", vivaldi.family)
+        assertEquals("Vivaldi", vivaldi.name)
     }
 
     @Test
