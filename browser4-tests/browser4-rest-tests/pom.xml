@@ -52,11 +52,14 @@
             <artifactId>browser4-rest</artifactId>
         </dependency>
         <!-- The swarm backend moved to a plugin; E2E tests need it on the
-             test classpath so its auto-configuration registers the facade. -->
+             test classpath so its auto-configuration registers the facade.
+             NOTE: plugins are released to Maven Central on their own cadence and
+             keep a fixed <version> (4.14.3) instead of following the repo bump, so
+             this must NOT be ${project.version} — that coordinate is never built. -->
         <dependency>
             <groupId>ai.platon.pulsar</groupId>
             <artifactId>browser4-swarm</artifactId>
-            <version>${project.version}</version>
+            <version>4.14.3</version>
             <scope>test</scope>
         </dependency>
         <dependency>
