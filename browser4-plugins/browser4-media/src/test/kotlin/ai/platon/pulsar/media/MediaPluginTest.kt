@@ -55,12 +55,17 @@ class MediaPluginTest {
             VERSION_PATTERN.matches(manifest.version),
             "manifest version must be a resolved build version, actual='${manifest.version}'"
         )
-        // resources filtering injects ${project.version} into both fields
-        assertEquals(manifest.sdkVersion, manifest.version)
+        // sdkVersion is injected from ${parent.version} (the host SDK), version from
+        // ${project.version} (the plugin's own release version). They may differ
+        // because plugins ship to Maven Central on their own cadence.
+        if (!manifest.sdkVersion.startsWith("\${")) {
+            assertEquals(
+                Browser4Version.version, manifest.sdkVersion,
+                "manifest.sdkVersion must match the host SDK"
+            )
+        }
 
         if (!manifest.version.startsWith("\${")) {
-            // Unfiltered (IDE) resources keep the placeholder; a Maven build resolves it.
-            assertEquals(Browser4Version.version, manifest.version)
             assertEquals(manifest.version, MediaPlugin().manifest.version)
         }
     }
@@ -69,8 +74,14 @@ class MediaPluginTest {
     @DisplayName("pluginVersion falls back to the host version when no JAR manifest is readable")
     fun testPluginVersionFallsBackToTheHostVersion() {
         // unit tests run from target/classes, where the package has no
-        // Implementation-Version — the host version is the truthful answer
-        assertEquals(Browser4Version.version, MediaPlugin.pluginVersion())
+        // Implementation-Version; pluginVersion() reads the classpath manifest
+        // (META-INF/browser4-plugin.json) which Maven filters from the plugin's
+        // own pom.xml version — plugins ship to Maven Central on their own cadence,
+        // so the plugin's release version is the truthful answer, not the host SDK.
+        val manifest = classpathManifest()!!
+        assertEquals(manifest.version, MediaPlugin.pluginVersion())
+        // sanity: host SDK version is still accessible, just not what pluginVersion returns
+        assertTrue(Browser4Version.version.startsWith("4.17.0"))
     }
 
     @Test

@@ -218,39 +218,84 @@ object SecretRedactor {
         var copied = 0
         var out: StringBuilder? = null
         while (index < length) {
-            if (text[index] != '"' || isEscaped(text, index)) {
-                index++
-                continue
+            when {
+                // Plain-key case: `"key": "value"` / `"key": value`
+                text[index] == '"' && !isEscaped(text, index) -> {
+                    val keyEnd = findQuotedEnd(text, index, '"')
+                    if (keyEnd < 0) { index++; continue }
+                    val colon = skipRegexSpaces(text, keyEnd + 1)
+                    if (colon >= length || text[colon] != ':') { index = keyEnd + 1; continue }
+                    val key = text.substring(index + 1, keyEnd)
+                    if (!acceptsKey(key)) { index = keyEnd + 1; continue }
+                    val valueStart = skipRegexSpaces(text, colon + 1)
+                    val valueEnd = findValueEnd(text, valueStart)
+                    if (valueEnd <= valueStart) { index = keyEnd + 1; continue }
+                    val builder = out ?: StringBuilder(length).also { out = it }
+                    builder.append(text, copied, valueStart)
+                    builder.append('"').append(REDACTED).append('"')
+                    copied = valueEnd
+                    index = valueEnd
+                }
+                // Escaped-key case: `\"key": "value"` / `\"key\":\"value\"`.
+                // The leading `\"` is an escaped-quote delimiter but the key
+                // body terminates on the next plain `"` (the writer typed
+                // `\"key"` as `\"` key-name `"`), and the value may use plain
+                // or escaped quotes too.  Neither redactPlainPairs (which
+                // skips escaped quote openings) nor redactEscapedPairs (which
+                // demands both sides escaped) recognise this mixed shape — see
+                // `redactsHalfEscapedCredentialPair`.
+                index + 1 < length && isEscapedQuoteDelimiter(text, index) -> {
+                    val keyEnd = findQuotedEnd(text, index + 2, '"')
+                    if (keyEnd < 0) { index += 2; continue }
+                    val colon = skipRegexSpaces(text, keyEnd + 1)
+                    if (colon >= length || text[colon] != ':') { index = keyEnd + 1; continue }
+                    val key = text.substring(index + 2, keyEnd)
+                    if (!acceptsKey(key)) { index = keyEnd + 1; continue }
+                    val valueStart = skipRegexSpaces(text, colon + 1)
+                    val (valueEnd, needsEscaped) = findAnyValueEnd(text, valueStart)
+                    if (valueEnd <= valueStart) { index = keyEnd + 1; continue }
+                    val builder = out ?: StringBuilder(length).also { out = it }
+                    builder.append(text, copied, valueStart)
+                    if (needsEscaped) {
+                        builder.append('\\').append('"').append(REDACTED).append('\\').append('"')
+                        copied = valueEnd + 2
+                    } else {
+                        builder.append('"').append(REDACTED).append('"')
+                        copied = valueEnd + 1
+                    }
+                    index = copied
+                }
+                else -> index++
             }
-            val keyEnd = findQuotedEnd(text, index, '"')
-            if (keyEnd < 0) {
-                index++
-                continue
-            }
-            val colon = skipRegexSpaces(text, keyEnd + 1)
-            if (colon >= length || text[colon] != ':') {
-                index = keyEnd + 1
-                continue
-            }
-            if (!acceptsKey(text.substring(index + 1, keyEnd))) {
-                index = keyEnd + 1
-                continue
-            }
-            val valueStart = skipRegexSpaces(text, colon + 1)
-            val valueEnd = findValueEnd(text, valueStart)
-            if (valueEnd <= valueStart) {
-                index = keyEnd + 1
-                continue
-            }
-            val builder = out ?: StringBuilder(length).also { out = it }
-            builder.append(text, copied, valueStart)
-            builder.append('"').append(REDACTED).append('"')
-            copied = valueEnd
-            index = valueEnd
         }
         val builder = out ?: return text
         builder.append(text, copied, length)
         return builder.toString()
+    }
+
+    /**
+     * Locate the end of a value whose start is at [start]. Returns a pair of
+     * `(endExclusive, needsEscapedQuote)` where `needsEscapedQuote` tells the
+     * caller how to re-wrap the replacement so the shape stays intact.
+     *
+     * Handles the three value shapes the key may point at:
+     *   - `"value"`    → plain quoted
+     *   - `\"value\"`  → escaped-quoted inside an embedded JSON string
+     *   - bare token   → [a-zA-Z0-9._~+/=-]{6,256} without quotes
+     */
+    private fun findAnyValueEnd(text: String, start: Int): Pair<Int, Boolean> {
+        if (start >= text.length) return start to false
+        return when {
+            text[start] == '"' && !isEscaped(text, start) -> {
+                val end = findQuotedEnd(text, start, '"')
+                if (end < 0) start to false else end to false
+            }
+            isEscapedQuoteDelimiter(text, start) -> {
+                val end = findEscapedValueEnd(text, start + 2)
+                if (end < 0) start to false else end to true
+            }
+            else -> findValueEnd(text, start) to false
+        }
     }
 
     /**

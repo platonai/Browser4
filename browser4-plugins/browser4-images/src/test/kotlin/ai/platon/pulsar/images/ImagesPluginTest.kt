@@ -35,12 +35,17 @@ class ImagesPluginTest {
 
         assertNotNull(manifest, "the plugin manifest must be on the classpath")
         assertNotEquals("4.12.0-rc.1", manifest!!.version)
-        // resources filtering injects ${project.version} into both fields
-        assertEquals(manifest.sdkVersion, manifest.version)
+        // sdkVersion is injected from ${parent.version} (host SDK), version from
+        // ${project.version} (the plugin's own release version) — they may differ
+        // because plugins ship to Maven Central on their own cadence.
+        if (!manifest.sdkVersion.startsWith("\${")) {
+            assertEquals(
+                Browser4Version.version, manifest.sdkVersion,
+                "manifest.sdkVersion must match the host SDK"
+            )
+        }
 
         if (!manifest.version.startsWith("\${")) {
-            // Unfiltered (IDE) resources keep the placeholder; a Maven build resolves it.
-            assertEquals(Browser4Version.version, manifest.version)
             assertEquals(manifest.version, ImagesPlugin().manifest.version)
         }
     }
@@ -49,8 +54,13 @@ class ImagesPluginTest {
     @DisplayName("pluginVersion falls back to the host version when no JAR manifest is readable")
     fun testPluginVersionFallsBackToTheHostVersion() {
         // unit tests run from target/classes, where the package has no
-        // Implementation-Version — the host version is the truthful answer
-        assertEquals(Browser4Version.version, ImagesPlugin.pluginVersion())
+        // Implementation-Version; pluginVersion() reads the classpath manifest
+        // (META-INF/browser4-plugin.json) which Maven filters from the plugin's
+        // own pom.xml version — plugins ship to Maven Central on their own cadence,
+        // so the plugin's release version is the truthful answer, not the host SDK.
+        val manifest = classpathManifest()!!
+        assertEquals(manifest.version, ImagesPlugin.pluginVersion())
+        assertTrue(Browser4Version.version.startsWith("4.17.0"))
     }
 
     @Test

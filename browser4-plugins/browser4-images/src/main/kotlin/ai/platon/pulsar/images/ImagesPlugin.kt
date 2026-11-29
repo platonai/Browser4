@@ -39,7 +39,7 @@ import ai.platon.pulsar.skeleton.plugin.PluginManifest
  * for the plugin.
  */
 open class ImagesPlugin(
-    override val manifest: PluginManifest = PluginManifest(
+    override val manifest: PluginManifest = classpathManifest() ?: PluginManifest(
         name = "browser4-images",
         version = pluginVersion(),
         sdkVersion = Browser4Version.version,
@@ -62,21 +62,26 @@ open class ImagesPlugin(
     }
 
     companion object {
+        private const val MANIFEST_RESOURCE = "/META-INF/browser4-plugin.json"
+
+        private fun classpathManifest(): PluginManifest? = try {
+            ImagesPlugin::class.java.getResourceAsStream(MANIFEST_RESOURCE)
+                ?.bufferedReader()
+                ?.useLines { it.joinToString("\n") }
+                ?.let { ai.platon.pulsar.common.serialize.json.pulsarObjectMapper().readValue(it, PluginManifest::class.java) }
+        } catch (_: Throwable) { null }
+
         /**
-         * The plugin's own version, taken from the packaged JAR: the build
-         * filters `${project.version}` into the JAR manifest's
-         * `Implementation-Version` (and into `META-INF/browser4-plugin.json`,
-         * which is what `plugin list` displays), so a hardcoded literal can
-         * never drift from the artifact again.
-         *
-         * Falls back to the host version ([Browser4Version.version]) when there
-         * is no JAR manifest to read — an in-repo plugin is versioned in
-         * lockstep with the repository, and running from a directory classpath
-         * (IDE, unit tests) has no manifest at all.
+         * Plugin version: JAR `Implementation-Version` first, then classpath manifest
+         * (`browser4-plugin.json`), then the host SDK version as last resort.
+         * Plugins ship to Maven Central on their own release cadence, so the fallback
+         * to the host version must not mask the plugin's own release version.
          */
         fun pluginVersion(): String {
             val implementationVersion = ImagesPlugin::class.java.`package`?.implementationVersion
-            return implementationVersion?.takeIf { it.isNotBlank() } ?: Browser4Version.version
+            implementationVersion?.takeIf { it.isNotBlank() }?.let { return it }
+            classpathManifest()?.version?.takeIf { it.isNotBlank() && !it.startsWith("\${") }?.let { return it }
+            return Browser4Version.version
         }
     }
 }
