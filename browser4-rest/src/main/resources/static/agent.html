@@ -86,6 +86,7 @@
     --red: #f85149;
     --blue: #58a6ff;
     --purple: #bc8cff;
+    --orange: #e67e22;
     --primary: #1f6feb;
     --primary-hover: #3b8bfa;
     --on-primary: #fff;
@@ -232,6 +233,7 @@
     --red: #cf222e;
     --blue: #0969da;
     --purple: #8250df;
+    --orange: #b35c00;
     --primary: #1f6feb;
     --primary-hover: #3b8bfa;
     --on-primary: #fff;
@@ -349,10 +351,13 @@
     background: var(--grad-brand); flex: none;
   }
   h1 { font-size: 18px; line-height: 1.25; margin: 0; font-weight: 650; }
-  .top-right { margin-left: auto; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 12.5px; }
-  .top-links { display: flex; gap: 12px; }
-  .top-links a { color: var(--muted); }
-  .top-links a:hover { color: var(--blue); }
+  .top-right { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+  /* External links in the header row share the same ghost-button skin as the buttons next to
+     them so the idle-state toolbar reads as one cohesive control group. The #backendPill
+     alone stays distinct — it reports a status, not an action. */
+  .top-links { display: flex; gap: 6px; }
+  .top-links a.btn { text-decoration: none; }
+  .top-links a.btn:hover { text-decoration: none; }
 
   /* ---------- main ---------- */
   .main {
@@ -386,6 +391,23 @@
     background: var(--sidebar-bg);
   }
   body.sidebar-collapsed .sidebar { display: none; }
+  /* While the column is open its own head carries the collapse control, so this compact
+     opener stays out of the way; once the column is gone the same control floats back in
+     at the window's top-left corner, above the content. */
+  .sidebar-opener { display: none; }
+  body.sidebar-collapsed .sidebar-opener {
+    position: fixed; top: 12px; left: 12px; z-index: 45;
+    display: inline-flex; padding: 3px 9px; border-radius: 8px;
+    background: var(--panel2); border: 1px solid var(--border);
+    box-shadow: var(--shadow-drawer);
+    animation: opener-in .16s ease;
+  }
+  @keyframes opener-in { from { opacity: 0; transform: translateX(-4px); } to { opacity: 1; transform: none; } }
+  /* Narrow screens put the brand right under the floating corner button; step the header
+     aside so the two never overlap. */
+  @media (max-width: 820px) {
+    body.sidebar-collapsed header.top { padding-left: 42px; }
+  }
   .sidebar-head { display: flex; align-items: center; gap: 6px; flex: none; }
   .sidebar-title { font-size: 13.5px; font-weight: 650; letter-spacing: .2px; }
   .sidebar-head .spacer { flex: 1; }
@@ -474,8 +496,10 @@
     max-width: 200px; overflow: hidden; text-overflow: ellipsis;
   }
   .task-nav .dot:hover .tip { opacity: 1; }
-  /* Hide dot rail when sidebar is gone or when the viewport is too narrow. */
-  body.sidebar-collapsed .task-nav { display: none !important; }
+  /* The rail never disappears with the sidebar: when the column is gone it simply slides
+     left into the freed gutter, so switching tasks still works from the collapsed layout.
+     Only a viewport too narrow to hold the rail drops it. */
+  body.sidebar-collapsed .task-nav { left: 12px; }
   @media (max-width: 940px) {
     .task-nav { display: none !important; }
   }
@@ -758,6 +782,8 @@
   .result-heading h2.fallback { color: var(--muted); font-size: 17px; font-weight: 500; }
   .result-task { margin-top: 4px; color: var(--muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .result-task:empty { display: none; }
+  .result-task-line { margin-top: 4px; color: var(--muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .result-task-line[hidden] { display: none; }
   .result-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; margin-left: auto; }
 
   .result-stats { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 12px; }
@@ -896,7 +922,8 @@
     width: 500px; max-width: calc(100vw - 48px);
     transition: bottom .16s ease, transform .16s ease, width .16s ease, opacity .16s ease;
   }
-  /* A minimized dock: one thin bar that expands back to the full composer when clicked. */
+  /* A minimized dock: one thin bar that shrinks into the corner and expands back to the
+     full composer when clicked. */
   body.composer-docked.composer-minimized .composer-wrap {
     width: 300px;
   }
@@ -905,13 +932,14 @@
      pure input box with controls, not a settings panel. */
   body.composer-docked .composer .llm-picks,
   body.composer-docked .composer .hint { display: none; }
-  /* Minimization works in both idle and docked states: hide textarea, workspace picker,
-     refresh button, example chips, and the LLM override row. */
+  /* Minimization works in both idle and docked states: hide the textarea, the workspace
+     picker group (label + select), its refresh button, the example chips and the LLM
+     override row. */
   body.composer-minimized .composer textarea,
   body.composer-minimized .composer .llm-picks,
-  body.composer-minimized .composerControls .ws-pick,
-  body.composer-minimized .composerControls #refreshWorkspacesBtn,
-  body.composer-minimized .examples { display: none; }
+  body.composer-minimized .composer-controls .ws-pick,
+  body.composer-minimized .composer-controls #refreshWorkspacesBtn,
+  body.composer-minimized .composer .examples { display: none; }
   .composer {
     max-width: 780px; margin: 0 auto;
     background: var(--panel); border: 1px solid var(--border); border-radius: 16px;
@@ -935,8 +963,29 @@
     resize: none; min-height: 56px; max-height: 168px; overflow-y: auto; display: block;
   }
   #taskInput::placeholder { color: var(--placeholder); }
-  .examples { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 8px; align-items: center; }
-  .ex-hint { color: var(--muted2); font-size: 11.5px; margin-right: 4px; }
+  .examples { display: flex; gap: 7px; margin-top: 8px; align-items: center; overflow: hidden; }
+  .ex-hint { color: var(--muted2); font-size: 11.5px; flex-shrink: 0; }
+  /* Auto-scrolling carousel: a track that slides right-to-left, pauses on hover,
+     and snaps seamlessly because the same chip list is duplicated. */
+  .examples-scroll-wrap {
+    position: relative; flex: 1 1 auto; overflow: hidden; height: 26px;
+    /* gradient fade at both edges so chips don't pop in/out abruptly.
+       A mask reads alpha only, so `black` here is structural, not a theme colour. */
+    -webkit-mask-image: linear-gradient(to right, transparent 0, black 28px, black calc(100% - 28px), transparent 100%);
+            mask-image: linear-gradient(to right, transparent 0, black 28px, black calc(100% - 28px), transparent 100%);
+  }
+  .examples-track {
+    display: inline-flex; gap: 7px; white-space: nowrap;
+    animation: ex-scroll 42s linear infinite;
+  }
+  .examples-scroll-wrap:hover .examples-track,
+  .examples-scroll-wrap:focus-within .examples-track {
+    animation-play-state: paused;
+  }
+  @keyframes ex-scroll {
+    from { transform: translateX(0); }
+    to   { transform: translateX(-50%); }
+  }
   .ex {
     appearance: none; border: 1px dashed var(--border); background: transparent;
     color: var(--muted); border-radius: 999px; padding: 3px 11px;
@@ -958,6 +1007,57 @@
   .ex.ex-compare:hover { border-color: var(--ex-compare-accent); background: var(--ex-compare-wash); }
   .ex.ex-data    { border-color: var(--ex-data-line); }
   .ex.ex-data:hover    { border-color: var(--ex-data-accent); background: var(--ex-data-wash); }
+
+  /* ---------- floating dock: always-visible right-side vertical button column ---------- */
+  .floating-dock {
+    position: fixed; right: 24px; top: 50%; transform: translateY(-50%);
+    z-index: 60; display: flex; flex-direction: column; gap: 8px;
+    padding: 10px 6px; border-radius: 16px;
+    background: var(--panel3); border: 1px solid var(--border);
+    box-shadow: var(--shadow-drawer);
+    transition: opacity .18s ease, transform .18s ease;
+  }
+  body.sidebar-collapsed .floating-dock { right: 20px; }
+  @media (max-width: 940px) { .floating-dock { right: 16px; } }
+  .fd-btn {
+    appearance: none; border: 1px solid var(--border-soft); background: var(--panel2);
+    color: var(--text); width: 38px; height: 38px; border-radius: 11px;
+    font-size: 16px; cursor: pointer; display: grid; place-items: center;
+    transition: background .12s ease, border-color .12s ease, transform .08s ease;
+  }
+  .fd-btn:hover { background: var(--panel3); border-color: var(--border-strong); transform: scale(1.06); }
+  .fd-btn:active { transform: scale(.95); }
+  .fd-btn.active { border-color: var(--blue); background: var(--surface-active); color: var(--blue); }
+  /* Expanded examples panel: slides out left of the dock when ✨ is clicked */
+  .fd-examples-panel {
+    position: fixed; right: 76px; top: 50%; transform: translateY(-50%);
+    z-index: 58; width: min(320px, calc(100vw - 110px)); max-height: 70vh;
+    border-radius: 14px; background: var(--panel); border: 1px solid var(--border);
+    box-shadow: var(--shadow-drawer); overflow: hidden;
+    display: flex; flex-direction: column;
+    transition: opacity .16s ease, transform .16s ease;
+  }
+  .fd-examples-panel.hidden { display: flex !important; opacity: 0; pointer-events: none; transform: translateY(-50%) translateX(16px); }
+  .fd-examples-head {
+    display: flex; align-items: center; gap: 10px;
+    padding: 10px 14px; border-bottom: 1px solid var(--border-soft);
+    background: var(--panel2);
+  }
+  .fd-examples-title { font-size: 13px; font-weight: 650; color: var(--text); }
+  .fd-examples-close {
+    appearance: none; border: 0; background: transparent; color: var(--muted);
+    font-size: 18px; cursor: pointer; margin-left: auto; padding: 0 4px; line-height: 1;
+  }
+  .fd-examples-close:hover { color: var(--text); }
+  .fd-examples-list {
+    overflow-y: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 7px;
+  }
+  .fd-examples-list .ex {
+    /* The fd panel shows one chip per row, full width, no dashed border — more like a menu item */
+    border: 1px solid var(--border-soft); border-radius: 9px; padding: 7px 11px;
+    width: 100%; text-align: left; font-size: 12.5px;
+  }
+
   /* The composer's control row: the workspace the next task runs in (the one dropdown this
      layout keeps in the dialog), plus the send action on the right. */
   .composer-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 9px; }
@@ -972,6 +1072,10 @@
     border: 1px solid var(--border); border-radius: 999px; text-overflow: ellipsis;
   }
   .ws-pick select:focus-visible { outline: 2px solid var(--border-blue); outline-offset: 1px; }
+  /* A workspace is chosen once, when the session is created: an existing session already
+     writes where it always wrote, so its composer shows no picker at all. */
+  body:not(.session-new) .composer-controls .ws-pick,
+  body:not(.session-new) .composer-controls #refreshWorkspacesBtn { display: none; }
   /* Task-scoped LLM overrides (provider / model / effort) — same visual language as
      .ws-pick but smaller and stacked on the composer's second row so a session that
      never changed them stays clean. */
@@ -1017,6 +1121,15 @@
   }
   dialog.settings::backdrop { background: var(--overlay); backdrop-filter: blur(3px); }
   dialog.confirm { max-width: 420px; }
+  /* Missing-API-key hint, raised by the model picker when the picked provider has no key. */
+  dialog.api-key-hint { max-width: 460px; }
+  .api-key-hint .api-key-line { margin: 0 0 10px; font-size: 13px; line-height: 1.6; color: var(--text); }
+  .api-key-hint .note { margin: 0 0 14px; }
+  .api-key-hint code {
+    font-family: var(--mono); font-size: 11.5px; padding: 0 4px; border-radius: 4px;
+    background: var(--surface-code); border: 1px solid var(--border-soft);
+    word-break: break-all;
+  }
   .confirm-body { margin: 0 0 14px; font-size: 13px; line-height: 1.6; color: var(--text-confirm); }
   .confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
   #confirmCountdown { margin-left: auto; font-size: 12px; color: var(--warn-countdown-fg); }
@@ -1071,9 +1184,9 @@
     margin-top: 2px;
   }
   .browser-section-title:first-child { border-top: none; padding-top: 0; margin-top: 0; }
-  .browser-ext-badge { font-size: 10.5px; padding: 0 6px; background: linear-gradient(135deg,#6366f1,#8b5cf6); color:#fff; border-radius: 999px; }
+  .browser-ext-badge { font-size: 10.5px; padding: 0 6px; background: linear-gradient(135deg, var(--primary), var(--purple)); color: var(--on-primary); border-radius: 999px; }
   .browser-ext-connected { color: var(--green); }
-  .browser-ext-pending { color: var(--orange, #e67e22); }
+  .browser-ext-pending { color: var(--orange); }
   .browser-ext-wait { font-size: 11px; color: var(--muted2); font-style: italic; }
 
 
@@ -1178,18 +1291,18 @@
 <!-- ---------- right column: header, run panel, result ---------- -->
 <div class="wrap">
   <header class="top">
+    <button id="sidebarToggle" class="btn small ghost sidebar-opener" type="button" aria-expanded="false"
+      aria-controls="sidebar" title="展开工作区与会话侧边栏">☰</button>
     <div class="brand">
       <div class="logo" aria-hidden="true">B4</div>
       <h1>Browser4</h1>
     </div>
     <div class="top-right">
-      <button id="sidebarToggle" class="btn small ghost" type="button" aria-expanded="true" aria-controls="sidebar"
-        title="收起 / 展开左侧的工作区与会话">☰ 收起会话</button>
       <span id="backendPill" class="pill idle">正在检查后端…</span>
       <button id="openBrowsersBtn" class="btn small ghost" type="button" title="查看所有可用浏览器通道">🌐 浏览器</button>
       <div class="top-links">
-        <a id="linkStatus" href="/status.html" target="_blank" rel="noopener">状态面板</a>
-        <a id="linkPages" href="/pages.html" target="_blank" rel="noopener">页面截图</a>
+        <a id="linkStatus" class="btn small ghost" href="/status.html" target="_blank" rel="noopener">状态面板</a>
+        <a id="linkPages" class="btn small ghost" href="/pages.html" target="_blank" rel="noopener">页面截图</a>
       </div>
       <button id="openSettingsBtn" class="btn small ghost" type="button" title="会话、后端地址与已有任务">⚙ 设置</button>
     </div>
@@ -1265,6 +1378,7 @@
           <div class="result-heading">
             <span id="resultBadge" class="pill idle">—</span>
             <h2 id="resultTitle">结果</h2>
+            <div id="resultTaskLine" class="result-task-line" hidden></div>
           </div>
           <div class="result-actions">
             <button id="copyTextBtn" type="button" class="btn small ghost" title="把结论 + 所有分区拼成人类可读的纯文本复制">复制文本</button>
@@ -1329,6 +1443,8 @@
         </div>
         <div id="examples" class="examples" aria-label="示例任务">
           <span class="ex-hint">试试这些：</span>
+          <div class="examples-scroll-wrap">
+            <div class="examples-track">
           <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://example.com ，告诉我页面标题和第一段文字。">🌐 网页总结</button>
           <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://news.ycombinator.com ，把首页前 5 条新闻的标题和链接列出来。">📰 列表抓取</button>
           <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://www.bing.com ，搜索 “Browser4”，把前 3 条结果的标题和链接告诉我。">🔍 搜索查询</button>
@@ -1336,16 +1452,61 @@
           <button class="ex ex-sql" type="button" data-category="sql" data-task='打开 https://example.com ，把所有 a 标签的 href 和文字用 JSON 格式导出。'>📊 结构化提取</button>
           <button class="ex ex-file" type="button" data-category="file" data-task='打开 https://example.com ，把页面正文保存为 markdown 写到本地文件，文件名为 example.md。'>💾 写本地文件</button>
           <button class="ex ex-compare" type="button" data-category="compare" data-task="打开 https://github.com/platonai/Browser4 和 https://github.com/browser-use/browser-use ，比较两个仓库的最新 release 版本和 star 数，用表格展示。">⚖️ 对比两个页面</button>
-          <button class="ex ex-data" type="button" data-category="data" data-task='打开 https://example.com ，截图保存到 screenshots/example.png，然后用一句话总结页面内容。'>📸 截图 + 总结</button>
+          <button class="ex ex-data" type="button" data-category="data" data-task="打开 https://example.com ，截图保存到 screenshots/example.png，然后用一句话总结页面内容。">📸 截图 + 总结</button>
+          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://duckduckgo.com ，搜索 AI agent browser，告诉我首页前 5 条结果各自来自什么网站。">🦆 多源搜索</button>
+          <button class="ex ex-sql" type="button" data-category="sql" data-task="打开 https://news.ycombinator.com ，用 XPath 抓出所有标题的文字和作者，写成 CSV 文件保存到本地。">🧮 抓成 CSV</button>
+          <button class="ex ex-file" type="button" data-category="file" data-task="打开 https://example.com ，把页面 HTML 存到本地 example.html 文件。">📥 下载页面源码</button>
+          <button class="ex ex-compare" type="button" data-category="compare" data-task="打开 https://github.com 搜索 Browser4，再打开 https://github.com 搜索 Playwright，比较两个搜索结果列表各前 3 条的 star 数，用表格列出。">🤖 Star 对比</button>
+          <button class="ex ex-form" type="button" data-category="form" data-task="打开 https://httpbin.org/forms/post ，在 name 里填 Browser4 测试，在 comment 里写 agent 自动填写，点提交，然后把返回的 JSON 告诉我。">📮 提交测试表单</button>
+          <button class="ex ex-data" type="button" data-category="data" data-task="打开 https://news.ycombinator.com ，对首页截一张完整长图，保存到 hn_home.png。">🖼️ 长图截首页</button>
+          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://www.google.com/search?q=Browser4+agent ，等页面加载完，把搜索框的 placeholder 文字原样告诉我。">🧩 交互细节</button>
+          <button class="ex ex-file" type="button" data-category="file" data-task="打开 https://example.com ，等页面渲染完，把 document.title、浏览器 userAgent 和 viewport 尺寸写成 info.json。">🧾 环境快照</button>
+          <!-- 第二遍（无缝循环） -->
+          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://example.com ，告诉我页面标题和第一段文字。">🌐 网页总结</button>
+          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://news.ycombinator.com ，把首页前 5 条新闻的标题和链接列出来。">📰 列表抓取</button>
+          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://www.bing.com ，搜索 Browser4，把前 3 条结果的标题和链接告诉我。">🔍 搜索查询</button>
+          <button class="ex ex-form" type="button" data-category="form" data-task="打开 https://www.wikipedia.org ，在搜索框里输入 Browser4，回车后告诉我第一页有几个结果。">✍️ 填写表单</button>
+          <button class="ex ex-sql" type="button" data-category="sql" data-task="打开 https://example.com ，把所有 a 标签的 href 和文字用 JSON 格式导出。">📊 结构化提取</button>
+          <button class="ex ex-file" type="button" data-category="file" data-task="打开 https://example.com ，把页面正文保存为 markdown 写到本地文件，文件名为 example.md。">💾 写本地文件</button>
+          <button class="ex ex-compare" type="button" data-category="compare" data-task="打开 https://github.com/platonai/Browser4 和 https://github.com/browser-use/browser-use ，比较两个仓库的最新 release 版本和 star 数，用表格展示。">⚖️ 对比两个页面</button>
+          <button class="ex ex-data" type="button" data-category="data" data-task="打开 https://example.com ，截图保存到 screenshots/example.png，然后用一句话总结页面内容。">📸 截图 + 总结</button>
+          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://duckduckgo.com ，搜索 AI agent browser，告诉我首页前 5 条结果各自来自什么网站。">🦆 多源搜索</button>
+          <button class="ex ex-sql" type="button" data-category="sql" data-task="打开 https://news.ycombinator.com ，用 XPath 抓出所有标题的文字和作者，写成 CSV 文件保存到本地。">🧮 抓成 CSV</button>
+          <button class="ex ex-file" type="button" data-category="file" data-task="打开 https://example.com ，把页面 HTML 存到本地 example.html 文件。">📥 下载页面源码</button>
+          <button class="ex ex-compare" type="button" data-category="compare" data-task="打开 https://github.com 搜索 Browser4，再打开 https://github.com 搜索 Playwright，比较两个搜索结果列表各前 3 条的 star 数，用表格列出。">🤖 Star 对比</button>
+          <button class="ex ex-form" type="button" data-category="form" data-task="打开 https://httpbin.org/forms/post ，在 name 里填 Browser4 测试，在 comment 里写 agent 自动填写，点提交，然后把返回的 JSON 告诉我。">📮 提交测试表单</button>
+          <button class="ex ex-data" type="button" data-category="data" data-task="打开 https://news.ycombinator.com ，对首页截一张完整长图，保存到 hn_home.png。">🖼️ 长图截首页</button>
+          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://www.google.com/search?q=Browser4+agent ，等页面加载完，把搜索框的 placeholder 文字原样告诉我。">🧩 交互细节</button>
+          <button class="ex ex-file" type="button" data-category="file" data-task="打开 https://example.com ，等页面渲染完，把 document.title、浏览器 userAgent 和 viewport 尺寸写成 info.json。">🧾 环境快照</button>
+            </div>
+          </div>
         </div>
         <div class="composer-actions">
-          <label id="runningOptions" class="switch hidden"><input type="checkbox" id="followupToggle"> 等当前步骤结束后再继续</label>
+          <label id="runningOptions" class="switch hidden" title="运行中发的这句话有两种送达方式：不勾选＝立刻交给 agent，用来纠正正在进行的这一步；勾选＝先排队，等这一步做完再当作下一步指令"><input type="checkbox" id="followupToggle"> <span id="followupLabel">这句立刻生效（纠正当前步骤）</span></label>
           <span class="spacer"></span>
           <span id="composerSession" class="hint mono"></span>
         </div>
       </div>
     </div>
   </main>
+</div>
+
+<!-- ---------- floating dock: always visible, right side, vertically centered ---------- -->
+<nav id="floatingDock" class="floating-dock" aria-label="快捷操作">
+  <button id="fdExpandComposer" class="fd-btn" type="button" title="展开输入框" aria-label="展开输入框">✏️</button>
+  <button id="fdExamples" class="fd-btn" type="button" title="推荐案例" aria-label="推荐案例">✨</button>
+  <button id="fdBrowsers" class="fd-btn" type="button" title="可用浏览器" aria-label="可用浏览器">🌐</button>
+  <button id="fdSettings" class="fd-btn" type="button" title="设置" aria-label="设置">⚙️</button>
+</nav>
+<!-- Expanded examples panel that slides out from the dock -->
+<div id="fdExamplesPanel" class="fd-examples-panel hidden" role="dialog" aria-label="推荐案例">
+  <div class="fd-examples-head">
+    <span class="fd-examples-title">推荐案例</span>
+    <button id="fdExamplesClose" class="fd-examples-close" type="button" aria-label="关闭">×</button>
+  </div>
+  <div id="fdExamplesList" class="fd-examples-list">
+    <!-- examples are mirrored here by JS from #examples track -->
+  </div>
 </div>
 
 <dialog id="settingsDialog" class="settings" aria-labelledby="settingsTitle">
@@ -1443,6 +1604,21 @@
   <p class="hint browsers-sub">Browser4 已注册 <span id="browsersCount" class="mono"></span> 个浏览器通道，在启动任务时通过 <code>--browser</code> 或会话 capability <code>browser</code> 选择。通过 Browser4 Extension 接入的浏览器也列在下方。</p>
   <div id="browsersList" class="browsers-list" role="listbox" aria-label="浏览器列表">
     <div class="browsers-loading">加载中…</div>
+  </div>
+</dialog>
+
+<!-- Missing API key hint.  The model picker spans every provider, but a task-scoped pick
+     sends its provider explicitly, so a provider without a key is not replaced by another
+     one — the run just fails.  Raising this at pick time names the key to configure. -->
+<dialog id="apiKeyDialog" class="settings confirm api-key-hint" aria-labelledby="apiKeyTitle">
+  <div class="settings-head">
+    <h2 id="apiKeyTitle">这个模型还没有配置 API KEY</h2>
+  </div>
+  <p id="apiKeyLine" class="api-key-line"></p>
+  <p id="apiKeyHow" class="note warn"></p>
+  <div class="confirm-actions">
+    <button id="apiKeyReset" type="button" class="btn ghost">换回后端默认模型</button>
+    <button id="apiKeyKeep" type="button" class="btn primary">仍然使用</button>
   </div>
 </dialog>
 
@@ -1616,6 +1792,9 @@
     composerMinimized: false,
     /** The workspace new tasks run in: an absolute directory, or `''` for the per-task default. */
     workspace: '',
+    /** True while the current session is brand-new (no backend context yet): only then may
+        the composer offer a workspace picker — an existing session keeps its own. */
+    sessionNew: false,
     /** The last `model.text` event we saw while running — that's the agent's full natural-language answer. */
     finalModelText: null,
     /** When the task in view ended (the terminal step's time), so its elapsed time is the run's own length. */
@@ -1901,6 +2080,13 @@
       btn.textContent = next ? '▴' : '—';
       btn.title = next ? '展开输入框' : '最小化输入框';
       btn.setAttribute('aria-label', next ? '展开输入框' : '最小化输入框');
+    }
+    // The floating dock is always visible; minimizing only collapses the examples panel.
+    const dockPanel = $('fdExamplesPanel');
+    const dockExamplesBtn = $('fdExamples');
+    if (dockPanel && !next) {
+      dockPanel.classList.add('hidden');
+      dockExamplesBtn?.classList.remove('active');
     }
   }
 
@@ -3124,6 +3310,8 @@
 
       state.taskId = taskId;
       state.viewingTaskId = null; // new run wins over any history view
+      // The session now exists with this task's workspace, so the picker goes away.
+      setSessionNew(false);
       $('taskInput').value = '';
       autoGrow();
       clearComposerDraft();
@@ -3331,6 +3519,13 @@
     heading.textContent = state.taskTitle || shorten(state.taskText, 80) || '结果';
     heading.classList.toggle('fallback', !state.taskTitle);
     heading.title = state.taskText || '';
+    // The instruction stays visible under the title, so the outcome is never read out of
+    // context once a short model-written title replaces it in the heading.
+    const taskLine = $('resultTaskLine');
+    const instruction = (state.taskText || '').trim();
+    taskLine.textContent = state.taskTitle && instruction ? shorten(instruction, 140) : '';
+    taskLine.title = state.taskTitle ? instruction : '';
+    taskLine.hidden = !taskLine.textContent;
   }
 
   /** Why the task failed, in the reader's terms: the reason first, then what to do about it. */
@@ -3725,6 +3920,27 @@
   // ---------------------------------------------------------------------------
   // UI state
   // ---------------------------------------------------------------------------
+  /**
+   * Mid-run the composer sends one of two things, and the only difference is *when* the
+   * text reaches the agent: a steer lands at the next model round-trip and redirects the
+   * step that is already running, while a follow-up waits for that step to finish and then
+   * becomes the next instruction. A bare checkbox cannot say that, so the label spells out
+   * the armed behaviour and the change announces it once, in full.
+   */
+  function syncFollowupMode(announce) {
+    const toggle = $('followupToggle');
+    if (!toggle) return;
+    const followUp = toggle.checked;
+    $('followupLabel').textContent = followUp
+      ? '等这一步做完再继续'
+      : '这句立刻生效（纠正当前步骤）';
+    if (announce) {
+      toast(followUp
+        ? '已切换：这句话会排队，等当前这一步做完后再作为下一步指令交给 agent'
+        : '已切换：这句话会立刻交给 agent，用来纠正正在进行的这一步', 'ok');
+    }
+  }
+
   function setRunningUi(running) {
     show($('cancelBtn'), running);
     show($('runningOptions'), running);
@@ -3894,12 +4110,10 @@
     // One class on <body> drives the layout: it zeroes --sidebar-w (the content's left
     // padding and the composer's left edge follow it) and hides the column.
     document.body.classList.toggle('sidebar-collapsed', !!state.sidebarCollapsed);
+    // The opener only renders while the column is hidden (see .sidebar-opener), so it is a
+    // one-way "show the column" control; collapsing lives in the column's own head.
     const toggle = $('sidebarToggle');
-    if (toggle) {
-      toggle.setAttribute('aria-expanded', String(!state.sidebarCollapsed));
-      toggle.textContent = state.sidebarCollapsed ? '☰ 会话' : '☰ 收起会话';
-      toggle.title = state.sidebarCollapsed ? '展开工作区与会话侧边栏' : '收起工作区与会话侧边栏';
-    }
+    if (toggle) toggle.setAttribute('aria-expanded', String(!state.sidebarCollapsed));
   }
 
   function setSidebarCollapsed(collapsed) {
@@ -4280,6 +4494,17 @@
     document.body.classList.toggle('composer-docked', !!docked);
   }
 
+  /**
+   * Mark whether the session in view is brand-new. The workspace picker belongs to session
+   * creation only: an existing session already writes where it always wrote, so the picker
+   * (and its refresh button) must not be offered there.
+   */
+  function setSessionNew(isNew) {
+    const next = !!isNew;
+    state.sessionNew = next;
+    document.body.classList.toggle('session-new', next);
+  }
+
   function toggleWorkspaceGroup(groupId) {
     if (!groupId) return;
     state.sidebarGroups[groupId] = !state.sidebarGroups[groupId];
@@ -4468,6 +4693,9 @@
     const changed = sessionId !== state.session;
     state.session = sessionId;
     writeStore(STORE_SESSION, sessionId);
+    // Switching to a listed session means it already exists: hide the picker immediately and
+    // let the context load confirm it (an empty one flips back to "new" on its 404).
+    setSessionNew(false);
     $('sessionInput').value = sessionId;
     $('sessionLabel').textContent = sessionId;
     syncComposerSession();
@@ -4484,6 +4712,8 @@
     if (state.running) { toast('先等任务结束或停止它', 'warn'); return; }
     state.session = newSessionId();
     writeStore(STORE_SESSION, state.session);
+    // A brand-new session is the one place a workspace can still be chosen.
+    setSessionNew(true);
     $('sessionInput').value = state.session;
     $('sessionLabel').textContent = state.session;
     syncComposerSession();
@@ -4511,6 +4741,8 @@
     try {
       const context = await apiJson('/api/agent/sessions/' + enc(sessionId) + '/context', {}, 10000);
       if (state.session !== sessionId) return;
+      // The session exists, so its workspace is settled: no picker in the composer.
+      setSessionNew(false);
       // Where this session writes is where its next task should write: the dialog select and
       // the composer chip follow the session the operator just opened.
       adoptSessionWorkspace(context);
@@ -4519,6 +4751,7 @@
       if (error instanceof ApiError && error.status === 404) {
         // Nothing to restore yet: keep the friendly empty state instead of replacing it with
         // a lone divider, and say which session the next task will join.
+        setSessionNew(true);
         setLiveNote('这个会话还没有可恢复的上下文。在下面写一句话，就会在会话 ' + shortSessionName(sessionId) + ' 里开始。');
       } else {
         setLiveNote('恢复会话上下文失败：' + friendlyError(error), true);
@@ -4691,6 +4924,7 @@
     });
 
     $('cancelBtn').addEventListener('click', cancelTask);
+    $('followupToggle').addEventListener('change', () => { syncFollowupMode(true); });
 
     $('runToggle').addEventListener('click', () => {
       // The big header toggle on the run panel is how the reader "peeks at the process":
@@ -4798,11 +5032,99 @@
     if (storedEffort) $('effortSelect').value = storedEffort;
     syncPickClears();
 
+    // ---- missing API key hint ----
+    // The picker offers every provider's models, but only a provider whose key is
+    // configured can actually run: the task-scoped override sends `providerName`, so
+    // the backend does NOT fall back to another configured provider.  The report that
+    // answers "which provider has a key?" is `GET /api/doctor/llm-status`; it is cached
+    // per page and its failure is silent — a hint must never block a pick.
+    let llmStatusCache = null;
+    let llmStatusAt = 0;
+    let llmStatusPromise = null;
+    /** The report is a few hundred bytes; a short TTL picks up a key added without a reload. */
+    const LLM_STATUS_TTL_MS = 60000;
+
+    /** Read the backend's per-provider key status. Resolves `null` when unreachable. */
+    function loadLlmStatus() {
+      if (llmStatusCache && Date.now() - llmStatusAt < LLM_STATUS_TTL_MS) {
+        return Promise.resolve(llmStatusCache);
+      }
+      if (llmStatusPromise) return llmStatusPromise;
+      llmStatusPromise = apiJson('/api/doctor/llm-status', null, 15000)
+        .then((status) => { llmStatusCache = status; llmStatusAt = Date.now(); return status; })
+        .catch(() => llmStatusCache)
+        .finally(() => { llmStatusPromise = null; });
+      return llmStatusPromise;
+    }
+
+    /**
+     * Whether [provider] has a usable key, per the backend report.
+     * @returns {boolean|null} `null` when the report cannot answer (older backend,
+     *          unknown provider, unreachable service) — the caller stays silent then.
+     */
+    function providerKeyConfigured(status, provider) {
+      if (!status) return null;
+      // A scripted test LLM needs no provider key at all.
+      if (status.detectedVia === 'test_file_backed') return true;
+      if (!Array.isArray(status.providers)) return null;
+      const entry = status.providers.find((p) => p && p.provider === provider);
+      return entry ? !!entry.configured : null;
+    }
+
+    /** The canonical key name to name in the hint (fallback: `<PROVIDER>_API_KEY`). */
+    function providerKeyName(status, provider) {
+      const list = (status && Array.isArray(status.providers)) ? status.providers : [];
+      const entry = list.find((p) => p && p.provider === provider);
+      return (entry && entry.apiKeyName) || (provider || '').toUpperCase() + '_API_KEY';
+    }
+
+    /** Raise the hint dialog for a pick whose provider has no key. */
+    function showApiKeyHint(pick, status) {
+      const dialog = $('apiKeyDialog');
+      if (!dialog) return;
+
+      const line = $('apiKeyLine');
+      clear(line);
+      line.appendChild(document.createTextNode('已选择 '));
+      line.appendChild(el('b', '', pick.model));
+      line.appendChild(document.createTextNode(
+        '（' + providerLabel(pick.provider) + '），但后端没有检测到该提供商的 API KEY。' +
+        '提交任务后模型调用会直接失败。'
+      ));
+
+      const enabledPath = (status.configFile && (status.configFile.enabledPathDisplay ||
+        status.configFile.enabledPath)) || '';
+      const how = $('apiKeyHow');
+      clear(how);
+      how.appendChild(document.createTextNode('设置环境变量 '));
+      how.appendChild(el('code', '', providerKeyName(status, pick.provider)));
+      how.appendChild(document.createTextNode(' 后重启后端；或在配置文件 '));
+      how.appendChild(el('code', '', enabledPath || '（后端 config 目录）'));
+      how.appendChild(document.createTextNode(' 中写入 '));
+      how.appendChild(el('code', '', pick.provider + '.api.key=…'));
+      how.appendChild(document.createTextNode('。'));
+
+      if (typeof dialog.showModal === 'function') dialog.showModal();
+      else dialog.setAttribute('open', '');
+    }
+
+    /** Warn when the picked model's provider has no key. */
+    async function warnIfProviderKeyMissing(pick) {
+      if (!pick.model || !pick.provider) return;
+      const status = await loadLlmStatus();
+      if (providerKeyConfigured(status, pick.provider) !== false) return;
+      showApiKeyHint(pick, status);
+    }
+
+    // Prefetch so a pick answers instantly; a failure is ignored (hint stays off).
+    void loadLlmStatus();
+
     $('modelSelect').addEventListener('change', () => {
       const pick = parseModelPick($('modelSelect').value);
       writeStore(STORE_MODEL, $('modelSelect').value || '');
       if (pick.model) {
         toast('模型设为 ' + providerLabel(pick.provider) + ' / ' + pick.model, 'ok');
+        void warnIfProviderKeyMissing(pick);
       }
       syncPickClears();
     });
@@ -4837,6 +5159,25 @@
       syncPickClears();
       toast('模型与推理强度已还原为后端默认', 'ok');
     });
+    // The missing-key hint: "仍然使用" keeps the pick (the user may configure the key
+    // and restart), "换回后端默认模型" runs the same reset as the picker's ✕ button.
+    (function bindApiKeyHint() {
+      const dialog = $('apiKeyDialog');
+      if (!dialog) return;
+      const dismiss = () => {
+        if (typeof dialog.close === 'function') dialog.close();
+        else dialog.removeAttribute('open');
+      };
+      $('apiKeyKeep').addEventListener('click', dismiss);
+      $('apiKeyReset').addEventListener('click', () => {
+        const clearBtn = document.querySelector('.llm-pick-clear[data-clear="modelSelect"]');
+        if (clearBtn) clearBtn.click();
+        dismiss();
+      });
+      dialog.addEventListener('click', (event) => {
+        if (event.target === dialog) dismiss();
+      });
+    })();
 
     $('steps').addEventListener('scroll', () => {
       if (atBottom()) show($('jumpBtn'), false);
@@ -4875,7 +5216,7 @@
     });
 
     // ---- sidebar: workspace -> session tree ----
-    $('sidebarToggle').addEventListener('click', () => setSidebarCollapsed(!state.sidebarCollapsed));
+    $('sidebarToggle').addEventListener('click', () => setSidebarCollapsed(false));
     $('sidebarCollapse').addEventListener('click', () => setSidebarCollapsed(true));
     $('sidebarRefresh').addEventListener('click', () => { void loadSessions(true); });
     $('sidebarNewSession').addEventListener('click', () => { void startNewSession(); });
@@ -4995,6 +5336,57 @@
         if (event.target === browsersDialog) closeBrowsers();
       });
     }
+
+    // --- floating dock (right-side vertical button column, active when composer minimized) ---
+    // Mirror the first pass of the auto-scrolling track into the floating panel (skip the duplicated second pass).
+    function populateFdExamples() {
+      const track = document.querySelector('#examples .examples-track');
+      const target = $('fdExamplesList');
+      if (!track || !target) return;
+      target.innerHTML = '';
+      const chips = Array.from(track.querySelectorAll('.ex'));
+      const half = chips.length / 2;
+      chips.slice(0, half).forEach((chip) => {
+        const clone = chip.cloneNode(true);
+        clone.addEventListener('click', () => {
+          $('taskInput').value = chip.dataset.task || '';
+          autoGrow();
+          // Expand the composer so the user sees what they picked right away.
+          if (state.composerMinimized) setComposerMinimized(false);
+          $('taskInput').focus();
+        });
+        target.appendChild(clone);
+      });
+    }
+    populateFdExamples();
+
+    $('fdExpandComposer')?.addEventListener('click', () => {
+      setComposerMinimized(false);
+      $('taskInput')?.focus();
+    });
+    $('fdBrowsers')?.addEventListener('click', openBrowsers);
+    $('fdSettings')?.addEventListener('click', openSettings);
+    const fdExamplesPanel = $('fdExamplesPanel');
+    const fdExamplesBtn = $('fdExamples');
+    const fdExamplesClose = $('fdExamplesClose');
+    if (fdExamplesBtn && fdExamplesPanel) {
+      fdExamplesBtn.addEventListener('click', () => {
+        const closed = fdExamplesPanel.classList.toggle('hidden');
+        fdExamplesBtn.classList.toggle('active', !closed);
+      });
+    }
+    fdExamplesClose?.addEventListener('click', () => {
+      fdExamplesPanel?.classList.add('hidden');
+      fdExamplesBtn?.classList.remove('active');
+    });
+    // ESC closes the fd examples panel too.
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && !fdExamplesPanel?.classList.contains('hidden')) {
+        fdExamplesPanel.classList.add('hidden');
+        fdExamplesBtn?.classList.remove('active');
+      }
+    });
+
     $('themeSelect').addEventListener('change', (event) => {
       applyThemeChoice(event.target.value);
       toast(event.target.value === 'light' ? '外观：浅色' :

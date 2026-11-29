@@ -77,6 +77,11 @@ class LlmStatusReporterTest {
     private fun keyEntry(report: Map<String, Any?>, key: String): Map<String, Any?>? =
         configuredKeys(report).firstOrNull { it["key"] == key }
 
+    /** The per-provider key availability the console's model picker reads. */
+    @Suppress("UNCHECKED_CAST")
+    private fun providerStatuses(report: Map<String, Any?>): List<Map<String, Any?>> =
+        report["providers"] as List<Map<String, Any?>>
+
     /**
      * `detectedVia` must describe the sources that are really in play: when every
      * configured key shares one source it must name it, otherwise it must say
@@ -160,6 +165,31 @@ class LlmStatusReporterTest {
         assertNotNull(activeModel)
         assertEquals("deepseek-v4-flash", activeModel!!["model"])
         assertNotNull(activeModel["client"])
+    }
+
+    @Test
+    @DisplayName("report should expose per-provider key availability so a picked model can be warned about")
+    fun reportShouldExposeProviderKeyAvailability() {
+        // The console lets a user pick any provider's model; without this list it can
+        // only find out the provider has no key once the task is already running.
+        System.setProperty("DEEPSEEK_API_KEY", "test-deepseek-key-12345")
+        System.setProperty("OPENAI_API_KEY", "")
+        blankExportedKeys("DEEPSEEK_API_KEY", "OPENAI_API_KEY")
+        val conf = isolatedConfig("DEEPSEEK_API_KEY", "OPENAI_API_KEY")
+
+        val report = LlmStatusReporter.report(conf)
+        val providers = providerStatuses(report)
+
+        val deepseek = providers.firstOrNull { it["provider"] == "deepseek" }
+        assertNotNull(deepseek, "the provider catalog must be reported")
+        assertEquals("DEEPSEEK_API_KEY", deepseek!!["apiKeyName"])
+        assertEquals(true, deepseek["configured"])
+        assertEquals("DEEPSEEK_API_KEY", deepseek["configuredKey"])
+
+        val openai = providers.firstOrNull { it["provider"] == "openai" }
+        assertNotNull(openai, "every registry provider must be reported")
+        assertEquals(false, openai!!["configured"], "a blank key must not look configured")
+        assertNull(openai["configuredKey"])
     }
 
     @Test

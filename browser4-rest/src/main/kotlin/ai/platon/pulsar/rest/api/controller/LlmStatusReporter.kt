@@ -2,6 +2,7 @@ package ai.platon.pulsar.rest.api.controller
 
 import ai.platon.pulsar.common.config.ImmutableConfig
 import ai.platon.pulsar.external.ChatModelFactory
+import ai.platon.pulsar.external.ProviderConfigLoader
 import ai.platon.pulsar.external.impl.CachedBrowserChatModel
 import ai.platon.pulsar.skeleton.llm.TestChatModelFactory
 import java.nio.file.Files
@@ -127,8 +128,8 @@ object LlmStatusReporter {
      * @return A JSON-serializable report.  The fields `configured`, `detectedVia`,
      *         `foundEnvVars`, `foundProperties`, `keyPrefixes` and `message` are
      *         unchanged for existing clients; `configuredKeys`, `emptyKeys`,
-     *         `selectedKey`, `selectedBy`, `multipleProviders`, `warning` and
-     *         `activeModel` are additions.
+     *         `selectedKey`, `selectedBy`, `multipleProviders`, `warning`,
+     *         `activeModel` and `providers` are additions.
      */
     fun report(conf: ImmutableConfig): Map<String, Any?> {
         val keyNames = candidateKeyNames()
@@ -187,11 +188,42 @@ object LlmStatusReporter {
             "multipleProviders" to (competing.size > 1),
             "warning" to warning(competing, emptyKeys, explicitProvider, selectedKey),
             "activeModel" to if (configured) activeModel(conf) else null,
+            "providers" to providers(conf),
             "configFile" to configFile(),
             "keyPrefixes" to listOf("OPENROUTER", "DEEPSEEK", "VOLCENGINE", "OPENAI"),
             "message" to message,
         )
     }
+
+    /**
+     * Per-provider API key availability.
+     *
+     * The model pickers in the console let a user choose a model from any provider,
+     * and a pick whose provider has no key only fails later, when the task starts.
+     * This list lets a client say so up front — naming the key to set — instead of
+     * letting the run die with "LLM API key is not configured".
+     *
+     * The catalog and its aliases come from the registry the engine itself reads
+     * (`providers.json`), so a provider added there is reported without a second list
+     * to maintain.  A provider counts as configured when its canonical key — or any
+     * alias of it, e.g. `KIMI_API_KEY` for `moonshot` — holds a non-blank value.
+     */
+    private fun providers(conf: ImmutableConfig): List<Map<String, Any?>> = runCatching {
+        val registry = ProviderConfigLoader.load(conf)
+        val aliasesByProvider = registry.aliases.entries.groupBy({ it.value }, { it.key })
+        registry.providers.map { provider ->
+            val aliasKeys = aliasesByProvider[provider.providerName].orEmpty().sorted()
+            val configuredKey = (listOf(provider.apiKeyName) + aliasKeys)
+                .firstOrNull { !conf[it].isNullOrBlank() }
+            linkedMapOf(
+                "provider" to provider.providerName,
+                "apiKeyName" to provider.apiKeyName,
+                "aliasKeyNames" to aliasKeys,
+                "configured" to (configuredKey != null),
+                "configuredKey" to configuredKey,
+            )
+        }
+    }.getOrElse { emptyList() }
 
     /** A human-readable explanation of the routing that is about to happen, or `null`. */
     private fun warning(

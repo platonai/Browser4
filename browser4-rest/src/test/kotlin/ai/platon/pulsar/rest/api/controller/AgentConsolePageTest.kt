@@ -68,6 +68,7 @@ class AgentConsolePageTest {
             "taskInput",      // the task text
             "submitBtn",      // start / send
             "followupToggle", // keep it for the next stop instead of mid-run
+            "followupLabel",  // the switch spells out which delivery is armed
             "cancelBtn",      // stop
             "steps",          // live step log
             "runPanel",       // the collapsible execution panel
@@ -77,6 +78,12 @@ class AgentConsolePageTest {
             assertTrue(html.contains("id=\"$id\""), "missing control #$id")
         }
         assertTrue(html.contains("agent run -i"), "the page explains what it mirrors")
+        // The mid-run delivery switch is only readable if the page says what the two
+        // deliveries do: steer corrects the step in flight, follow-up waits for it to end.
+        assertTrue(
+            html.contains("纠正当前步骤") && html.contains("等这一步做完再继续"),
+            "the follow-up switch must explain both deliveries in visible text"
+        )
         // The primary action is an arrow-only button now: the words moved to its accessible
         // name, and the composer's visible hint strip (Ctrl+Enter / 写得越具体…) was removed.
         assertTrue(html.contains("aria-label=\"开始任务\""), "the arrow keeps a readable accessible name")
