@@ -377,7 +377,7 @@ class SystemToolExecutor(
         private const val MIN_SKILL_DOC_PAGE_CHARS = 256
 
         /** Hard bound on the reference map (it ships in the model's context). */
-        private const val MAX_SKILL_DOC_INDEX_CHARS = 2_048
+        private const val MAX_SKILL_DOC_INDEX_CHARS = 4_096
 
         /** The document whose no-offset form is the reference map. */
         private const val PRIMARY_SKILL_DOC = "SKILL.md"
