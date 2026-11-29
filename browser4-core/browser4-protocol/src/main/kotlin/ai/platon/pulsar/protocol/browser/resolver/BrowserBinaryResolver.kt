@@ -6,18 +6,19 @@ import java.nio.file.Path
 /**
  * 浏览器二进制解析器。
  *
- * 每个 Chromium 内核浏览器（Chrome/Edge/Brave/Ego/…）通过实现此接口声明：
+ * 每个浏览器通过实现此接口声明：
  * - 自己的 channel 名称别名集合
  * - 是否允许 Browser4 注入 stealth 层
+ * - 浏览器是否基于 Chromium 内核（决定工厂走 ChromeLauncher 还是原生 CDP 启动路径）
  * - 如何找到可执行的浏览器二进制（配置优先，install dirs 兜底）
+ * - 非 Chromium 浏览器如何构建 CDP 启动命令
  * - 启动后需要对 profile 做哪些硬化（如 WebRTC policy）
  *
- * 实现通过 [BrowserBinaryResolverRegistry.register] 或直接在 registry 的默认
- * 注册列表中登记，[BrowserBinaryResolverRegistry.select] 按 session 的 channel
- * 字符串路由到正确的 resolver。
+ * 实现通过 [BrowserBinaryResolverRegistry] 登记，
+ * [BrowserBinaryResolverRegistry.select] 按 session 的 channel 字符串路由到正确的 resolver。
  */
 interface BrowserBinaryResolver {
-    /** 稳定字符串标识，如 "chrome", "ego-lite" */
+    /** 稳定字符串标识，如 "chrome", "ego-lite", "lightpanda" */
     val id: String
 
     /**
@@ -33,10 +34,38 @@ interface BrowserBinaryResolver {
     val stealthInjectable: Boolean
 
     /**
+     * 浏览器内核类型。
+     *
+     * - `true`（默认）：Chromium 内核，启动时由工厂走 ChromeLauncher 拼接 Chromium
+     *   专属参数（--remote-debugging-port, --user-data-dir 等）。所有现有实现
+     *   （Chrome / Edge / Brave / Ego Lite / ConfigDriven 非定制 channel）都走此分支。
+     * - `false`：非 Chromium 内核（如 Lightpanda，Rust 自构建浏览器），启动时工厂
+     *   会调用 [buildCdpStartCommand] 拿到命令行，用 ProcessBuilder 直接拉起 CDP server，
+     *   然后连接到指定端口。
+     */
+    val isChromiumBased: Boolean get() = true
+
+    /**
      * 解析可执行的浏览器二进制路径。
      * 返回 null 时表示"交给外部库默认查找"（对 Chrome 就是 [Browsers.searchChromeBinary]）。
      */
     fun resolveBinary(config: ImmutableConfig?): Path?
+
+    /**
+     * 构建启动 CDP server 的命令行（非 Chromium 浏览器专用）。
+     *
+     * 工厂会分配好一个空闲端口后调用本方法，期望返回一个完整的命令列表，
+     * 工厂直接用 ProcessBuilder 执行，然后等待端口就绪、连接。
+     *
+     * @param cdpHost CDP server 要绑定的 host（工厂决定，默认 "127.0.0.1"）
+     * @param cdpPort CDP server 要监听的端口（工厂随机分配的空闲端口）
+     * @param config 全局/会话配置，供 resolver 读取自定义的启动参数
+     * @return 命令行列表（第一个元素是二进制路径），或 null 表示「不需要单独启动」。
+     *         Chromium 内核浏览器（[isChromiumBased] = true）默认返回 null。
+     */
+    fun buildCdpStartCommand(
+        cdpHost: String, cdpPort: Int, config: ImmutableConfig?
+    ): List<String>? = null
 
     /**
      * profile 硬化 hook —— 在 browser 进程启动前调用。

@@ -6,7 +6,9 @@ tier: decision
 
 # MCP Agent — Browser & Connection Selection
 
-An external agent that talks to Browser4 over the MCP protocol (HTTP or STDIO) **has full control** over which browser to launch and how to connect it. The agent decides this by calling two tools from the `session` domain:
+An external agent that talks to Browser4 over the MCP protocol (HTTP or STDIO) **has full control** over which browser to launch and how to connect it. The agent decides this by calling two tools from the `session` domain.
+
+## Quick Comparison
 
 | Tool | What it does | When to call it |
 |---|---|---|
@@ -17,7 +19,7 @@ The choice happens **before any browser tool runs**. Once the session is created
 
 ---
 
-## 1. Decision Tree — Pick `open` or `attach`
+## Decision Tree — Pick `open` or `attach`
 
 ```
 Task starts. Does it need a browser that is ALREADY logged in somewhere?
@@ -59,9 +61,14 @@ Task starts. Does it need a browser that is ALREADY logged in somewhere?
 
 > **The rule of thumb:** attach when login state matters. open everywhere else. attach reuses a real person's browser — you can't drive it without that person's context, and closing the session never closes their browser. open gives you a clean sandbox you fully control.
 
+## When to Use Each
+
+- **`session.open`** — batch crawling, research, anti-detection sites (finance, social, payment portals), headless automation, any task that should not leave traces on the operator's browser.
+- **`session.attach`** — tasks that depend on a real person's logged-in state: checking an existing dashboard, acting on a personal inbox, navigating behind MFA that the human already completed.
+
 ---
 
-## 2. session.open — The `capabilities` Map
+## session.open — The `capabilities` Map
 
 `session.open` accepts a `capabilities` map where every key is a **Browser4 session-level capability**. The map is parsed by `PulsarSessionManager.normalizeCapabilities()` and forwarded to `PulsarSettings.parse()` with **no filtering**: every key the agent sends is honoured. Only `profileMode` gets a smart default; `channel`, `displayMode`, and the rest pass through verbatim.
 
@@ -197,7 +204,7 @@ session.open(sessionId: "task-xyz", capabilities: {
 
 ---
 
-## 5. Ready-to-Copy Examples by Task Type
+## Quick Patterns — Ready-to-Copy Examples by Task Type
 
 ### Example A — Agent research / one-off data collection
 

@@ -23,6 +23,7 @@ import java.nio.file.Path
  * browser.channel.edge.stealth.injectable = true
  * browser.channel.edge.binary.path =               # 空 → 交给外部库默认查找
  * browser.channel.edge.binary.install-dirs = \${ProgramFiles}\\Microsoft\\Edge\\Application\\msedge.exe, \${LOCALAPPDATA}\\Microsoft\\Edge\\Application\\msedge.exe
+ * browser.channel.edge.engine.type = chromium       # （默认）Chromium 内核
  * browser.channel.edge.post-launch.action = none
  *
  * # 若 post-launch.action = write_json_key：
@@ -32,6 +33,20 @@ import java.nio.file.Path
  * browser.channel.edge.post-launch.action = webrtc_policy   # 等价于上面的 write_json_key
  * browser.channel.edge.post-launch.webrtc.policy = disable_non_proxied_udp
  * ```
+ *
+ * 非 Chromium 浏览器（如未来其他原生 CDP 浏览器）也走本类，不写 Kotlin：
+ *
+ * ```properties
+ * browser.channels = my-native-browser
+ * browser.channel.my-native-browser.aliases = mynb
+ * browser.channel.my-native-browser.engine.type = native-cdp
+ * browser.channel.my-native-browser.binary.path = /opt/my-browser/my-browser
+ * browser.channel.my-native-browser.engine.start-command = serve --host \${cdpHost} --port \${cdpPort} --obey-robots
+ * ```
+ *
+ * - `engine.type` = `chromium`（默认） → 工厂走 ChromeLauncher
+ * - `engine.type` = `native-cdp` → 工厂 ProcessBuilder 启动 start-command 然后连接
+ * - `engine.start-command` 支持 `${cdpHost}` `${cdpPort}` `${cwd}` 占位符（工厂提供）
  *
  * 所有字符串值都支持 `${xxx}` 占位符展开（见 [PlaceholderExpander]），按
  * config → system property → env 的优先级查找，带 `${name:-default}` 语法。
@@ -56,6 +71,32 @@ class ConfigDrivenBrowserResolver(
     override val stealthInjectable: Boolean by lazy {
         config.getBoolean("browser.channel.$channelName.stealth.injectable", true)
     }
+
+    // ---- engine / kernel type -------------------------------------------------
+
+    /**
+     * 内核类型，配置项 `browser.channel.<name>.engine.type`：
+     * - `chromium`（默认）→ 工厂走 ChromeLauncher
+     * - `native-cdp` → 工厂用 ProcessBuilder 拉起 CDP server 然后连接
+     * - 任何其他值 → log warn 后回退 chromium
+     */
+    private val engineType: String by lazy {
+        val raw = config.get("browser.channel.$channelName.engine.type")
+            ?.trim()?.lowercase() ?: "chromium"
+        when (raw) {
+            "chromium", "chromium-based", "cdp-chromium" -> "chromium"
+            "native-cdp", "native", "custom-cdp" -> "native-cdp"
+            else -> {
+                logger.warn(
+                    "Unknown engine type '{}' for channel '{}', falling back to chromium",
+                    raw, channelName
+                )
+                "chromium"
+            }
+        }
+    }
+
+    override val isChromiumBased: Boolean get() = engineType == "chromium"
 
     // ---- binary resolution -------------------------------------------------
 
@@ -91,6 +132,54 @@ class ConfigDrivenBrowserResolver(
         return null
     }
 
+    // ---- 非 Chromium：buildCdpStartCommand --------------------------------
+
+    private val nativeStartCommandTemplate: String? by lazy {
+        config.get("browser.channel.$channelName.engine.start-command")
+            ?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    /**
+     * 构建 native-cdp 引擎的启动命令。
+     *
+     * 模板语法：`serve --host \${cdpHost} --port \${cdpPort} --obey-robots`
+     * - `\${cdpHost}` → 工厂传入的 host
+     * - `\${cdpPort}` → 工厂传入的端口
+     * - `\${binary}` → resolver.resolveBinary 的结果（自动填充）
+     *
+     * 模板按空白切分为命令行参数（支持 shell 引用语法——后续如有需要再扩展）。
+     * [isChromiumBased] = true（默认 Chromium）时本方法返回 null。
+     */
+    override fun buildCdpStartCommand(
+        cdpHost: String, cdpPort: Int, config: ImmutableConfig?
+    ): List<String>? {
+        if (isChromiumBased) return null
+
+        val binary = resolveBinary(config)
+            ?: throw IllegalStateException(
+                "Native CDP channel '${channelName}' has no resolvable binary. " +
+                    "Set browser.channel.${channelName}.binary.path or install-dirs."
+            )
+
+        val template = nativeStartCommandTemplate
+        if (template == null) {
+            throw IllegalStateException(
+                "Native CDP channel '${channelName}' missing engine.start-command template. " +
+                    "Add `browser.channel.${channelName}.engine.start-command = ...`."
+            )
+        }
+
+        val expanded = template
+            .replace("\${binary}", binary.toString())
+            .replace("\${cdpHost}", cdpHost)
+            .replace("\${cdpPort}", cdpPort.toString())
+            .let { PlaceholderExpander.expand(it, config) }
+
+        // 首元素替换为二进制路径（防止模板用户把它也写进 start-command 里）
+        val tokens = expanded.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        return listOf(binary.toString()) + tokens
+    }
+
     // ---- post-launch hooks -------------------------------------------------
 
     private val postLaunchAction: String by lazy {
@@ -98,6 +187,9 @@ class ConfigDrivenBrowserResolver(
     }
 
     override fun postLaunchHook(userDataDir: Path) {
+        // 非 Chromium 浏览器通常没有 Chromium Profile/Preferences 结构
+        if (!isChromiumBased) return
+
         when (postLaunchAction) {
             "none" -> Unit // 什么都不做
             "webrtc_policy" -> writeWebRtcPolicy(userDataDir)

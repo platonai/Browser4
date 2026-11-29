@@ -1,0 +1,165 @@
+package ai.platon.pulsar.protocol.browser.resolver
+
+import ai.platon.pulsar.common.config.ImmutableConfig
+import org.slf4j.LoggerFactory
+import java.nio.file.Files
+import java.nio.file.Path
+
+/**
+ * Moli (Engine) 浏览器 resolver。
+ *
+ * Moli 是 Lexmount 出品的开源 Rust 无头浏览器，专为 AI Agent 设计。它不是 Chromium
+ * 内核（没有 v8，用自己的引擎），原生支持 CDP、WebDriver Classic 和 WebDriver BiDi 三种
+ * 自动化协议。单二进制，无需额外驱动，Windows/macOS/Linux 全覆盖。
+ *
+ * 启动命令（工厂分配好 host/port 后 resolver 填充）：
+ * ```
+ * moli serve --host 127.0.0.1 --port 9222 --layout
+ * ```
+ *
+ * 二进制查找优先级：
+ * 1. 配置项 `moli.path`（config 优先，system property 兜底）
+ * 2. 系统 PATH 中的 `moli`
+ * 3. 常见安装路径（Windows: `%USERPROFILE%\moli\moli.exe`, macOS Homebrew, Linux ~/.local/bin）
+ *
+ * stealth 注入：[stealthInjectable] = true，让 Browser4 的 stealth.js 和 UA 重写正常应用。
+ *
+ * 注意：Moli 的 CLI 参数名（`--host` / `--port` / `--layout` / `--block-private-networks` 等）
+ * 按 Moli 官方文档和 Railway 部署模板假设。如果 Moli 版本参数名有变化，可直接用配置驱动覆盖：
+ *
+ * ```properties
+ * browser.channels = moli
+ * browser.channel.moli.engine.type = native-cdp
+ * browser.channel.moli.binary.path = /path/to/moli
+ * browser.channel.moli.engine.start-command = serve --layout --listen \${cdpHost}:\${cdpPort}
+ * ```
+ */
+class MoliBinaryResolver : BrowserBinaryResolver {
+    private val logger = LoggerFactory.getLogger(MoliBinaryResolver::class.java)
+
+    companion object {
+        /** 显式 binary override 配置键 */
+        const val MOLI_PATH_PROPERTY = "moli.path"
+    }
+
+    override val id: String = "moli"
+
+    override val channelAliases: Set<String> = setOf("moli", "moli-engine", "lexmount", "moli browser")
+
+    override val stealthInjectable: Boolean = true
+
+    /** Moli 是 Rust 自构建浏览器，非 Chromium 内核。 */
+    override val isChromiumBased: Boolean = false
+
+    override fun resolveBinary(config: ImmutableConfig?): Path? {
+        // 1. 显式配置优先
+        val configured = config?.get(MOLI_PATH_PROPERTY)?.takeIf { it.isNotBlank() }
+            ?: System.getProperty(MOLI_PATH_PROPERTY)?.takeIf { it.isNotBlank() }
+        if (configured != null) {
+            val path = Path.of(configured).toAbsolutePath()
+            if (Files.isExecutable(path)) return path
+            logger.warn("{} points to a non-executable file: {}", MOLI_PATH_PROPERTY, path)
+        }
+
+        // 2. PATH 中的 moli
+        findInPath("moli")?.let { return it }
+
+        // 3. 常见安装位置
+        return installDirCandidates().firstOrNull { Files.isExecutable(it) }?.toAbsolutePath()
+    }
+
+    /**
+     * 构建 Moli CDP server 启动命令。
+     *
+     * Moli serve 命令的常用参数（来自 Railway 部署模板和官方文档）：
+     * - `--layout`：启用真实 geometry、坐标输入和截图（默认建议开启）
+     * - `--resource`：加载图片、字体、音视频、文本轨道资源（默认跳过，省带宽）
+     * - `--block-private-networks`：阻止私有 IP 访问（生产环境建议开启）
+     * - `--http-proxy`：HTTP 代理
+     * - `--user-agent`：自定义 UA
+     * - `--host` / `--port`：CDP 监听地址（参数名待 moli serve --help 最终确认）
+     *
+     * 工厂会分配好 cdpHost/cdpPort 后调用本方法。如果参数名不对，用户可用配置
+     * 驱动的 `engine.start-command` 完全覆盖。
+     */
+    override fun buildCdpStartCommand(
+        cdpHost: String, cdpPort: Int, config: ImmutableConfig?
+    ): List<String> {
+        val binary = resolveBinary(config)
+            ?: throw IllegalStateException(
+                "Moli binary not found. Install via 'irm https://github.com/lexmount/moli/releases/latest/download/moli-installer.ps1 | iex' (Windows) " +
+                    "or 'curl https://github.com/lexmount/moli/releases/latest/download/moli-installer.sh | sh' (Linux/macOS), " +
+                    "then set 'moli.path' config."
+            )
+
+        val cmd = buildList {
+            add(binary.toString())
+            add("serve")
+            add("--host"); add(cdpHost)
+            add("--port"); add(cdpPort.toString())
+
+            // 默认开启 --layout，让 Browser4 的点击/截图/坐标输入能正常工作
+            // （--layout 按需启用，不开的话只有 DOM 模式，截图空白）
+            add("--layout")
+
+            // 可选参数，均有合理默认值
+            if (config?.getBoolean("moli.resource", false) == true) add("--resource")
+            if (config?.getBoolean("moli.block-private-networks", true) == true) {
+                add("--block-private-networks")
+            }
+            config?.get("moli.http-proxy")?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                add("--http-proxy"); add(it)
+            }
+            config?.get("moli.user-agent")?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                add("--user-agent"); add(it)
+            }
+        }
+
+        logger.info("Moli startup command: {}", cmd.joinToString(" "))
+        return cmd
+    }
+
+    // ---- 二进制查找 --------------------------------------------------------------------
+
+    private fun findInPath(name: String): Path? {
+        val pathEnv = System.getenv("PATH") ?: return null
+        val pathSep = if (System.getProperty("os.name").lowercase().contains("win")) ';' else ':'
+        val pathExt = if (System.getProperty("os.name").lowercase().contains("win")) {
+            System.getenv("PATHEXT")?.split(';') ?: listOf("")
+        } else {
+            listOf("")
+        }
+
+        for (dir in pathEnv.split(pathSep)) {
+            val dirPath = Path.of(dir.trim())
+            for (ext in pathExt) {
+                val candidate = if (ext.isEmpty()) dirPath.resolve(name) else dirPath.resolve(name + ext)
+                if (Files.isExecutable(candidate)) return candidate.toAbsolutePath()
+            }
+        }
+        return null
+    }
+
+    private fun installDirCandidates(): List<Path> {
+        val candidates = mutableListOf<Path>()
+        val isWin = System.getProperty("os.name").lowercase().contains("win")
+        val home = System.getenv("HOME") ?: System.getenv("USERPROFILE")
+
+        if (isWin) {
+            home?.let { candidates.add(Path.of(it, "moli", "moli.exe")) }
+            home?.let { candidates.add(Path.of(it, ".local", "bin", "moli.exe")) }
+            System.getenv("LOCALAPPDATA")?.let { candidates.add(Path.of(it, "moli", "moli.exe")) }
+            candidates.add(Path.of("""C:\Program Files\Moli\moli.exe"""))
+        } else {
+            // Linux / macOS
+            candidates.add(Path.of("/usr/local/bin/moli"))
+            candidates.add(Path.of("/usr/bin/moli"))
+            candidates.add(Path.of("/opt/homebrew/bin/moli"))
+            candidates.add(Path.of("/home/linuxbrew/.linuxbrew/bin/moli"))
+            home?.let { candidates.add(Path.of(it, ".local", "bin", "moli")) }
+            home?.let { candidates.add(Path.of(it, "moli")) }
+        }
+
+        return candidates
+    }
+}

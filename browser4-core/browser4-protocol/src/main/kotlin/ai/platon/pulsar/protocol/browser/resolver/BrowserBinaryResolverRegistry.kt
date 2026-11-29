@@ -44,7 +44,9 @@ object BrowserBinaryResolverRegistry {
         DefaultChromiumBinaryResolver(),
         EgoLiteBinaryResolver(),
         LightpandaBinaryResolver(),
+        MoliBinaryResolver(),
         BraveBinaryResolver(),
+        ObscuraBinaryResolver(),
     )
 
     private val resolversField = mutableListOf<BrowserBinaryResolver>()
@@ -146,6 +148,16 @@ object BrowserBinaryResolverRegistry {
     /** Brave resolver，便于直接引用。 */
     val braveResolver: BrowserBinaryResolver by lazy {
         resolvers.first { it.id == "brave" }
+    }
+
+    /** Moli resolver，便于直接引用。 */
+    val moliResolver: BrowserBinaryResolver by lazy {
+        resolvers.first { it.id == "moli" }
+    }
+
+    /** Obscura resolver，便于直接引用。 */
+    val obscuraResolver: BrowserBinaryResolver by lazy {
+        resolvers.first { it.id == "obscura" }
     }
 
     /**

@@ -421,6 +421,53 @@ if ($parseOk) {
     }
 }
 
+# ═══════════════════════════════════════════════════════════════════
+# Skill-doc lint — release gate for M1-M8 methodology conformance.
+# The linter lives at bin/skill-doc-lint.ps1 and checks every .md
+# under skills/: frontmatter, title/H1 match, SKILL.md name/ directory,
+# template section presence and order (per tier), line-count budgets,
+# relative-link resolution, callout emoji, and warning-text uniqueness
+# outside SKILL.md §5. Without this gate, non-conforming skill docs ship
+# and only surface later in `cargo test skills` or CI lint.
+#
+# Dry-run : warn and continue (preview mode stays friendly).
+# -Apply  : hard-fail — a non-conforming SKILL.md cannot ship.
+# The linter also honors `-Strict`, which promotes M6 advisory-level
+# over-target references into hard failures — a release gate must use it.
+# ═══════════════════════════════════════════════════════════════════
+$skillLintScript = Join-Path $repoRoot 'bin' 'skill-doc-lint.ps1'
+$skillDir = Join-Path $repoRoot 'skills'
+if ((Test-Path -LiteralPath $skillLintScript) -and (Test-Path -LiteralPath $skillDir)) {
+    Write-Host ""
+    Write-Host "Running skill-doc-lint (-Strict, M1-M8 conformance)..."
+    $lintOutput = & $skillLintScript -Strict -Path $skillDir 2>&1
+    $lintExit = $LASTEXITCODE
+
+    $lintOutput | ForEach-Object { Write-Host "  $_" }
+
+    if ($lintExit -ne 0) {
+        $lintSummary = ($lintOutput | Where-Object { $_ -match '^checked\s+\d+\s+files' } | Select-Object -First 1)
+        if ($isDryRun) {
+            Write-Host ""
+            Write-Warning "Skill-doc-lint found issues (exit $lintExit) — dry-run continues preview."
+            Write-Warning "Fix before -Apply: pwsh bin/skill-doc-lint.ps1 -Strict -Path skills"
+        } else {
+            Write-Host ""
+            Write-Error "Skill-doc-lint failed (exit $lintExit) — non-conforming skill docs cannot ship."
+            Write-Error "Run pwsh bin/skill-doc-lint.ps1 -Strict -Path skills and fix every reported issue."
+            exit 1
+        }
+    } else {
+        Write-Host "[OK] Skill-doc-lint passed." -ForegroundColor Green
+    }
+} elseif (-not (Test-Path -LiteralPath $skillLintScript)) {
+    Write-Host ""
+    Write-Warning "skill-doc-lint.ps1 not found at $skillLintScript — skipping (unexpected in this repo)."
+} else {
+    Write-Host ""
+    Write-Warning "skills/ directory not found at $skillDir — skipping skill-doc-lint."
+}
+
 $newTag = "v$version"
 
 # Check if tag already exists
