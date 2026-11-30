@@ -74,6 +74,11 @@ class SystemStatusControllerTest {
         }
         val sessionManager = Mockito.mock(PulsarSessionManager::class.java)
         Mockito.`when`(sessionManager.getAllSessions()).thenReturn(sessions)
+        Mockito.`when`(sessionManager.listExtensionBrowserInfo()).thenReturn(
+            PulsarSessionManager.ExtensionBrowserInfoSummary(
+                connectedCount = 0, pendingCount = 0, items = emptyList()
+            )
+        )
         val driverPoolManager = Mockito.mock(WebDriverPoolManager::class.java)
         Mockito.`when`(driverPoolManager.buildStatusString(true)).thenReturn("pool report")
         val privacyManager = Mockito.mock(PrivacyManager::class.java)
@@ -669,6 +674,68 @@ class SystemStatusControllerTest {
         } finally {
             registry.unregister("status-test-classpath", context)
             registry.unregister("status-test-filesystem", context)
+        }
+    }
+
+    @Test
+    @DisplayName("browsers 端点标注每个 resolver 的来源")
+    fun browsersEndpointLabelsResolverSource() {
+        val body = controller().browsers()
+        val items = body["items"] as List<Map<String, Any?>>
+
+        assertTrue(items.isNotEmpty(), "至少应有 Chrome 兜底 resolver")
+
+        // source 只有三种取值：配置驱动 / 内置兜底 / ServiceLoader 独立 jar
+        val allowedSources = setOf("config", "builtin", "service-loader")
+        val sources = items.map { it["source"] as String }.toSet()
+        assertEquals(
+            emptySet<String>(), sources - allowedSources,
+            "出现未知 source: ${sources - allowedSources}"
+        )
+
+        // Chrome 兜底必须存在且标为 builtin，否则说明 builtInResolvers 被误改
+        val chrome = items.firstOrNull { it["id"] == "chrome" }
+        assertNotNull(chrome, "找不到 chrome 兜底 resolver，实际: ${items.map { it["id"] }}")
+        assertEquals("builtin", chrome!!["source"])
+
+        // 每个条目字段完整
+        val expectedKeys = setOf(
+            "id", "aliases", "stealthInjectable", "binaryPath", "binaryExists", "source"
+        )
+        items.forEach { assertEquals(expectedKeys, it.keys, "条目字段不完整: ${it["id"]}") }
+    }
+
+    @Test
+    @DisplayName("browsers 端点把 ServiceLoader 发现的独立 jar 标为 service-loader")
+    fun browsersEndpointMarksServiceLoadedJars() {
+        val items = controller().browsers()["items"] as List<Map<String, Any?>>
+
+        // 测试 classpath 上带了几个 browser4-browser-* 插件 jar 时，必须标成 service-loader。
+        // 一个都没带也合法（插件未安装），此时只断言不会有条目被错标成 builtin。
+        val serviceLoaded = items.filter { it["source"] == "service-loader" }.map { it["id"] }
+        val builtin = items.filter { it["source"] == "builtin" }.map { it["id"] }
+
+        assertEquals(listOf("chrome"), builtin, "builtin 只应包含 Chrome 兜底，实际: $builtin")
+        assertTrue(
+            serviceLoaded.none { it == "chrome" },
+            "Chrome 不应同时被标为 service-loader: $serviceLoaded"
+        )
+
+        // browser4-rest 本身不依赖任何 browser4-browser-* 插件，service-loader 分支在这里通常
+        // 没有条目；该分支的实际行为由 protocol 的 BrowserBinaryResolverClassLoaderTest 覆盖。
+        // 一旦有人给 rest 加上插件依赖，这里就自动收紧：装了 brave 就必须标成 service-loader。
+        val braveOnClasspath = runCatching {
+            Class.forName(
+                "ai.platon.pulsar.protocol.browser.resolver.BraveBinaryResolver",
+                false,
+                SystemStatusControllerTest::class.java.classLoader
+            )
+        }.isSuccess
+        if (braveOnClasspath) {
+            assertTrue(
+                serviceLoaded.contains("brave"),
+                "classpath 上有 brave 插件 jar，应标为 service-loader，实际: $serviceLoaded"
+            )
         }
     }
 
