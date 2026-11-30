@@ -1,6 +1,7 @@
 package ai.platon.pulsar.rest.api.controller
 
 import ai.platon.pulsar.skeleton.session.PulsarSession
+import jakarta.servlet.http.HttpServletRequest
 import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.CrossOrigin
@@ -36,21 +37,42 @@ class DefaultController(
     }
 
     /**
-     * `/agent` → the agent console page.
+     * `/` → the agent console page.
      *
-     * The console is a single static page (`agent.html`) that drives the same
-     * `agent run -i` session over the REST API: submit, live steps, steering,
-     * cancel, result. The short route exists so a terminal user who only saw the
-     * `agent` prefix does not have to remember the `.html` suffix.
+     * The root lands on the agent console so users visiting the server URL
+     * directly see the web UI instead of an empty directory listing or 404.
+     * Any query string (e.g. `?session=…`) is forwarded.
      */
-    @GetMapping("agent")
-    fun agentConsole(): ResponseEntity<Unit> {
-        return redirectTo("/agent.html")
+    @GetMapping
+    fun root(request: HttpServletRequest): ResponseEntity<Unit> {
+        return redirectTo("/agent.html", request.queryString)
     }
 
-    private fun redirectTo(location: String): ResponseEntity<Unit> {
+    /**
+     * `/agent` → the agent console page.
+     *
+     * Short route so a terminal user who only saw the `agent` prefix does not
+     * have to remember the `.html` suffix. Query string is forwarded.
+     */
+    @GetMapping("agent")
+    fun agentConsole(request: HttpServletRequest): ResponseEntity<Unit> {
+        return redirectTo("/agent.html", request.queryString)
+    }
+
+    /**
+     * `/showcase` → the case study showcase page.
+     *
+     * Short route so a terminal user does not have to remember the `.html` suffix.
+     */
+    @GetMapping("showcase")
+    fun showcasePage(request: HttpServletRequest): ResponseEntity<Unit> {
+        return redirectTo("/showcase.html", request.queryString)
+    }
+
+    private fun redirectTo(location: String, query: String? = null): ResponseEntity<Unit> {
+        val target = if (query.isNullOrEmpty()) location else "$location?$query"
         return ResponseEntity.status(HttpStatus.FOUND)
-            .location(URI.create(location))
+            .location(URI.create(target))
             .build()
     }
 }

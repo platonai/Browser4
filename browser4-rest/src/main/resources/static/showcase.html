@@ -1,0 +1,2594 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src http: https:; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="description" content="Browser4 案例演示：从网页浏览到数据提取，9 大场景覆盖常见自动化需求。">
+<title>Browser4 · 案例演示</title>
+<script>
+  (() => {
+    const root = document.documentElement;
+    let choice = 'auto';
+    try { choice = localStorage.getItem('b4.showcase.theme') || localStorage.getItem('b4.agent.web.theme') || 'auto'; } catch (ignored) {}
+    if (choice !== 'light' && choice !== 'dark') choice = 'auto';
+    const prefersDark = !window.matchMedia || window.matchMedia('(prefers-color-scheme: dark)').matches;
+    root.dataset.theme = choice === 'auto' ? (prefersDark ? 'dark' : 'light') : choice;
+  })();
+</script>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0f1419;
+    --bg-glow: #17222e;
+    --panel: #161d26;
+    --panel2: #1c2530;
+    --panel3: #212c39;
+    --surface-sunken: #0d131a;
+    --surface-code: #0b1117;
+    --surface-hover: #1a2430;
+    --surface-hover2: #16202b;
+    --surface-active: #10202f;
+    --surface-chip: rgba(12, 18, 24, .7);
+    --border: #2c3a48;
+    --border-soft: #22303d;
+    --border-strong: #3a4b5c;
+    --border-accent: #3f6d94;
+    --text: #d7e1ea;
+    --text-soft: #c3d2de;
+    --text-strong: #fff;
+    --text-code: #b9c8d4;
+    --muted: #8ba0b0;
+    --muted2: #6d8395;
+    --placeholder: #5f7383;
+    --green: #3fb950;
+    --yellow: #d29922;
+    --red: #f85149;
+    --blue: #58a6ff;
+    --purple: #bc8cff;
+    --orange: #e67e22;
+    --primary: #1f6feb;
+    --on-primary: #fff;
+    --ok-bg: #10241a;
+    --ok-border: #245c33;
+    --ok-fg-soft: #b7f0c3;
+    --err-bg: #2a1211;
+    --err-border: #6a2624;
+    --err-fg-soft: #ffc9c6;
+    --warn-bg: #241d0c;
+    --warn-border: #5a4415;
+    --warn-fg-soft: #dcc38a;
+    --wash: rgba(255, 255, 255, .02);
+    --wash-faint: rgba(255, 255, 255, .018);
+    --wash-strong: rgba(255, 255, 255, .03);
+    --wash-code: rgba(255, 255, 255, .08);
+    --wash-quote: rgba(63, 109, 148, .08);
+    --scrim: rgba(0, 0, 0, .25);
+    --grad-page: radial-gradient(1200px 600px at 80% -10%, var(--bg-glow) 0%, var(--bg) 55%);
+    --grad-brand: linear-gradient(135deg, var(--blue), var(--green));
+    --grad-primary: linear-gradient(180deg, #2f81f7, #1f6feb);
+    --grad-intent: linear-gradient(90deg, rgba(88,166,255,.12), rgba(88,166,255,.03) 70%, transparent);
+    --shadow-card: 0 10px 30px rgba(0, 0, 0, 0.16);
+    --shadow-brand: 0 10px 30px rgba(63, 185, 80, .18);
+    --shadow-toast: 0 12px 30px rgba(0, 0, 0, .4);
+    --mono: ui-monospace, SFMono-Regular, Consolas, "Courier New", monospace;
+
+    --cat-web-line: #2b5070;
+    --cat-web-accent: #4d9ad2;
+    --cat-web-wash: rgba(77,154,210,.08);
+    --cat-form-line: #3a5a3a;
+    --cat-form-accent: #6db86d;
+    --cat-form-wash: rgba(109,184,109,.08);
+    --cat-extract-line: #6b4d2b;
+    --cat-extract-accent: #d2a66a;
+    --cat-extract-wash: rgba(210,166,106,.08);
+    --cat-visual-line: #4a3a5a;
+    --cat-visual-accent: #a676d2;
+    --cat-visual-wash: rgba(166,118,210,.08);
+    --cat-compare-line: #5a4a2b;
+    --cat-compare-accent: #d2b86a;
+    --cat-compare-wash: rgba(210,184,106,.08);
+    --cat-file-line: #2b5a5a;
+    --cat-file-accent: #6ad2c8;
+    --cat-file-wash: rgba(106,210,200,.08);
+    --cat-swarm-line: #5a2b2b;
+    --cat-swarm-accent: #d26a6a;
+    --cat-swarm-wash: rgba(210,106,106,.08);
+    --cat-agent-line: #3a4a5a;
+    --cat-agent-accent: #8fb8d2;
+    --cat-agent-wash: rgba(143,184,210,.08);
+    --cat-advanced-line: #5a3a4a;
+    --cat-advanced-accent: #d28fb8;
+    --cat-advanced-wash: rgba(210,143,184,.08);
+    --cat-sql-line: #5a4a2b;
+    --cat-sql-accent: #d2b86a;
+    --cat-sql-wash: rgba(210,184,106,.08);
+    --cat-crawl-line: #2b5a5a;
+    --cat-crawl-accent: #6ad2c8;
+    --cat-crawl-wash: rgba(106,210,200,.08);
+    --cat-cli-line: #3a4a5a;
+    --cat-cli-accent: #8fb8d2;
+    --cat-cli-wash: rgba(143,184,210,.08);
+    --cat-powercss-line: #4a3a2b;
+    --cat-powercss-accent: #d2a66a;
+    --cat-powercss-wash: rgba(210,166,106,.08);
+  }
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --bg: #f7f8fa;
+    --bg-glow: #e7eef6;
+    --panel: #ffffff;
+    --panel2: #f4f6f9;
+    --panel3: #eaeef3;
+    --surface-sunken: #f6f8fa;
+    --surface-code: #f1f4f7;
+    --surface-hover: #eef2f6;
+    --surface-hover2: #f1f4f8;
+    --surface-active: #e6f0fb;
+    --surface-chip: rgba(255, 255, 255, .82);
+    --border: #d5dbe2;
+    --border-soft: #e4e9ef;
+    --border-strong: #b8c2cd;
+    --border-accent: #7fa8cb;
+    --text: #1f2733;
+    --text-soft: #37414c;
+    --text-strong: #0b1116;
+    --text-code: #2c3540;
+    --muted: #5a6673;
+    --muted2: #64707d;
+    --placeholder: #6b7681;
+    --green: #1a7f37;
+    --yellow: #9a6700;
+    --red: #cf222e;
+    --blue: #0969da;
+    --purple: #8250df;
+    --orange: #b35c00;
+    --primary: #1f6feb;
+    --on-primary: #fff;
+    --ok-bg: #e9f7ed;
+    --ok-border: #8ed3a1;
+    --ok-fg-soft: #0f5323;
+    --err-bg: #fdf0ef;
+    --err-border: #f3b7b3;
+    --err-fg-soft: #a40e26;
+    --warn-bg: #fff8e3;
+    --warn-border: #e2c97c;
+    --warn-fg-soft: #7d4e00;
+    --wash: rgba(15, 23, 32, .022);
+    --wash-faint: rgba(15, 23, 32, .016);
+    --wash-strong: rgba(15, 23, 32, .035);
+    --wash-code: rgba(15, 23, 32, .07);
+    --wash-quote: rgba(9, 105, 218, .05);
+    --scrim: rgba(15, 23, 32, .06);
+    --grad-page: radial-gradient(1200px 600px at 80% -10%, var(--bg-glow) 0%, var(--bg) 55%);
+    --shadow-card: 0 6px 18px rgba(15, 23, 32, .06);
+    --shadow-brand: 0 8px 24px rgba(26, 127, 55, .14);
+    --shadow-toast: 0 10px 24px rgba(15, 23, 32, .14);
+
+    --cat-web-line: #a8c9ea;    --cat-web-accent: #0969da;       --cat-web-wash: rgba(9,105,218,.07);
+    --cat-form-line: #a9d7ac;   --cat-form-accent: #1a7f37;      --cat-form-wash: rgba(26,127,55,.07);
+    --cat-extract-line: #e0c08a;--cat-extract-accent: #9a6700;   --cat-extract-wash: rgba(154,103,0,.07);
+    --cat-visual-line: #cfb8e8; --cat-visual-accent: #8250df;    --cat-visual-wash: rgba(130,80,223,.07);
+    --cat-compare-line: #e3d29d;--cat-compare-accent: #8a6d00;   --cat-compare-wash: rgba(138,109,0,.07);
+    --cat-file-line: #9ed8d2;   --cat-file-accent: #0f766e;      --cat-file-wash: rgba(15,118,110,.07);
+    --cat-swarm-line: #e8b8b8;  --cat-swarm-accent: #a92f2f;     --cat-swarm-wash: rgba(169,47,47,.07);
+    --cat-agent-line: #b8cfe3;  --cat-agent-accent: #1a5f8f;     --cat-agent-wash: rgba(26,95,143,.07);
+    --cat-advanced-line: #e3b8cf;--cat-advanced-accent: #9a376d;  --cat-advanced-wash: rgba(154,55,109,.07);
+    --cat-sql-line: #e3d29d;      --cat-sql-accent: #8a6d00;       --cat-sql-wash: rgba(138,109,0,.07);
+    --cat-crawl-line: #9ed8d2;    --cat-crawl-accent: #0f766e;     --cat-crawl-wash: rgba(15,118,110,.07);
+    --cat-cli-line: #b8cfe3;      --cat-cli-accent: #1a5f8f;       --cat-cli-wash: rgba(26,95,143,.07);
+    --cat-powercss-line: #e0c08a; --cat-powercss-accent: #9a6700;  --cat-powercss-wash: rgba(154,103,0,.07);
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  html { scroll-behavior: smooth; }
+  body {
+    min-height: 100vh;
+    background: var(--grad-page);
+    color: var(--text);
+    font: 14px/1.6 -apple-system, "Segoe UI", Roboto, "Helvetica Neue", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  a { color: var(--blue); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  code, kbd, pre, .mono { font-family: var(--mono); }
+  code { background: var(--surface-code); border: 1px solid var(--border-soft); border-radius: 5px; padding: 1px 5px; font-size: 12.5px; }
+  kbd {
+    font-size: 11px; padding: 1px 5px; border-radius: 4px; color: var(--muted);
+    border: 1px solid var(--border); border-bottom-width: 2px; background: var(--panel2);
+  }
+  .hidden { display: none !important; }
+
+  /* ---------- header ---------- */
+  header.top {
+    position: sticky; top: 0; z-index: 50;
+    display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+    padding: 14px 28px;
+    background: color-mix(in srgb, var(--bg) 88%, transparent);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--border-soft);
+  }
+  .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .logo {
+    width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center;
+    font: 800 14px/1 -apple-system, "Segoe UI", Roboto, sans-serif; letter-spacing: .3px; color: var(--brand-mark-fg, #0d1117);
+    background: var(--grad-brand); flex: none;
+  }
+  h1 { font-size: 17px; line-height: 1.25; margin: 0; font-weight: 650; }
+  .top-right { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+  .linkbar { display: flex; gap: 6px; }
+
+  .btn {
+    appearance: none; display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+    border: 1px solid var(--border); background: var(--panel2); color: var(--text);
+    border-radius: 8px; padding: 6px 12px; font: inherit; font-size: 12.5px; cursor: pointer;
+    transition: background .12s ease, border-color .12s ease, transform .05s ease;
+    text-decoration: none;
+  }
+  .btn:hover { background: var(--panel3); border-color: var(--border-strong); text-decoration: none; }
+  .btn:active { transform: translateY(1px); }
+  .btn.primary {
+    background: var(--grad-primary); border-color: var(--primary); color: var(--on-primary); font-weight: 600;
+  }
+  .btn.primary:hover { filter: brightness(1.05); }
+  .btn.icon { width: 32px; height: 32px; padding: 0; font-size: 14px; line-height: 1; }
+  .btn.small { padding: 4px 9px; font-size: 11.5px; border-radius: 6px; }
+  .btn.ghost { background: transparent; }
+  .btn.ghost:hover { background: var(--panel2); }
+  .btn:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+
+  /* ---------- hero ---------- */
+  .hero {
+    padding: 56px 28px 32px; text-align: center; max-width: 820px; margin: 0 auto;
+  }
+  .hero .brand-mark {
+    width: 56px; height: 56px; margin: 0 auto 18px; border-radius: 16px; display: grid; place-items: center;
+    font: 800 20px/1 -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--brand-mark-fg, #0d1117);
+    background: var(--grad-brand); box-shadow: var(--shadow-brand);
+  }
+  .hero h2 { margin: 0 0 10px; font-size: 32px; line-height: 1.25; font-weight: 700; letter-spacing: .2px; }
+  .hero p { margin: 0 auto; color: var(--muted); font-size: 14.5px; line-height: 1.7; max-width: 620px; }
+  .hero-actions { display: flex; gap: 10px; justify-content: center; margin-top: 20px; flex-wrap: wrap; }
+
+  /* ---------- quick nav ---------- */
+  .quick-nav {
+    display: flex; gap: 8px; justify-content: center; flex-wrap: wrap;
+    padding: 0 28px 28px; max-width: 1000px; margin: 0 auto;
+  }
+  .quick-nav a {
+    display: inline-flex; align-items: center; gap: 6px; padding: 6px 14px; border-radius: 999px;
+    font-size: 12px; font-weight: 500; border: 1px solid var(--border-soft);
+    background: var(--panel2); color: var(--muted);
+    transition: all .15s ease;
+  }
+  .quick-nav a:hover { color: var(--text); border-color: var(--border-strong); background: var(--panel3); }
+  .quick-nav a .cat-dot { width: 8px; height: 8px; border-radius: 50%; }
+  .cat-web     .cat-dot { background: var(--cat-web-accent); }
+  .cat-form    .cat-dot { background: var(--cat-form-accent); }
+  .cat-extract .cat-dot { background: var(--cat-extract-accent); }
+  .cat-visual  .cat-dot { background: var(--cat-visual-accent); }
+  .cat-compare .cat-dot { background: var(--cat-compare-accent); }
+  .cat-file    .cat-dot { background: var(--cat-file-accent); }
+  .cat-swarm   .cat-dot { background: var(--cat-swarm-accent); }
+  .cat-agent   .cat-dot { background: var(--cat-agent-accent); }
+  .cat-advanced.cat-dot { background: var(--cat-advanced-accent); }
+  .cat-sql.cat-dot      { background: var(--cat-sql-accent); }
+  .cat-crawl.cat-dot    { background: var(--cat-crawl-accent); }
+  .cat-cli.cat-dot      { background: var(--cat-cli-accent); }
+  .cat-powercss.cat-dot { background: var(--cat-powercss-accent); }
+
+  /* ---------- main sections ---------- */
+  main { padding: 0 28px 80px; max-width: 1200px; margin: 0 auto; }
+
+  .category {
+    margin-bottom: 48px;
+    scroll-margin-top: 80px;
+  }
+  .cat-head {
+    display: flex; align-items: center; gap: 14px; margin-bottom: 18px;
+    padding-bottom: 12px; border-bottom: 1px solid var(--border-soft);
+  }
+  .cat-icon {
+    width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center;
+    font-size: 22px; flex: none;
+  }
+  .cat-web     .cat-icon { border: 1px solid var(--cat-web-line);     background: var(--cat-web-wash);     }
+  .cat-form    .cat-icon { border: 1px solid var(--cat-form-line);    background: var(--cat-form-wash);    }
+  .cat-extract .cat-icon { border: 1px solid var(--cat-extract-line); background: var(--cat-extract-wash); }
+  .cat-visual  .cat-icon { border: 1px solid var(--cat-visual-line);  background: var(--cat-visual-wash);  }
+  .cat-compare .cat-icon { border: 1px solid var(--cat-compare-line); background: var(--cat-compare-wash); }
+  .cat-file    .cat-icon { border: 1px solid var(--cat-file-line);    background: var(--cat-file-wash);    }
+  .cat-swarm   .cat-icon { border: 1px solid var(--cat-swarm-line);   background: var(--cat-swarm-wash);   }
+  .cat-agent   .cat-icon { border: 1px solid var(--cat-agent-line);   background: var(--cat-agent-wash);   }
+  .cat-advanced .cat-icon { border: 1px solid var(--cat-advanced-line); background: var(--cat-advanced-wash); }
+  .cat-sql .cat-icon      { border: 1px solid var(--cat-sql-line);      background: var(--cat-sql-wash);      }
+  .cat-crawl .cat-icon    { border: 1px solid var(--cat-crawl-line);    background: var(--cat-crawl-wash);    }
+  .cat-cli .cat-icon      { border: 1px solid var(--cat-cli-line);      background: var(--cat-cli-wash);      }
+  .cat-powercss .cat-icon { border: 1px solid var(--cat-powercss-line); background: var(--cat-powercss-wash); }
+
+  .cat-title { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: .2px; }
+  .cat-desc { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+  .cat-head .spacer { flex: 1; }
+  .cat-badge {
+    display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border-radius: 999px;
+    font-size: 11px; font-weight: 600; border: 1px solid var(--border); color: var(--muted);
+    background: var(--panel2);
+  }
+
+  /* ---------- example cards ---------- */
+  .examples {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+    gap: 14px;
+  }
+  .example {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+    padding: 16px; display: flex; flex-direction: column; gap: 10px;
+    transition: border-color .15s ease, box-shadow .15s ease, transform .15s ease;
+    position: relative;
+  }
+  .example:hover {
+    border-color: var(--border-strong); box-shadow: var(--shadow-card);
+    transform: translateY(-2px);
+  }
+  .cat-web     .example:hover { border-color: var(--cat-web-accent); }
+  .cat-form    .example:hover { border-color: var(--cat-form-accent); }
+  .cat-extract .example:hover { border-color: var(--cat-extract-accent); }
+  .cat-visual  .example:hover { border-color: var(--cat-visual-accent); }
+  .cat-compare .example:hover { border-color: var(--cat-compare-accent); }
+  .cat-file    .example:hover { border-color: var(--cat-file-accent); }
+  .cat-swarm   .example:hover { border-color: var(--cat-swarm-accent); }
+  .cat-agent   .example:hover { border-color: var(--cat-agent-accent); }
+  .cat-advanced .example:hover { border-color: var(--cat-advanced-accent); }
+  .cat-sql .example:hover      { border-color: var(--cat-sql-accent); }
+  .cat-crawl .example:hover    { border-color: var(--cat-crawl-accent); }
+  .cat-cli .example:hover      { border-color: var(--cat-cli-accent); }
+  .cat-powercss .example:hover { border-color: var(--cat-powercss-accent); }
+
+  .example-head { display: flex; align-items: flex-start; gap: 10px; }
+  .example-emoji { font-size: 20px; line-height: 1; flex: none; }
+  .example-title { margin: 0; font-size: 14px; font-weight: 650; line-height: 1.35; }
+  .example-desc { margin: 0; font-size: 12.5px; color: var(--muted); line-height: 1.5; }
+
+  .prompt-box {
+    background: var(--surface-code); border: 1px solid var(--border-soft); border-radius: 8px;
+    padding: 10px 12px; font-size: 12px; line-height: 1.55; color: var(--text-code);
+    font-family: var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
+    max-height: 120px; overflow: auto;
+    flex: 1 1 auto;
+  }
+
+  .example-meta {
+    display: flex; gap: 6px; flex-wrap: wrap; align-items: center;
+    font-size: 11px; color: var(--muted2);
+  }
+  .diff {
+    display: inline-block; padding: 1px 7px; border-radius: 4px; font-weight: 600; font-size: 10.5px;
+    border: 1px solid var(--border);
+  }
+  .diff.easy   { color: var(--green);  border-color: var(--ok-border);  background: var(--ok-bg); }
+  .diff.medium { color: var(--yellow); border-color: var(--warn-border); background: var(--warn-bg); }
+  .diff.hard   { color: var(--red);    border-color: var(--err-border); background: var(--err-bg); }
+
+  .example-actions { display: flex; gap: 6px; }
+  .example-actions .btn { flex: 1; }
+
+  .outcome {
+    display: flex; gap: 8px; padding: 8px 10px; border-radius: 8px;
+    font-size: 11.5px; line-height: 1.5; background: var(--wash);
+    border: 1px dashed var(--border-soft); color: var(--muted2);
+  }
+  .outcome .outcome-icon { flex: none; }
+
+  /* ---------- footer ---------- */
+  footer.page-foot {
+    border-top: 1px solid var(--border-soft); padding: 28px;
+    color: var(--muted); font-size: 12px; text-align: center;
+    max-width: 1200px; margin: 0 auto;
+  }
+  footer.page-foot a { color: var(--blue); }
+
+  /* ---------- toast ---------- */
+  .toast {
+    position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%) translateY(100px);
+    padding: 10px 18px; border-radius: 10px;
+    background: var(--panel); border: 1px solid var(--border-strong);
+    color: var(--text); font-size: 13px;
+    box-shadow: var(--shadow-toast);
+    opacity: 0; pointer-events: none;
+    transition: transform .2s ease, opacity .2s ease;
+    z-index: 100;
+  }
+  .toast.show {
+    transform: translateX(-50%) translateY(0);
+    opacity: 1;
+  }
+  .toast.ok { border-color: var(--ok-border); background: var(--ok-bg); color: var(--ok-fg-soft); }
+
+  /* ---------- theme toggle ---------- */
+  .theme-toggle {
+    width: 32px; height: 32px; padding: 0; border: 1px solid var(--border);
+    background: var(--panel2); border-radius: 8px; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; font-size: 14px;
+    transition: background .12s ease;
+  }
+  .theme-toggle:hover { background: var(--panel3); border-color: var(--border-strong); }
+
+  /* ---------- responsive ---------- */
+  @media (max-width: 640px) {
+    header.top { padding: 12px 16px; }
+    .hero { padding: 36px 20px 24px; }
+    .hero h2 { font-size: 24px; }
+    main { padding: 0 16px 60px; }
+    .examples { grid-template-columns: 1fr; }
+    .linkbar { display: none; }
+    .category { margin-bottom: 36px; }
+  }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="brand">
+    <div class="logo">B4</div>
+    <h1>Browser4 · 案例演示</h1>
+  </div>
+  <div class="top-right">
+    <div class="linkbar">
+      <a class="btn ghost small" href="/agent.html">🤖 Agent 控制台</a>
+      <a class="btn ghost small" href="/pages.html">📸 页面截图</a>
+      <a class="btn ghost small" href="/status.html">📊 系统状态</a>
+    </div>
+    <button class="theme-toggle" id="themeBtn" type="button" title="切换主题">🌓</button>
+  </div>
+</header>
+
+<section class="hero">
+  <div class="brand-mark">B4</div>
+  <h2>9 大场景 · 实战案例</h2>
+  <p>从一行 prompt 开始,让 Browser4 代理替你操作浏览器。下面的每个案例都可以直接复制到 <code>browser4-cli agent run -i</code> 或 Agent 控制台运行。</p>
+  <div class="hero-actions">
+    <a class="btn primary" href="/agent.html">🚀 打开 Agent 控制台</a>
+    <a class="btn" href="#cat-web">浏览全部案例</a>
+  </div>
+</section>
+
+<nav class="quick-nav" aria-label="分类导航">
+  <a href="#cat-web" class="cat-web"><span class="cat-dot"></span>网页浏览</a>
+  <a href="#cat-form" class="cat-form"><span class="cat-dot"></span>表单交互</a>
+  <a href="#cat-extract" class="cat-extract"><span class="cat-dot"></span>数据提取</a>
+  <a href="#cat-visual" class="cat-visual"><span class="cat-dot"></span>视觉输出</a>
+  <a href="#cat-compare" class="cat-compare"><span class="cat-dot"></span>多页对比</a>
+  <a href="#cat-file" class="cat-file"><span class="cat-dot"></span>文件操作</a>
+  <a href="#cat-swarm" class="cat-swarm"><span class="cat-dot"></span>Swarm 并行</a>
+  <a href="#cat-agent" class="cat-agent"><span class="cat-dot"></span>Agent 智能体</a>
+  <a href="#cat-advanced" class="cat-advanced"><span class="cat-dot"></span>高级技巧</a>
+  <a href="#cat-sql" class="cat-sql"><span class="cat-dot"></span>X-SQL 查 DOM</a>
+  <a href="#cat-crawl" class="cat-crawl"><span class="cat-dot"></span>爬虫与调度</a>
+  <a href="#cat-cli" class="cat-cli"><span class="cat-dot"></span>CLI 精粒度</a>
+  <a href="#cat-powercss" class="cat-powercss"><span class="cat-dot"></span>PowerCSS :expr()</a>
+</nav>
+
+<main>
+
+<!-- ===================================================== -->
+<!-- 1. 网页浏览与信息获取                                  -->
+<!-- ===================================================== -->
+<section class="category cat-web" id="cat-web">
+  <div class="cat-head">
+    <div class="cat-icon">🌐</div>
+    <div>
+      <h2 class="cat-title">网页浏览与信息获取</h2>
+      <p class="cat-desc">让代理像人一样打开网页、阅读内容、提炼要点。</p>
+    </div>
+    <span class="cat-badge">7 个案例</span>
+  </div>
+  <div class="examples">
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">📰</span>
+        <div>
+          <h3 class="example-title">新闻首页快速摘要</h3>
+          <p class="example-desc">打开新闻站首页,自动提炼前 N 条标题和要点。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://news.ycombinator.com,把首页前 5 条新闻的标题、
+作者和分数列出来,用 Markdown 表格展示。</pre>
+      <div class="example-meta">
+        <span class="diff easy">入门</span>
+        <span>goto + 读 DOM</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🔍</span>
+        <div>
+          <h3 class="example-title">搜索引擎查询</h3>
+          <p class="example-desc">向搜索引擎提交查询,抓取前几条结果的标题和链接。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://www.bing.com,搜索 "Browser4 自动化",
+把前 3 条结果的标题、摘要和链接告诉我。</pre>
+      <div class="example-meta">
+        <span class="diff easy">入门</span>
+        <span>fill + type + read</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🦆</span>
+        <div>
+          <h3 class="example-title">多源交叉搜索</h3>
+          <p class="example-desc">在多个搜索引擎同时查询,汇总去重,看同一话题在不同来源上的分布。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">分别打开 DuckDuckGo 和 Bing,搜索 "AI agent browser automation",
+把两站各前 5 条结果的域名列出来,看看哪些网站两边都有。</pre>
+      <div class="example-meta">
+        <span class="diff medium">进阶</span>
+        <span>多标签 + 数据比对</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🧩</span>
+        <div>
+          <h3 class="example-title">交互细节观察</h3>
+          <p class="example-desc">等页面完整渲染,检查 placeholder、悬停文字、隐藏属性等常规爬虫看不到的细节。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://www.google.com 搜索页,等页面完全加载后,
+把搜索框的 placeholder 文字、logo 的 alt 属性、以及搜索按钮的 aria-label
+原样告诉我。</pre>
+      <div class="example-meta">
+        <span class="diff easy">入门</span>
+        <span>等待 + 精确属性读取</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">📚</span>
+        <div>
+          <h3 class="example-title">长文深度阅读</h3>
+          <p class="example-desc">打开长文页面,自动滚动到底部,提取各章节小标题和关键段落。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://example.com,滚到页面底部,然后把页面里所有 
+h1、h2、h3 标题列出来,并为每个 h2 标题写一句话摘要。</pre>
+      <div class="example-meta">
+        <span class="diff medium">进阶</span>
+        <span>scroll + 结构化阅读</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">📑</span>
+        <div>
+          <h3 class="example-title">标签页批量管理</h3>
+          <p class="example-desc">list 所有 tab、select 切到指定 tab、关闭指定 tab,不影响其他 tab。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://example.com,然后用 goto --new-tab 分别打开
+https://news.ycombinator.com 和 https://github.com,
+用 tab-list 列出全部 tab(应该有 3 个),
+select 到第二个 tab,用 page-info 确认当前 URL 是 HN,
+最后 tab-close 关掉它,再 list 确认只剩 2 个。</pre>
+      <div class="example-meta">
+        <span class="diff easy">入门</span>
+        <span>tab-list / tab-select / tab-close</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🔄</span>
+        <div>
+          <h3 class="example-title">历史回退与前进</h3>
+          <p class="example-desc">用 go-back / go-forward 走浏览器历史,reload 强制刷新,配合 wait 等页面稳定。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://example.com,再 goto https://news.ycombinator.com,
+再 goto https://github.com,
+然后连续 go-back 两次,告诉我每次 go-back 后当前的 URL 是什么,
+再 go-forward 一次,告诉我现在在哪个页面,
+最后 reload 当前页,确认它还是 github.com。</pre>
+      <div class="example-meta">
+        <span class="diff easy">入门</span>
+        <span>go-back / go-forward / reload</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+  </div>
+</section>
+
+<!-- ===================================================== -->
+<!-- 2. 表单与交互                                          -->
+<!-- ===================================================== -->
+<section class="category cat-form" id="cat-form">
+  <div class="cat-head">
+    <div class="cat-icon">✍️</div>
+    <div>
+      <h2 class="cat-title">表单填写与交互操作</h2>
+      <p class="cat-desc">点击、输入、下拉选择、拖拽——所有能在浏览器里手动做的动作,代理都能替你做。</p>
+    </div>
+    <span class="cat-badge">6 个案例</span>
+  </div>
+  <div class="examples">
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">📝</span>
+        <div>
+          <h3 class="example-title">搜索框填写与提交</h3>
+          <p class="example-desc">在表单里输入关键词,回车或点按钮提交,等结果加载。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://www.wikipedia.org,在搜索框输入 "Browser4",
+回车后告诉我第一页共有多少条结果。</pre>
+      <div class="example-meta">
+        <span class="diff easy">入门</span>
+        <span>fill + keyboard + wait</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">📮</span>
+        <div>
+          <h3 class="example-title">测试表单完整提交流程</h3>
+          <p class="example-desc">填写多字段表单,提交后验证服务端返回。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://httpbin.org/forms/post,
+name 填 "Browser4 测试", comment 填 "agent 自动填写",
+email 填 test@browser4.io,点提交,然后把返回的 JSON 告诉我。</pre>
+      <div class="example-meta">
+        <span class="diff easy">入门</span>
+        <span>多字段 fill + click</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">☕</span>
+        <div>
+          <h3 class="example-title">电商网站模拟选购</h3>
+          <p class="example-desc">浏览商品 → 筛选 → 加入购物车 → 查看购物车状态。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://demo.opencart.com,在搜索框搜 "phone",
+选第一个商品点进去,选颜色(如果有选项的话)加入购物车,
+然后点购物车图标,告诉我购物车里有什么。</pre>
+      <div class="example-meta">
+        <span class="diff medium">进阶</span>
+        <span>多步交互 + 条件判断</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">⌨️</span>
+        <div>
+          <h3 class="example-title">键盘快捷键演练</h3>
+          <p class="example-desc">直接发送键盘事件,处理特殊控件和富文本编辑器。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://example.com,把焦点放到页面正文,
+模拟按 Ctrl+A 全选、Ctrl+C 复制,
+然后把 document.getSelection() 的内容告诉我。</pre>
+      <div class="example-meta">
+        <span class="diff medium">进阶</span>
+        <span>press + key combo</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🛝</span>
+        <div>
+          <h3 class="example-title">拖拽 Slider 控件</h3>
+          <p class="example-desc">找到 range input,算好位置,drag 从左端点滑到右端点。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开一个有 range slider 的测试页面(找不到就执行
+document.body.innerHTML = '&lt;input type=range id=s min=0 max=100&gt;'),
+用 drag 把 #s 从 (0, mid) 拖到 (300, mid),
+然后告诉我 #s 的 value 现在是多少。</pre>
+      <div class="example-meta">
+        <span class="diff hard">高级</span>
+        <span>drag + mousedown/mousemove/mouseup</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">👁️</span>
+        <div>
+          <h3 class="example-title">Hover 悬停触发 Tooltip</h3>
+          <p class="example-desc">把鼠标移到指定元素上,等 tooltip 出现,读出它的 textContent。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://example.com,
+找到页面里第一个带 title 属性的元素,
+用 hover 悬停上去,等 500ms,
+告诉我 tooltip 的文字和元素原来的 title 属性是不是一致。</pre>
+      <div class="example-meta">
+        <span class="diff medium">进阶</span>
+        <span>hover + wait + 元素属性</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+  </div>
+</section>
+
+<!-- ===================================================== -->
+<!-- 3. 结构化数据提取                                      -->
+<!-- ===================================================== -->
+<section class="category cat-extract" id="cat-extract">
+  <div class="cat-head">
+    <div class="cat-icon">📊</div>
+    <div>
+      <h2 class="cat-title">结构化数据提取</h2>
+      <p class="cat-desc">用 SQL / XPath / CSS 选择器从 DOM 里精准抽数据,直接导出 JSON / CSV。</p>
+    </div>
+    <span class="cat-badge">7 个案例</span>
+  </div>
+  <div class="examples">
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🔗</span>
+        <div>
+          <h3 class="example-title">全站链接 JSON 导出</h3>
+          <p class="example-desc">把页面上所有 a 标签的 href 和文字一次性导出为 JSON。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://example.com,把所有 a 标签的 href 和文字
+用 JSON 数组格式导出,每个元素包含 "href" 和 "text" 两个字段。</pre>
+      <div class="example-meta">
+        <span class="diff easy">入门</span>
+        <span>HTMLSnapshot + SQL</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🧮</span>
+        <div>
+          <h3 class="example-title">Hacker News 抓成 CSV</h3>
+          <p class="example-desc">用 XPath 定位标题和作者,写成 CSV 存到本地。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://news.ycombinator.com,
+用 XPath 抓出所有标题的文字、作者、分数,
+写成 CSV 文件保存到本地 hn_top.csv,第一行是表头。</pre>
+      <div class="example-meta">
+        <span class="diff medium">进阶</span>
+        <span>XPath + 文件写入</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">📋</span>
+        <div>
+          <h3 class="example-title">GitHub Releases 表格化</h3>
+          <p class="example-desc">从仓库 Releases 页提取版本号、发布时间、downloads 数。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://github.com/platonai/Browser4/releases,
+提取最近 5 个 release 的版本号、发布日期、以及每个 release 资产里
+总共有多少下载量,用 Markdown 表格展示。</pre>
+      <div class="example-meta">
+        <span class="diff medium">进阶</span>
+        <span>多层 DOM 遍历 + 聚合</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🔎</span>
+        <div>
+          <h3 class="example-title">CSS 选择器快速定位</h3>
+          <p class="example-desc">不知道用什么选择器?让 Browser4 帮你 inspect 出可复用的 CSS 路径。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://news.ycombinator.com,
+帮我找出 "有多个子元素的列表项" 对应的 CSS 选择器,
+给出可直接用于 CSS query 的 selector。</pre>
+      <div class="example-meta">
+        <span class="diff easy">入门</span>
+        <span>inspect + selector 发现</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🏗️</span>
+        <div>
+          <h3 class="example-title">复杂表格解析</h3>
+          <p class="example-desc">跨 th/td 的复杂 table,自动处理 colspan/rowspan,导出为规整 CSV。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://example.com,找到页面里的第一个 table,
+把表头和所有行的数据写成 CSV,处理好 colspan 和 rowspan,
+避免数据错位。</pre>
+      <div class="example-meta">
+        <span class="diff hard">高级</span>
+        <span>table 语义理解</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">♿</span>
+        <div>
+          <h3 class="example-title">a11y 快照结构提取</h3>
+          <p class="example-desc">snapshot --boxes 抓 role / aria-label,不依赖 HTML 标签。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://example.com,做一次带 --boxes 的 a11y snapshot,
+告诉我页面里有多少个 role="heading" 的元素、它们的 aria-level 分布,
+以及前 5 个 role="link" 的 accessible name。</pre>
+      <div class="example-meta">
+        <span class="diff easy">入门</span>
+        <span>snapshot + boxes + a11y</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🎯</span>
+        <div>
+          <h3 class="example-title">frames / shadow DOM 内 selector</h3>
+          <p class="example-desc">切到 iframe 或 shadow root 里再精准定位元素。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://example.com(如果没有 iframe 就用 eval 注入一个),
+先列出所有 frames,
+切到第一个 iframe,读里面 a 标签数量,
+切回主文档,告诉我两边链接数量对比。</pre>
+      <div class="example-meta">
+        <span class="diff hard">高级</span>
+        <span>frames / frame + selector</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+  </div>
+</section>
+
+<!-- ===================================================== -->
+<!-- 4. 视觉输出                                            -->
+<!-- ===================================================== -->
+<section class="category cat-visual" id="cat-visual">
+  <div class="cat-head">
+    <div class="cat-icon">📸</div>
+    <div>
+      <h2 class="cat-title">视觉输出与截图</h2>
+      <p class="cat-desc">整页截图、长图裁剪、特定元素高亮、PDF 导出——让结果看得见。</p>
+    </div>
+    <span class="cat-badge">6 个案例</span>
+  </div>
+  <div class="examples">
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🖼️</span>
+        <div>
+          <h3 class="example-title">整页长截图</h3>
+          <p class="example-desc">把滚动条拉到底,截一张完整的长图。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://news.ycombinator.com,
+对首页截一张完整长图,保存到 hn_home.png。</pre>
+      <div class="example-meta">
+        <span class="diff easy">入门</span>
+        <span>fullPage screenshot</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🎯</span>
+        <div>
+          <h3 class="example-title">特定元素截图</h3>
+          <p class="example-desc">只截某个元素(div、canvas、图表),不截整个页面。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://example.com,
+找到页面里的第一个 img 元素,只截它本身的图片,保存到 hero.png。</pre>
+      <div class="example-meta">
+        <span class="diff easy">入门</span>
+        <span>element screenshot</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">📄</span>
+        <div>
+          <h3 class="example-title">PDF 导出</h3>
+          <p class="example-desc">打印成 PDF,保留排版和分页。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://example.com,
+把页面导出成 PDF,保存到 example.pdf,
+A4 页面,边距适中。</pre>
+      <div class="example-meta">
+        <span class="diff easy">入门</span>
+        <span>page.pdf</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🔍</span>
+        <div>
+          <h3 class="example-title">高亮 + 截图</h3>
+          <p class="example-desc">先给匹配的元素加高亮边框,再截图——标注出数据位置。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://news.ycombinator.com,
+给页面里所有 class 包含 "titleline" 的元素加一个黄色边框,
+然后截整页长图保存到 hn_highlighted.png。</pre>
+      <div class="example-meta">
+        <span class="diff medium">进阶</span>
+        <span>eval + screenshot</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🌈</span>
+        <div>
+          <h3 class="example-title">颜色采样调色板</h3>
+          <p class="example-desc">eval 读 computed style,生成页面的主要配色。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://example.com,
+用 eval 读页面 h1、a、button、body 的 computed color 和 background-color,
+把它们转成十六进制,生成一个 4-6 色的调色板,
+告诉我页面的主色调是什么。</pre>
+      <div class="example-meta">
+        <span class="diff medium">进阶</span>
+        <span>eval + computedStyle</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🔎</span>
+        <div>
+          <h3 class="example-title">highlight 元素框标 + 截图</h3>
+          <p class="example-desc">用 highlight 命令给匹配的元素画红色实线框,再截图保留标注。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://news.ycombinator.com,
+找出页面里所有包含 "Comment" 的链接,
+用 highlight 给它们加 2px 红色实线边框,
+再截整页保存到 hn_comment_links.png。</pre>
+      <div class="example-meta">
+        <span class="diff easy">入门</span>
+        <span>highlight + screenshot</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+  </div>
+</section>
+
+<!-- ===================================================== -->
+<!-- 5. 多页面对比                                          -->
+<!-- ===================================================== -->
+<section class="category cat-compare" id="cat-compare">
+  <div class="cat-head">
+    <div class="cat-icon">⚖️</div>
+    <div>
+      <h2 class="cat-title">多页面对比分析</h2>
+      <p class="cat-desc">同时打开多个页面,并排比较信息,输出差异报告。</p>
+    </div>
+    <span class="cat-badge">6 个案例</span>
+  </div>
+  <div class="examples">
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🌟</span>
+        <div>
+          <h3 class="example-title">GitHub 仓库 Star / Release 对比</h3>
+          <p class="example-desc">比较两个相关仓库的最新版本和热度。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://github.com/platonai/Browser4 和 
+https://github.com/browser-use/browser-use,
+比较两个仓库的最新 release 版本号、发布时间、star 数,
+用表格展示。</pre>
+      <div class="example-meta">
+        <span class="diff medium">进阶</span>
+        <span>双 tab + 数据比对</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🔤</span>
+        <div>
+          <h3 class="example-title">搜索结果并排对比</h3>
+          <p class="example-desc">同一个关键词,不同搜索站看结果差异。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">在 GitHub 分别搜索 "Browser4" 和 "Playwright",
+比较两个搜索结果列表各前 3 条的 star 数和语言分布,
+用表格列出。</pre>
+      <div class="example-meta">
+        <span class="diff medium">进阶</span>
+        <span>两次搜索 + 交叉比对</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">📊</span>
+        <div>
+          <h3 class="example-title">页面加载速度对比</h3>
+          <p class="example-desc">测量不同网站的 LCP、DOM ready、完整加载时间。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">分别打开 https://example.com 和 https://news.ycombinator.com,
+用 performance API 测每个页面的 domContentLoaded、loadEventEnd、
+和资源请求总数,然后对比两站的加载性能。</pre>
+      <div class="example-meta">
+        <span class="diff medium">进阶</span>
+        <span>eval + performance API</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🌍</span>
+        <div>
+          <h3 class="example-title">多语言页面本地化检测</h3>
+          <p class="example-desc">看同一页面在不同语言/地区版本的差异(需要能切 locale 的网站)。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://www.wikipedia.org,看首页有哪些语言版本可选,
+挑英语、日语、中文三个版本,分别告诉我每个版本首页显示的
+"Featured article" 或等价栏目是什么。</pre>
+      <div class="example-meta">
+        <span class="diff hard">高级</span>
+        <span>站点切换 + 跨语言比对</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">📝</span>
+        <div>
+          <h3 class="example-title">diff-snapshot 两次快照差异</h3>
+          <p class="example-desc">同一页面前后两次快照对比,自动标记新增/删除/变化。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://news.ycombinator.com,做第一次 HTMLSnapshot 存为 s1,
+reload 页面后再做一次存为 s2,
+用 diff-snapshot s1 s2,
+告诉我有哪些链接发生了变化(新增 / 删除 / 文字改了)。</pre>
+      <div class="example-meta">
+        <span class="diff medium">进阶</span>
+        <span>htmlsnapshot + diff-snapshot</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🌐</span>
+        <div>
+          <h3 class="example-title">跨浏览器 channel 对比</h3>
+          <p class="example-desc">同一个 URL 分别用 Chrome 和 Brave channel 打开,比页面差异。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">分别用 channel=chrome 和 channel=brave 打开 https://example.com,
+两次都读 document.title、userAgent、以及第一个 h1 的文字,
+最后告诉我两者在 UA 字符串和页面首屏渲染上有没有差异。</pre>
+      <div class="example-meta">
+        <span class="diff hard">高级</span>
+        <span>open --channel + 双会话</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+  </div>
+</section>
+
+<!-- ===================================================== -->
+<!-- 6. 文件与存储                                           -->
+<!-- ===================================================== -->
+<section class="category cat-file" id="cat-file">
+  <div class="cat-head">
+    <div class="cat-icon">💾</div>
+    <div>
+      <h2 class="cat-title">文件操作与浏览器存储</h2>
+      <p class="cat-desc">把结果写成 JSON / CSV / Markdown / HTML,或保存 localStorage / cookies 用于下次续跑。</p>
+    </div>
+    <span class="cat-badge">7 个案例</span>
+  </div>
+  <div class="examples">
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">📝</span>
+        <div>
+          <h3 class="example-title">页面正文存为 Markdown</h3>
+          <p class="example-desc">自动把阅读友好的正文转成 Markdown 文件落地。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://example.com,
+把页面正文(去掉导航、广告、页脚)保存为 markdown,
+写到本地文件 example.md。</pre>
+      <div class="example-meta">
+        <span class="diff easy">入门</span>
+        <span>read + file write</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">📥</span>
+        <div>
+          <h3 class="example-title">原始 HTML 源码下载</h3>
+          <p class="example-desc">一字不差地把服务端返回的 HTML 存下来,用于离线分析。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://example.com,
+把当前页面的 document.documentElement.outerHTML
+写到本地 example.html 文件。</pre>
+      <div class="example-meta">
+        <span class="diff easy">入门</span>
+        <span>eval + file write</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🧾</span>
+        <div>
+          <h3 class="example-title">环境快照写成 JSON</h3>
+          <p class="example-desc">记录 title、UA、viewport、user preference 等运行时信息。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://example.com,
+等页面完全渲染后,把 document.title、
+navigator.userAgent、viewport 尺寸、localStorage 全部条目、
+以及页面上所有 meta 标签的 name/content
+写成 JSON 文件 info.json。</pre>
+      <div class="example-meta">
+        <span class="diff medium">进阶</span>
+        <span>eval 多字段聚合</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🍪</span>
+        <div>
+          <h3 class="example-title">Cookies / Storage 导入导出</h3>
+          <p class="example-desc">把浏览器状态存成 JSON 文件,下次运行直接加载避免重新登录。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://github.com,
+把当前会话的所有 cookies、localStorage、sessionStorage
+导出为一个 JSON 文件 github_session.json 保存到本地。
+(下次运行时可以加载这个文件恢复登录状态。)</pre>
+      <div class="example-meta">
+        <span class="diff medium">进阶</span>
+        <span>storage.export / import</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">📤</span>
+        <div>
+          <h3 class="example-title">批量下载资源文件</h3>
+          <p class="example-desc">把页面里所有 img / href 指向的资源下载到指定目录。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://example.com,
+找出页面里所有 img 标签的 src,下载其中前 5 张到本地
+downloads/example_imgs/ 目录,保持原始文件名。</pre>
+      <div class="example-meta">
+        <span class="diff medium">进阶</span>
+        <span>eval + HTTP download</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🗃️</span>
+        <div>
+          <h3 class="example-title">localstorage / sessionstorage 读写</h3>
+          <p class="example-desc">像 cookie 一样精细地操作 Web Storage,持久化页面内部状态。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://example.com,
+把 localstorage 所有 key 列出来,
+设一个 b4_demo = 当前时间戳,
+刷新页面后再读一遍 localstorage,
+确认 b4_demo 这个 key 还在不在(应该还在,因为是 localstorage)。</pre>
+      <div class="example-meta">
+        <span class="diff medium">进阶</span>
+        <span>storage-set / storage-get</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">📤</span>
+        <div>
+          <h3 class="example-title">download 批量资源下载到目录</h3>
+          <p class="example-desc">找到 img/src/href,批量下载到指定目录,保持原始文件名。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://example.com,
+找出页面里所有 img 标签的 src,
+download 其中前 3 张到 downloads/example_imgs/,
+保持原始文件名,最后告诉我下载了哪些文件。</pre>
+      <div class="example-meta">
+        <span class="diff medium">进阶</span>
+        <span>download + eval</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+  </div>
+</section>
+
+<!-- ===================================================== -->
+<!-- 7. Swarm 并行                                           -->
+<!-- ===================================================== -->
+<section class="category cat-swarm" id="cat-swarm">
+  <div class="cat-head">
+    <div class="cat-icon">🐝</div>
+    <div>
+      <h2 class="cat-title">Swarm 多浏览器并行</h2>
+      <p class="cat-desc">同时启动多个浏览器,各自独立执行任务,结果汇总在一起。常配合代理池轮换 IP 使用。</p>
+    </div>
+    <span class="cat-badge">7 个案例</span>
+  </div>
+  <div class="examples">
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🕷️</span>
+        <div>
+          <h3 class="example-title">多页面并发抓取</h3>
+          <p class="example-desc">给 Swarm 一个 URL 列表,每个 worker 负责一个页面,全部跑完后集中汇总。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">用 Swarm 并发抓取以下 4 个页面,每个 worker 完成后返回
+页面标题、第一段文字、以及页面上 href 的数量:
+  - https://example.com
+  - https://news.ycombinator.com
+  - https://www.wikipedia.org
+  - https://www.bing.com
+全部完成后用表格汇总。</pre>
+      <div class="example-meta">
+        <span class="diff hard">高级</span>
+        <span>swarm submit + 汇总</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🌍</span>
+        <div>
+          <h3 class="example-title">多地域价格对比</h3>
+          <p class="example-desc">不同 IP / locale 下看同一商品的展示差异(需要目标站支持 geo)。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">用 3 个 worker 并行打开 https://example.com,
+各自 viewport 大小分别模拟手机(375x667)、平板(768x1024)、
+桌面(1440x900),每个 worker 告诉我页面的 <title>、
+主要导航栏里有多少个链接、以及 body 的第一个子元素是什么。
+最后汇总对比三种设备上的布局差异。</pre>
+      <div class="example-meta">
+        <span class="diff hard">高级</span>
+        <span>swarm + viewport 参数</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">📰</span>
+        <div>
+          <h3 class="example-title">多站点首页同时截图</h3>
+          <p class="example-desc">一个命令让 Swarm 同时为一组网站截首页图。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">启动 Swarm 同时打开以下页面并各自截首页图保存到 screenshots/:
+  - https://news.ycombinator.com  → hn.png
+  - https://example.com          → example.png
+  - https://github.com            → github.png
+每个 worker 完成后返回截图路径。</pre>
+      <div class="example-meta">
+        <span class="diff hard">高级</span>
+        <span>swarm + 截图</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🧪</span>
+        <div>
+          <h3 class="example-title">多尺寸矩阵测试</h3>
+          <p class="example-desc">Swarm 每个 worker 用不同 viewport,同一个 URL 比布局差异。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">提交一个 Swarm 任务:
+  worker 1: viewport 375x667  → 打开 https://example.com 读 width/h1/links
+  worker 2: viewport 768x1024 → 同上
+  worker 3: viewport 1440x900 → 同上
+跑完后汇总三版布局差异,告诉我哪个布局开始变化。</pre>
+      <div class="example-meta">
+        <span class="diff hard">高级</span>
+        <span>swarm + viewport</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">📊</span>
+        <div>
+          <h3 class="example-title">swarm 任务状态轮询</h3>
+          <p class="example-desc">提交后立刻查状态,等它 all-done 取结果。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">提交一个有 3 个 worker 的 Swarm 任务(各自打开 example.com,读 title),
+不等它跑完,立刻查询 swarm task 状态,
+等 5 秒再查一次,直到所有 worker 都 done,
+最后汇总 3 个结果给我。</pre>
+      <div class="example-meta">
+        <span class="diff hard">高级</span>
+        <span>swarm submit + 轮询状态</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🔀</span>
+        <div>
+          <h3 class="example-title">Swarm + 代理池:批量轮换 IP</h3>
+          <p class="example-desc">设 <code>proxy.rotation.url</code> 指向代理池轮换端点,用 <code>--profile-mode TEMPORARY</code> 每个 context 自动换 IP。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">在 application-private.properties 里配置:
+  proxy.rotation.url=https://your-proxy-provider.com/rotation-endpoint
+  proxy.pool.size=50
+然后启动 Swarm:
+  swarm create --profile-mode TEMPORARY --max-browser-contexts 5
+  swarm submit --workers 10
+每个 worker 打开 https://httpbin.org/ip 并返回 origin,
+验证 10 个 worker 是否拿到不同的出口 IP,
+如果有重复,把 max-browser-contexts 调高到 10 再试。</pre>
+      <div class="example-meta">
+        <span class="diff hard">高级</span>
+        <span>代理池 + TEMPORARY + context 轮换</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🗂️</span>
+        <div>
+          <h3 class="example-title">Swarm + SEQUENTIAL:粘性 IP 场景</h3>
+          <p class="example-desc">有些任务反而要求一个 worker 在同一 IP 下跑完整个子任务——用 <code>SEQUENTIAL</code> 模式,一个 profile 池多 worker 共享。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">设好 proxy.rotation.url 代理池,
+启动 Swarm 用 SEQUENTIAL 模式:
+  swarm create --profile-mode SEQUENTIAL --max-browser-contexts 3
+提交 3 个 worker,每个 worker 连续访问 3 个 httpbin.org/ip,
+汇总每个 worker 3 次访问的出口 IP:
+  - SEQUENTIAL 模式下,同一个 worker 应该始终同一个 IP
+  - 不同 worker 之间可能共享同一个 context 所以可能同 IP
+对比 TEMPORARY 模式跑同样任务时的 IP 分布差异。</pre>
+      <div class="example-meta">
+        <span class="diff hard">高级</span>
+        <span>SEQUENTIAL vs TEMPORARY + context 粘性</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+  </div>
+</section>
+
+<!-- ===================================================== -->
+<!-- 8. Agent 智能体                                         -->
+<!-- ===================================================== -->
+<section class="category cat-agent" id="cat-agent">
+  <div class="cat-head">
+    <div class="cat-icon">🤖</div>
+    <div>
+      <h2 class="cat-title">Agent 智能体 · 多步骤任务</h2>
+      <p class="cat-desc">自然语言驱动的复杂任务,代理会自己决定要点哪些按钮、填什么表单。</p>
+    </div>
+    <span class="cat-badge">6 个案例</span>
+  </div>
+  <div class="examples">
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🎓</span>
+        <div>
+          <h3 class="example-title">网页调研</h3>
+          <p class="example-desc">给一个主题,让代理自己开多个标签搜信息、整合、给出结论。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">帮我调研一下 "AI 浏览器自动化" 这个方向,
+打开 DuckDuckGo 和 Bing 各搜一次,汇总两个搜索结果前 10 条里都出现了哪些公司/项目,
+选出你觉得最值得关注的 5 个,分别用一句话介绍,并附上链接。</pre>
+      <div class="example-meta">
+        <span class="diff hard">高级</span>
+        <span>多步 + 多源 + 汇总</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">📈</span>
+        <div>
+          <h3 class="example-title">竞品对比报告</h3>
+          <p class="example-desc">把两个/多个竞品站爬一遍,自动生成结构化对比表。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">帮我对比 Browser4 和 Playwright 两个项目,
+各自看 GitHub 仓库的 README、最近 release、open issues 数量,
+然后打开各自的官网/docs 首页,
+提取一句话定位描述、支持哪些编程语言、以及最近一次 commit 时间,
+最后生成一个结构化对比表。</pre>
+      <div class="example-meta">
+        <span class="diff hard">高级</span>
+        <span>多站点 + 多维度 + 生成</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🧠</span>
+        <div>
+          <h3 class="example-title">网页巡检</h3>
+          <p class="example-desc">定期打开一组页面,检查关键元素是否存在、加载是否成功。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">巡检以下页面,每个页面记录:HTTP 状态、最终 URL、
+页面 title 是否存在、h1 是否存在、body 文本长度是否 > 0。
+页面列表:
+  1. https://example.com
+  2. https://news.ycombinator.com
+  3. https://github.com
+最后生成一份巡检报告,标明哪些页面有问题。</pre>
+      <div class="example-meta">
+        <span class="diff medium">进阶</span>
+        <span>多页 + 健康检查</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🔁</span>
+        <div>
+          <h3 class="example-title">登录 + 数据获取流水线</h3>
+          <p class="example-desc">先登录(用户给 cookies 或手动登录),再在登录后页面取数据,最后登出。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://github.com,检查是否已登录,
+如果未登录就停住让我手动登录(登录完告诉我一声),
+登录后打开 https://github.com/platonai/Browser4,
+提取我自己的 issue 列表里最近 5 条,然后把 cookies 存到
+本地 github_session.json 供下次使用。</pre>
+      <div class="example-meta">
+        <span class="diff hard">高级</span>
+        <span>登录 + 数据 + 持久化</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">💬</span>
+        <div>
+          <h3 class="example-title">agent-supervise 插话干预</h3>
+          <p class="example-desc">agent 跑到一半卡住?supervise 模式手动接管一次,再让它继续。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">启动 agent-supervise 模式:让 agent 打开 https://github.com,
+尝试自动登录(会失败,因为需要账号密码),
+当 agent 提示让我手动登录时,我登录完按回车,
+agent 继续执行:打开 Browser4 仓库,读 README 第一屏。</pre>
+      <div class="example-meta">
+        <span class="diff hard">高级</span>
+        <span>agent-supervise + 手动接管</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🧠</span>
+        <div>
+          <h3 class="example-title">agent interrupt / resume</h3>
+          <p class="example-desc">用 supervise 的 interrupt 打断正在跑的任务,换个 prompt 再 resume。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">启动 agent 任务:打开 example.com,
+等它开始执行 goto 时,用 interrupt 打断它,
+然后改任务为:打开 news.ycombinator.com,读前 5 条标题,
+resume 让它继续,等它最终完成后告诉我结果。</pre>
+      <div class="example-meta">
+        <span class="diff hard">高级</span>
+        <span>agent interrupt / resume</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+  </div>
+</section>
+
+<!-- ===================================================== -->
+<!-- 9. 高级技巧                                            -->
+<!-- ===================================================== -->
+<section class="category cat-advanced" id="cat-advanced">
+  <div class="cat-head">
+    <div class="cat-icon">🔧</div>
+    <div>
+      <h2 class="cat-title">高级技巧 · 开发与调试</h2>
+      <p class="cat-desc">eval 注入 JS、对话框处理、iframe 穿透、网络拦截——深入到浏览器底层。</p>
+    </div>
+    <span class="cat-badge">7 个案例</span>
+  </div>
+  <div class="examples">
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">⚡</span>
+        <div>
+          <h3 class="example-title">运行自定义 JS</h3>
+          <p class="example-desc">在页面上下文里执行任意 JS,读取或修改 DOM。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://example.com,
+在页面上下文里运行这段 JS:
+  document.querySelectorAll('a').forEach(a => {
+    a.setAttribute('target', '_blank');
+    a.style.border = '1px dashed #58a6ff';
+  });
+然后截一张图保存到 links_highlighted.png。</pre>
+      <div class="example-meta">
+        <span class="diff medium">进阶</span>
+        <span>eval DOM + screenshot</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">💬</span>
+        <div>
+          <h3 class="example-title">对话框处理</h3>
+          <p class="example-desc">accept / dismiss alert / confirm / prompt 三种弹窗。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开一个有 alert 的测试页面
+(如果没有就打开 httpbin.org 随便一个端点),
+然后在页面里执行: alert('hello from Browser4');
+截住这个 alert,接受它,然后告诉我对话框的文字。</pre>
+      <div class="example-meta">
+        <span class="diff medium">进阶</span>
+        <span>dialog.handle</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🖼️</span>
+        <div>
+          <h3 class="example-title">iframe / shadow DOM 穿透</h3>
+          <p class="example-desc">常规选择器看不到的元素,进到正确的 frame 或 shadow root 里再读。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://example.com,
+检查页面里有没有 iframe 或 shadow DOM,
+如果有就进入它,列出里面可访问的文本节点;
+如果没有就直接在主文档里找一个带 data-* 属性的元素,
+把它的 tag 名和所有 attribute 列出来。</pre>
+      <div class="example-meta">
+        <span class="diff hard">高级</span>
+        <span>frame switching / shadow</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🎯</span>
+        <div>
+          <h3 class="example-title">文件上传</h3>
+          <p class="example-desc">找到 input[type=file],把本地文件塞进去,再提交。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://example.com,
+在页面里找一个 file input(如果没有就执行 
+document.body.innerHTML = '&lt;input type=file id=f/&gt;'),
+然后把项目里任意一个 .md 文件上传到这个 input,
+最后告诉我 input.files 里有几个文件、文件名是什么。</pre>
+      <div class="example-meta">
+        <span class="diff hard">高级</span>
+        <span>upload + eval + file path</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🛡️</span>
+        <div>
+          <h3 class="example-title">网络请求拦截 / HAR</h3>
+          <p class="example-desc">抓网络请求列表、block 指定 URL、导出 HAR 用于离线复盘。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://news.ycombinator.com,
+等页面加载完,把这次导航产生的所有 XHR / fetch 请求
+列出来(method、URL、status、timing),按 size 排序前 5 个,
+并把完整的 HAR 导出保存到 hn.har。</pre>
+      <div class="example-meta">
+        <span class="diff hard">高级</span>
+        <span>network interception</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🛡️</span>
+        <div>
+          <h3 class="example-title">network-route / unroute URL 拦截</h3>
+          <p class="example-desc">拦截指定 URL,返回 mock 响应或禁止请求,测试页面在断网状态下的表现。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://example.com,
+先列出当前所有 network routes(应该为空),
+添加一条 route:拦截所有 .png 请求返回空 204,
+刷新页面后列出 network-requests,
+确认有图片请求被 route 掉,最后 unroute 恢复。</pre>
+      <div class="example-meta">
+        <span class="diff medium">进阶</span>
+        <span>network-route / network-requests</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">⚙️</span>
+        <div>
+          <h3 class="example-title">profiler-start / stop CPU profile</h3>
+          <p class="example-desc">让浏览器跑一次完整的 Performance Profiler,把 CPU profile 导出。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://news.ycombinator.com,
+profiler-start 开始 CPU profile,
+等 10 秒后 profiler-stop 停止,
+把这次 profile 的结果文件路径告诉我,
+再把 profiler 输出里 top 3 耗时函数列出来。</pre>
+      <div class="example-meta">
+        <span class="diff hard">高级</span>
+        <span>profiler-start / profiler-stop</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+  </div>
+</section>
+
+<!-- ===================================================== -->
+<!-- 10. HTMLSnapshot + X-SQL                                -->
+<!-- ===================================================== -->
+<section class="category cat-sql" id="cat-sql">
+  <div class="cat-head">
+    <div class="cat-icon">🗄️</div>
+    <div>
+      <h2 class="cat-title">HTMLSnapshot + X-SQL</h2>
+      <p class="cat-desc">把 DOM 当成表,用 SQL 查——Browser4 独有的查询引擎。选器像列名,页面像一行数据。</p>
+    </div>
+    <span class="cat-badge">5 个案例</span>
+  </div>
+  <div class="examples">
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">📋</span>
+        <div>
+          <h3 class="example-title">全站链接 SELECT</h3>
+          <p class="example-desc">把页面上所有 a 标签的 href 和文字当成一个 SQL 表,用 SELECT 一把抓。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://news.ycombinator.com,对首页做 HTMLSnapshot,
+然后用 SQL 查询:
+  SELECT a.href, a.text FROM a
+  WHERE a.text IS NOT NULL AND a.text != ''
+取前 10 条。</pre>
+      <div class="example-meta">
+        <span class="diff easy">入门</span>
+        <span>htmlsnapshot query + SQL</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🎯</span>
+        <div>
+          <h3 class="example-title">WHERE 条件过滤</h3>
+          <p class="example-desc">用 LIKE / REGEXP / IN 精准筛选链接。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://news.ycombinator.com,
+用 X-SQL 查询所有指向 github.com 的链接:
+  SELECT a.href, a.text FROM a
+  WHERE a.href LIKE '%github.com%'
+ORDER BY a.text
+把结果列出来。</pre>
+      <div class="example-meta">
+        <span class="diff easy">入门</span>
+        <span>WHERE + LIKE</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">📊</span>
+        <div>
+          <h3 class="example-title">GROUP BY 域名聚合</h3>
+          <p class="example-desc">把 href 里的域名部分截出来,统计各域名在页面出现多少次。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://news.ycombinator.com,
+用 SQL 把 a.href 按域名聚合:
+  SELECT substring_index(substring_index(a.href, '/', 3), '//', -1) AS domain,
+         COUNT(*) AS cnt
+  FROM a
+  WHERE a.href LIKE 'http%'
+  GROUP BY domain
+  ORDER BY cnt DESC
+取前 10 行。</pre>
+      <div class="example-meta">
+        <span class="diff medium">进阶</span>
+        <span>substring + GROUP BY</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🔗</span>
+        <div>
+          <h3 class="example-title">多选择器 UNION</h3>
+          <p class="example-desc">把不同标签的查询 UNION 到一起,拼出一个统一视图。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://example.com,
+用 X-SQL 查询页面上所有 h2 标题和所有 a 链接,
+把它们合并成一张 "nodes" 表:
+  SELECT 'h2' AS tag, h2.text AS content, NULL AS href FROM h2
+  UNION ALL
+  SELECT 'a'  AS tag, a.text AS content, a.href AS href   FROM a
+  WHERE content IS NOT NULL
+ORDER BY tag, content
+前 15 条。</pre>
+      <div class="example-meta">
+        <span class="diff medium">进阶</span>
+        <span>UNION ALL 跨选择器</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🔍</span>
+        <div>
+          <h3 class="example-title">htmlsnapshot grep 正则搜索</h3>
+          <p class="example-desc">不写 SQL,直接用正则在快照里 grep 关键信息。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://news.ycombinator.com,
+用 snapshot-grep 搜索页面里所有 "points" 后面带数字的模式,
+再用 -w (whole word) 搜索 "Comment" 这个词,
+把两处结果分别告诉我。</pre>
+      <div class="example-meta">
+        <span class="diff easy">入门</span>
+        <span>snapshot-grep -w -F -v</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+  </div>
+</section>
+
+<!-- ===================================================== -->
+<!-- 11. 爬虫与调度                                          -->
+<!-- ===================================================== -->
+<section class="category cat-crawl" id="cat-crawl">
+  <div class="cat-head">
+    <div class="cat-icon">🕷️</div>
+    <div>
+      <h2 class="cat-title">爬虫 · Loop 定时 · Batch 脚本化</h2>
+      <p class="cat-desc">单个会话太简单?用 Loop 定时巡检出报告,Batch 串成工作流,WebMiner 带 checkpoint 批量跑。</p>
+    </div>
+    <span class="cat-badge">5 个案例</span>
+  </div>
+  <div class="examples">
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">⏰</span>
+        <div>
+          <h3 class="example-title">Loop 定时巡检 + 差异报告</h3>
+          <p class="example-desc">每隔 15 分钟检查 Hacker News 首页有没有新内容,有变化就把差异列出来。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">启动一个 loop 任务,每 15 分钟运行一次:
+  1) 打开 https://news.ycombinator.com
+  2) 做 HTMLSnapshot
+  3) 和上一次的快照做 diff-snapshot
+  4) 如果有变化,把新增/删除的标题列出来
+跑 4 次后停止,把 4 次巡检的汇总报告给我。</pre>
+      <div class="example-meta">
+        <span class="diff hard">高级</span>
+        <span>loop + diff-snapshot</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">📜</span>
+        <div>
+          <h3 class="example-title">Batch 连续操作脚本</h3>
+          <p class="example-desc">不用一个 session 做太多事,用 batch 把一串命令串成一个工作流。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">用 batch 顺序执行:
+  open --fresh https://example.com
+  goto https://news.ycombinator.com
+  snapshot --stdout
+  screenshot screenshots/hn.png
+  close
+把每一步的结果告诉我,任何一步失败就停(--bail)。</pre>
+      <div class="example-meta">
+        <span class="diff medium">进阶</span>
+        <span>batch --bail</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">⛏️</span>
+        <div>
+          <h3 class="example-title">WebMiner 批量挖站</h3>
+          <p class="example-desc">给一个种子 URL,让 WebMiner 自动爬 N 层深度,结果落地到目录。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">对 https://example.com 跑一次 WebMiner:
+  - max-depth = 2
+  - max-pages = 20
+  - output-dir = ./webdb/example
+完成后把抓到的页面数量、每个页面的 title 和主文本摘要列出来。</pre>
+      <div class="example-meta">
+        <span class="diff hard">高级</span>
+        <span>webminer / webdb-export</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🔁</span>
+        <div>
+          <h3 class="example-title">Loop 任务管理(暂停/续跑/停)</h3>
+          <p class="example-desc">一个 loop 任务可以中途 pause 再 resume,历史会被保留,重启不丢。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">启动一个 loop 任务:每 10 分钟打开 https://example.com
+取 title,跑 6 次。任务名叫 "example-titles"。
+3 分钟后 pause 它,再 2 分钟后 resume,等它跑完。
+最后用 loop history 把 6 次的结果列出来,
+并把 loop status 的 JSON 也给我。</pre>
+      <div class="example-meta">
+        <span class="diff hard">高级</span>
+        <span>loop pause/resume/history</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🔌</span>
+        <div>
+          <h3 class="example-title">scrape + summarize 组合</h3>
+          <p class="example-desc">scrape 提取主文本,summarize 生成摘要,两个 CLI 命令串起来。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://news.ycombinator.com,
+用 scrape 提取首页正文,
+再用 summarize 生成一句话摘要,
+最后把 scrape 的字符数和 summarize 的摘要一起给我。</pre>
+      <div class="example-meta">
+        <span class="diff medium">进阶</span>
+        <span>scrape + summarize</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+  </div>
+</section>
+
+<!-- ===================================================== -->
+<!-- 12. CLI 精粒度与开发                                     -->
+<!-- ===================================================== -->
+<section class="category cat-cli" id="cat-cli">
+  <div class="cat-head">
+    <div class="cat-icon">🖥️</div>
+    <div>
+      <h2 class="cat-title">CLI 精粒度 · 开发与调试</h2>
+      <p class="cat-desc">不想启动浏览器?attach 到已有的 Chrome。需要 state 续跑?cookie/localstorage 精确读写。</p>
+    </div>
+    <span class="cat-badge">5 个案例</span>
+  </div>
+  <div class="examples">
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🔗</span>
+        <div>
+          <h3 class="example-title">Attach 到现有 Chrome</h3>
+          <p class="example-desc">不想让 Browser4 启动新浏览器?用 CDP endpoint、Chrome 扩展,或本地 remote-debugging 端口直接 attach。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">列出当前能 attach 的浏览器通道。
+然后 attach 到列表里的第一个(CDP endpoint),
+告诉我它的版本、有多少个 tab、当前活跃的 URL。</pre>
+      <div class="example-meta">
+        <span class="diff medium">进阶</span>
+        <span>attach list → attach --cdp</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🍪</span>
+        <div>
+          <h3 class="example-title">Cookie 精确读写</h3>
+          <p class="example-desc">列出、读取、设置、删除特定域名的 cookie,用于自动登录态维护。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://example.com,
+列出当前所有 cookies,
+然后找到 name 包含 "sid" 或 "session" 的 cookie,
+读出它的 value、domain、expires,
+再设一个新 cookie(b4test=hello),验证它真的被 set 了。</pre>
+      <div class="example-meta">
+        <span class="diff medium">进阶</span>
+        <span>cookie-list / cookie-get / cookie-set</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">💾</span>
+        <div>
+          <h3 class="example-title">state-save / state-load</h3>
+          <p class="example-desc">一次会话跑完,把完整浏览器状态存到磁盘,下次直接 load 回来续跑。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://github.com,检查当前是否有登录态。
+  - 如果已登录:state-save 到 github_state.json
+  - 如果未登录:让我手动登录,等我提示"好了"后 state-save
+然后关闭会话。
+新的会话里用 state-load github_state.json,
+再打开 https://github.com,应该还是登录态。验证一下。</pre>
+      <div class="example-meta">
+        <span class="diff hard">高级</span>
+        <span>state-save / state-load</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">📐</span>
+        <div>
+          <h3 class="example-title">Resize + 可见性验证</h3>
+          <p class="example-desc">把窗口调到不同尺寸,用 is-visible / is-enabled / wait 验证关键元素状态。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://example.com,
+把窗口 resize 到手机尺寸 375x667,
+告诉我 h1 是否可见、有多少个链接还在 viewport 里,
+再 resize 到桌面尺寸 1440x900,
+同样指标再读一遍,对比两版差异。</pre>
+      <div class="example-meta">
+        <span class="diff easy">入门</span>
+        <span>resize + is-visible + is-enabled</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">📈</span>
+        <div>
+          <h3 class="example-title">Web Vitals 性能采集</h3>
+          <p class="example-desc">LCP / FID / CLS / INP——直接在浏览器里跑 performance API。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://news.ycombinator.com,
+等页面完全加载,
+用 vitals / web-vitals 采集这次导航的 Core Web Vitals,
+告诉我 LCP、FID(如果有)、CLS,
+以及 performance.now() 从导航开始到现在过了多少毫秒。</pre>
+      <div class="example-meta">
+        <span class="diff medium">进阶</span>
+        <span>vitals / web-vitals / eval</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+  </div>
+</section>
+
+<!-- ===================================================== -->
+<!-- 13. PowerCSS :expr() 视觉选择器                          -->
+<!-- ===================================================== -->
+<section class="category cat-powercss" id="cat-powercss">
+  <div class="cat-head">
+    <div class="cat-icon">🎛️</div>
+    <div>
+      <h2 class="cat-title">PowerCSS <code>:expr()</code> — 视觉特征选择器</h2>
+      <p class="cat-desc">Browser4 独有的扩展:用 width / height / top / left / char / img / a / sibling / dep 等 13 个数值特征在 CSS 里过滤 DOM。页面结构会变,视觉布局不会变。</p>
+    </div>
+    <span class="cat-badge">7 个案例</span>
+  </div>
+  <div class="examples">
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🛒</span>
+        <div>
+          <h3 class="example-title">电商主图自动识别</h3>
+          <p class="example-desc">用 <code>:expr(width > 400)</code> 直接捞主图,不用猜它的 CSS class。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://www.amazon.com,
+用 X-SQL + PowerCSS 找一张主图:
+  SELECT DOM_FIRST_IMG(DOM, 'img:expr(width > 400)') AS hero
+  FROM DOM_LOAD_AND_SELECT(CURRENT_URL, ':root')
+把主图的 src 和 width/height 告诉我。</pre>
+      <div class="example-meta">
+        <span class="diff medium">进阶</span>
+        <span>:expr + DOM_FIRST_IMG</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">📐</span>
+        <div>
+          <h3 class="example-title">正文主栏定位(width + left + char)</h3>
+          <p class="example-desc">主栏通常宽、靠左、文本多,用三个特征交叉命中。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://news.ycombinator.com,
+找主内容列:
+  SELECT DOM_FIRST_TEXT(DOM, 'div:expr(width > 400 && left > 100 && char > 500)')
+  FROM DOM_LOAD_AND_SELECT(CURRENT_URL, ':root')
+把匹配到的 div 的 width、left、char、DOM_CSS_SELECTOR 列出来。</pre>
+      <div class="example-meta">
+        <span class="diff medium">进阶</span>
+        <span>多特征 && 组合</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🔗</span>
+        <div>
+          <h3 class="example-title">导航链接 vs 正文链接区分</h3>
+          <p class="example-desc">导航栏的链接一般 left 小、sibling 多、width 小——正文的相反。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://example.com,
+分别统计:
+  a) 导航链接: a:expr(left < 100 && sibling > 10) 的数量和文字长度分布
+  b) 正文链接: a:expr(left > 100 && sibling < 5) 的数量和文字长度分布
+把两类链接分别列前 5 条。</pre>
+      <div class="example-meta">
+        <span class="diff medium">进阶</span>
+        <span>位置 + sibling 特征</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🧹</span>
+        <div>
+          <h3 class="example-title">噪音块过滤(正文提取增强)</h3>
+          <p class="example-desc">排除 img/a 多但 text 少的 div,只留真正有内容的块。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://news.ycombinator.com,
+过滤掉小 div、纯图片块、导航块:
+  SELECT DOM_TEXT(DOM), DOM_WIDTH(DOM), DOM_CHAR(DOM), DOM_IMG(DOM), DOM_A(DOM)
+  FROM DOM_LOAD_AND_SELECT(CURRENT_URL,
+    'div:expr(width > 200 && height > 50 && char > 100 && img == 0 && a < 3)')
+ORDER BY DOM_CHAR(DOM) DESC
+取前 5 行。</pre>
+      <div class="example-meta">
+        <span class="diff medium">进阶</span>
+        <span>img/a 特征 + 噪音过滤</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">📱</span>
+        <div>
+          <h3 class="example-title">响应式列数检测</h3>
+          <p class="example-desc">看 <code>:expr(width / height)</code> 的分位数分布,自动推断当前 viewport 下有几列。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://example.com,
+把窗口 resize 到 1440x900,
+统计所有可见 div 的 width 分布(用 expr 做条件筛选:
+  div:expr(width > 200 && width < 800 && height > 100 && height < 400)
+),然后告诉我:
+  - 中间 50% 分位数的 width 是多少
+  - 如果把页面里所有匹配的 div 按 left 分组,能分成几列</pre>
+      <div class="example-meta">
+        <span class="diff hard">高级</span>
+        <span>width 分布 + left 分组</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🎁</span>
+        <div>
+          <h3 class="example-title">商品卡批量识别</h3>
+          <p class="example-desc">商品卡通常:一张图 + 适中文字 + 固定尺寸区间。用组合特征一把抓。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://www.amazon.com 搜索页(随便搜个东西),
+批量识别商品卡:
+  SELECT DOM_ALL_SLIM_HTML(DOM,
+    'div:expr(img == 1 && a > 0 && width > 150 && width < 350 && height > 200 && height < 500 && char > 20)')
+  FROM DOM_LOAD_AND_SELECT(CURRENT_URL, ':root')
+然后告诉我:
+  - 匹配到多少张商品卡
+  - 前 3 张的 width、height、char、img、a 各是多少
+  - 如果匹配不到,说明可能 viewport 太小,resize 到 1440x900 再试一次</pre>
+      <div class="example-meta">
+        <span class="diff hard">高级</span>
+        <span>img==1 + 多特征组合 + DOM_ALL_*</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🔄</span>
+        <div>
+          <h3 class="example-title">Fallback 链:多选择器依次尝试</h3>
+          <p class="example-desc">先试稳定的 CSS class,失败再退化到 :expr() 视觉特征兜底。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">打开 https://www.amazon.com 商品页,
+尝试依次取主图:
+  1) #landingImage → data-old-hires
+  2) #imgTagWrapperId img → src
+  3) img:expr(width > 400 && height > 400) → src
+  4) img:expr(width * height > 100000) → src
+把真正命中的那一行告诉我,
+并说明前几行为什么没命中(如果有的话)。</pre>
+      <div class="example-meta">
+        <span class="diff hard">高级</span>
+        <span>Fallback 链 + area 特征</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy>📋 复制</button>
+        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+      </div>
+    </article>
+
+  </div>
+</section>
+
+</main>
+
+<footer class="page-foot">
+  <p>Browser4 — 在浏览器里跑 agent。<br>
+  每个案例都可以直接复制到 <code>browser4-cli agent run -i</code> 或
+  <a href="/agent.html">Agent 控制台</a>运行。</p>
+  <p style="margin-top:8px;font-size:11px;">
+    还想看 CLI 级别的命令?试试
+    <code><a href="/status.html">status.html</a></code> 系统监控面板、
+    <code><a href="/pages.html">pages.html</a></code> 页面截图面板。
+  </p>
+</footer>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+"use strict";
+
+// ---------- theme toggle ----------
+(() => {
+  const btn = document.getElementById('themeBtn');
+  const THEME_KEY = 'b4.showcase.theme';
+  btn.addEventListener('click', () => {
+    const root = document.documentElement;
+    const cur = root.dataset.theme;
+    const next = cur === 'dark' ? 'light' : 'dark';
+    root.dataset.theme = next;
+    try { localStorage.setItem(THEME_KEY, next); } catch (ignored) {}
+  });
+})();
+
+// ---------- copy prompt ----------
+const toast = document.getElementById('toast');
+let toastTimer = null;
+function showToast(msg, ok) {
+  toast.textContent = msg;
+  toast.classList.toggle('ok', !!ok);
+  toast.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.remove('show'), 1800);
+}
+
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-copy]');
+  if (!btn) return;
+  const box = btn.closest('.example')?.querySelector('.prompt-box');
+  if (!box) return;
+  const text = box.textContent.trim();
+  navigator.clipboard.writeText(text).then(() => {
+    showToast('已复制到剪贴板', true);
+  }, () => {
+    // Fallback: temp textarea
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); showToast('已复制', true); }
+    catch (err) { showToast('复制失败: ' + err.message, false); }
+    document.body.removeChild(ta);
+  });
+});
+
+// ---------- smooth scroll for hash nav ----------
+document.querySelectorAll('a[href^="#cat-"]').forEach(a => {
+  a.addEventListener('click', (e) => {
+    const id = a.getAttribute('href');
+    const el = document.querySelector(id);
+    if (!el) return;
+    e.preventDefault();
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    history.replaceState(null, '', id);
+  });
+});
+</script>
+</body>
+</html>

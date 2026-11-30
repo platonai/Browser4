@@ -1288,21 +1288,23 @@
 <!-- ---------- floating dot nav: one dot per task in the active session ---------- -->
 <nav id="taskNav" class="task-nav hidden" aria-label="任务切换"></nav>
 
+<!-- ---------- sidebar opener: only visible when sidebar is collapsed ---------- -->
+<button id="sidebarToggle" class="btn small ghost sidebar-opener" type="button" aria-expanded="false"
+  aria-controls="sidebar" title="展开工作区与会话侧边栏">☰</button>
+
 <!-- ---------- right column: header, run panel, result ---------- -->
 <div class="wrap">
   <header class="top">
-    <button id="sidebarToggle" class="btn small ghost sidebar-opener" type="button" aria-expanded="false"
-      aria-controls="sidebar" title="展开工作区与会话侧边栏">☰</button>
     <div class="brand">
       <div class="logo" aria-hidden="true">B4</div>
       <h1>Browser4</h1>
     </div>
     <div class="top-right">
-      <span id="backendPill" class="pill idle">正在检查后端…</span>
       <button id="openBrowsersBtn" class="btn small ghost" type="button" title="查看所有可用浏览器通道">🌐 浏览器</button>
       <div class="top-links">
-        <a id="linkStatus" class="btn small ghost" href="/status.html" target="_blank" rel="noopener">状态面板</a>
-        <a id="linkPages" class="btn small ghost" href="/pages.html" target="_blank" rel="noopener">页面截图</a>
+        <a id="linkShowcase" class="btn small ghost" href="/showcase.html" rel="noopener">📚 案例</a>
+        <a id="linkStatus" class="btn small ghost" href="/status.html" target="_blank" rel="noopener">📊 状态</a>
+        <a id="linkPages" class="btn small ghost" href="/pages.html" target="_blank" rel="noopener">📸 截图</a>
       </div>
       <button id="openSettingsBtn" class="btn small ghost" type="button" title="会话、后端地址与已有任务">⚙ 设置</button>
     </div>
@@ -1410,7 +1412,7 @@
           <button id="refreshWorkspacesBtn" class="btn small ghost" type="button" title="重新读取工作区列表">⟳</button>
           <span class="spacer"></span>
           <button id="minComposerBtn" class="btn small ghost" type="button" title="最小化输入框" aria-label="最小化">—</button>
-          <button id="submitBtn" class="btn primary icon" type="button" title="开始任务（Ctrl+Enter / Shift+Enter）" aria-label="开始任务">↑</button>
+          <button id="submitBtn" class="btn primary icon" type="button" title="开始任务（Enter）" aria-label="开始任务">↑</button>
         </div>
         <!-- Task-scoped LLM overrides.  There is no separate provider picker: every model
              is grouped under its provider with <optgroup>, so picking a model IS picking the
@@ -2626,6 +2628,7 @@
   // ---------------------------------------------------------------------------
   function setBackendPill(up, detail) {
     const pill = $('backendPill');
+    if (!pill) return;
     if (up === true) {
       pill.className = 'pill ok';
       pill.textContent = '后端已连接';
@@ -3993,7 +3996,7 @@
     btn.textContent = stop ? '■' : '↑';
     btn.title = stop
       ? '停止任务'
-      : (running ? '发送插话（Ctrl+Enter / Shift+Enter）' : '开始任务（Ctrl+Enter / Shift+Enter）');
+      : (running ? '发送插话（Enter）' : '开始任务（Enter）');
     btn.setAttribute('aria-label', stop ? '停止任务' : (running ? '发送' : '开始任务'));
   }
 
@@ -4932,9 +4935,6 @@
     input.addEventListener('keydown', (event) => {
       if (event.isComposing) return;
       if (event.key !== 'Enter') return;
-      // Ctrl+Enter (⌘+Enter) and Shift+Enter submit; a bare Enter stays a newline so a
-      // multi-line task can be written without sending it half-way through.
-      if (!event.ctrlKey && !event.metaKey && !event.shiftKey) return;
       event.preventDefault();
       void submitTask();
     });

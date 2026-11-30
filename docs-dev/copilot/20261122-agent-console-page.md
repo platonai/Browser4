@@ -1,6 +1,6 @@
 # Agent 控制台：`agent run -i` 的单文件网页版
 
-> 状态：已实现（2026-11-22）。入口：`browser4-rest/src/main/resources/static/agent.html`（`http://<backend>/agent.html`，`/agent` 302 到它）。
+> 状态：已实现（2026-11-22）。入口：`browser4-rest/src/main/resources/static/agent.html`。后端三个入口都会 302 到它：根路径 `/`、短路径 `/agent`、完整路径 `/agent.html`；查询串（如 `?session=…`）会透传。
 
 ## 1. 目标与边界
 
