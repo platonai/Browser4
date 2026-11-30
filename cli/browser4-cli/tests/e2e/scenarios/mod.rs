@@ -1042,6 +1042,20 @@ pub(crate) const SCENARIOS: &[ScenarioDef] = &[
         exclusion_reason: None,
         estimated_duration_ms: None,
     },
+    // ── Real-browser channel launch scenarios (ServiceLoader-discovered plugins) ──
+    ScenarioDef {
+        name: "test_e2e_channel_variants_real_browser",
+        short_name: "test_channel_variants",
+        requires_browser4: true,
+        restart_browser4: false,
+        test_count: 1,
+        test_fn: browser::test_channel_variants,
+        group: Some("channel"),
+        level: ScenarioLevel::Extended,
+        exclude_by_default: true,
+        exclusion_reason: Some("requires alternative browser binaries (brave, ego-lite, cloakbrowser, etc.) installed on the test machine"),
+        estimated_duration_ms: Some(30_000),
+    },
     // ── Mouse fixture scenarios ──────────────────────────────────
     ScenarioDef {
         name: "test_e2e_mouse_click_variants",

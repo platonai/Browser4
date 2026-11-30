@@ -33498,38 +33498,21 @@ fn validate_command_semantics(
     parsed: &HashMap<String, Value>,
 ) -> Result<(), String> {
     if command == "open" {
-        // A managed launch can only start channels the backend knows how to
-        // resolve: Chrome (the default), Brave, ego lite, and CloakBrowser.
-        // Everything else — e.g. `msedge`, which `attach` accepts — has no
-        // managed-launch support and would fail at launch time inside the
-        // backend, after the session was already created; reject it here instead.
+        // Channel validation is left to the backend's BrowserBinaryResolverRegistry:
+        // ServiceLoader-discovered plugins (brave, ego-lite, cloakbrowser, moli,
+        // obscura, lightpanda …) are all launchable, and the backend's error
+        // message already lists every known channel alias.  A hard-coded CLI
+        // whitelist would silently fall behind new plugins.
+        //
+        // The only shape check here is structural -- `--channel` must parse as
+        // a string (or valueless `true`), because the backend does not accept
+        // any other JSON shape for this field.
         if let Some(raw) = parsed.get("channel") {
             match raw {
-                Value::String(value) => match daemon::BrowserChannel::from_str(value.trim()) {
-                    Some(daemon::BrowserChannel::Chrome)
-                    | Some(daemon::BrowserChannel::Brave)
-                    | Some(daemon::BrowserChannel::EgoLite) => {}
-                    // CloakBrowser has no attachable channel of its own (its
-                    // binary is called chrome, so a process scan cannot tell it
-                    // from Chrome), but it IS a managed-launch channel: the
-                    // backend resolver finds the user-installed binary.
-                    _ if is_cloakbrowser_channel(Some(value)) => {}
-                    Some(other) => {
-                        return Err(format!(
-                            "invalid --channel '{value}' for open: managed launch supports only \
-                             'chrome' (the default), 'brave', 'ego-lite', and 'cloakbrowser'; '{other}' can only be used \
-                             with attach --cdp"
-                        ))
-                    }
-                    None => {
-                        return Err(format!(
-                            "invalid --channel '{value}' for open: managed launch supports only \
-                             'chrome' (the default), 'brave', 'ego-lite', and 'cloakbrowser'"
-                        ))
-                    }
-                },
-                // A valueless `--channel` parses as `true`; no other JSON shape
-                // can be a channel name either.
+                Value::String(_) => {} // backend validates the name
+                // A valueless `--channel` parses as `true`; that's also fine,
+                // it means the user wrote `--channel` without a value.
+                Value::Bool(true) => {}
                 _ => {
                     return Err(
                         "invalid --channel for open: expected a channel name (e.g. --channel=brave)"
