@@ -31,11 +31,14 @@ object BrowserBinaryResolverRegistry {
     /**
      * 内建代码注册 resolver —— 作为未配置 channel 的兜底。
      *
-     * 保留四个：
+     * 保留六个：
      * - Chrome（默认通道，stealthInjectable=true，二进制由外部库查找）
      * - Ego Lite（指纹浏览器，stealthInjectable=false + WebRTC policy 硬化）
      * - Lightpanda（非 Chromium 内核的 Rust 浏览器，stealthInjectable=true）
      * - Brave（Chromium fork，stealthInjectable=true，跨平台查找）
+     * - Obscura（非 Chromium 内核，内建 stealth）
+     * - CloakBrowser（源码级指纹补丁的 stealth Chromium，stealthInjectable=false，
+     *   二进制由用户自备，从 `~/.cloakbrowser/chromium-*` 解析）
      *
      * 其余 Chromium 衍生浏览器（Edge / Vivaldi / 自定义 build …）
      * 全部走配置驱动 —— 在 application.properties 加 browser.channel.<name>.* 即可。
@@ -47,6 +50,7 @@ object BrowserBinaryResolverRegistry {
         MoliBinaryResolver(),
         BraveBinaryResolver(),
         ObscuraBinaryResolver(),
+        CloakBrowserBinaryResolver(),
     )
 
     private val resolversField = mutableListOf<BrowserBinaryResolver>()
@@ -158,6 +162,11 @@ object BrowserBinaryResolverRegistry {
     /** Obscura resolver，便于直接引用。 */
     val obscuraResolver: BrowserBinaryResolver by lazy {
         resolvers.first { it.id == "obscura" }
+    }
+
+    /** CloakBrowser resolver，便于直接引用。 */
+    val cloakBrowserResolver: BrowserBinaryResolver by lazy {
+        resolvers.first { it.id == "cloakbrowser" }
     }
 
     /**

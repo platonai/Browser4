@@ -84,10 +84,22 @@ class B4ConstantsTest {
     }
 
     @Test
+    @DisplayName("CloakBrowser is a fingerprint browser and owns its own stealth")
+    fun cloakBrowserChannelOwnsItsOwnStealth() {
+        for (channel in listOf("cloakbrowser", "cloak-browser", "cloak browser", "cloak", "CloakBrowser", " CLOAK ")) {
+            assertTrue(B4Constants.isCloakBrowserChannel(channel), "channel: $channel")
+            assertTrue(B4Constants.isFingerprintBrowserChannel(channel), "channel: $channel")
+            // Its patches are compiled into the binary; Browser4 must not stack a second layer.
+            assertFalse(B4Constants.stealthAppliesTo(channel), "channel: $channel")
+        }
+    }
+
+    @Test
     @DisplayName("ordinary channels keep Browser4's stealth layer")
     fun ordinaryChannelsKeepBrowser4Stealth() {
         for (channel in listOf(null, "", "  ", "chrome", "google-chrome", "msedge", "firefox")) {
             assertFalse(B4Constants.isEgoLiteChannel(channel), "channel: $channel")
+            assertFalse(B4Constants.isCloakBrowserChannel(channel), "channel: $channel")
             assertTrue(B4Constants.stealthAppliesTo(channel), "channel: $channel")
         }
     }

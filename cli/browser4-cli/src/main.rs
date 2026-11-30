@@ -3442,6 +3442,22 @@ fn is_egolite_channel(channel: Option<&str>) -> bool {
         .unwrap_or(false)
 }
 
+/// True when the channel names CloakBrowser (`open --channel cloakbrowser`).
+///
+/// CloakBrowser is a managed-launch channel only: its binary is a stealth
+/// Chromium named `chrome[.exe]`, so `attach --cdp` cannot tell it apart from
+/// Chrome and stays unsupported (attach to its endpoint instead).
+fn is_cloakbrowser_channel(channel: Option<&str>) -> bool {
+    channel
+        .map(|c| {
+            matches!(
+                c.trim().to_ascii_lowercase().as_str(),
+                "cloakbrowser" | "cloak-browser" | "cloak browser" | "cloak"
+            )
+        })
+        .unwrap_or(false)
+}
+
 /// Try to open a URL in the browser matching the requested attach channel.
 ///
 /// Returns `true` only when **that browser** was spawned with the URL. With an
@@ -3510,6 +3526,7 @@ fn channel_browser_label(channel: Option<&str>) -> &'static str {
     match channel {
         Some(c) if is_egolite_channel(Some(c)) => "ego (lite)",
         Some(c) if is_edge_channel(Some(c)) => "Microsoft Edge",
+        Some(c) if is_cloakbrowser_channel(Some(c)) => "CloakBrowser",
         Some(_) => "Google Chrome",
         None => "the default browser",
     }
@@ -33482,27 +33499,32 @@ fn validate_command_semantics(
 ) -> Result<(), String> {
     if command == "open" {
         // A managed launch can only start channels the backend knows how to
-        // resolve: Chrome (the default), Brave, and ego lite. Everything else —
-        // e.g. `msedge`, which `attach` accepts — has no managed-launch support
-        // and would fail at launch time inside the backend, after the session
-        // was already created; reject it here instead.
+        // resolve: Chrome (the default), Brave, ego lite, and CloakBrowser.
+        // Everything else — e.g. `msedge`, which `attach` accepts — has no
+        // managed-launch support and would fail at launch time inside the
+        // backend, after the session was already created; reject it here instead.
         if let Some(raw) = parsed.get("channel") {
             match raw {
                 Value::String(value) => match daemon::BrowserChannel::from_str(value.trim()) {
                     Some(daemon::BrowserChannel::Chrome)
                     | Some(daemon::BrowserChannel::Brave)
                     | Some(daemon::BrowserChannel::EgoLite) => {}
+                    // CloakBrowser has no attachable channel of its own (its
+                    // binary is called chrome, so a process scan cannot tell it
+                    // from Chrome), but it IS a managed-launch channel: the
+                    // backend resolver finds the user-installed binary.
+                    _ if is_cloakbrowser_channel(Some(value)) => {}
                     Some(other) => {
                         return Err(format!(
                             "invalid --channel '{value}' for open: managed launch supports only \
-                             'chrome' (the default), 'brave', and 'ego-lite'; '{other}' can only be used \
+                             'chrome' (the default), 'brave', 'ego-lite', and 'cloakbrowser'; '{other}' can only be used \
                              with attach --cdp"
                         ))
                     }
                     None => {
                         return Err(format!(
                             "invalid --channel '{value}' for open: managed launch supports only \
-                             'chrome' (the default), 'brave', and 'ego-lite'"
+                             'chrome' (the default), 'brave', 'ego-lite', and 'cloakbrowser'"
                         ))
                     }
                 },
@@ -41030,6 +41052,15 @@ mod tests {
     #[test]
     fn validate_command_semantics_accepts_open_channel_chrome_and_ego_lite() {
         for channel in ["chrome", "google-chrome", "ego-lite", "ego", "ego lite", "egolite"] {
+            let parsed = HashMap::from([("channel".to_string(), json!(channel))]);
+            validate_command_semantics("open", &parsed)
+                .unwrap_or_else(|err| panic!("channel '{channel}' should be accepted: {err}"));
+        }
+    }
+
+    #[test]
+    fn validate_command_semantics_accepts_cloakbrowser_open_channel() {
+        for channel in ["cloakbrowser", "cloak-browser", "cloak browser", "cloak", "CloakBrowser"] {
             let parsed = HashMap::from([("channel".to_string(), json!(channel))]);
             validate_command_semantics("open", &parsed)
                 .unwrap_or_else(|err| panic!("channel '{channel}' should be accepted: {err}"));

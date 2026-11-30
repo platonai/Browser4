@@ -436,4 +436,42 @@ class AgentConsolePageTest {
         assertTrue(html.contains("prefers-color-scheme: dark"), "auto has to resolve against the system")
         assertTrue(html.contains("applyThemeChoice("), "the attribute is applied from one place")
     }
+
+    @Test
+    @DisplayName("the model pickers offer only the current generation of each provider")
+    fun consolePageListsOnlyCurrentModels() {
+        // The curated list follows the cc-switch model catalog: the first entry of each group
+        // is providers.json's defaultModel, and retired generations are gone so the dropdown
+        // never offers a model the vendor has stopped selling.
+        listOf(
+            "deepseek-flash", "openai/gpt-6.1-sol", "gpt-6.1-sol", "claude-sonnet-5.5",
+            "kimi-k3.1-pro", "doubao-seed-2-1-pro-260915", "qwen3.8-max", "glm-5.3",
+            "gemini-3.8-flash", "mistral-large-4", "grok-4.5", "openai/gpt-oss-120b",
+        ).forEach { model ->
+            assertTrue(html.contains("'$model'"), "current model $model is missing from the picker")
+        }
+        listOf(
+            "deepseek-reasoner", "gpt-4o.5", "claude-sonnet-4-6", "kimi-k2.6",
+            "glm-4.7", "gemini-3.0-flash", "mistral-large-latest", "llama-3.3-70b",
+        ).forEach { legacy ->
+            assertFalse(html.contains("'$legacy"), "retired model $legacy must be dropped from the picker")
+        }
+    }
+
+    @Test
+    @DisplayName("the settings dialog offers the same model and reasoning picks as the composer")
+    fun consolePageExposesTheModelPicksInSettings() {
+        // The composer hides its LLM pickers while a task runs, so the settings dialog has to
+        // carry the same pair. Both mirrors write the same storage keys through one helper,
+        // which is what keeps the two selects from disagreeing.
+        val settings = html.substringAfter("id=\"settingsDialog\"").substringBefore("</dialog>")
+        listOf("settingsModelSelect", "settingsEffortSelect", "settingsLlmReset").forEach { id ->
+            assertTrue(settings.contains("id=\"$id\""), "missing model control #$id in the settings dialog")
+        }
+        assertTrue(html.contains("id=\"modelSelect\""), "the composer keeps its own model picker")
+        assertTrue(html.contains("id=\"effortSelect\""), "the composer keeps its own reasoning picker")
+        assertTrue(html.contains("function applyModelPick("), "one helper keeps both model mirrors in step")
+        assertTrue(html.contains("function applyEffortPick("), "one helper keeps both reasoning mirrors in step")
+        assertTrue(html.contains("EFFORT_OPTIONS"), "both reasoning pickers read one option list")
+    }
 }

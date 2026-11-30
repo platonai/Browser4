@@ -1424,20 +1424,14 @@
                 <option value="">跟随后端默认</option>
               </select>
             </label>
-            <button class="llm-pick-clear" type="button" title="还原为跟随后端默认" data-clear="modelSelect" aria-label="还原模型">✕</button>
+            <button class="llm-pick-clear" type="button" title="还原为跟随后端默认" data-clear="model" aria-label="还原模型">✕</button>
           </div>
           <div class="llm-pick-wrap" data-has-value>
             <label class="llm-pick" title="推理强度 / thinking 强度（仅支持的模型生效）">
               <span class="llm-pick-label">推理</span>
-              <select id="effortSelect" autocomplete="off">
-                <option value="">默认（模型决定）</option>
-                <option value="low">低（快，够用）</option>
-                <option value="medium">中（平衡）</option>
-                <option value="high">高（慢，深度思考）</option>
-                <option value="off">关闭（纯执行）</option>
-              </select>
+              <select id="effortSelect" autocomplete="off"></select>
             </label>
-            <button class="llm-pick-clear" type="button" title="还原为默认" data-clear="effortSelect" aria-label="还原推理强度">✕</button>
+            <button class="llm-pick-clear" type="button" title="还原为默认" data-clear="effort" aria-label="还原推理强度">✕</button>
           </div>
           <button id="llmResetAll" class="btn tiny ghost" type="button" title="模型与推理强度一次性还原">全部还原</button>
         </div>
@@ -1511,7 +1505,7 @@
 
 <dialog id="settingsDialog" class="settings" aria-labelledby="settingsTitle">
   <div class="settings-head">
-    <h2 id="settingsTitle">会话与连接</h2>
+    <h2 id="settingsTitle">设置</h2>
     <button id="closeSettingsBtn" type="button" class="btn small ghost">关闭</button>
   </div>
   <div class="adv-grid">
@@ -1542,6 +1536,22 @@
           <option value="light">浅色</option>
           <option value="dark">深色</option>
         </select>
+      </div>
+    </label>
+    <!-- Model / reasoning picks: the same pair the composer carries, repeated here because
+         the composer hides its pickers while a task runs.  Both mirrors write the same
+         storage keys, so whichever is used last wins for the next submission. -->
+    <label>任务模型：<span class="hint">选模型就确定了提供商；不选则跟随后端默认。只影响之后提交的任务</span>
+      <div class="input-row">
+        <select id="settingsModelSelect" autocomplete="off">
+          <option value="">跟随后端默认</option>
+        </select>
+      </div>
+    </label>
+    <label>推理强度：<span class="hint">thinking 强度，仅支持的模型生效；不选则由模型决定</span>
+      <div class="input-row">
+        <select id="settingsEffortSelect" autocomplete="off"></select>
+        <button id="settingsLlmReset" type="button" class="btn small ghost" title="模型与推理强度一次性还原为后端默认">还原默认</button>
       </div>
     </label>
     <div class="adv-group">
@@ -1671,18 +1681,19 @@
    * dropdown — picking a model therefore also picks the provider.
    */
   const PROVIDER_MODELS = {
-    deepseek:   ['deepseek-v4-flash', 'deepseek-v3.2', 'deepseek-v3', 'deepseek-reasoner'],
-    openrouter: ['bytedance-seed/seed-1.6', 'deepseek/deepseek-v4-flash', 'openai/gpt-5.6-sol', 'anthropic/claude-sonnet-4-6'],
-    openai:     ['gpt-5.6-sol', 'gpt-5.4', 'gpt-4o.5', 'gpt-4o-mini'],
-    anthropic:  ['claude-sonnet-4-6', 'claude-haiku-4-6', 'claude-opus-4-6'],
-    moonshot:   ['kimi-k2.6', 'moonshot-v1-8k', 'moonshot-v1-32k', 'moonshot-v1-128k'],
-    volcengine: ['doubao-seed-2-0-pro-260215', 'doubao-seed-1-6-thinking', 'doubao-1-5-pro-32k'],
-    bailian:    ['qwen3.6-plus', 'qwen3.5-plus', 'qwen-max', 'qwen-turbo'],
-    zhipu:      ['glm-5.1', 'glm-4.7', 'glm-4-plus'],
-    gemini:     ['gemini-3.1-flash-lite', 'gemini-3.1-pro', 'gemini-3.0-flash'],
-    mistral:    ['mistral-large-latest', 'mistral-medium-latest', 'mistral-small-latest'],
-    xai:        ['grok-4.5', 'grok-4-mini', 'grok-3.1-fast'],
-    groq:       ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant', 'qwen-2.5-72b-instruct'],
+    deepseek:   ['deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4-pro'],
+    openrouter: ['openai/gpt-6.1-sol', 'openai/gpt-6-astra', 'anthropic/claude-sonnet-5.5', 'anthropic/claude-opus-5.5',
+                 'google/gemini-3.8-flash', 'deepseek/deepseek-flash', 'moonshotai/kimi-k3.1-pro', 'x-ai/grok-4.7'],
+    openai:     ['gpt-6.1-sol', 'gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna'],
+    anthropic:  ['claude-sonnet-5.5', 'claude-opus-5.5', 'claude-haiku-5.5', 'claude-fable-5.1'],
+    moonshot:   ['kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed', 'kimi-k3'],
+    volcengine: ['doubao-seed-2-1-pro-260915'],
+    bailian:    ['qwen3.8-max', 'qwen3.8-flash', 'qwen3.7-max'],
+    zhipu:      ['glm-5.3', 'glm-5.3-flash'],
+    gemini:     ['gemini-3.8-flash', 'gemini-3.6-flash'],
+    mistral:    ['mistral-large-4', 'mistral-small-2603'],
+    xai:        ['grok-4.5', 'grok-4.7'],
+    groq:       ['openai/gpt-oss-120b', 'openai/gpt-oss-20b'],
   };
 
   /** Human-readable provider labels used as the model dropdown's `<optgroup>` labels. */
@@ -1701,6 +1712,18 @@
     groq:       'Groq',
   };
   function providerLabel(name) { return PROVIDER_DISPLAY[name] || name; }
+
+  /**
+   * Reasoning-effort choices, shared by the composer's picker and the same pair in the
+   * settings dialog. The blank value means "let the model decide".
+   */
+  const EFFORT_OPTIONS = [
+    ['', '默认（模型决定）'],
+    ['low', '低（快，够用）'],
+    ['medium', '中（平衡）'],
+    ['high', '高（慢，深度思考）'],
+    ['off', '关闭（纯执行）'],
+  ];
 
   /** Event names the backend publishes on the SSE step stream. */
   const SSE_EVENT_TYPES = [
@@ -4973,22 +4996,22 @@
     // There is no provider picker: each model lives in a `<optgroup>` labelled with its
     // provider; the option value carries `provider|model`, so picking a model also
     // decides the provider.  Both selects persist per browser.
-    // Each select sits inside an .llm-pick-wrap, which owns a ✕ button visible only
-    // when the select has a value; the wrap toggles `data-has-value` accordingly.
+    // The same pair exists twice — in the composer, and in the settings dialog, which is
+    // the only place to reach it while a task runs (the composer hides its pickers then).
+    // One apply helper writes both mirrors and storage, so they never disagree.
     // The option value format (`provider|model`, `parseModelPick`) is defined at
     // script scope, next to the submit path that reads it.
 
     /** Build the value stored on an option: `provider|model`. */
     function modelPickValue(provider, model) { return provider + MODEL_PICK_SEP + model; }
 
-    /** Rebuild the model dropdown: one `<optgroup>` per provider, first model marked ⭐. */
-    function refreshModelSelect() {
-      const model = $('modelSelect');
-      const previous = model.value || '';
-      clear(model);
+    /** Rebuild a model dropdown: one `<optgroup>` per provider, first model marked ⭐. */
+    function fillModelSelect(select) {
+      const previous = select.value || '';
+      clear(select);
       const fallback = el('option', '', '跟随后端默认');
       fallback.value = '';
-      model.appendChild(fallback);
+      select.appendChild(fallback);
       Object.keys(PROVIDER_MODELS).forEach((key) => {
         const group = document.createElement('optgroup');
         group.label = providerLabel(key);
@@ -4999,11 +5022,27 @@
           if (idx === 0) opt.title = '推荐：' + providerLabel(key) + ' 的默认模型';
           group.appendChild(opt);
         });
-        model.appendChild(group);
+        select.appendChild(group);
       });
-      if (previous) model.value = previous;
+      if (previous) select.value = previous;
     }
-    refreshModelSelect();
+
+    /** Fill a reasoning-effort dropdown from the one shared option list. */
+    function fillEffortSelect(select) {
+      const previous = select.value || '';
+      clear(select);
+      EFFORT_OPTIONS.forEach(([value, label]) => {
+        const opt = el('option', '', label);
+        opt.value = value;
+        select.appendChild(opt);
+      });
+      if (previous) select.value = previous;
+    }
+
+    fillModelSelect($('modelSelect'));
+    fillModelSelect($('settingsModelSelect'));
+    fillEffortSelect($('effortSelect'));
+    fillEffortSelect($('settingsEffortSelect'));
 
     /** Show/hide each wrap's ✕ button based on whether its select has a value. */
     function syncPickClears() {
@@ -5026,11 +5065,30 @@
       return '';
     }
 
-    const storedModel = restoreModelPick(readStore(STORE_MODEL) || '');
-    const storedEffort = readStore(STORE_EFFORT) || '';
-    if (storedModel) $('modelSelect').value = storedModel;
-    if (storedEffort) $('effortSelect').value = storedEffort;
-    syncPickClears();
+    /**
+     * Write a model pick (`provider|model`, `''` = backend default) to the composer's
+     * picker, the settings dialog's picker and storage.  Assigning `.value` fires no
+     * `change`, so the two mirrors cannot loop through their listeners.
+     */
+    function applyModelPick(raw) {
+      const value = raw || '';
+      $('modelSelect').value = value;
+      $('settingsModelSelect').value = value;
+      writeStore(STORE_MODEL, value);
+      syncPickClears();
+    }
+
+    /** Write a reasoning-effort choice to both pickers and storage. */
+    function applyEffortPick(raw) {
+      const value = raw || '';
+      $('effortSelect').value = value;
+      $('settingsEffortSelect').value = value;
+      writeStore(STORE_EFFORT, value);
+      syncPickClears();
+    }
+
+    applyModelPick(restoreModelPick(readStore(STORE_MODEL) || ''));
+    applyEffortPick(readStore(STORE_EFFORT) || '');
 
     // ---- missing API key hint ----
     // The picker offers every provider's models, but only a provider whose key is
@@ -5119,46 +5177,47 @@
     // Prefetch so a pick answers instantly; a failure is ignored (hint stays off).
     void loadLlmStatus();
 
-    $('modelSelect').addEventListener('change', () => {
-      const pick = parseModelPick($('modelSelect').value);
-      writeStore(STORE_MODEL, $('modelSelect').value || '');
+    /** A model chosen in either picker: persist it, announce it, warn about a missing key. */
+    function changeModel(raw) {
+      applyModelPick(raw);
+      const pick = parseModelPick(raw || '');
       if (pick.model) {
         toast('模型设为 ' + providerLabel(pick.provider) + ' / ' + pick.model, 'ok');
         void warnIfProviderKeyMissing(pick);
       }
-      syncPickClears();
-    });
-    $('effortSelect').addEventListener('change', () => {
-      const v = $('effortSelect').value || '';
-      writeStore(STORE_EFFORT, v);
-      if (v) toast('推理强度设为 ' + v, 'ok');
-      syncPickClears();
-    });
-    // Per-wrap ✕ buttons: click → reset just that select to its empty default.
+    }
+    /** A reasoning-effort choice made in either picker. */
+    function changeEffort(raw) {
+      const value = raw || '';
+      applyEffortPick(value);
+      if (value) toast('推理强度设为 ' + value, 'ok');
+    }
+
+    $('modelSelect').addEventListener('change', () => changeModel($('modelSelect').value));
+    $('settingsModelSelect').addEventListener('change', () => changeModel($('settingsModelSelect').value));
+    $('effortSelect').addEventListener('change', () => changeEffort($('effortSelect').value));
+    $('settingsEffortSelect').addEventListener('change', () => changeEffort($('settingsEffortSelect').value));
+
+    // Per-wrap ✕ buttons: click → reset the model or the effort to its empty default.
     document.querySelectorAll('.llm-pick-clear').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const targetId = btn.dataset.clear;
-        const sel = $(targetId);
-        if (!sel) return;
-        sel.value = '';
-        if (targetId === 'modelSelect') {
-          writeStore(STORE_MODEL, '');
+        if (btn.dataset.clear === 'model') {
+          applyModelPick('');
           toast('模型已还原', 'ok');
-        } else if (targetId === 'effortSelect') {
-          writeStore(STORE_EFFORT, '');
+        } else if (btn.dataset.clear === 'effort') {
+          applyEffortPick('');
           toast('推理强度已还原', 'ok');
         }
-        syncPickClears();
       });
     });
-    $('llmResetAll').addEventListener('click', () => {
-      $('modelSelect').value = '';
-      $('effortSelect').value = '';
-      writeStore(STORE_MODEL, '');
-      writeStore(STORE_EFFORT, '');
-      syncPickClears();
+
+    const resetLlmPicks = () => {
+      applyModelPick('');
+      applyEffortPick('');
       toast('模型与推理强度已还原为后端默认', 'ok');
-    });
+    };
+    $('llmResetAll').addEventListener('click', resetLlmPicks);
+    $('settingsLlmReset').addEventListener('click', resetLlmPicks);
     // The missing-key hint: "仍然使用" keeps the pick (the user may configure the key
     // and restart), "换回后端默认模型" runs the same reset as the picker's ✕ button.
     (function bindApiKeyHint() {
@@ -5170,7 +5229,7 @@
       };
       $('apiKeyKeep').addEventListener('click', dismiss);
       $('apiKeyReset').addEventListener('click', () => {
-        const clearBtn = document.querySelector('.llm-pick-clear[data-clear="modelSelect"]');
+        const clearBtn = document.querySelector('.llm-pick-clear[data-clear="model"]');
         if (clearBtn) clearBtn.click();
         dismiss();
       });

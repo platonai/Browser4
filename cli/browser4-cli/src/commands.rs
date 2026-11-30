@@ -783,7 +783,7 @@ pub fn all_commands() -> Vec<CommandDef> {
                 OptionDef { name: "profile-mode", description: "Browser profile mode (temporary, sequential, default)", is_bool: false, short: None },
                 OptionDef { name: "interact-level", description: "Interaction level for the new session (for example FASTEST, FAST, DEFAULT)", is_bool: false, short: None },
                 OptionDef { name: "display-mode <mode>", description: "Display mode of the new session: GUI, HEADLESS (the default), or SUPERVISED. Fixed at session creation; it replaces --headed/--headless, so pass one of them, not both", is_bool: false, short: None },
-                OptionDef { name: "channel <name>", description: "Browser channel to launch and manage: chrome (the default) or ego-lite. Fixed at session creation", is_bool: false, short: None },
+                OptionDef { name: "channel <name>", description: "Browser channel to launch and manage: chrome (the default), brave, ego-lite, or cloakbrowser (CloakBrowser, whose binary you install yourself). Fixed at session creation", is_bool: false, short: None },
                 OptionDef { name: "max-open-tabs <n>", description: "Maximum number of open tabs in the session's browser context (backend default when omitted)", is_bool: false, short: None },
                 OptionDef { name: "expect-url <glob>", description: "Warn on stderr when the page the launch landed on does not match this glob (`*` = any run, `?` = one character, case-insensitive). Opt-in: catches redirects and login walls without treating them as failures. CLI-side only — never sent to the backend", is_bool: false, short: None },
             ],
@@ -842,6 +842,7 @@ pub fn all_commands() -> Vec<CommandDef> {
                     let canonical = match normalized.as_str() {
                         "chrome" | "google-chrome" | "google chrome" => "chrome",
                         "ego-lite" | "ego" | "ego lite" | "egolite" => "ego-lite",
+                        "cloakbrowser" | "cloak-browser" | "cloak browser" | "cloak" => "cloakbrowser",
                         _ => normalized.as_str(),
                     };
                     params["channel"] = json!(canonical);
@@ -7991,6 +7992,9 @@ mod tests {
             ("Ego Lite", "ego-lite"),
             ("EGOLITE", "ego-lite"),
             ("Google Chrome", "chrome"),
+            ("cloak", "cloakbrowser"),
+            ("Cloak Browser", "cloakbrowser"),
+            ("CLOAK-BROWSER", "cloakbrowser"),
         ] {
             let mut args = HashMap::new();
             args.insert("channel".to_string(), json!(input));

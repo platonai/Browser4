@@ -121,6 +121,7 @@ launch?", and that is all.
 |---|---|---|---|
 | `chrome` | built-in code | ✅ | default channel; binary resolved by the external library |
 | `ego-lite` | built-in code | ❌ | fingerprint browser; WebRTC policy hardened in `postLaunchHook` |
+| `cloakbrowser` | built-in code | ❌ | stealth Chromium with source-level fingerprint patches; binary is user-supplied (`cloakbrowser.path` → `CLOAKBROWSER_BINARY_PATH` → newest `~/.cloakbrowser/chromium-*`), never downloaded or redistributed |
 | `lightpanda` | built-in code | ✅ | Rust browser (non-Chromium kernel) |
 | `brave` | built-in code + config | ✅ | Chromium fork; install-dirs declared in `application.properties` |
 | `edge`, `vivaldi`, … | config template (commented) | ✅ | drop-in: uncomment the config block, no rebuild |

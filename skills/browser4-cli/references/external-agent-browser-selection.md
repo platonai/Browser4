@@ -76,7 +76,7 @@ Task starts. Does it need a browser that is ALREADY logged in somewhere?
 
 | Key | Values | Default | What it controls |
 |---|---|---|---|
-| `channel` | `"chrome"` · `"ego-lite"` | `"chrome"` | Which browser binary to launch. Managed channels only: `chrome` family (chrome, chrome-beta, chrome-dev, chrome-canary) and `ego-lite`. Edge/Brave/Opera → `session.attach`, not `session.open`. |
+| `channel` | `"chrome"` · `"brave"` · `"ego-lite"` · `"cloakbrowser"` | `"chrome"` | Which browser binary to launch. Managed channels only: `chrome`, `brave`, `ego-lite`, `cloakbrowser`. Edge/Opera → `session.attach`, not `session.open`. |
 | `displayMode` | `"HEADLESS"` · `"GUI"` · `"SUPERVISED"` | `"HEADLESS"` | How the browser renders. `SUPERVISED` needs a configured supervisor (Xvfb on Linux). |
 | `headless` | `true` / `false` | Implied by `displayMode` | Short form — `headless: false` ≈ `displayMode: "GUI"`. Don't combine with `displayMode`. |
 | `profileMode` | `"DEFAULT"` · `"SEQUENTIAL"` · `"TEMPORARY"` · `"PROTOTYPE"` | Smart default | DEFAULT session → DEFAULT. Named session → SEQUENTIAL with dedicated contextDir. SWARM → SEQUENTIAL. |
@@ -86,7 +86,7 @@ Task starts. Does it need a browser that is ALREADY logged in somewhere?
 | `contextDir` | absolute path string | derived from sessionId | Force the profile directory. When `profileSession` or `profilePath` pins a swarm profile, `contextDir` is set internally and forces `maxBrowserContexts: 1`. |
 | `interactLevel` | `"FASTEST"` · `"DEFAULT"` · `"BEST_DATA"` | `"DEFAULT"` | Delay preset for human-like interaction. Higher = more jitter, more pauses, slower. |
 | `browser.launch.user.agent` | UA string | Chrome default (patched) | Explicit UA. A `Headless` token in it is *repaired*, not trusted. |
-| `browser.launch.user.agent.stealth` | `"true"` / `"false"` | `"true"` | Disable the UA rewrite / stealth.js injection entirely. Automatic for `ego-lite` channel — no need to set it. |
+| `browser.launch.user.agent.stealth` | `"true"` / `"false"` | `"true"` | Disable the UA rewrite / stealth.js injection entirely. Automatic for `ego-lite` and `cloakbrowser` channels — no need to set it. |
 
 ### channel → Browser4 stealth behaviour matrix
 
@@ -94,7 +94,9 @@ Task starts. Does it need a browser that is ALREADY logged in somewhere?
 |---|---|---|---|
 | `chrome` (default) | ✅ Yes | ✅ Yes | Browser4 |
 | `chrome-beta/dev/canary` | ✅ Yes | ✅ Yes | Browser4 |
+| `brave` | ✅ Yes | ✅ Yes | Browser4 |
 | `ego-lite` | ❌ No | ❌ No | ego lite (Citro Labs) |
+| `cloakbrowser` | ❌ No | ❌ No | CloakBrowser (source-level patches) |
 
 `ego-lite` also automatically sets `webrtc.ip_handling_policy = disable_non_proxied_udp` in the profile's Preferences to prevent WebRTC IP leaks. Nothing to configure — it just works.
 
@@ -271,7 +273,7 @@ Remember to pair SEQUENTIAL with proxy rotation if IP isolation matters — set 
 }
 ```
 
-Browser4 stealth layer is **automatically skipped** for `ego-lite` — no `stealth.js` injection, no UA rewrite. Nothing else to configure.
+Browser4 stealth layer is **automatically skipped** for `ego-lite` and `cloakbrowser` — no `stealth.js` injection, no UA rewrite. Nothing else to configure.
 
 ### Example E — Headless was blocked, retry with GUI (profile state preserved)
 

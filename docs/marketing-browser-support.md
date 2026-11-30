@@ -1,4 +1,4 @@
-# 不止 Chrome：Browser4 如何同时驾驭 7 种浏览器内核
+# 不止 Chrome：Browser4 如何同时驾驭 8 种浏览器内核
 
 > 这是一篇给做浏览器自动化的开发者看的文章。读完你会知道，为什么你的自动化脚本只能跑在 Chrome 上，以及换个浏览器内核能解决哪些老问题。
 
@@ -30,13 +30,13 @@ CI 容器里装 Chrome 得拉 200MB 的镜像；精简的容器根本装不下�
 
 ---
 
-## 信任层：Browser4 现在支持 7 种浏览器内核
+## 信任层：Browser4 现在支持 8 种浏览器内核
 
 Browser4 从一开始就没打算只支持 Chrome。我们做了一层可插拔的浏览器集成层，让工厂在启动浏览器之前先问一句：**你是哪种浏览器？我该怎么启动你？**
 
 目前已支持的浏览器：
 
-### Chromium 内核（6 款）
+### Chromium 内核（7 款）
 
 | 浏览器 | 适用场景 | 备注 |
 |---|---|---|
@@ -44,6 +44,7 @@ Browser4 从一开始就没打算只支持 Chrome。我们做了一层可插拔�
 | **Microsoft Edge** | Windows 企业环境、不想额外装 Chrome 的团队 | 配置驱动，取消注释即可用 |
 | **Brave Browser** | 隐私友好场景、自带反追踪 | 跨平台 install-dir 自动查找 |
 | **Ego Lite** | 需要指纹隔离的高风控场景 | Browser4 不注入 stealth（它自己管） |
+| **CloakBrowser** | 需要源码级指纹补丁的高风控场景 | Browser4 不注入 stealth；二进制用户自备（专有许可），不在发行物中分发 |
 | **Vivaldi / 其他 Chromium fork** | 任何需要自定义 Chromium 构建的场景 | 纯配置驱动，无需写代码 |
 | **配置驱动通用通道** | 未来出现新的 Chromium 衍生浏览器 | 在配置里加 `browser.channel.<name>.*` 即可 |
 

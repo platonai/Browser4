@@ -23,7 +23,7 @@ session 配置 → BrowserBinaryResolverRegistry.select(channel)
 
 ---
 
-## 一、Chromium 内核浏览器（6+ 款）
+## 一、Chromium 内核浏览器（7 款）
 
 | 浏览器 | 支持方式 | stealthInjectable | 备注 |
 |---|---|---|---|
@@ -31,6 +31,7 @@ session 配置 → BrowserBinaryResolverRegistry.select(channel)
 | **Microsoft Edge** | 配置驱动（模板已注释在 application.properties） | ✅ | 取消注释即可使用，无需改代码 |
 | **Brave Browser** | 内置代码 resolver + 配置驱动 | ✅ | 自带跨平台 install-dir 查找逻辑 |
 | **Ego Lite** | 内置代码 resolver | ❌ | 指纹浏览器，自带反检测，Browser4 不注入 stealth.js；WebRTC policy 硬化 |
+| **CloakBrowser** | 内置代码 resolver | ❌ | 源码级指纹补丁的 stealth Chromium；二进制由用户自备（专有许可），从 `~/.cloakbrowser/chromium-*` 解析 |
 | **Vivaldi / 任何 Chromium fork** | 配置驱动 | ✅ | 参考 Edge 模板，改 aliases + install-dirs 即可 |
 | **配置驱动通用通道** | ConfigDrivenBrowserResolver | 可配 | `engine.type = chromium` 时工厂走 ChromeLauncher 分支 |
 
@@ -39,6 +40,7 @@ session 配置 → BrowserBinaryResolverRegistry.select(channel)
 - `browser4-core/browser4-protocol/.../resolver/DefaultChromiumBinaryResolver.kt` — Chrome 默认 resolver，返回 `null` 交给外部库查找二进制
 - `browser4-core/browser4-protocol/.../resolver/EgoLiteBinaryResolver.kt` — 指纹浏览器，`stealthInjectable = false`，`postLaunchHook` 写入 `webrtc.ip_handling_policy = disable_non_proxied_udp`
 - `browser4-core/browser4-protocol/.../resolver/BraveBinaryResolver.kt` — 跨平台 install-dir 查找（Windows ProgramFiles/LOCALAPPDATA/macOS/Linux/Flatpak）
+- `browser4-core/browser4-protocol/.../resolver/CloakBrowserBinaryResolver.kt` — `stealthInjectable = false`（源码级指纹补丁），按 `cloakbrowser.path` → `CLOAKBROWSER_BINARY_PATH` → `~/.cloakbrowser/chromium-*`（新版本优先）解析用户自备二进制；找不到时**抛异常**而不是回退到系统 Chrome
 - `browser4-core/browser4-protocol/.../resolver/ConfigDrivenBrowserResolver.kt` — 纯配置驱动，支持 post-launch action（`none` / `webrtc_policy` / `write_json_key`）
 
 ### 配置示例（以 Edge 为例）
@@ -57,6 +59,24 @@ browser.channel.edge.post-launch.action = none
 ```
 
 所有字符串值支持 `${xxx}` 占位符展开（config → system property → env，带 `${name:-default}` 语法）。
+
+### CloakBrowser（用户自备二进制的 stealth Chromium）
+
+CloakBrowser 是标准 Chromium 二进制 + 源码级指纹补丁，因此走 Chromium 启动路径、内置 resolver，不需要维护配置块：
+
+```properties
+# 可选：显式指定二进制。留空时自动从 ~/.cloakbrowser/chromium-*（新版本优先）解析
+cloakbrowser.path = C:\Users\me\.cloakbrowser\chromium-146.0.7680.177.5\chrome-win\chrome.exe
+```
+
+```bash
+browser4-cli open --channel cloakbrowser https://example.com
+```
+
+- **二进制许可**：CloakBrowser 二进制是 CloakHQ 专有资产（禁止再分发），Browser4 不下载、不打包；`bin/setup-cloakbrowser.ps1 -DownloadOnly` 可下载到本机用户目录后再用。
+- **License Key**：最新大版本需要 `CLOAKBROWSER_LICENSE_KEY`，设在启动后端的环境里即可，浏览器子进程会继承（v146 免费版不需要）。
+- **失败方式**：找不到二进制时启动直接失败并给出安装与配置指引，**不会静默退化成系统 Chrome**。
+- **stealth**：`stealthInjectable = false`，Browser4 不注入 stealth.js、不重写 UA；人类化输入仍然生效。
 
 ---
 
@@ -220,6 +240,7 @@ Browser4 的 stealth 层包含 page-world stealth.js 和 launch-time UA 重写�
 |---|---|---|---|
 | 普通 Chromium 浏览器 | ✅ true | 不带自己的 stealth，Browser4 注入是唯一来源 | Chrome、Edge、Brave |
 | 指纹浏览器 | ❌ false | 自带反检测，Browser4 再注入会冲突 | Ego Lite |
+| 源码级指纹补丁的 stealth Chromium | ❌ false | 指纹补丁编译进二进制（启动时生成随机指纹种子），再注入 stealth.js / 重写 UA 会破坏指纹一致性 | CloakBrowser |
 | 内建 stealth 的非 Chromium 浏览器 | ❌ false | 自己有 `--stealth` 开关控制反检测 | Obscura |
 | 无内建 stealth 的非 Chromium 浏览器 | ✅ true | 让 Browser4 补充 stealth 层 | Lightpanda、Moli |
 
@@ -284,6 +305,7 @@ Browser4 的 stealth 层包含 page-world stealth.js 和 launch-time UA 重写�
 | `lightpanda` | LightpandaBinaryResolver | ❌ | ✅ |
 | `moli` | MoliBinaryResolver | ❌ | ✅ |
 | `brave` | BraveBinaryResolver | ✅ | ✅ |
+| `cloakbrowser` | CloakBrowserBinaryResolver | ✅ | ❌ |
 | `obscura` | ObscuraBinaryResolver | ❌ | ❌ |
 
 外加运行时通过 `browser.channels` 配置动态发现的 ConfigDrivenBrowserResolver 实例。

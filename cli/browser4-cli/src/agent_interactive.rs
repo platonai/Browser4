@@ -5989,18 +5989,19 @@ impl Repl {
     /// `/model` (no args, provider set) lists them with numbers.
     fn provider_models(provider: &str) -> &'static [&'static str] {
         match provider {
-            "deepseek"    => &["deepseek-v4-flash", "deepseek-v3.2", "deepseek-v3", "deepseek-reasoner"],
-            "openrouter"  => &["bytedance-seed/seed-1.6", "deepseek/deepseek-v4-flash", "openai/gpt-5.6-sol", "anthropic/claude-sonnet-4-6"],
-            "openai"      => &["gpt-5.6-sol", "gpt-5.4", "gpt-4o.5", "gpt-4o-mini"],
-            "anthropic"   => &["claude-sonnet-4-6", "claude-haiku-4-6", "claude-opus-4-6"],
-            "moonshot"    => &["kimi-k2.6", "moonshot-v1-8k", "moonshot-v1-32k", "moonshot-v1-128k"],
-            "volcengine"  => &["doubao-seed-2-0-pro-260215", "doubao-seed-1-6-thinking", "doubao-1-5-pro-32k"],
-            "bailian"     => &["qwen3.6-plus", "qwen3.5-plus", "qwen-max", "qwen-turbo"],
-            "zhipu"       => &["glm-5.1", "glm-4.7", "glm-4-plus"],
-            "gemini"      => &["gemini-3.1-flash-lite", "gemini-3.1-pro", "gemini-3.0-flash"],
-            "mistral"     => &["mistral-large-latest", "mistral-medium-latest", "mistral-small-latest"],
-            "xai"         => &["grok-4.5", "grok-4-mini", "grok-3.1-fast"],
-            "groq"        => &["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "qwen-2.5-72b-instruct"],
+            "deepseek"    => &["deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro"],
+            "openrouter"  => &["openai/gpt-6.1-sol", "openai/gpt-6-astra", "anthropic/claude-sonnet-5.5", "anthropic/claude-opus-5.5",
+                               "google/gemini-3.8-flash", "deepseek/deepseek-flash", "moonshotai/kimi-k3.1-pro", "x-ai/grok-4.7"],
+            "openai"      => &["gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna"],
+            "anthropic"   => &["claude-sonnet-5.5", "claude-opus-5.5", "claude-haiku-5.5", "claude-fable-5.1"],
+            "moonshot"    => &["kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k3"],
+            "volcengine"  => &["doubao-seed-2-1-pro-260915"],
+            "bailian"     => &["qwen3.8-max", "qwen3.8-flash", "qwen3.7-max"],
+            "zhipu"       => &["glm-5.3", "glm-5.3-flash"],
+            "gemini"      => &["gemini-3.8-flash", "gemini-3.6-flash"],
+            "mistral"     => &["mistral-large-4", "mistral-small-2603"],
+            "xai"         => &["grok-4.5", "grok-4.7"],
+            "groq"        => &["openai/gpt-oss-120b", "openai/gpt-oss-20b"],
             _             => &[],
         }
     }
@@ -6111,7 +6112,7 @@ impl Repl {
                         let marker = if Some(name.as_ref()) == self.model_override.as_deref() { " ← current" } else { "" };
                         self.out(&format!("  {:>2}. {}{}", i + 1, name, marker));
                     }
-                    self.out("  use: /model 2   or   /model deepseek-v4-flash   or   /model off");
+                    self.out("  use: /model 2   or   /model deepseek-flash   or   /model off");
                 }
                 None => {
                     self.out("⚠ no provider set — use /provider first, or /model <name> for free-text");
@@ -9839,5 +9840,52 @@ mod tests {
             "first line\nsecond line"
         );
         assert_eq!(sanitize_task_text("\u{1b}[A\n\u{0}"), "");
+    }
+
+    /// The curated `/model` picker lists are shared with the web console: each provider's
+    /// first entry must be its providers.json `defaultModel`, and retired generations stay
+    /// out so the picker never offers a model the vendor has stopped selling.
+    #[test]
+    fn provider_model_lists_start_at_the_backend_default() {
+        for (provider, default_model) in [
+            ("deepseek", "deepseek-flash"),
+            ("openrouter", "openai/gpt-6.1-sol"),
+            ("openai", "gpt-6.1-sol"),
+            ("anthropic", "claude-sonnet-5.5"),
+            ("moonshot", "kimi-k3.1-pro"),
+            ("volcengine", "doubao-seed-2-1-pro-260915"),
+            ("bailian", "qwen3.8-max"),
+            ("zhipu", "glm-5.3"),
+            ("gemini", "gemini-3.8-flash"),
+            ("mistral", "mistral-large-4"),
+            ("xai", "grok-4.5"),
+            ("groq", "openai/gpt-oss-120b"),
+        ] {
+            let models = Repl::provider_models(provider);
+            assert!(!models.is_empty(), "{provider} needs at least one model");
+            assert_eq!(
+                models.first().copied(),
+                Some(default_model),
+                "{provider} must start at its backend default"
+            );
+        }
+
+        let retired = [
+            "deepseek-v3", "deepseek-reasoner", "gpt-4o", "claude-sonnet-4",
+            "kimi-k2", "glm-4", "gemini-3.0", "-latest",
+        ];
+        for provider in [
+            "deepseek", "openrouter", "openai", "anthropic", "moonshot", "volcengine",
+            "bailian", "zhipu", "gemini", "mistral", "xai", "groq",
+        ] {
+            for model in Repl::provider_models(provider) {
+                for legacy in retired {
+                    assert!(
+                        !model.contains(legacy),
+                        "{provider}/{model} is a retired model and must not be offered"
+                    );
+                }
+            }
+        }
     }
 }

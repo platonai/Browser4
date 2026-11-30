@@ -2919,7 +2919,7 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
             4,
         ));
         lines.push(wrap_text(
-            "`--channel chrome|brave|ego-lite` picks which browser the backend launches and manages: Chrome (the default), an installed Brave Browser, or ego lite. Like the display mode, the channel is fixed when the session is created — reconnecting ignores it; use `close` or `--fresh` to switch. When Brave or ego lite are not in their standard install locations, point the backend at the binary with the `brave.path` or `ego.path` system property respectively.",
+            "`--channel chrome|brave|ego-lite|cloakbrowser` picks which browser the backend launches and manages: Chrome (the default), an installed Brave Browser, ego lite, or CloakBrowser (a stealth Chromium you install yourself — its binary is proprietary and is never downloaded by Browser4). Like the display mode, the channel is fixed when the session is created — reconnecting ignores it; use `close` or `--fresh` to switch. When Brave, ego lite, or CloakBrowser are not in their standard locations, point the backend at the binary with the `brave.path`, `ego.path`, or `cloakbrowser.path` system property respectively (CloakBrowser is also discovered under `~/.cloakbrowser/chromium-*`).",
             "  - ",
             4,
         ));
@@ -2972,6 +2972,7 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
         lines.push("  browser4-cli open --display-mode GUI https://browser4.io    # same axis, backend spelling".to_string());
         lines.push("  browser4-cli open --channel ego-lite https://browser4.io    # launch ego lite instead of Chrome".to_string());
         lines.push("  browser4-cli open --channel brave https://browser4.io      # launch Brave Browser instead of Chrome".to_string());
+        lines.push("  browser4-cli open --channel cloakbrowser https://browser4.io   # launch a user-installed CloakBrowser".to_string());
         lines.push("  browser4-cli open --max-open-tabs 4 https://browser4.io    # cap the tab count".to_string());
         lines.push("  browser4-cli open --expect-url \"https://x.com/home\" https://x.com/home   # warn on a redirect".to_string());
         lines.push("  browser4-cli open --fresh --headless https://browser4.io    # new session, not a reconnect".to_string());

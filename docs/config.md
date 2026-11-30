@@ -530,10 +530,10 @@ location and the effective property that won the priority chain.
 ### Browser channels
 
 Browser4 drives any Chromium-kernel browser through CDP. Which browser a session picks
-is controlled by `browser.channel` on the session capability. By default only Chrome
-and ego lite are wired in code — every other Chromium variant (Edge, Brave, Vivaldi,
-custom builds) is enabled purely through configuration, no Kotlin code or rebuild is
-required.
+is controlled by `browser.channel` on the session capability. The built-in resolvers
+already wire Chrome, ego lite, Brave and CloakBrowser in code; every other Chromium
+variant (Edge, Vivaldi, custom builds) is enabled purely through configuration, no
+Kotlin code or rebuild is required.
 
 * **`browser.channels`** *(default: not set = fall back to built-in Chrome + ego lite)*
   Comma-separated list of channel names to declare. Each entry must have a matching
@@ -579,6 +579,15 @@ required.
   Arbitrary dotted JSON path (e.g. `profile.default_content_setting_values.notifications`)
   and value to write into `Default/Preferences`. Existing keys are never overwritten —
   only absent keys are filled in.
+
+* **`cloakbrowser.path`** *(default: auto-discovered)*
+  Explicit path to the CloakBrowser executable used by the built-in `cloakbrowser`
+  channel (`open --channel cloakbrowser`). When unset the resolver tries
+  `CLOAKBROWSER_BINARY_PATH`, then the newest `chromium-<version>` directory under
+  `CLOAKBROWSER_HOME` (default `~/.cloakbrowser`). The binary is CloakHQ-proprietary:
+  Browser4 never downloads or redistributes it, and newer releases need
+  `CLOAKBROWSER_LICENSE_KEY` in the backend's own environment. A missing binary fails
+  the launch loudly instead of falling back to system Chrome.
 
 All placeholders resolve in the order: config value → JVM `-Dproperty` → environment
 variable (both `NAME` and `name` are tried, on Windows env vars are case-insensitive).

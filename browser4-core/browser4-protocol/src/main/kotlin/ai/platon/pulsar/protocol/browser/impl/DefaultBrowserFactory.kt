@@ -96,7 +96,15 @@ class DefaultBrowserFactory(
         launcherOptions: LauncherOptions,
         launchOptions: ChromeOptions,
     ): Browser {
-        val binary = resolver.resolveBinary(launcherOptions.settings.config)
+        // A resolver that cannot find its binary fails loudly (e.g. CloakBrowser, whose
+        // narrow binary would otherwise fall back to the system Chrome and run a
+        // different browser under the requested channel). Surface that as a launch
+        // error with the resolver's own guidance intact.
+        val binary = try {
+            resolver.resolveBinary(launcherOptions.settings.config)
+        } catch (e: IllegalStateException) {
+            throw BrowserLaunchException("$browserId, message: ${e.message}", e)
+        }
         return if (binary != null) {
             val chromeLauncher = ChromeLauncher(browserId.userDataDir, launcherOptions)
             val service = try {

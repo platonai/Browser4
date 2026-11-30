@@ -23,6 +23,10 @@ English | [简体中文](README.zh.md) | [中国镜像](https://gitee.com/platon
   - [🌟 Introduction](#-introduction)
     - [✨ Key Capabilities](#-key-capabilities)
   - [Quick Start](#quick-start)
+  - [🖥️ Two Ways to Interact](#️-two-ways-to-interact)
+    - [Option 1: Web Agent Console (`agent.html`)](#option-1-web-agent-console-agenthtml)
+    - [Option 2: Interactive Terminal Session (`agent run -i`)](#option-2-interactive-terminal-session-agent-run--i)
+    - [Shared: the session ID](#shared-the-session-id)
   - [DeepSeek Harness integration](#deepseek-harness-integration)
   - [🧭 Tool Selection Guide](#-tool-selection-guide)
     - [How to Interact with a Page](#how-to-interact-with-a-page)
@@ -62,6 +66,7 @@ English | [简体中文](README.zh.md) | [中国镜像](https://gitee.com/platon
 * ⚡ **High-Performance Runtime** — Coroutine-safe, CDP-native engine designed for 100k–200k complex page visits per machine per day via swarm/crawl scale-out.
 * 📦 **Enterprise-Scale Automation** — Swarm crawling, batch/loop jobs, stateful sessions, plugins, runtime skills, browser extension, and an opt-in MCP-over-HTTP endpoint.
 * 🛠️ **Programming-Agent Kernel** — 50+ `coding.*` tools (sandboxed shell/fs, scaffolding, validation, self-development) for agents building Browser4 artifacts — or Browser4 itself.
+* 🖥️ **Web Agent Console** — A zero-setup web UI (`agent.html`) shipped with the backend for running tasks, watching every step live, steering mid-execution, and reading formatted results — no terminal needed.
 
 ## Quick Start
 
@@ -81,6 +86,88 @@ Read https://browser4.io/SKILL.md, install or upgrade browser4-cli for browser a
 [skills/browser4-cli/SKILL.md](skills/browser4-cli/SKILL.md) in this repository. If you already
 have the checkout, point the agent at that local path instead so it reads the version matching
 your code.
+
+## 🖥️ Two Ways to Interact
+
+Browser4 ships with **two first-class ways to talk to the agent**, backed by the same engine and session store. Pick whichever fits the moment — you can even mix them: start a task in the web console, follow it in the terminal, then jump back to the web for the formatted result.
+
+### Option 1: Web Agent Console (`agent.html`)
+
+A single self-contained static page, **served free by the backend** at `http://127.0.0.1:18182/agent.html` (adjust the port if you changed it). No install, no login, no build step — the runtime bundle always includes it.
+
+```bash
+# Just make sure the backend is running (install + first auto-start is enough):
+browser4-cli status
+# → Server browser4-rest is running at http://127.0.0.1:18182
+
+# Then open the page in any browser:
+start "" "http://127.0.0.1:18182/agent.html"   # Windows
+xdg-open "http://127.0.0.1:18182/agent.html"   # Linux
+open "http://127.0.0.1:18182/agent.html"       # macOS
+```
+
+What you get on that page:
+
+| Area | What it does |
+|---|---|
+| **Sidebar — sessions** | Lists every session the backend remembers, grouped by workspace. Click one to switch the whole page over and restore its conversation context. |
+| **Composer** | Type a task, pick the workspace, submit with **Ctrl+Enter** (bare `Enter` is a newline). While a task runs, the same arrow button becomes `■` to stop it. |
+| **Run panel — live trace** | Streams SSE events. Each intent the model states becomes a card; tool calls fold underneath. Expand to watch step-by-step or collapse for intent-only reading. |
+| **Result card** | Status badge, model-written title, the original instruction, a Markdown conclusion, then evidence sections (key findings, fields, files written, links, …) in a clean two-column grid. |
+| **Light / dark** | Follows your OS by default, pin to either in `⚙ Settings`. The first paint already uses the resolved palette — no flash. |
+
+> **Tip:** If you just did `browser4-cli agent run -i "find the price of X"`, the terminal banner printed the URL with the session id baked in — opening that link lands the web console **on the exact same session**, so the transcript, task list, and workspace picker are already populated.
+
+### Option 2: Interactive Terminal Session (`agent run -i`)
+
+For developers who prefer the command line, or want every keystroke and tool call in a single scrollable terminal window:
+
+```bash
+browser4-cli agent run -i
+# Banner:
+# Browser4 agent · session=interactive-a3f2 · coding=on · access=full
+# type a task · /help for commands · Ctrl+C cancels the running task
+# web console: http://127.0.0.1:18182/agent.html?session=interactive-a3f2 · same session
+#
+# ▸ tell me which keyboard on that page has the best rating
+# → agent does the work, streaming intent + tool calls live
+# /status           # show running step + elapsed
+# /cancel           # abort (Ctrl+C does the same)
+# /stats            # token usage, tool counts, wall time
+# /quit             # leave (running task keeps running on the server)
+```
+
+Commands available inside a session (`/help` lists all):
+
+| Command | What it does |
+|---|---|
+| `/status` | Current running task, step count, elapsed time, the step in flight |
+| `/stats` | Token usage (input / output / budget), tool call counts, total time |
+| `/tasks` | List every task this session ran, newest first |
+| `/result [id]` | Print the formatted result of the last (or a named) task |
+| `/cancel` | Stop the running task |
+| `/quit` | Leave the session (running tasks keep running on the server) |
+| `/resume <task-id>` | Continue a failed task at the point it stopped |
+| `/add-dir <folder>` | Grant a mid-session read/write/exec directory (repeatable) |
+| `/help [command]` | Help for all commands, or one specific command |
+
+Close the terminal and come back later — `agent run -i --continue` resumes the last session id the CLI recorded (backend TTL is 12 h by default, `browser4.agent.session.contextTtlMinutes` overrides).
+
+### Shared: the session ID
+
+Both modes work against the same backend endpoints (`/api/agent/…`, `/api/agent/sessions/{id}/context`, …), so a **session id** is the glue between them:
+
+```
+agent run -i ── session=interactive-a3f2 ──▶  web console URL
+                                                http://…/agent.html?session=interactive-a3f2
+
+Open that URL in a browser → the console sees the same session id →
+  sidebar groups it under the right workspace → context + task list restore automatically
+```
+
+Two `-i` processes or two browser tabs pointed at different ids never share state — each session is independent. Two tabs on the same id **do** see the same live updates (via SSE), so you can watch the trace on one while steering from the other.
+
+---
 
 ## DeepSeek Harness integration
 

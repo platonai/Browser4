@@ -124,9 +124,9 @@ import java.util.concurrent.atomic.AtomicLong
  * The decision is made by the active stealth provider
  * ([BrowserStealthProvider.baselinePageWorldScriptsEnabled]): the default edition turns the
  * layer off when [B4Constants.STEALTH_ENABLED] is off **or** the session runs on a
- * fingerprint-browser channel ([B4Constants.BROWSER_CHANNEL_EGO_LITE]) — ego lite owns its
- * fingerprint and its own anti-detection behaviour, so Browser4 must not stack its patches on
- * top.
+ * fingerprint-browser channel ([B4Constants.BROWSER_CHANNEL_EGO_LITE] or
+ * [B4Constants.BROWSER_CHANNEL_CLOAK_BROWSER]) — those browsers own their fingerprint and
+ * their own anti-detection behaviour, so Browser4 must not stack its patches on top.
  *
  * The only production call site of
  * [BrowserProtocol.addScriptToEvaluateOnNewDocument] in the base library is the

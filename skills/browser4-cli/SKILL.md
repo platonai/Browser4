@@ -180,14 +180,14 @@ Refs are **ephemeral** — treat them as single-use handles:
 ├─ Several parallel tasks (each needs isolated profile) → one -s <name> per task
 └─ 🔴 None of the above + special requirement forces visible window → open --headed
     ├─ Human must act (login/CAPTCHA/QR) → open --headed
-    ├─ Anti-detection needed → open --channel ego-lite
+    ├─ Anti-detection needed → open --channel ego-lite | cloakbrowser
     └─ One-shot clean scrape → open --profile-mode TEMPORARY  (still 🟡 effective if headless)
 ```
 
 **Key rules (hard constraints you cannot break):**
-- **Only `open` and `open --channel ego-lite` are managed launches.** Any other channel name (`msedge`, `chrome-canary`, Electron, cloud) is attach-only — `open` rejects it with a hint to `attach --cdp`.
+- **Managed launches: `open` (Chrome), `open --channel ego-lite`, `open --channel brave`, `open --channel cloakbrowser`.** Any other channel name (`msedge`, `chrome-canary`, Electron, cloud) is attach-only — `open` rejects it with a hint to `attach --cdp`.
 - **`attach` never launches a browser.** If the target browser isn't running, `attach` fails loudly — it will not silently start a new one for you (which would lose login state).
-- **ego-lite** owns its anti-detection — Browser4 never injects stealth.js, but human-like input still applies. **CDP only; no extension transport.**
+- **ego-lite and cloakbrowser** own their anti-detection — Browser4 never injects stealth.js, but human-like input still applies. ego-lite is **CDP only; no extension transport**. cloakbrowser is a stealth Chromium you install yourself (found under `~/.cloakbrowser/chromium-*` or `-Dcloakbrowser.path`).
 - **`close` semantics differ by type:** `open` sessions terminate the browser process; attach sessions only disconnect and close the tab they drove (the user's browser keeps running).
 - **Two hard constraints:** SWARM always launches its own browsers (no attach); display mode (`--headless` vs `--headed`) is fixed at session creation — you must `close` first to change it.
 - **`attach --extension` is the only path to Chrome's default profile.** Chrome refuses debug ports on its default profile, so `attach --cdp` always connects to an isolated profile with no shared logins.

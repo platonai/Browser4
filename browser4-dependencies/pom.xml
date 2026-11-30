@@ -510,8 +510,14 @@
         <!-- NLP -->
         <lucene.version>7.3.1</lucene.version>
 
-        <!-- AI -->
-        <langchain4j.version>1.5.0</langchain4j.version>
+        <!-- AI
+             Must match the langchain4j version browser4-base is compiled against (see
+             <langchain4j.version> in the pulsar-bom, currently 1.18.0).  Base classes call
+             builders that older langchain4j releases do not have — e.g.
+             `OpenAiChatModelBuilder.reasoningEffort(String)` in `ChatModelFactory` /
+             `ChatGenerationSettings` — so pinning an older release here builds fine but
+             fails at runtime with `NoSuchMethodError` as soon as a chat model is created. -->
+        <langchain4j.version>1.18.0</langchain4j.version>
 
         <!--  Misc Dependencies  -->
         <autolink.version>0.11.0</autolink.version>
