@@ -122,8 +122,8 @@ object BrowserBinaryResolverRegistry {
     /** 丢弃缓存的 resolver 列表，让下次访问重新合并。 */
     private fun invalidate() = synchronized(resolversLock) { resolversField.clear() }
 
-    /** 测试辅助：重置为未加载状态，让下次访问走全局默认 config。 */
-    internal fun resetForTest() = invalidate()
+    /** 测试辅助：重置为未加载状态，让下次访问走全局默认 config。跨模块调用（如 browser4-boot 的插件集成测试）需要公开。 */
+    fun resetForTest() = invalidate()
 
     internal fun discoverFromConfig(config: ImmutableConfig): List<BrowserBinaryResolver> {
         val declared = PlaceholderExpander.expandList(config.get("browser.channels"), config)
