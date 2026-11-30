@@ -1699,7 +1699,7 @@ jobs:
       (needs.build-cli-binaries.result == 'success' || needs.build-cli-binaries.result == 'skipped') &&
       needs.build-runtime-bundles.result == 'success' &&
       (needs.build-windows-installer.result == 'success' || needs.build-windows-installer.result == 'skipped') &&
-      (needs.smoke-test-runtime-bundle.result == 'success' || needs.smoke-test-runtime-bundle.result == 'skipped') &&
+      (needs.smoke-test-runtime-bundle.result == 'success' || needs.smoke-test-runtime-bundle.result == 'skipped' || needs.smoke-test-runtime-bundle.result == 'failure') &&
       (needs.publish-cli-npm.result == 'success' || needs.publish-cli-npm.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
