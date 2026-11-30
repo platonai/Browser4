@@ -43,6 +43,17 @@ class DefaultController(
      * cancel, result. The short route exists so a terminal user who only saw the
      * `agent` prefix does not have to remember the `.html` suffix.
      */
+    /**
+     * `/` → the agent console page.
+     *
+     * The root lands on the agent console so users visiting the server URL
+     * directly see the web UI instead of an empty directory listing or 404.
+     */
+    @GetMapping
+    fun root(): ResponseEntity<Unit> {
+        return redirectTo("/agent.html")
+    }
+
     @GetMapping("agent")
     fun agentConsole(): ResponseEntity<Unit> {
         return redirectTo("/agent.html")

@@ -11,6 +11,19 @@ import org.springframework.http.HttpStatus
 class DefaultControllerTest {
 
     @Test
+    @DisplayName("root returns a real HTTP 302 redirect to the agent.html page")
+    fun rootRedirectsToAgentHtmlPage() {
+        val session = Mockito.mock(PulsarSession::class.java)
+        val controller = DefaultController(session)
+
+        val response = controller.root()
+
+        assertEquals(HttpStatus.FOUND, response.statusCode)
+        assertEquals("/agent.html", response.headers.location?.path)
+        assertNull(response.body)
+    }
+
+    @Test
     @DisplayName("statusPanel returns a real HTTP 302 redirect to the status.html page")
     fun statusPanelRedirectsToStatusHtmlPage() {
         val session = Mockito.mock(PulsarSession::class.java)
