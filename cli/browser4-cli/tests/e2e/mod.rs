@@ -5932,6 +5932,8 @@ fn tested_commands(include_batch_command: bool) -> HashSet<&'static str> {
         "stop",
         // test_status_*
         "status",
+        // discover — one-shot browser inventory, client-side (no backend)
+        "discover",
         // test_install_*, test_upgrade_*
         "install",
         "upgrade",
