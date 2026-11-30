@@ -34,18 +34,18 @@ interface BrowserBinaryResolver {
 
 Four extension points per browser — and that is the entire SPI.
 
-## Two-tier registration
+## Three-tier registration
 
-`BrowserBinaryResolverRegistry` picks a resolver in two stages, so most new browsers need
+`BrowserBinaryResolverRegistry` picks a resolver in three stages, so most new browsers need
 **no Kotlin code and no recompilation**:
 
 | Tier | Source | Use case |
 |---|---|---|
 | **Config-driven** | `browser.channels` + `browser.channel.<name>.*` properties | Any Chromium-derived browser whose launch needs are covered by the built-in knobs (aliases / binary lookup / stealth flag / profile JSON write) |
-| **Code-driven** | Kotlin class implementing `BrowserBinaryResolver` | Custom binary search logic, or profile hardening that the config DSL cannot express |
+| **ServiceLoader jar** | Separate `browser4-browser-*` module with `META-INF/services/ai.platon.pulsar.protocol.browser.resolver.BrowserBinaryResolver` | Custom binary search logic, non-Chromium CDP launchers, or profile hardening that the config DSL cannot express. One jar per browser — add one dependency, enable the browser |
+| **Code fallback** | `DefaultChromiumBinaryResolver` hard-coded in core | Chrome only. Kept as the last-resort default channel |
 
-The `browser.channel.<name>.*` config block is resolved first; a code resolver with the same
-`id` is dropped. Config wins.
+Resolution order: Config → ServiceLoader → fallback. Same `id` drops the lower-priority entry.
 
 ### Registering a new browser via config (no code)
 
@@ -75,12 +75,25 @@ Post-launch actions exposed by the config DSL:
 | `webrtc_policy` | writes `webrtc.ip_handling_policy = disable_non_proxied_udp` (override with `browser.channel.<name>.post-launch.webrtc.policy`) |
 | `write_json_key` | writes an arbitrary dotted JSON key into `userDataDir/Default/Preferences` via `json-path` + `json-value` |
 
-### Registering a new browser via Kotlin
+### Registering a new browser via ServiceLoader jar
 
 Use this when the config DSL is insufficient — for example, Ego Lite is a fingerprint browser
 that ships its own anti-detection and rejects `stealth.js` injection (`stealthInjectable =
 false`), and needs a platform-specific install-dir search order plus a WebRTC policy hardened
 at launch time.
+
+Each browser gets its own `browser4-browser-<id>` submodule. The jar must carry:
+
+```
+browser4-browser-egolite/
+├── pom.xml                          # parent: browser4-core; dep: browser4-protocol
+└── src/
+    ├── main/kotlin/.../EgoLiteBinaryResolver.kt
+    └── main/resources/META-INF/services/
+        └── ai.platon.pulsar.protocol.browser.resolver.BrowserBinaryResolver   # 类全名一行
+```
+
+A minimal resolver:
 
 ```kotlin
 class EgoLiteBinaryResolver : BrowserBinaryResolver {
@@ -93,8 +106,7 @@ class EgoLiteBinaryResolver : BrowserBinaryResolver {
 }
 ```
 
-Then append it to the built-in list in `BrowserBinaryResolverRegistry` (or register at
-runtime).
+Add one line to `browser4-core/pom.xml` (module) and one dependency in `browser4-apps/browser4-bundle/pom.xml` — no source change in core, no recompilation of existing modules. The registry picks it up via `ServiceLoader.load(BrowserBinaryResolver::class.java)` on next startup.
 
 ## Unified launch factory
 
@@ -119,11 +131,13 @@ launch?", and that is all.
 
 | Channel | Source | stealthInjectable | Notes |
 |---|---|---|---|
-| `chrome` | built-in code | ✅ | default channel; binary resolved by the external library |
-| `ego-lite` | built-in code | ❌ | fingerprint browser; WebRTC policy hardened in `postLaunchHook` |
-| `cloakbrowser` | built-in code | ❌ | stealth Chromium with source-level fingerprint patches; binary is user-supplied (`cloakbrowser.path` → `CLOAKBROWSER_BINARY_PATH` → newest `~/.cloakbrowser/chromium-*`), never downloaded or redistributed |
-| `lightpanda` | built-in code | ✅ | Rust browser (non-Chromium kernel) |
-| `brave` | built-in code + config | ✅ | Chromium fork; install-dirs declared in `application.properties` |
+| `chrome` | built-in code (DefaultChromiumBinaryResolver) | ✅ | default channel; binary resolved by the external library |
+| `ego-lite` | `browser4-browser-egolite` jar (ServiceLoader) | ❌ | fingerprint browser; WebRTC policy hardened in `postLaunchHook` |
+| `cloakbrowser` | `browser4-browser-cloakbrowser` jar (ServiceLoader) | ❌ | stealth Chromium with source-level fingerprint patches; binary is user-supplied (`cloakbrowser.path` → `CLOAKBROWSER_BINARY_PATH` → newest `~/.cloakbrowser/chromium-*`), never downloaded or redistributed |
+| `lightpanda` | `browser4-browser-lightpanda` jar (ServiceLoader) | ✅ | Rust browser (non-Chromium kernel) |
+| `moli` | `browser4-browser-moli` jar (ServiceLoader) | ✅ | Rust browser (non-Chromium kernel) |
+| `obscura` | `browser4-browser-obscura` jar (ServiceLoader) | ❌ | anti-detection built-in; disables stealth.js injection |
+| `brave` | `browser4-browser-brave` jar (ServiceLoader) + config optional | ✅ | Chromium fork; install-dirs declared in `application.properties` |
 | `edge`, `vivaldi`, … | config template (commented) | ✅ | drop-in: uncomment the config block, no rebuild |
 
 ## Design intent

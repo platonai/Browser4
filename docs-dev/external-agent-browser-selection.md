@@ -21,9 +21,9 @@ Browser4 通过 SPI 扩展机制支持多浏览器，分为 Chromium 衍生和�
 ### 关键 resolver 特性代码位置
 
 - 浏览器解析器接口：`browser4-core/browser4-protocol/.../BrowserBinaryResolver.kt`
-- 注册表与内建列表：`browser4-core/browser4-protocol/.../BrowserBinaryResolverRegistry.kt`
+- 注册表与发现逻辑：`browser4-core/browser4-protocol/.../BrowserBinaryResolverRegistry.kt`（三级合并：配置 → ServiceLoader → 内建兜底）
 - 启动工厂分流逻辑：`browser4-core/browser4-protocol/.../DefaultBrowserFactory.kt`
-- Ego Lite 指纹浏览器实现：`browser4-core/browser4-protocol/.../EgoLiteBinaryResolver.kt`
+- 各浏览器实现：独立 `browser4-browser-*` jar，通过 ServiceLoader 发现
 
 ---
 

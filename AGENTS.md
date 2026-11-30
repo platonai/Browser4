@@ -117,7 +117,7 @@ sufficient; each gate below has burned this project before.
 
 | Module | Description |
 |---|---|
-| `browser4-core` | Core engine: sessions, scheduling, DOM, browser control |
+| `browser4-core` | Core engine: sessions, scheduling, DOM, browser control. 浏览器二进制 resolver 接口（`BrowserBinaryResolver`）在 `browser4-protocol`，各浏览器实现拆成独立子模块（`browser4-browser-*`），通过 `ServiceLoader` 发现，不硬编码在核心里 |
 | `browser4-core/browser4-behavior-api` | Replaceable browser stealth / interaction-humanization SPI (contracts + provider registry, no implementation) |
 | `browser4-core/browser4-behavior-default` | Default (community) stealth and interaction-humanization implementation |
 | `browser4-core/browser4-behavior-ghostcursor` | Optional `ghostcursor` humanizer (ghost-cursor Bézier trajectory / overshoot / idle drift); `priority = 0`, so it runs only when `browser.behavior.humanization.provider=ghostcursor` |

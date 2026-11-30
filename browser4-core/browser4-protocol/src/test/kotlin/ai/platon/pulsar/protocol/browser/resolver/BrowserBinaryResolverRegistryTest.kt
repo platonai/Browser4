@@ -36,24 +36,6 @@ class BrowserBinaryResolverRegistryTest {
     }
 
     @Test
-    fun selectEgoLiteAliasesReturnEgoResolver() {
-        for (alias in listOf("ego-lite", "egolite", "ego lite", "ego", "EGO-LITE", " Ego ")) {
-            assertSame(BrowserBinaryResolverRegistry.egoLiteResolver, BrowserBinaryResolverRegistry.select(alias), "alias: $alias")
-        }
-    }
-
-    @Test
-    fun selectCloakBrowserAliasesReturnCloakResolver() {
-        for (alias in listOf("cloakbrowser", "cloak-browser", "cloak browser", "cloak", "CloakBrowser")) {
-            assertSame(
-                BrowserBinaryResolverRegistry.cloakBrowserResolver,
-                BrowserBinaryResolverRegistry.select(alias),
-                "alias: $alias"
-            )
-        }
-    }
-
-    @Test
     fun selectRejectsUnknownChannel() {
         val exception = assertThrows(IllegalArgumentException::class.java) {
             BrowserBinaryResolverRegistry.select("firefox")
@@ -70,17 +52,11 @@ class BrowserBinaryResolverRegistryTest {
         assertTrue(BrowserBinaryResolverRegistry.stealthAppliesTo("chrome"))
     }
 
-    @Test
-    fun stealthDoesNotApplyToEgoLite() {
-        assertFalse(BrowserBinaryResolverRegistry.stealthAppliesTo("ego-lite"))
-        assertFalse(BrowserBinaryResolverRegistry.stealthAppliesTo("ego"))
-    }
-
-    @Test
-    fun stealthDoesNotApplyToCloakBrowser() {
-        assertFalse(BrowserBinaryResolverRegistry.stealthAppliesTo("cloakbrowser"))
-        assertFalse(BrowserBinaryResolverRegistry.stealthAppliesTo("cloak"))
-    }
+    /**
+     * 非 stealth 浏览器（Ego Lite / Cloak / Brave 等）现在是独立 ServiceLoader jar。
+     * 它们各自模块的 src/test 下有 ServiceLoader 自测，会验证 stealthInjectable=false
+     * 以及 select + stealth 委托是否正常。这里不再硬依赖，避免 reactor 循环。
+     */
 
     // -- default resolver properties -------------------------------------------
 
@@ -88,166 +64,6 @@ class BrowserBinaryResolverRegistryTest {
     fun chromeResolverStealthInjectable() {
         assertTrue(BrowserBinaryResolverRegistry.chromeResolver.stealthInjectable)
         assertNull(BrowserBinaryResolverRegistry.chromeResolver.resolveBinary(null))
-    }
-
-    @Test
-    fun egoLiteResolverNotStealthInjectable() {
-        assertFalse(BrowserBinaryResolverRegistry.egoLiteResolver.stealthInjectable)
-    }
-}
-
-class EgoLiteBinaryResolverTest {
-
-    private val resolver = BrowserBinaryResolverRegistry.egoLiteResolver as EgoLiteBinaryResolver
-
-    // -- resolveBinary priority -----------------------------------------------
-
-    @Test
-    fun resolveBinaryHonoursConfiguredEgoPath(@TempDir tempDir: Path) {
-        val fakeEgo = Files.writeString(tempDir.resolve("ego.exe"), "MZ")
-        check(fakeEgo.toFile().setExecutable(true)) { "failed to make fixture executable" }
-        val conf = MutableConfig().apply { set(EgoLiteBinaryResolver.EGO_PATH_PROPERTY, fakeEgo.toString()) }
-
-        val resolved = resolver.resolveBinary(conf)
-
-        assertEquals(fakeEgo.toAbsolutePath(), resolved)
-    }
-
-    @Test
-    fun resolveBinaryReturnsNullForNonExecutableConfiguredPath(@TempDir tempDir: Path) {
-        val missing = tempDir.resolve("no-such-ego.exe")
-        val conf = MutableConfig().apply { set(EgoLiteBinaryResolver.EGO_PATH_PROPERTY, missing.toString()) }
-
-        assertNull(resolver.resolveBinary(conf))
-    }
-
-    // -- postLaunchHook WebRTC policy -----------------------------------------
-
-    @Test
-    @org.junit.jupiter.api.DisplayName("WebRTC IP policy preference is written into a fresh profile")
-    fun webRtcPolicyWrittenIntoFreshProfile(@TempDir tempDir: Path) {
-        resolver.postLaunchHook(tempDir)
-
-        val preferences = tempDir.resolve("Default").resolve("Preferences")
-        assertTrue(Files.isRegularFile(preferences))
-        val root = ObjectMapper().readTree(Files.readString(preferences))
-        assertEquals(
-            EgoLiteBinaryResolver.WEBRTC_IP_HANDLING_POLICY_VALUE,
-            root.get("webrtc").get("ip_handling_policy").asText()
-        )
-    }
-
-    @Test
-    @org.junit.jupiter.api.DisplayName("WebRTC IP policy merge preserves existing preferences")
-    fun webRtcPolicyMergePreservesExistingPreferences(@TempDir tempDir: Path) {
-        val preferences = tempDir.resolve("Default").resolve("Preferences")
-        Files.createDirectories(preferences.parent)
-        Files.writeString(preferences, """{"homepage": "https://example.com"}""")
-
-        resolver.postLaunchHook(tempDir)
-
-        val root = ObjectMapper().readTree(Files.readString(preferences))
-        assertEquals("https://example.com", root.get("homepage").asText())
-        assertEquals(
-            EgoLiteBinaryResolver.WEBRTC_IP_HANDLING_POLICY_VALUE,
-            root.get("webrtc").get("ip_handling_policy").asText()
-        )
-    }
-
-    @Test
-    @org.junit.jupiter.api.DisplayName("an existing WebRTC IP policy preference always wins")
-    fun webRtcPolicyKeepsExistingPreferenceValue(@TempDir tempDir: Path) {
-        val preferences = tempDir.resolve("Default").resolve("Preferences")
-        Files.createDirectories(preferences.parent)
-        Files.writeString(preferences, """{"webrtc": {"ip_handling_policy": "default"}}""")
-
-        resolver.postLaunchHook(tempDir)
-
-        val root = ObjectMapper().readTree(Files.readString(preferences))
-        assertEquals("default", root.get("webrtc").get("ip_handling_policy").asText())
-    }
-}
-
-// ---- CloakBrowser resolver tests --------------------------------------------
-
-class CloakBrowserBinaryResolverTest {
-
-    private val executableName =
-        if (System.getProperty("os.name").lowercase().contains("win")) "chrome.exe" else "chrome"
-
-    @Test
-    @DisplayName("an explicit cloakbrowser.path wins over install-dir discovery")
-    fun resolveBinaryHonoursConfiguredPath(@TempDir tempDir: Path) {
-        val fake = Files.writeString(tempDir.resolve(executableName), "MZ")
-        check(fake.toFile().setExecutable(true)) { "failed to make fixture executable" }
-        val conf = MutableConfig().apply {
-            set(CloakBrowserBinaryResolver.CLOAKBROWSER_PATH_PROPERTY, fake.toString())
-        }
-
-        assertEquals(fake.toAbsolutePath(), CloakBrowserBinaryResolver().resolveBinary(conf))
-    }
-
-    @Test
-    @DisplayName("a configured path that is missing fails loudly instead of falling back to Chrome")
-    fun resolveBinaryThrowsForMissingConfiguredPath(@TempDir tempDir: Path) {
-        val missing = tempDir.resolve("no-such-$executableName")
-        val conf = MutableConfig().apply {
-            set(CloakBrowserBinaryResolver.CLOAKBROWSER_PATH_PROPERTY, missing.toString())
-        }
-
-        val exception = assertThrows(IllegalStateException::class.java) {
-            CloakBrowserBinaryResolver().resolveBinary(conf)
-        }
-        assertTrue(exception.message!!.contains("CloakBrowser"), "message: ${exception.message}")
-    }
-
-    @Test
-    @DisplayName("the newest chromium-<version> install dir is preferred")
-    fun resolveBinaryPrefersNewestVersionDirectory(@TempDir tempDir: Path) {
-        val older = Files.createDirectories(
-            tempDir.resolve("chromium-146.0.7680.100.0").resolve("chrome-win")
-        ).resolve(executableName)
-        val newer = Files.createDirectories(
-            tempDir.resolve("chromium-150.0.7680.10.0").resolve("chrome-win")
-        ).resolve(executableName)
-        for (binary in listOf(older, newer)) {
-            Files.writeString(binary, "MZ")
-            check(binary.toFile().setExecutable(true)) { "failed to make fixture executable" }
-        }
-
-        val resolved = CloakBrowserBinaryResolver(tempDir).resolveBinary(null)
-
-        assertEquals(newer.toAbsolutePath(), resolved)
-    }
-
-    @Test
-    @DisplayName("a binary placed directly in the install root is used as a fallback")
-    fun resolveBinaryFallsBackToInstallRoot(@TempDir tempDir: Path) {
-        val binary = Files.writeString(tempDir.resolve(executableName), "MZ")
-        check(binary.toFile().setExecutable(true)) { "failed to make fixture executable" }
-
-        assertEquals(binary.toAbsolutePath(), CloakBrowserBinaryResolver(tempDir).resolveBinary(null))
-    }
-
-    @Test
-    @DisplayName("no binary anywhere fails loudly with installation guidance")
-    fun resolveBinaryThrowsWhenNothingIsInstalled(@TempDir tempDir: Path) {
-        val exception = assertThrows(IllegalStateException::class.java) {
-            CloakBrowserBinaryResolver(tempDir).resolveBinary(null)
-        }
-        assertTrue(exception.message!!.contains("CloakBrowser binary not found"), "message: ${exception.message}")
-    }
-
-    @Test
-    @DisplayName("CloakBrowser owns its fingerprint: Browser4 stealth is not injectable")
-    fun stealthIsNotInjectable() {
-        assertFalse(CloakBrowserBinaryResolver().stealthInjectable)
-    }
-
-    @Test
-    @DisplayName("CloakBrowser is a Chromium build, so it launches through the Chromium path")
-    fun isChromiumBased() {
-        assertTrue(CloakBrowserBinaryResolver().isChromiumBased)
     }
 }
 
@@ -475,17 +291,15 @@ class BrowserBinaryResolverRegistryConfigTest {
 
     @Test
     fun mergeFallsBackToBuiltInWhenChannelListHasNoAliasBlock() {
-        // browser.channels 声明了 edge，但没有任何 browser.channel.edge.aliases
-        // 所以 discoverFromConfig 跳过 edge，merge 里也没有，最终只有 built-in resolvers
+        // browser.channels 声明了 edge, chrome，但没有任何 browser.channel.*.aliases
+        // → discoverFromConfig 全部跳过；只有 built-in Chrome 还在
         val conf = MutableConfig().apply {
-            set("browser.channels", "edge, chrome, ego-lite")
-            // 不写任何 browser.channel.* —— 全部跳过
+            set("browser.channels", "edge, chrome")
         }
         BrowserBinaryResolverRegistry.reloadFromConfig(conf)
 
-        // built-in 的 chrome 和 ego-lite 还在
+        // built-in Chrome 还在
         assertSame(BrowserBinaryResolverRegistry.chromeResolver, BrowserBinaryResolverRegistry.select(null))
-        assertSame(BrowserBinaryResolverRegistry.egoLiteResolver, BrowserBinaryResolverRegistry.select("ego"))
 
         // edge 没有 built-in fallback → 未知 channel
         org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException::class.java) {
@@ -494,18 +308,31 @@ class BrowserBinaryResolverRegistryConfigTest {
     }
 
     @Test
-    fun configDrivenResolverCanReplaceBuiltInEgoLite() {
+    fun configDrivenResolverCanReplaceBuiltInChrome() {
         val conf = MutableConfig().apply {
-            set("browser.channels", "ego-lite")
-            set("browser.channel.ego-lite.aliases", "ego-lite, ego, egolite, ego lite")
-            set("browser.channel.ego-lite.stealth.injectable", "false")
-            set("browser.channel.ego-lite.post-launch.action", "webrtc_policy")
-            set("browser.channel.ego-lite.post-launch.webrtc.policy", "disable_non_proxied_udp")
+            set("browser.channels", "chrome")
+            set("browser.channel.chrome.aliases", "chrome")
+            set("browser.channel.chrome.stealth.injectable", "true")
+            set("browser.channel.chrome.post-launch.action", "none")
         }
         BrowserBinaryResolverRegistry.reloadFromConfig(conf)
 
-        val ego = BrowserBinaryResolverRegistry.select("ego-lite")
-        assertTrue(ego is ConfigDrivenBrowserResolver)
-        assertFalse(ego.stealthInjectable)
+        val chrome = BrowserBinaryResolverRegistry.select("chrome")
+        assertTrue(chrome is ConfigDrivenBrowserResolver)
+        assertTrue(chrome.stealthInjectable)
+    }
+
+    @Test
+    fun configCanDeclareNonStealthBrowser() {
+        val conf = MutableConfig().apply {
+            set("browser.channels", "fp")
+            set("browser.channel.fp.aliases", "fp")
+            set("browser.channel.fp.stealth.injectable", "false")
+        }
+        BrowserBinaryResolverRegistry.reloadFromConfig(conf)
+
+        val fp = BrowserBinaryResolverRegistry.select("fp")
+        assertFalse(fp.stealthInjectable)
+        assertFalse(BrowserBinaryResolverRegistry.stealthAppliesTo("fp"))
     }
 }

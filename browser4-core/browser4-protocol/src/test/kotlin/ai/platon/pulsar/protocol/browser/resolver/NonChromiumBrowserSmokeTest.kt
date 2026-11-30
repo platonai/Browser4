@@ -56,24 +56,33 @@ class NonChromiumBrowserSmokeTest {
     // ====== 三款浏览器的 launch + close =======================
 
     @Test
-    fun `Lightpanda launch + close via factory non-Chromium branch`() =
-        runSmokeCase("lightpanda", BrowserBinaryResolverRegistry.lightpandaResolver)
+    fun `Lightpanda launch + close via factory non-Chromium branch`() {
+        val resolver = selectOrSkip("lightpanda")
+        runSmokeCase("lightpanda", resolver)
+    }
 
     @Test
-    fun `Moli launch + close via factory non-Chromium branch`() =
-        runSmokeCase("moli", BrowserBinaryResolverRegistry.moliResolver)
+    fun `Moli launch + close via factory non-Chromium branch`() {
+        val resolver = selectOrSkip("moli")
+        runSmokeCase("moli", resolver)
+    }
 
     @Test
-    fun `Obscura launch + close via factory non-Chromium branch`() =
-        runSmokeCase("obscura", BrowserBinaryResolverRegistry.obscuraResolver)
+    fun `Obscura launch + close via factory non-Chromium branch`() {
+        val resolver = selectOrSkip("obscura")
+        runSmokeCase("obscura", resolver)
+    }
 
     // ====== 三款浏览器的 resolver 契约断言 =====================
 
     @Test
     fun `All three resolvers declare isChromiumBased = false`() {
-        assertEquals(false, BrowserBinaryResolverRegistry.lightpandaResolver.isChromiumBased)
-        assertEquals(false, BrowserBinaryResolverRegistry.moliResolver.isChromiumBased)
-        assertEquals(false, BrowserBinaryResolverRegistry.obscuraResolver.isChromiumBased)
+        val lp = selectOrSkip("lightpanda")
+        val moli = selectOrSkip("moli")
+        val ob = selectOrSkip("obscura")
+        assertEquals(false, lp.isChromiumBased)
+        assertEquals(false, moli.isChromiumBased)
+        assertEquals(false, ob.isChromiumBased)
     }
 
     @Test
@@ -82,11 +91,18 @@ class NonChromiumBrowserSmokeTest {
         val host = "127.0.0.1"
         val port = 19222 // 假端口，只用来验证命令构造不抛异常
 
-        val cmds = listOf(
-            BrowserBinaryResolverRegistry.lightpandaResolver,
-            BrowserBinaryResolverRegistry.moliResolver,
-            BrowserBinaryResolverRegistry.obscuraResolver,
-        ).mapNotNull { r ->
+        val resolvers = listOf("lightpanda", "moli", "obscura")
+            .mapNotNull { name ->
+                runCatching { BrowserBinaryResolverRegistry.select(name) }.getOrNull()
+            }
+
+        if (resolvers.isEmpty()) {
+            throw TestAbortedException(
+                "lightpanda/moli/obscura 三个 resolver 都不在 classpath 上 —— 各自的 ServiceLoader jar 未启用，跳过契约测试"
+            )
+        }
+
+        val cmds = resolvers.mapNotNull { r ->
             runCatching { r.buildCdpStartCommand(host, port, conf) }.getOrNull()
                 ?.let { r.id to it }
         }
@@ -102,6 +118,18 @@ class NonChromiumBrowserSmokeTest {
     }
 
     // ====== 辅助方法 ===========================================
+
+    /**
+     * 测试本地辅助：按 channel 选 resolver；找不到直接 skip，
+     * 否则 classpath 没启用 ServiceLoader jar 时会抛 NoSuchElement。
+     */
+    private fun selectOrSkip(channel: String): BrowserBinaryResolver {
+        return runCatching { BrowserBinaryResolverRegistry.select(channel) }.getOrElse {
+            throw TestAbortedException(
+                "channel '$channel' 的 resolver 不在 classpath 上 —— 对应的独立 jar 未启用，跳过"
+            )
+        }
+    }
 
     /**
      * 统一冒烟逻辑：切 channel → resolve → new factory → launch → 断言 → close。
