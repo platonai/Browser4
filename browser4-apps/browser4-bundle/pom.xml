@@ -146,36 +146,10 @@
             <groupId>ai.platon.pulsar</groupId>
             <artifactId>browser4-protocol</artifactId>
         </dependency>
-        <!-- BrowserBinaryResolver implementations (ServiceLoader-discovered, one jar per browser) -->
-        <dependency>
-            <groupId>ai.platon.pulsar</groupId>
-            <artifactId>browser4-browser-brave</artifactId>
-        </dependency>
-        <!-- CloakBrowserBinaryResolver (ServiceLoader-discovered browser resolver) -->
-        <dependency>
-            <groupId>ai.platon.pulsar</groupId>
-            <artifactId>browser4-browser-cloakbrowser</artifactId>
-        </dependency>
-        <!-- EgoLiteBinaryResolver (ServiceLoader-discovered browser resolver) -->
-        <dependency>
-            <groupId>ai.platon.pulsar</groupId>
-            <artifactId>browser4-browser-egolite</artifactId>
-        </dependency>
-        <!-- LightpandaBinaryResolver (ServiceLoader-discovered browser resolver) -->
-        <dependency>
-            <groupId>ai.platon.pulsar</groupId>
-            <artifactId>browser4-browser-lightpanda</artifactId>
-        </dependency>
-        <!-- ObscuraBinaryResolver (ServiceLoader-discovered browser resolver) -->
-        <dependency>
-            <groupId>ai.platon.pulsar</groupId>
-            <artifactId>browser4-browser-obscura</artifactId>
-        </dependency>
-        <!-- MoliBinaryResolver (ServiceLoader-discovered browser resolver) -->
-        <dependency>
-            <groupId>ai.platon.pulsar</groupId>
-            <artifactId>browser4-browser-moli</artifactId>
-        </dependency>
+        <!-- BrowserBinaryResolver implementations are NOT dependencies: they are built as
+             plugins and shipped in the `plugins/` directory, where PluginClasspathEnhancer
+             loads them through a ServiceLoader-visible class loader. Keeping them out of
+             BOOT-INF/lib is what makes them optional — deleting a jar removes that channel. -->
         <dependency>
             <groupId>ai.platon.pulsar</groupId>
             <artifactId>browser4-boot</artifactId>

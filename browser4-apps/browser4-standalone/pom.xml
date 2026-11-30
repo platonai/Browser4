@@ -237,30 +237,8 @@
         </dependency>
 
         <!-- BrowserBinaryResolver implementations (ServiceLoader-discovered, one jar per browser) -->
-        <dependency>
-            <groupId>ai.platon.pulsar</groupId>
-            <artifactId>browser4-browser-brave</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>ai.platon.pulsar</groupId>
-            <artifactId>browser4-browser-cloakbrowser</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>ai.platon.pulsar</groupId>
-            <artifactId>browser4-browser-egolite</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>ai.platon.pulsar</groupId>
-            <artifactId>browser4-browser-lightpanda</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>ai.platon.pulsar</groupId>
-            <artifactId>browser4-browser-moli</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>ai.platon.pulsar</groupId>
-            <artifactId>browser4-browser-obscura</artifactId>
-        </dependency>
+        <!-- BrowserBinaryResolver implementations are shipped in `plugins/` (loaded by
+             PluginClasspathEnhancer), not bundled into this jar. See browser4-bundle/pom.xml. -->
 
 
         <dependency>

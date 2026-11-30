@@ -1498,7 +1498,17 @@ $defaultBundledPlugins = @(
     'browser4-images',
     'browser4-markdown',
     'browser4-media',
-    'browser4-seo'
+    'browser4-seo',
+    # Browser resolvers: shipped in plugins/ instead of BOOT-INF/lib so a channel can be
+    # removed by deleting its jar. PluginClasspathEnhancer registers the plugin loader with
+    # BrowserBinaryResolverRegistry, and each jar registers itself through ServiceLoader.
+    'browser4-browser-brave',
+    'browser4-browser-cloakbrowser',
+    'browser4-browser-egolite',
+    'browser4-browser-lightpanda',
+    'browser4-browser-moli',
+    'browser4-browser-obscura',
+    'browser4-behavior-ghostcursor'
 )
 
 # In-repo plugins deliberately NOT bundled: each needs something the bundle does

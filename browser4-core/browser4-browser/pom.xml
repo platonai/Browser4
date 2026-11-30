@@ -25,14 +25,10 @@
             <artifactId>browser4-behavior-default</artifactId>
             <scope>runtime</scope>
         </dependency>
-        <!-- An alternative humanizer, shipped but never selected by default: its priority ties
-             with the community default, which wins the id tie-break. Pinning
+        <!-- An alternative humanizer, NOT a dependency: it ships in the `plugins/` directory
+             and is discovered through ServiceLoader (PluginClasspathEnhancer registers the
+             plugin loader with BrowserBehavior). Pinning
              `browser.behavior.humanization.provider=ghostcursor` activates it. -->
-        <dependency>
-            <groupId>ai.platon.pulsar</groupId>
-            <artifactId>browser4-behavior-ghostcursor</artifactId>
-            <scope>runtime</scope>
-        </dependency>
 
         <!-- pulsar-browser: extracted core browser automation library -->
         <dependency>
