@@ -1,0 +1,7 @@
+{
+  "name": "browser4-browser-cloakbrowser",
+  "version": "1.0.0",
+  "sdkVersion": "${parent.version}",
+  "description": "CloakBrowser resolver - a source-level stealth Chromium fork. ServiceLoader-registered; enables the cloakbrowser channel.",
+  "dependsOn": ["browser4-protocol"]
+}

@@ -39,9 +39,9 @@ session 配置 → BrowserBinaryResolverRegistry.select(channel)
 
 - `browser4-core/browser4-protocol/.../resolver/DefaultChromiumBinaryResolver.kt` — Chrome 默认 resolver，返回 `null` 交给外部库查找二进制
 - `browser4-core/browser4-protocol/.../resolver/ConfigDrivenBrowserResolver.kt` — 纯配置驱动，支持 post-launch action（`none` / `webrtc_policy` / `write_json_key`）
-- `browser4-core/browser4-browser-brave/` → `BraveBinaryResolver.kt` — 跨平台 install-dir 查找（Windows ProgramFiles/LOCALAPPDATA/macOS/Linux/Flatpak）
-- `browser4-core/browser4-browser-egolite/` → `EgoLiteBinaryResolver.kt` — `stealthInjectable = false`，`postLaunchHook` 写入 `webrtc.ip_handling_policy = disable_non_proxied_udp`
-- `browser4-core/browser4-browser-cloakbrowser/` → `CloakBrowserBinaryResolver.kt` — `stealthInjectable = false`（源码级指纹补丁），按 `cloakbrowser.path` → `CLOAKBROWSER_BINARY_PATH` → `~/.cloakbrowser/chromium-*`（新版本优先）解析用户自备二进制；找不到时**抛异常**而不是回退到系统 Chrome
+- `browser4-plugins/browser4-browser-brave/` → `BraveBinaryResolver.kt` — 跨平台 install-dir 查找（Windows ProgramFiles/LOCALAPPDATA/macOS/Linux/Flatpak）
+- `browser4-plugins/browser4-browser-egolite/` → `EgoLiteBinaryResolver.kt` — `stealthInjectable = false`，`postLaunchHook` 写入 `webrtc.ip_handling_policy = disable_non_proxied_udp`
+- `browser4-plugins/browser4-browser-cloakbrowser/` → `CloakBrowserBinaryResolver.kt` — `stealthInjectable = false`（源码级指纹补丁），按 `cloakbrowser.path` → `CLOAKBROWSER_BINARY_PATH` → `~/.cloakbrowser/chromium-*`（新版本优先）解析用户自备二进制；找不到时**抛异常**而不是回退到系统 Chrome
 
 ### 配置示例（以 Edge 为例）
 
@@ -98,9 +98,9 @@ browser4-cli open --channel cloakbrowser https://example.com
 
 ### 关键实现文件（jar 清单）
 
-- `browser4-core/browser4-browser-lightpanda/` → `LightpandaBinaryResolver.kt` — `isChromiumBased = false`，实现 `buildCdpStartCommand()`，支持 `--obey-robots`、`--log-level`、`--http-proxy` 等可选参数
-- `browser4-core/browser4-browser-moli/` → `MoliBinaryResolver.kt` — 同样 override `isChromiumBased = false`，默认开启 `--layout` 让 Browser4 的点击/截图/坐标输入正常工作
-- `browser4-core/browser4-browser-obscura/` → `ObscuraBinaryResolver.kt` — `stealthInjectable = false`（内建 stealth），默认开启 `--allow-private-network`（Browser4 自己通过 127.0.0.1 连 CDP，关了会把自己也拦掉）
+- `browser4-plugins/browser4-browser-lightpanda/` → `LightpandaBinaryResolver.kt` — `isChromiumBased = false`，实现 `buildCdpStartCommand()`，支持 `--obey-robots`、`--log-level`、`--http-proxy` 等可选参数
+- `browser4-plugins/browser4-browser-moli/` → `MoliBinaryResolver.kt` — 同样 override `isChromiumBased = false`，默认开启 `--layout` 让 Browser4 的点击/截图/坐标输入正常工作
+- `browser4-plugins/browser4-browser-obscura/` → `ObscuraBinaryResolver.kt` — `stealthInjectable = false`（内建 stealth），默认开启 `--allow-private-network`（Browser4 自己通过 127.0.0.1 连 CDP，关了会把自己也拦掉）
 
 ### 纯配置驱动的非 Chromium 通道
 

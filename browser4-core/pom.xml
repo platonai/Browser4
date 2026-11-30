@@ -33,15 +33,8 @@
              implementation at runtime, so a professional/custom edition can swap it. -->
         <module>browser4-behavior-api</module>
         <module>browser4-behavior-default</module>
-        <module>browser4-behavior-ghostcursor</module>
-        <!-- Brave browser resolver — packaged as an independent jar discovered by ServiceLoader,
-             so adding it to the classpath enables the "brave" channel without touching the core registry. -->
-        <module>browser4-browser-brave</module>
-        <module>browser4-browser-cloakbrowser</module>
-        <module>browser4-browser-egolite</module>
-        <module>browser4-browser-lightpanda</module>
-        <module>browser4-browser-obscura</module>
-        <module>browser4-browser-moli</module>
+        <!-- Browser resolvers and alternative behavior providers live in browser4-plugins/
+             now: they are ServiceLoader-discovered jars with their own (pdk) build. -->
         <module>browser4-resources</module>
         <module>browser4-skeleton</module>
         <module>browser4-browser</module>

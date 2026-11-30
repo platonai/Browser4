@@ -1,0 +1,7 @@
+{
+  "name": "browser4-browser-moli",
+  "version": "1.0.0",
+  "sdkVersion": "${parent.version}",
+  "description": "Moli resolver - a non-Chromium engine. ServiceLoader-registered; enables the moli channel.",
+  "dependsOn": ["browser4-protocol"]
+}

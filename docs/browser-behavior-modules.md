@@ -182,7 +182,7 @@ The defaults are pinned by unit tests in each module:
 ```bash
 mvn test -pl browser4-core/browser4-behavior-api
 mvn test -pl browser4-core/browser4-behavior-default
-mvn test -pl browser4-core/browser4-behavior-ghostcursor
+mvn test -pl browser4-plugins/browser4-behavior-ghostcursor
 mvn test -pl browser4-core/browser4-browser -Dtest='Browser4WebDriverTest,PageWorldStealthPayloadTest'
 # real browser (Chrome required): trusted pointer trail, press hold, idle drift
 mvn test -pl browser4-core/browser4-browser -Dtest=GhostCursorPointerE2ETest -D"surefire.excludedGroups="

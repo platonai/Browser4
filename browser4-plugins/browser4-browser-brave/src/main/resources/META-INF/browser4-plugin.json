@@ -1,0 +1,7 @@
+{
+  "name": "browser4-browser-brave",
+  "version": "1.0.0",
+  "sdkVersion": "${parent.version}",
+  "description": "Brave browser resolver (Chromium-based). ServiceLoader-registered, so the brave channel is available whenever this jar is on the classpath.",
+  "dependsOn": ["browser4-protocol"]
+}

@@ -34,5 +34,16 @@
         <module>browser4-swarm</module>
         <module>browser4-profile-import</module>
         <module>browser4-summary-demo</module>
+
+        <!-- Browser binary resolvers and alternative behavior providers, discovered through
+             java.util.ServiceLoader. Packaged into the default distribution, but nothing in the
+             core depends on them at compile time: dropping the jar only removes that channel. -->
+        <module>browser4-browser-brave</module>
+        <module>browser4-browser-cloakbrowser</module>
+        <module>browser4-browser-egolite</module>
+        <module>browser4-browser-lightpanda</module>
+        <module>browser4-browser-moli</module>
+        <module>browser4-browser-obscura</module>
+        <module>browser4-behavior-ghostcursor</module>
     </modules>
 </project>
