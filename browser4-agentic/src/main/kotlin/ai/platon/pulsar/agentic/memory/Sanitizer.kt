@@ -20,7 +20,15 @@ object Sanitizer {
         "(?i)(password|passwd|pwd|token|secret|authorization|cookie|credential|api[_-]?key|session[_-]?id)"
     )
 
-    private val URL_RE = Regex("https?://[^\\s\"'<>]+")
+    /**
+     * 匹配 URL 到第一个终止字符为止。
+     * 终止条件: 空白、引号、尖括号、CJK 统一汉字(基本区 + 扩展 A)、
+     * CJK 兼容汉字、日语假名、韩语音节、CJK 符号与标点、全角 ASCII 标点。
+     * 这些字符不会合法出现在 URL 中, 但经常跟在 URL 后面作为自然语言的一部分。
+     */
+    private val URL_RE = Regex(
+        """https?://[^\s"'<>\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af\uff00-\uffef]+"""
+    )
 
     /** Mask the value of a sensitive key; otherwise return it unchanged. */
     fun sanitizeKeyValue(key: String, value: String): String =
@@ -54,7 +62,9 @@ object Sanitizer {
     /** First http(s):// URL in the text, or null. */
     fun extractUrl(text: String?): String? {
         if (text.isNullOrBlank()) return null
-        return URL_RE.find(text)?.value?.trimEnd('.', ',', ')', ']')
+        val match = URL_RE.find(text)?.value ?: return null
+        // 剥离尾部的常见句末/括号标点 (ASCII 范围, CJK 字符已由正则排除)
+        return match.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '}', '"', '\'')
     }
 
     private fun maskNode(node: com.fasterxml.jackson.databind.JsonNode) {

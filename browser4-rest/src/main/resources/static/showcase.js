@@ -32,7 +32,7 @@ const I18N = {
     'header.status': '📊 系统状态',
     'theme.title': '切换主题',
     'lang.title': '切换语言',
-    'hero.title': '9 大场景 · 实战案例',
+    'hero.title': '10 大场景 · 实战案例',
     'hero.desc': '从一行 prompt 开始,让 Browser4 代理替你操作浏览器。下面的每个案例都可以直接复制到 <code>browser4-cli agent run -i</code> 或 Agent 控制台运行。',
     'hero.open': '🚀 打开 Agent 控制台',
     'hero.browse': '浏览全部案例',
@@ -52,14 +52,14 @@ const I18N = {
   },
   en: {
     'page.title': 'Browser4 · Showcase',
-    'page.description': 'Browser4 showcase: from web browsing to data extraction, 9 scenarios covering common automation needs.',
+    'page.description': 'Browser4 showcase: from web browsing to data extraction, 10 scenarios covering common automation needs.',
     'header.title': 'Browser4 · Showcase',
     'header.agent': '🤖 Agent Console',
     'header.pages': '📸 Page Snapshots',
     'header.status': '📊 System Status',
     'theme.title': 'Toggle theme',
     'lang.title': 'Switch language',
-    'hero.title': '9 scenarios · real-world cases',
+    'hero.title': '10 scenarios · real-world cases',
     'hero.desc': 'Start with one prompt and let the Browser4 agent drive the browser for you. Every case below can be copied straight into <code>browser4-cli agent run -i</code> or run from the Agent Console.',
     'hero.open': '🚀 Open Agent Console',
     'hero.browse': 'Browse all cases',
@@ -146,7 +146,8 @@ function buildExample(example) {
   head.appendChild(headText);
   article.appendChild(head);
 
-  const prompt = make('pre', 'prompt-box', example.prompt);
+  const promptText = text(example.prompt);
+  const prompt = make('pre', 'prompt-box', promptText);
   article.appendChild(prompt);
 
   const meta = make('div', 'example-meta');
@@ -161,7 +162,7 @@ function buildExample(example) {
   actions.appendChild(copy);
   // Hand the prompt over in the URL so it lands in the composer of the Agent console.
   const run = make('a', 'btn primary', t('btn.run'));
-  run.href = './agent.html?prompt=' + encodeURIComponent(example.prompt);
+  run.href = './agent.html?prompt=' + encodeURIComponent(promptText);
   run.target = '_blank';
   run.rel = 'noopener';
   actions.appendChild(run);

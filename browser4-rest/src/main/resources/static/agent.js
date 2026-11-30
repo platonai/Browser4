@@ -24,7 +24,7 @@ const boot = () => {
   const STORE_LANG = 'b4.agent.web.lang';
   const I18N = {
     zh: {
-      'page.title': 'Browser4 · agent run -i 的网页版',
+      'page.title': 'Browser4: 一个浏览器驱动所有浏览器',
       'page.description': 'Browser4：在浏览器里提交 agent 任务、实时看每一步、插话、停止、读结果。',
       'sidebar.aria.label': '工作区与会话',
       'sidebar.title': '工作区 · 会话',
@@ -47,7 +47,7 @@ const boot = () => {
       'lang.title': '切换语言',
       'lang.zh': '中文',
       'lang.en': 'EN',
-      'idle.title': '让你的所有浏览器自动工作',
+      'idle.title': '一个浏览器驱动所有浏览器',
       'idle.subtitle': '一句话说清要它做什么。它会在浏览器里打开页面、点击、读取，把结果和写出的文件交回来。',
       'backend.disconnected': '连不上后端 ',
       'backend.reason1': '后端没启动，或者地址/端口不对。在终端里运行',
@@ -122,6 +122,7 @@ const boot = () => {
       'examples.element_shot': '🎯 元素截图',
       'examples.releases': '📋 Gitee Releases 汇总',
       'examples.mdn': '📚 MDN 文档阅读',
+      'examples.github_star': '⭐ GitHub 点赞 Browser4',
       'followup.title': '运行中发的这句话有两种送达方式：不勾选＝立刻交给 agent，用来纠正正在进行的这一步；勾选＝先排队，等这一步做完再当作下一步指令',
       'followup.label': '这句立刻生效（纠正当前步骤）',
       'dock.expand.title': '展开输入框',
@@ -492,7 +493,7 @@ const boot = () => {
       'backend.toast.still_down': '还是连不上：看看终端里的后端是否启动',
     },
     en: {
-      'page.title': 'Browser4 · agent run -i web console',
+      'page.title': 'Browser4: One browser to drive all browsers',
       'page.description': 'Browser4: submit agent tasks in the browser, watch every step live, interject, stop, read results.',
       'sidebar.aria.label': 'Workspaces & Sessions',
       'sidebar.title': 'Workspaces · Sessions',
@@ -515,7 +516,7 @@ const boot = () => {
       'lang.title': 'Switch language',
       'lang.zh': '中文',
       'lang.en': 'EN',
-      'idle.title': 'Let all your browsers work automatically',
+      'idle.title': 'One browser to drive all browsers',
       'idle.subtitle': 'Describe what you want in one sentence. It will open pages, click, read, and return results plus any files it writes.',
       'backend.disconnected': 'Cannot reach backend ',
       'backend.reason1': 'The backend is not running, or the URL/port is wrong. Run',
@@ -590,6 +591,7 @@ const boot = () => {
       'examples.element_shot': '🎯 Element screenshot',
       'examples.releases': '📋 Gitee releases summary',
       'examples.mdn': '📚 MDN doc deep read',
+      'examples.github_star': '⭐ Star Browser4 on GitHub',
       'followup.title': 'Two ways to deliver this sentence while running: unchecked = hand to agent immediately to correct the current step; checked = queue it as the next instruction after the current step finishes',
       'followup.label': 'Take effect now (correct current step)',
       'dock.expand.title': 'Expand input box',
@@ -5081,6 +5083,14 @@ const boot = () => {
         fdExamplesPanel.classList.add('hidden');
         fdExamplesBtn?.classList.remove('active');
       }
+    });
+    // Click outside the panel to close it.
+    document.addEventListener('click', (event) => {
+      if (!fdExamplesPanel || fdExamplesPanel.classList.contains('hidden')) return;
+      if (fdExamplesPanel.contains(event.target)) return;
+      if (fdExamplesBtn && fdExamplesBtn.contains(event.target)) return;
+      fdExamplesPanel.classList.add('hidden');
+      fdExamplesBtn.classList.remove('active');
     });
 
     $('themeSelect').addEventListener('change', (event) => {

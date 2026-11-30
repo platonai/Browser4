@@ -141,6 +141,18 @@ class AgentProfileTest {
     }
 
     @Test
+    @DisplayName("extractDomain sanitizes polluted hostname as a defense layer")
+    fun testExtractDomainSanitizesPollutedHostname() {
+        // Sanitizer.extractUrl 的正则应已在 CJK 处停止, 这里测试防御层:
+        // 即使传入了被污染的 URL, hostname 仍能被正确清洗
+        assertEquals("saucedemo.com", AgentProfile.extractDomain("https://www.saucedemo.com，用standard_user登录"))
+        assertEquals("example.com", AgentProfile.extractDomain("https://example.com，然后做XX"))
+        assertEquals("foo.bar", AgentProfile.extractDomain("https://foo.bar!"))
+        // 端口号保留
+        assertEquals("localhost:8080", AgentProfile.extractDomain("http://localhost:8080/path"))
+    }
+
+    @Test
     @DisplayName("rejects invalid keys")
     fun testInvalidKey() {
         val p = profile()

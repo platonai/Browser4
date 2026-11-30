@@ -234,8 +234,13 @@ h1 { font-size: 17px; line-height: 1.25; margin: 0; font-weight: 650; }
 
 /* ---------- quick nav ---------- */
 .quick-nav {
+  position: sticky; top: 64px; z-index: 49;
   display: flex; gap: 8px; justify-content: center; flex-wrap: wrap;
-  padding: 0 28px 28px; max-width: 1000px; margin: 0 auto;
+  padding: 12px 28px; max-width: 1000px; margin: 0 auto;
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--border-soft);
 }
 .quick-nav a {
   display: inline-flex; align-items: center; gap: 6px; padding: 6px 14px; border-radius: 999px;
@@ -264,7 +269,7 @@ main { padding: 0 28px 80px; max-width: 1200px; margin: 0 auto; }
 
 .category {
   margin-bottom: 48px;
-  scroll-margin-top: 80px;
+  scroll-margin-top: 120px;
 }
 .cat-head {
   display: flex; align-items: center; gap: 14px; margin-bottom: 18px;
