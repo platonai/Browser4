@@ -84,4 +84,30 @@ class DefaultControllerTest {
         assertEquals("/agent.html", response.headers.location?.path)
         assertEquals("session=abc", response.headers.location?.query)
     }
+
+    @Test
+    @DisplayName("showcasePage returns a real HTTP 302 redirect to the showcase.html page")
+    fun showcasePageRedirectsToShowcaseHtmlPage() {
+        val session = Mockito.mock(PulsarSession::class.java)
+        val controller = DefaultController(session)
+
+        val response = controller.showcasePage(mockRequest())
+
+        assertEquals(HttpStatus.FOUND, response.statusCode)
+        assertEquals("/showcase.html", response.headers.location?.path)
+        assertNull(response.body)
+    }
+
+    @Test
+    @DisplayName("showcasePage forwards query string to the showcase.html redirect target")
+    fun showcasePagePreservesQueryString() {
+        val session = Mockito.mock(PulsarSession::class.java)
+        val controller = DefaultController(session)
+
+        val response = controller.showcasePage(mockRequest("cat=web"))
+
+        assertEquals(HttpStatus.FOUND, response.statusCode)
+        assertEquals("/showcase.html", response.headers.location?.path)
+        assertEquals("cat=web", response.headers.location?.query)
+    }
 }

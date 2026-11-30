@@ -59,6 +59,16 @@ class DefaultController(
         return redirectTo("/agent.html", request.queryString)
     }
 
+    /**
+     * `/showcase` → the case study showcase page.
+     *
+     * Short route so a terminal user does not have to remember the `.html` suffix.
+     */
+    @GetMapping("showcase")
+    fun showcasePage(request: HttpServletRequest): ResponseEntity<Unit> {
+        return redirectTo("/showcase.html", request.queryString)
+    }
+
     private fun redirectTo(location: String, query: String? = null): ResponseEntity<Unit> {
         val target = if (query.isNullOrEmpty()) location else "$location?$query"
         return ResponseEntity.status(HttpStatus.FOUND)
