@@ -93,7 +93,7 @@ Browser4 ships with **two first-class ways to talk to the agent**, backed by the
 
 ### Option 1: Web Agent Console (`agent.html`)
 
-A single self-contained static page, **served free by the backend** at `http://127.0.0.1:18182/` (the root redirects to `agent.html` — adjust the port if you changed it). No install, no login, no build step — the runtime bundle always includes it.
+One static page in three plain files (`agent.html` + `agent.css` + `agent.js`), **served free by the backend** at `http://127.0.0.1:18182/` (the root redirects to `agent.html` — adjust the port if you changed it). No install, no login, no build step — the runtime bundle always includes them.
 
 ```bash
 # Just make sure the backend is running (install + first auto-start is enough):

@@ -1,0 +1,1727 @@
+{
+  "categories": [
+    {
+      "id": "web",
+      "icon": "🌐",
+      "nav": {
+        "zh": "网页浏览",
+        "en": "Web browsing"
+      },
+      "title": {
+        "zh": "网页浏览与信息获取",
+        "en": "Web browsing & information retrieval"
+      },
+      "titleHtml": false,
+      "desc": {
+        "zh": "让代理像人一样打开网页、阅读内容、提炼要点。",
+        "en": "Let the agent open pages, read content, and extract key points like a human."
+      },
+      "examples": [
+        {
+          "emoji": "📰",
+          "title": {
+            "zh": "新闻首页快速摘要",
+            "en": "Quick news homepage summary"
+          },
+          "desc": {
+            "zh": "打开新闻站首页,自动提炼前 N 条标题和要点。",
+            "en": "Open a news homepage and pull out the top N headlines and key points."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://news.ycombinator.com,把首页前 5 条新闻的标题、\n作者和分数列出来,用 Markdown 表格展示。",
+          "difficulty": "easy",
+          "tech": {
+            "zh": "goto + 读 DOM",
+            "en": "goto + read DOM"
+          }
+        },
+        {
+          "emoji": "🔍",
+          "title": {
+            "zh": "搜索引擎查询",
+            "en": "Search engine query"
+          },
+          "desc": {
+            "zh": "向搜索引擎提交查询,抓取前几条结果的标题和链接。",
+            "en": "Submit a query to a search engine and capture the titles and links of the top results."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://www.bing.com,搜索 \"Browser4 自动化\",\n把前 3 条结果的标题、摘要和链接告诉我。",
+          "difficulty": "easy",
+          "tech": {
+            "zh": "fill + type + read",
+            "en": "fill + type + read"
+          }
+        },
+        {
+          "emoji": "🦆",
+          "title": {
+            "zh": "多源交叉搜索",
+            "en": "Multi-source cross search"
+          },
+          "desc": {
+            "zh": "在多个搜索引擎同时查询,汇总去重,看同一话题在不同来源上的分布。",
+            "en": "Query several search engines at once, merge and dedupe, and see how one topic is covered across sources."
+          },
+          "descHtml": false,
+          "prompt": "分别打开 DuckDuckGo 和 Bing,搜索 \"AI agent browser automation\",\n把两站各前 5 条结果的域名列出来,看看哪些网站两边都有。",
+          "difficulty": "medium",
+          "tech": {
+            "zh": "多标签 + 数据比对",
+            "en": "multiple tabs + data comparison"
+          }
+        },
+        {
+          "emoji": "🧩",
+          "title": {
+            "zh": "交互细节观察",
+            "en": "Inspect interaction details"
+          },
+          "desc": {
+            "zh": "等页面完整渲染,检查 placeholder、悬停文字、隐藏属性等常规爬虫看不到的细节。",
+            "en": "Wait for a full render, then check placeholders, hover text, and hidden attributes that plain crawlers miss."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://www.google.com 搜索页,等页面完全加载后,\n把搜索框的 placeholder 文字、logo 的 alt 属性、以及搜索按钮的 aria-label\n原样告诉我。",
+          "difficulty": "easy",
+          "tech": {
+            "zh": "等待 + 精确属性读取",
+            "en": "wait + precise attribute reads"
+          }
+        },
+        {
+          "emoji": "📚",
+          "title": {
+            "zh": "长文深度阅读",
+            "en": "Deep read of long articles"
+          },
+          "desc": {
+            "zh": "打开长文页面,自动滚动到底部,提取各章节小标题和关键段落。",
+            "en": "Open a long page, scroll to the bottom automatically, and extract section headings plus key paragraphs."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://example.com,滚到页面底部,然后把页面里所有 \nh1、h2、h3 标题列出来,并为每个 h2 标题写一句话摘要。",
+          "difficulty": "medium",
+          "tech": {
+            "zh": "scroll + 结构化阅读",
+            "en": "scroll + structured reading"
+          }
+        },
+        {
+          "emoji": "📑",
+          "title": {
+            "zh": "标签页批量管理",
+            "en": "Bulk tab management"
+          },
+          "desc": {
+            "zh": "list 所有 tab、select 切到指定 tab、关闭指定 tab,不影响其他 tab。",
+            "en": "List all tabs, select a given tab, and close a given tab without touching the others."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://example.com,然后用 goto --new-tab 分别打开\nhttps://news.ycombinator.com 和 https://github.com,\n用 tab-list 列出全部 tab(应该有 3 个),\nselect 到第二个 tab,用 page-info 确认当前 URL 是 HN,\n最后 tab-close 关掉它,再 list 确认只剩 2 个。",
+          "difficulty": "easy",
+          "tech": {
+            "zh": "tab-list / tab-select / tab-close",
+            "en": "tab-list / tab-select / tab-close"
+          }
+        },
+        {
+          "emoji": "🔄",
+          "title": {
+            "zh": "历史回退与前进",
+            "en": "History back and forward"
+          },
+          "desc": {
+            "zh": "用 go-back / go-forward 走浏览器历史,reload 强制刷新,配合 wait 等页面稳定。",
+            "en": "Walk browser history with go-back / go-forward, force a reload, and wait for the page to settle."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://example.com,再 goto https://news.ycombinator.com,\n再 goto https://github.com,\n然后连续 go-back 两次,告诉我每次 go-back 后当前的 URL 是什么,\n再 go-forward 一次,告诉我现在在哪个页面,\n最后 reload 当前页,确认它还是 github.com。",
+          "difficulty": "easy",
+          "tech": {
+            "zh": "go-back / go-forward / reload",
+            "en": "go-back / go-forward / reload"
+          }
+        }
+      ]
+    },
+    {
+      "id": "form",
+      "icon": "✍️",
+      "nav": {
+        "zh": "表单交互",
+        "en": "Forms"
+      },
+      "title": {
+        "zh": "表单填写与交互操作",
+        "en": "Forms & interactions"
+      },
+      "titleHtml": false,
+      "desc": {
+        "zh": "点击、输入、下拉选择、拖拽——所有能在浏览器里手动做的动作,代理都能替你做。",
+        "en": "Click, type, select, drag — anything you can do by hand in a browser, the agent can do for you."
+      },
+      "examples": [
+        {
+          "emoji": "📝",
+          "title": {
+            "zh": "搜索框填写与提交",
+            "en": "Fill and submit a search box"
+          },
+          "desc": {
+            "zh": "在表单里输入关键词,回车或点按钮提交,等结果加载。",
+            "en": "Type a keyword into the form, submit with Enter or the button, then wait for the results."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://www.wikipedia.org,在搜索框输入 \"Browser4\",\n回车后告诉我第一页共有多少条结果。",
+          "difficulty": "easy",
+          "tech": {
+            "zh": "fill + keyboard + wait",
+            "en": "fill + keyboard + wait"
+          }
+        },
+        {
+          "emoji": "📮",
+          "title": {
+            "zh": "测试表单完整提交流程",
+            "en": "Full test-form submission"
+          },
+          "desc": {
+            "zh": "填写多字段表单,提交后验证服务端返回。",
+            "en": "Fill a multi-field form and verify the server response after submitting."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://httpbin.org/forms/post,\nname 填 \"Browser4 测试\", comment 填 \"agent 自动填写\",\nemail 填 test@browser4.io,点提交,然后把返回的 JSON 告诉我。",
+          "difficulty": "easy",
+          "tech": {
+            "zh": "多字段 fill + click",
+            "en": "multi-field fill + click"
+          }
+        },
+        {
+          "emoji": "☕",
+          "title": {
+            "zh": "电商网站模拟选购",
+            "en": "Simulated shopping flow"
+          },
+          "desc": {
+            "zh": "浏览商品 → 筛选 → 加入购物车 → 查看购物车状态。",
+            "en": "Browse products → filter → add to cart → check the cart contents."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://demo.opencart.com,在搜索框搜 \"phone\",\n选第一个商品点进去,选颜色(如果有选项的话)加入购物车,\n然后点购物车图标,告诉我购物车里有什么。",
+          "difficulty": "medium",
+          "tech": {
+            "zh": "多步交互 + 条件判断",
+            "en": "multi-step interaction + conditionals"
+          }
+        },
+        {
+          "emoji": "⌨️",
+          "title": {
+            "zh": "键盘快捷键演练",
+            "en": "Keyboard shortcut drills"
+          },
+          "desc": {
+            "zh": "直接发送键盘事件,处理特殊控件和富文本编辑器。",
+            "en": "Send raw keyboard events to drive special controls and rich-text editors."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://example.com,把焦点放到页面正文,\n模拟按 Ctrl+A 全选、Ctrl+C 复制,\n然后把 document.getSelection() 的内容告诉我。",
+          "difficulty": "medium",
+          "tech": {
+            "zh": "press + key combo",
+            "en": "press + key combo"
+          }
+        },
+        {
+          "emoji": "🛝",
+          "title": {
+            "zh": "拖拽 Slider 控件",
+            "en": "Drag a slider control"
+          },
+          "desc": {
+            "zh": "找到 range input,算好位置,drag 从左端点滑到右端点。",
+            "en": "Find the range input, compute the coordinates, and drag from the left end to the right end."
+          },
+          "descHtml": false,
+          "prompt": "打开一个有 range slider 的测试页面(找不到就执行\ndocument.body.innerHTML = '<input type=range id=s min=0 max=100>'),\n用 drag 把 #s 从 (0, mid) 拖到 (300, mid),\n然后告诉我 #s 的 value 现在是多少。",
+          "difficulty": "hard",
+          "tech": {
+            "zh": "drag + mousedown/mousemove/mouseup",
+            "en": "drag + mousedown/mousemove/mouseup"
+          }
+        },
+        {
+          "emoji": "👁️",
+          "title": {
+            "zh": "Hover 悬停触发 Tooltip",
+            "en": "Hover to trigger a tooltip"
+          },
+          "desc": {
+            "zh": "把鼠标移到指定元素上,等 tooltip 出现,读出它的 textContent。",
+            "en": "Move the pointer onto a target element, wait for the tooltip, then read its textContent."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://example.com,\n找到页面里第一个带 title 属性的元素,\n用 hover 悬停上去,等 500ms,\n告诉我 tooltip 的文字和元素原来的 title 属性是不是一致。",
+          "difficulty": "medium",
+          "tech": {
+            "zh": "hover + wait + 元素属性",
+            "en": "hover + wait + element attributes"
+          }
+        }
+      ]
+    },
+    {
+      "id": "extract",
+      "icon": "📊",
+      "nav": {
+        "zh": "数据提取",
+        "en": "Data extraction"
+      },
+      "title": {
+        "zh": "结构化数据提取",
+        "en": "Structured data extraction"
+      },
+      "titleHtml": false,
+      "desc": {
+        "zh": "用 SQL / XPath / CSS 选择器从 DOM 里精准抽数据,直接导出 JSON / CSV。",
+        "en": "Pull precise data out of the DOM with SQL / XPath / CSS selectors and export JSON / CSV directly."
+      },
+      "examples": [
+        {
+          "emoji": "🔗",
+          "title": {
+            "zh": "全站链接 JSON 导出",
+            "en": "Export all links as JSON"
+          },
+          "desc": {
+            "zh": "把页面上所有 a 标签的 href 和文字一次性导出为 JSON。",
+            "en": "Export the href and text of every anchor on the page as JSON in one pass."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://example.com,把所有 a 标签的 href 和文字\n用 JSON 数组格式导出,每个元素包含 \"href\" 和 \"text\" 两个字段。",
+          "difficulty": "easy",
+          "tech": {
+            "zh": "HTMLSnapshot + SQL",
+            "en": "HTMLSnapshot + SQL"
+          }
+        },
+        {
+          "emoji": "🧮",
+          "title": {
+            "zh": "Hacker News 抓成 CSV",
+            "en": "Scrape Hacker News into CSV"
+          },
+          "desc": {
+            "zh": "用 XPath 定位标题和作者,写成 CSV 存到本地。",
+            "en": "Locate titles and authors with XPath, then write them to a local CSV."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://news.ycombinator.com,\n用 XPath 抓出所有标题的文字、作者、分数,\n写成 CSV 文件保存到本地 hn_top.csv,第一行是表头。",
+          "difficulty": "medium",
+          "tech": {
+            "zh": "XPath + 文件写入",
+            "en": "XPath + file write"
+          }
+        },
+        {
+          "emoji": "📋",
+          "title": {
+            "zh": "GitHub Releases 表格化",
+            "en": "Tabulate GitHub releases"
+          },
+          "desc": {
+            "zh": "从仓库 Releases 页提取版本号、发布时间、downloads 数。",
+            "en": "Extract version numbers, publish dates, and download counts from a repo Releases page."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://github.com/platonai/Browser4/releases,\n提取最近 5 个 release 的版本号、发布日期、以及每个 release 资产里\n总共有多少下载量,用 Markdown 表格展示。",
+          "difficulty": "medium",
+          "tech": {
+            "zh": "多层 DOM 遍历 + 聚合",
+            "en": "multi-level DOM traversal + aggregation"
+          }
+        },
+        {
+          "emoji": "🔎",
+          "title": {
+            "zh": "CSS 选择器快速定位",
+            "en": "Fast CSS selector discovery"
+          },
+          "desc": {
+            "zh": "不知道用什么选择器?让 Browser4 帮你 inspect 出可复用的 CSS 路径。",
+            "en": "Not sure which selector to use? Let Browser4 inspect the page and hand you a reusable CSS path."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://news.ycombinator.com,\n帮我找出 \"有多个子元素的列表项\" 对应的 CSS 选择器,\n给出可直接用于 CSS query 的 selector。",
+          "difficulty": "easy",
+          "tech": {
+            "zh": "inspect + selector 发现",
+            "en": "inspect + selector discovery"
+          }
+        },
+        {
+          "emoji": "🏗️",
+          "title": {
+            "zh": "复杂表格解析",
+            "en": "Parse complex tables"
+          },
+          "desc": {
+            "zh": "跨 th/td 的复杂 table,自动处理 colspan/rowspan,导出为规整 CSV。",
+            "en": "Handle th/td tables with colspan/rowspan and export them as a clean CSV."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://example.com,找到页面里的第一个 table,\n把表头和所有行的数据写成 CSV,处理好 colspan 和 rowspan,\n避免数据错位。",
+          "difficulty": "hard",
+          "tech": {
+            "zh": "table 语义理解",
+            "en": "table semantics"
+          }
+        },
+        {
+          "emoji": "♿",
+          "title": {
+            "zh": "a11y 快照结构提取",
+            "en": "Extract structure from a11y snapshots"
+          },
+          "desc": {
+            "zh": "snapshot --boxes 抓 role / aria-label,不依赖 HTML 标签。",
+            "en": "Use snapshot --boxes to read roles and aria-labels without relying on HTML tags."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://example.com,做一次带 --boxes 的 a11y snapshot,\n告诉我页面里有多少个 role=\"heading\" 的元素、它们的 aria-level 分布,\n以及前 5 个 role=\"link\" 的 accessible name。",
+          "difficulty": "easy",
+          "tech": {
+            "zh": "snapshot + boxes + a11y",
+            "en": "snapshot + boxes + a11y"
+          }
+        },
+        {
+          "emoji": "🎯",
+          "title": {
+            "zh": "frames / shadow DOM 内 selector",
+            "en": "Selectors inside frames / shadow DOM"
+          },
+          "desc": {
+            "zh": "切到 iframe 或 shadow root 里再精准定位元素。",
+            "en": "Switch into an iframe or shadow root before targeting elements precisely."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://example.com(如果没有 iframe 就用 eval 注入一个),\n先列出所有 frames,\n切到第一个 iframe,读里面 a 标签数量,\n切回主文档,告诉我两边链接数量对比。",
+          "difficulty": "hard",
+          "tech": {
+            "zh": "frames / frame + selector",
+            "en": "frames / frame + selector"
+          }
+        }
+      ]
+    },
+    {
+      "id": "visual",
+      "icon": "📸",
+      "nav": {
+        "zh": "视觉输出",
+        "en": "Visual output"
+      },
+      "title": {
+        "zh": "视觉输出与截图",
+        "en": "Visual output & screenshots"
+      },
+      "titleHtml": false,
+      "desc": {
+        "zh": "整页截图、长图裁剪、特定元素高亮、PDF 导出——让结果看得见。",
+        "en": "Full-page shots, cropped long images, highlighted elements, PDF export — make results visible."
+      },
+      "examples": [
+        {
+          "emoji": "🖼️",
+          "title": {
+            "zh": "整页长截图",
+            "en": "Full-page long screenshot"
+          },
+          "desc": {
+            "zh": "把滚动条拉到底,截一张完整的长图。",
+            "en": "Scroll to the bottom and capture one complete long screenshot."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://news.ycombinator.com,\n对首页截一张完整长图,保存到 hn_home.png。",
+          "difficulty": "easy",
+          "tech": {
+            "zh": "fullPage screenshot",
+            "en": "fullPage screenshot"
+          }
+        },
+        {
+          "emoji": "🎯",
+          "title": {
+            "zh": "特定元素截图",
+            "en": "Screenshot a single element"
+          },
+          "desc": {
+            "zh": "只截某个元素(div、canvas、图表),不截整个页面。",
+            "en": "Capture just one element (a div, canvas, or chart) instead of the whole page."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://example.com,\n找到页面里的第一个 img 元素,只截它本身的图片,保存到 hero.png。",
+          "difficulty": "easy",
+          "tech": {
+            "zh": "element screenshot",
+            "en": "element screenshot"
+          }
+        },
+        {
+          "emoji": "📄",
+          "title": {
+            "zh": "PDF 导出",
+            "en": "PDF export"
+          },
+          "desc": {
+            "zh": "打印成 PDF,保留排版和分页。",
+            "en": "Print to PDF while keeping the layout and pagination."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://example.com,\n把页面导出成 PDF,保存到 example.pdf,\nA4 页面,边距适中。",
+          "difficulty": "easy",
+          "tech": {
+            "zh": "page.pdf",
+            "en": "page.pdf"
+          }
+        },
+        {
+          "emoji": "🔍",
+          "title": {
+            "zh": "高亮 + 截图",
+            "en": "Highlight + screenshot"
+          },
+          "desc": {
+            "zh": "先给匹配的元素加高亮边框,再截图——标注出数据位置。",
+            "en": "Outline the matching elements first, then screenshot — marking where the data lives."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://news.ycombinator.com,\n给页面里所有 class 包含 \"titleline\" 的元素加一个黄色边框,\n然后截整页长图保存到 hn_highlighted.png。",
+          "difficulty": "medium",
+          "tech": {
+            "zh": "eval + screenshot",
+            "en": "eval + screenshot"
+          }
+        },
+        {
+          "emoji": "🌈",
+          "title": {
+            "zh": "颜色采样调色板",
+            "en": "Color sampling palette"
+          },
+          "desc": {
+            "zh": "eval 读 computed style,生成页面的主要配色。",
+            "en": "Read computed styles via eval and derive the main palette of the page."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://example.com,\n用 eval 读页面 h1、a、button、body 的 computed color 和 background-color,\n把它们转成十六进制,生成一个 4-6 色的调色板,\n告诉我页面的主色调是什么。",
+          "difficulty": "medium",
+          "tech": {
+            "zh": "eval + computedStyle",
+            "en": "eval + computedStyle"
+          }
+        },
+        {
+          "emoji": "🔎",
+          "title": {
+            "zh": "highlight 元素框标 + 截图",
+            "en": "Mark elements with highlight + screenshot"
+          },
+          "desc": {
+            "zh": "用 highlight 命令给匹配的元素画红色实线框,再截图保留标注。",
+            "en": "Use the highlight command to draw red solid boxes around matches, then screenshot to keep the marks."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://news.ycombinator.com,\n找出页面里所有包含 \"Comment\" 的链接,\n用 highlight 给它们加 2px 红色实线边框,\n再截整页保存到 hn_comment_links.png。",
+          "difficulty": "easy",
+          "tech": {
+            "zh": "highlight + screenshot",
+            "en": "highlight + screenshot"
+          }
+        }
+      ]
+    },
+    {
+      "id": "compare",
+      "icon": "⚖️",
+      "nav": {
+        "zh": "多页对比",
+        "en": "Page comparison"
+      },
+      "title": {
+        "zh": "多页面对比分析",
+        "en": "Page comparison"
+      },
+      "titleHtml": false,
+      "desc": {
+        "zh": "同时打开多个页面,并排比较信息,输出差异报告。",
+        "en": "Open several pages at once, compare information side by side, and produce a diff report."
+      },
+      "examples": [
+        {
+          "emoji": "🌟",
+          "title": {
+            "zh": "GitHub 仓库 Star / Release 对比",
+            "en": "Compare GitHub stars / releases"
+          },
+          "desc": {
+            "zh": "比较两个相关仓库的最新版本和热度。",
+            "en": "Compare the latest release and popularity of two related repositories."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://github.com/platonai/Browser4 和 \nhttps://github.com/browser-use/browser-use,\n比较两个仓库的最新 release 版本号、发布时间、star 数,\n用表格展示。",
+          "difficulty": "medium",
+          "tech": {
+            "zh": "双 tab + 数据比对",
+            "en": "two tabs + data comparison"
+          }
+        },
+        {
+          "emoji": "🔤",
+          "title": {
+            "zh": "搜索结果并排对比",
+            "en": "Side-by-side search results"
+          },
+          "desc": {
+            "zh": "同一个关键词,不同搜索站看结果差异。",
+            "en": "Use the same keyword on different search sites and compare the results."
+          },
+          "descHtml": false,
+          "prompt": "在 GitHub 分别搜索 \"Browser4\" 和 \"Playwright\",\n比较两个搜索结果列表各前 3 条的 star 数和语言分布,\n用表格列出。",
+          "difficulty": "medium",
+          "tech": {
+            "zh": "两次搜索 + 交叉比对",
+            "en": "two searches + cross comparison"
+          }
+        },
+        {
+          "emoji": "📊",
+          "title": {
+            "zh": "页面加载速度对比",
+            "en": "Compare page load speed"
+          },
+          "desc": {
+            "zh": "测量不同网站的 LCP、DOM ready、完整加载时间。",
+            "en": "Measure LCP, DOM ready, and full load time across different sites."
+          },
+          "descHtml": false,
+          "prompt": "分别打开 https://example.com 和 https://news.ycombinator.com,\n用 performance API 测每个页面的 domContentLoaded、loadEventEnd、\n和资源请求总数,然后对比两站的加载性能。",
+          "difficulty": "medium",
+          "tech": {
+            "zh": "eval + performance API",
+            "en": "eval + performance API"
+          }
+        },
+        {
+          "emoji": "🌍",
+          "title": {
+            "zh": "多语言页面本地化检测",
+            "en": "Localization check across languages"
+          },
+          "desc": {
+            "zh": "看同一页面在不同语言/地区版本的差异(需要能切 locale 的网站)。",
+            "en": "See how one page differs across language/region versions (needs a site that can switch locale)."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://www.wikipedia.org,看首页有哪些语言版本可选,\n挑英语、日语、中文三个版本,分别告诉我每个版本首页显示的\n\"Featured article\" 或等价栏目是什么。",
+          "difficulty": "hard",
+          "tech": {
+            "zh": "站点切换 + 跨语言比对",
+            "en": "site switching + cross-language comparison"
+          }
+        },
+        {
+          "emoji": "📝",
+          "title": {
+            "zh": "diff-snapshot 两次快照差异",
+            "en": "diff-snapshot between two captures"
+          },
+          "desc": {
+            "zh": "同一页面前后两次快照对比,自动标记新增/删除/变化。",
+            "en": "Compare two snapshots of the same page and flag additions, removals, and changes."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://news.ycombinator.com,做第一次 HTMLSnapshot 存为 s1,\nreload 页面后再做一次存为 s2,\n用 diff-snapshot s1 s2,\n告诉我有哪些链接发生了变化(新增 / 删除 / 文字改了)。",
+          "difficulty": "medium",
+          "tech": {
+            "zh": "htmlsnapshot + diff-snapshot",
+            "en": "htmlsnapshot + diff-snapshot"
+          }
+        },
+        {
+          "emoji": "🌐",
+          "title": {
+            "zh": "跨浏览器 channel 对比",
+            "en": "Cross-browser channel comparison"
+          },
+          "desc": {
+            "zh": "同一个 URL 分别用 Chrome 和 Brave channel 打开,比页面差异。",
+            "en": "Open the same URL with the Chrome and Brave channels and compare the pages."
+          },
+          "descHtml": false,
+          "prompt": "分别用 channel=chrome 和 channel=brave 打开 https://example.com,\n两次都读 document.title、userAgent、以及第一个 h1 的文字,\n最后告诉我两者在 UA 字符串和页面首屏渲染上有没有差异。",
+          "difficulty": "hard",
+          "tech": {
+            "zh": "open --channel + 双会话",
+            "en": "open --channel + two sessions"
+          }
+        }
+      ]
+    },
+    {
+      "id": "file",
+      "icon": "💾",
+      "nav": {
+        "zh": "文件操作",
+        "en": "Files"
+      },
+      "title": {
+        "zh": "文件操作与浏览器存储",
+        "en": "Files & browser storage"
+      },
+      "titleHtml": false,
+      "desc": {
+        "zh": "把结果写成 JSON / CSV / Markdown / HTML,或保存 localStorage / cookies 用于下次续跑。",
+        "en": "Write results as JSON / CSV / Markdown / HTML, or persist localStorage / cookies to resume next time."
+      },
+      "examples": [
+        {
+          "emoji": "📝",
+          "title": {
+            "zh": "页面正文存为 Markdown",
+            "en": "Save page text as Markdown"
+          },
+          "desc": {
+            "zh": "自动把阅读友好的正文转成 Markdown 文件落地。",
+            "en": "Turn reader-friendly body text into a Markdown file on disk."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://example.com,\n把页面正文(去掉导航、广告、页脚)保存为 markdown,\n写到本地文件 example.md。",
+          "difficulty": "easy",
+          "tech": {
+            "zh": "read + file write",
+            "en": "read + file write"
+          }
+        },
+        {
+          "emoji": "📥",
+          "title": {
+            "zh": "原始 HTML 源码下载",
+            "en": "Download raw HTML source"
+          },
+          "desc": {
+            "zh": "一字不差地把服务端返回的 HTML 存下来,用于离线分析。",
+            "en": "Store the server-returned HTML verbatim for offline analysis."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://example.com,\n把当前页面的 document.documentElement.outerHTML\n写到本地 example.html 文件。",
+          "difficulty": "easy",
+          "tech": {
+            "zh": "eval + file write",
+            "en": "eval + file write"
+          }
+        },
+        {
+          "emoji": "🧾",
+          "title": {
+            "zh": "环境快照写成 JSON",
+            "en": "Environment snapshot as JSON"
+          },
+          "desc": {
+            "zh": "记录 title、UA、viewport、user preference 等运行时信息。",
+            "en": "Record runtime details: title, UA, viewport, user preferences."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://example.com,\n等页面完全渲染后,把 document.title、\nnavigator.userAgent、viewport 尺寸、localStorage 全部条目、\n以及页面上所有 meta 标签的 name/content\n写成 JSON 文件 info.json。",
+          "difficulty": "medium",
+          "tech": {
+            "zh": "eval 多字段聚合",
+            "en": "eval multi-field aggregation"
+          }
+        },
+        {
+          "emoji": "🍪",
+          "title": {
+            "zh": "Cookies / Storage 导入导出",
+            "en": "Import / export cookies & storage"
+          },
+          "desc": {
+            "zh": "把浏览器状态存成 JSON 文件,下次运行直接加载避免重新登录。",
+            "en": "Save browser state to a JSON file and load it next run to skip logging in again."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://github.com,\n把当前会话的所有 cookies、localStorage、sessionStorage\n导出为一个 JSON 文件 github_session.json 保存到本地。\n(下次运行时可以加载这个文件恢复登录状态。)",
+          "difficulty": "medium",
+          "tech": {
+            "zh": "storage.export / import",
+            "en": "storage.export / import"
+          }
+        },
+        {
+          "emoji": "📤",
+          "title": {
+            "zh": "批量下载资源文件",
+            "en": "Batch download resource files"
+          },
+          "desc": {
+            "zh": "把页面里所有 img / href 指向的资源下载到指定目录。",
+            "en": "Download every resource the img / href targets point at into a chosen directory."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://example.com,\n找出页面里所有 img 标签的 src,下载其中前 5 张到本地\ndownloads/example_imgs/ 目录,保持原始文件名。",
+          "difficulty": "medium",
+          "tech": {
+            "zh": "eval + HTTP download",
+            "en": "eval + HTTP download"
+          }
+        },
+        {
+          "emoji": "🗃️",
+          "title": {
+            "zh": "localstorage / sessionstorage 读写",
+            "en": "Read/write localstorage & sessionstorage"
+          },
+          "desc": {
+            "zh": "像 cookie 一样精细地操作 Web Storage,持久化页面内部状态。",
+            "en": "Operate Web Storage as finely as cookies to persist in-page state."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://example.com,\n把 localstorage 所有 key 列出来,\n设一个 b4_demo = 当前时间戳,\n刷新页面后再读一遍 localstorage,\n确认 b4_demo 这个 key 还在不在(应该还在,因为是 localstorage)。",
+          "difficulty": "medium",
+          "tech": {
+            "zh": "storage-set / storage-get",
+            "en": "storage-set / storage-get"
+          }
+        },
+        {
+          "emoji": "📤",
+          "title": {
+            "zh": "download 批量资源下载到目录",
+            "en": "Download resources into a directory"
+          },
+          "desc": {
+            "zh": "找到 img/src/href,批量下载到指定目录,保持原始文件名。",
+            "en": "Find img/src/href targets, download them in bulk into a directory, keeping original filenames."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://example.com,\n找出页面里所有 img 标签的 src,\ndownload 其中前 3 张到 downloads/example_imgs/,\n保持原始文件名,最后告诉我下载了哪些文件。",
+          "difficulty": "medium",
+          "tech": {
+            "zh": "download + eval",
+            "en": "download + eval"
+          }
+        }
+      ]
+    },
+    {
+      "id": "swarm",
+      "icon": "🐝",
+      "nav": {
+        "zh": "Swarm 并行",
+        "en": "Swarm parallel"
+      },
+      "title": {
+        "zh": "Swarm 多浏览器并行",
+        "en": "Swarm parallel browsers"
+      },
+      "titleHtml": false,
+      "desc": {
+        "zh": "同时启动多个浏览器,各自独立执行任务,结果汇总在一起。常配合代理池轮换 IP 使用。",
+        "en": "Launch several browsers at once, each running its own task, with results merged. Often paired with a proxy pool for IP rotation."
+      },
+      "examples": [
+        {
+          "emoji": "🕷️",
+          "title": {
+            "zh": "多页面并发抓取",
+            "en": "Concurrent multi-page scraping"
+          },
+          "desc": {
+            "zh": "给 Swarm 一个 URL 列表,每个 worker 负责一个页面,全部跑完后集中汇总。",
+            "en": "Give Swarm a URL list, one page per worker, and aggregate everything once they finish."
+          },
+          "descHtml": false,
+          "prompt": "用 Swarm 并发抓取以下 4 个页面,每个 worker 完成后返回\n页面标题、第一段文字、以及页面上 href 的数量:\n  - https://example.com\n  - https://news.ycombinator.com\n  - https://www.wikipedia.org\n  - https://www.bing.com\n全部完成后用表格汇总。",
+          "difficulty": "hard",
+          "tech": {
+            "zh": "swarm submit + 汇总",
+            "en": "swarm submit + aggregation"
+          }
+        },
+        {
+          "emoji": "🌍",
+          "title": {
+            "zh": "多地域价格对比",
+            "en": "Multi-region price comparison"
+          },
+          "desc": {
+            "zh": "不同 IP / locale 下看同一商品的展示差异(需要目标站支持 geo)。",
+            "en": "See how one product is shown under different IPs / locales (the site must support geo)."
+          },
+          "descHtml": false,
+          "prompt": "用 3 个 worker 并行打开 https://example.com,\n各自 viewport 大小分别模拟手机(375x667)、平板(768x1024)、\n桌面(1440x900),每个 worker 告诉我页面的 <title>、\n主要导航栏里有多少个链接、以及 body 的第一个子元素是什么。\n最后汇总对比三种设备上的布局差异。",
+          "difficulty": "hard",
+          "tech": {
+            "zh": "swarm + viewport 参数",
+            "en": "swarm + viewport parameters"
+          }
+        },
+        {
+          "emoji": "📰",
+          "title": {
+            "zh": "多站点首页同时截图",
+            "en": "Homepage screenshots for many sites"
+          },
+          "desc": {
+            "zh": "一个命令让 Swarm 同时为一组网站截首页图。",
+            "en": "One command has Swarm screenshot the homepages of a whole set of sites."
+          },
+          "descHtml": false,
+          "prompt": "启动 Swarm 同时打开以下页面并各自截首页图保存到 screenshots/:\n  - https://news.ycombinator.com  → hn.png\n  - https://example.com          → example.png\n  - https://github.com            → github.png\n每个 worker 完成后返回截图路径。",
+          "difficulty": "hard",
+          "tech": {
+            "zh": "swarm + 截图",
+            "en": "swarm + screenshots"
+          }
+        },
+        {
+          "emoji": "🧪",
+          "title": {
+            "zh": "多尺寸矩阵测试",
+            "en": "Multi-size viewport matrix"
+          },
+          "desc": {
+            "zh": "Swarm 每个 worker 用不同 viewport,同一个 URL 比布局差异。",
+            "en": "Each Swarm worker uses a different viewport to compare layout differences on one URL."
+          },
+          "descHtml": false,
+          "prompt": "提交一个 Swarm 任务:\n  worker 1: viewport 375x667  → 打开 https://example.com 读 width/h1/links\n  worker 2: viewport 768x1024 → 同上\n  worker 3: viewport 1440x900 → 同上\n跑完后汇总三版布局差异,告诉我哪个布局开始变化。",
+          "difficulty": "hard",
+          "tech": {
+            "zh": "swarm + viewport",
+            "en": "swarm + viewport"
+          }
+        },
+        {
+          "emoji": "📊",
+          "title": {
+            "zh": "swarm 任务状态轮询",
+            "en": "swarm task status polling"
+          },
+          "desc": {
+            "zh": "提交后立刻查状态,等它 all-done 取结果。",
+            "en": "Check status right after submitting, then fetch the results once all-done."
+          },
+          "descHtml": false,
+          "prompt": "提交一个有 3 个 worker 的 Swarm 任务(各自打开 example.com,读 title),\n不等它跑完,立刻查询 swarm task 状态,\n等 5 秒再查一次,直到所有 worker 都 done,\n最后汇总 3 个结果给我。",
+          "difficulty": "hard",
+          "tech": {
+            "zh": "swarm submit + 轮询状态",
+            "en": "swarm submit + status polling"
+          }
+        },
+        {
+          "emoji": "🔀",
+          "title": {
+            "zh": "Swarm + 代理池:批量轮换 IP",
+            "en": "Swarm + proxy pool: rotate IPs at scale"
+          },
+          "desc": {
+            "zh": "设 <code>proxy.rotation.url</code> 指向代理池轮换端点,用 <code>--profile-mode TEMPORARY</code> 每个 context 自动换 IP。",
+            "en": "Point <code>proxy.rotation.url</code> at your pool rotation endpoint and use <code>--profile-mode TEMPORARY</code> so each context rotates its IP."
+          },
+          "descHtml": true,
+          "prompt": "在 application-private.properties 里配置:\n  proxy.rotation.url=https://your-proxy-provider.com/rotation-endpoint\n  proxy.pool.size=50\n然后启动 Swarm:\n  swarm create --profile-mode TEMPORARY --max-browser-contexts 5\n  swarm submit --workers 10\n每个 worker 打开 https://httpbin.org/ip 并返回 origin,\n验证 10 个 worker 是否拿到不同的出口 IP,\n如果有重复,把 max-browser-contexts 调高到 10 再试。",
+          "difficulty": "hard",
+          "tech": {
+            "zh": "代理池 + TEMPORARY + context 轮换",
+            "en": "proxy pool + TEMPORARY + context rotation"
+          }
+        },
+        {
+          "emoji": "🗂️",
+          "title": {
+            "zh": "Swarm + SEQUENTIAL:粘性 IP 场景",
+            "en": "Swarm + SEQUENTIAL: sticky IP"
+          },
+          "desc": {
+            "zh": "有些任务反而要求一个 worker 在同一 IP 下跑完整个子任务——用 <code>SEQUENTIAL</code> 模式,一个 profile 池多 worker 共享。",
+            "en": "Some tasks need one worker to finish a whole subtask on the same IP — use <code>SEQUENTIAL</code> mode with one profile pool shared by many workers."
+          },
+          "descHtml": true,
+          "prompt": "设好 proxy.rotation.url 代理池,\n启动 Swarm 用 SEQUENTIAL 模式:\n  swarm create --profile-mode SEQUENTIAL --max-browser-contexts 3\n提交 3 个 worker,每个 worker 连续访问 3 个 httpbin.org/ip,\n汇总每个 worker 3 次访问的出口 IP:\n  - SEQUENTIAL 模式下,同一个 worker 应该始终同一个 IP\n  - 不同 worker 之间可能共享同一个 context 所以可能同 IP\n对比 TEMPORARY 模式跑同样任务时的 IP 分布差异。",
+          "difficulty": "hard",
+          "tech": {
+            "zh": "SEQUENTIAL vs TEMPORARY + context 粘性",
+            "en": "SEQUENTIAL vs TEMPORARY + context stickiness"
+          }
+        },
+        {
+          "emoji": "🧠",
+          "title": {
+            "zh": "多浏览器分工调度:一个队列自动派活",
+            "en": "Multi-browser work distribution: one queue, auto-dispatch"
+          },
+          "desc": {
+            "zh": "把不同类型的任务混在一个队列里提交,调度器按各浏览器的空闲情况自动派单,谁先空出来谁领下一个;内存紧张时还会自动暂停、恢复。",
+            "en": "Mix different job types in one queue and let the scheduler hand each job to whichever browser is free — first to finish takes the next one. It also pauses and resumes automatically under memory pressure."
+          },
+          "descHtml": false,
+          "prompt": "启动 Swarm:2 个浏览器上下文,每个最多开 4 个标签页,\n把下面 12 个目标混在同一个队列里提交(不要按类型分组):\n  - 商品页 × 4        → 抓标题和价格\n  - 评论区 × 4        → 抓前 5 条评论\n  - httpbin.org/ip × 4 → 记录每次拿到的出口 IP\n让调度器\"谁先空出来谁领下一个\",不要自己指定谁跑哪个;\n全部跑完后按\"任务类型 × 处理它的浏览器上下文\"汇总成一张表,\n并说明每个上下文各接了几个任务、总耗时多久、负载是否均衡。",
+          "difficulty": "hard",
+          "tech": {
+            "zh": "swarm 队列自动派单 + 负载均衡",
+            "en": "swarm auto-dispatch + load balancing"
+          }
+        }
+      ]
+    },
+    {
+      "id": "agent",
+      "icon": "🤖",
+      "nav": {
+        "zh": "Agent 智能体",
+        "en": "Agent"
+      },
+      "title": {
+        "zh": "Agent 智能体 · 多步骤任务",
+        "en": "Agent · multi-step tasks"
+      },
+      "titleHtml": false,
+      "desc": {
+        "zh": "自然语言驱动的复杂任务,代理会自己决定要点哪些按钮、填什么表单。",
+        "en": "Complex tasks driven by natural language — the agent decides which buttons to click and what to fill in."
+      },
+      "examples": [
+        {
+          "emoji": "🎓",
+          "title": {
+            "zh": "网页调研",
+            "en": "Web research"
+          },
+          "desc": {
+            "zh": "给一个主题,让代理自己开多个标签搜信息、整合、给出结论。",
+            "en": "Give it a topic; the agent opens multiple tabs, gathers information, and delivers a conclusion."
+          },
+          "descHtml": false,
+          "prompt": "帮我调研一下 \"AI 浏览器自动化\" 这个方向,\n打开 DuckDuckGo 和 Bing 各搜一次,汇总两个搜索结果前 10 条里都出现了哪些公司/项目,\n选出你觉得最值得关注的 5 个,分别用一句话介绍,并附上链接。",
+          "difficulty": "hard",
+          "tech": {
+            "zh": "多步 + 多源 + 汇总",
+            "en": "multi-step + multi-source + synthesis"
+          }
+        },
+        {
+          "emoji": "📈",
+          "title": {
+            "zh": "竞品对比报告",
+            "en": "Competitor comparison report"
+          },
+          "desc": {
+            "zh": "把两个/多个竞品站爬一遍,自动生成结构化对比表。",
+            "en": "Crawl two or more competitor sites and generate a structured comparison table."
+          },
+          "descHtml": false,
+          "prompt": "帮我对比 Browser4 和 Playwright 两个项目,\n各自看 GitHub 仓库的 README、最近 release、open issues 数量,\n然后打开各自的官网/docs 首页,\n提取一句话定位描述、支持哪些编程语言、以及最近一次 commit 时间,\n最后生成一个结构化对比表。",
+          "difficulty": "hard",
+          "tech": {
+            "zh": "多站点 + 多维度 + 生成",
+            "en": "multi-site + multi-dimension + generation"
+          }
+        },
+        {
+          "emoji": "🧠",
+          "title": {
+            "zh": "网页巡检",
+            "en": "Page health inspection"
+          },
+          "desc": {
+            "zh": "定期打开一组页面,检查关键元素是否存在、加载是否成功。",
+            "en": "Open a set of pages periodically and check key elements exist and pages load."
+          },
+          "descHtml": false,
+          "prompt": "巡检以下页面,每个页面记录:HTTP 状态、最终 URL、\n页面 title 是否存在、h1 是否存在、body 文本长度是否 > 0。\n页面列表:\n  1. https://example.com\n  2. https://news.ycombinator.com\n  3. https://github.com\n最后生成一份巡检报告,标明哪些页面有问题。",
+          "difficulty": "medium",
+          "tech": {
+            "zh": "多页 + 健康检查",
+            "en": "multi-page + health checks"
+          }
+        },
+        {
+          "emoji": "🔁",
+          "title": {
+            "zh": "登录 + 数据获取流水线",
+            "en": "Login + data retrieval pipeline"
+          },
+          "desc": {
+            "zh": "先登录(用户给 cookies 或手动登录),再在登录后页面取数据,最后登出。",
+            "en": "Log in (supplied cookies or manual login), pull data from authenticated pages, then log out."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://github.com,检查是否已登录,\n如果未登录就停住让我手动登录(登录完告诉我一声),\n登录后打开 https://github.com/platonai/Browser4,\n提取我自己的 issue 列表里最近 5 条,然后把 cookies 存到\n本地 github_session.json 供下次使用。",
+          "difficulty": "hard",
+          "tech": {
+            "zh": "登录 + 数据 + 持久化",
+            "en": "login + data + persistence"
+          }
+        },
+        {
+          "emoji": "💬",
+          "title": {
+            "zh": "agent-supervise 插话干预",
+            "en": "agent-supervise interjection"
+          },
+          "desc": {
+            "zh": "agent 跑到一半卡住?supervise 模式手动接管一次,再让它继续。",
+            "en": "Stuck halfway? Take over manually in supervise mode, then let the agent continue."
+          },
+          "descHtml": false,
+          "prompt": "启动 agent-supervise 模式:让 agent 打开 https://github.com,\n尝试自动登录(会失败,因为需要账号密码),\n当 agent 提示让我手动登录时,我登录完按回车,\nagent 继续执行:打开 Browser4 仓库,读 README 第一屏。",
+          "difficulty": "hard",
+          "tech": {
+            "zh": "agent-supervise + 手动接管",
+            "en": "agent-supervise + manual takeover"
+          }
+        },
+        {
+          "emoji": "🧠",
+          "title": {
+            "zh": "agent interrupt / resume",
+            "en": "agent interrupt / resume"
+          },
+          "desc": {
+            "zh": "用 supervise 的 interrupt 打断正在跑的任务,换个 prompt 再 resume。",
+            "en": "Use supervise's interrupt to break into a running task, change the prompt, then resume."
+          },
+          "descHtml": false,
+          "prompt": "启动 agent 任务:打开 example.com,\n等它开始执行 goto 时,用 interrupt 打断它,\n然后改任务为:打开 news.ycombinator.com,读前 5 条标题,\nresume 让它继续,等它最终完成后告诉我结果。",
+          "difficulty": "hard",
+          "tech": {
+            "zh": "agent interrupt / resume",
+            "en": "agent interrupt / resume"
+          }
+        }
+      ]
+    },
+    {
+      "id": "advanced",
+      "icon": "🔧",
+      "nav": {
+        "zh": "高级技巧",
+        "en": "Advanced"
+      },
+      "title": {
+        "zh": "高级技巧 · 开发与调试",
+        "en": "Advanced techniques · dev & debug"
+      },
+      "titleHtml": false,
+      "desc": {
+        "zh": "eval 注入 JS、对话框处理、iframe 穿透、网络拦截——深入到浏览器底层。",
+        "en": "Inject JS with eval, handle dialogs, pierce iframes, intercept network traffic — down into the browser internals."
+      },
+      "examples": [
+        {
+          "emoji": "⚡",
+          "title": {
+            "zh": "运行自定义 JS",
+            "en": "Run custom JS"
+          },
+          "desc": {
+            "zh": "在页面上下文里执行任意 JS,读取或修改 DOM。",
+            "en": "Execute arbitrary JS in the page context to read or modify the DOM."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://example.com,\n在页面上下文里运行这段 JS:\n  document.querySelectorAll('a').forEach(a => {\n    a.setAttribute('target', '_blank');\n    a.style.border = '1px dashed #58a6ff';\n  });\n然后截一张图保存到 links_highlighted.png。",
+          "difficulty": "medium",
+          "tech": {
+            "zh": "eval DOM + screenshot",
+            "en": "eval DOM + screenshot"
+          }
+        },
+        {
+          "emoji": "💬",
+          "title": {
+            "zh": "对话框处理",
+            "en": "Dialog handling"
+          },
+          "desc": {
+            "zh": "accept / dismiss alert / confirm / prompt 三种弹窗。",
+            "en": "Accept or dismiss alert, confirm, and prompt dialogs."
+          },
+          "descHtml": false,
+          "prompt": "打开一个有 alert 的测试页面\n(如果没有就打开 httpbin.org 随便一个端点),\n然后在页面里执行: alert('hello from Browser4');\n截住这个 alert,接受它,然后告诉我对话框的文字。",
+          "difficulty": "medium",
+          "tech": {
+            "zh": "dialog.handle",
+            "en": "dialog.handle"
+          }
+        },
+        {
+          "emoji": "🖼️",
+          "title": {
+            "zh": "iframe / shadow DOM 穿透",
+            "en": "Pierce iframe / shadow DOM"
+          },
+          "desc": {
+            "zh": "常规选择器看不到的元素,进到正确的 frame 或 shadow root 里再读。",
+            "en": "For elements normal selectors cannot see: enter the right frame or shadow root, then read."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://example.com,\n检查页面里有没有 iframe 或 shadow DOM,\n如果有就进入它,列出里面可访问的文本节点;\n如果没有就直接在主文档里找一个带 data-* 属性的元素,\n把它的 tag 名和所有 attribute 列出来。",
+          "difficulty": "hard",
+          "tech": {
+            "zh": "frame switching / shadow",
+            "en": "frame switching / shadow"
+          }
+        },
+        {
+          "emoji": "🎯",
+          "title": {
+            "zh": "文件上传",
+            "en": "File upload"
+          },
+          "desc": {
+            "zh": "找到 input[type=file],把本地文件塞进去,再提交。",
+            "en": "Find input[type=file], push a local file into it, then submit."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://example.com,\n在页面里找一个 file input(如果没有就执行 \ndocument.body.innerHTML = '<input type=file id=f/>'),\n然后把项目里任意一个 .md 文件上传到这个 input,\n最后告诉我 input.files 里有几个文件、文件名是什么。",
+          "difficulty": "hard",
+          "tech": {
+            "zh": "upload + eval + file path",
+            "en": "upload + eval + file path"
+          }
+        },
+        {
+          "emoji": "🛡️",
+          "title": {
+            "zh": "网络请求拦截 / HAR",
+            "en": "Network interception / HAR"
+          },
+          "desc": {
+            "zh": "抓网络请求列表、block 指定 URL、导出 HAR 用于离线复盘。",
+            "en": "Capture the request list, block specific URLs, and export HAR for offline analysis."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://news.ycombinator.com,\n等页面加载完,把这次导航产生的所有 XHR / fetch 请求\n列出来(method、URL、status、timing),按 size 排序前 5 个,\n并把完整的 HAR 导出保存到 hn.har。",
+          "difficulty": "hard",
+          "tech": {
+            "zh": "network interception",
+            "en": "network interception"
+          }
+        },
+        {
+          "emoji": "🛡️",
+          "title": {
+            "zh": "network-route / unroute URL 拦截",
+            "en": "network-route / unroute URL interception"
+          },
+          "desc": {
+            "zh": "拦截指定 URL,返回 mock 响应或禁止请求,测试页面在断网状态下的表现。",
+            "en": "Intercept chosen URLs, return mock responses or abort them, and see how the page behaves offline."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://example.com,\n先列出当前所有 network routes(应该为空),\n添加一条 route:拦截所有 .png 请求返回空 204,\n刷新页面后列出 network-requests,\n确认有图片请求被 route 掉,最后 unroute 恢复。",
+          "difficulty": "medium",
+          "tech": {
+            "zh": "network-route / network-requests",
+            "en": "network-route / network-requests"
+          }
+        },
+        {
+          "emoji": "⚙️",
+          "title": {
+            "zh": "profiler-start / stop CPU profile",
+            "en": "profiler-start / stop CPU profile"
+          },
+          "desc": {
+            "zh": "让浏览器跑一次完整的 Performance Profiler,把 CPU profile 导出。",
+            "en": "Run one full Performance Profiler pass and export the CPU profile."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://news.ycombinator.com,\nprofiler-start 开始 CPU profile,\n等 10 秒后 profiler-stop 停止,\n把这次 profile 的结果文件路径告诉我,\n再把 profiler 输出里 top 3 耗时函数列出来。",
+          "difficulty": "hard",
+          "tech": {
+            "zh": "profiler-start / profiler-stop",
+            "en": "profiler-start / profiler-stop"
+          }
+        }
+      ]
+    },
+    {
+      "id": "sql",
+      "icon": "🗄️",
+      "nav": {
+        "zh": "X-SQL 查 DOM",
+        "en": "X-SQL over DOM"
+      },
+      "title": {
+        "zh": "HTMLSnapshot + X-SQL",
+        "en": "HTMLSnapshot + X-SQL"
+      },
+      "titleHtml": false,
+      "desc": {
+        "zh": "把 DOM 当成表,用 SQL 查——Browser4 独有的查询引擎。选器像列名,页面像一行数据。",
+        "en": "Treat the DOM as a table and query it with SQL — a query engine unique to Browser4. Selectors act as columns, the page as a row."
+      },
+      "examples": [
+        {
+          "emoji": "📋",
+          "title": {
+            "zh": "全站链接 SELECT",
+            "en": "SELECT all links"
+          },
+          "desc": {
+            "zh": "把页面上所有 a 标签的 href 和文字当成一个 SQL 表,用 SELECT 一把抓。",
+            "en": "Treat the href and text of every anchor as a SQL table and grab them with SELECT."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://news.ycombinator.com,对首页做 HTMLSnapshot,\n然后用 SQL 查询:\n  SELECT a.href, a.text FROM a\n  WHERE a.text IS NOT NULL AND a.text != ''\n取前 10 条。",
+          "difficulty": "easy",
+          "tech": {
+            "zh": "htmlsnapshot query + SQL",
+            "en": "htmlsnapshot query + SQL"
+          }
+        },
+        {
+          "emoji": "🎯",
+          "title": {
+            "zh": "WHERE 条件过滤",
+            "en": "WHERE filtering"
+          },
+          "desc": {
+            "zh": "用 LIKE / REGEXP / IN 精准筛选链接。",
+            "en": "Filter links precisely with LIKE / REGEXP / IN."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://news.ycombinator.com,\n用 X-SQL 查询所有指向 github.com 的链接:\n  SELECT a.href, a.text FROM a\n  WHERE a.href LIKE '%github.com%'\nORDER BY a.text\n把结果列出来。",
+          "difficulty": "easy",
+          "tech": {
+            "zh": "WHERE + LIKE",
+            "en": "WHERE + LIKE"
+          }
+        },
+        {
+          "emoji": "📊",
+          "title": {
+            "zh": "GROUP BY 域名聚合",
+            "en": "GROUP BY domain aggregation"
+          },
+          "desc": {
+            "zh": "把 href 里的域名部分截出来,统计各域名在页面出现多少次。",
+            "en": "Extract the domain from each href and count how often each domain appears on the page."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://news.ycombinator.com,\n用 SQL 把 a.href 按域名聚合:\n  SELECT substring_index(substring_index(a.href, '/', 3), '//', -1) AS domain,\n         COUNT(*) AS cnt\n  FROM a\n  WHERE a.href LIKE 'http%'\n  GROUP BY domain\n  ORDER BY cnt DESC\n取前 10 行。",
+          "difficulty": "medium",
+          "tech": {
+            "zh": "substring + GROUP BY",
+            "en": "substring + GROUP BY"
+          }
+        },
+        {
+          "emoji": "🔗",
+          "title": {
+            "zh": "多选择器 UNION",
+            "en": "UNION across selectors"
+          },
+          "desc": {
+            "zh": "把不同标签的查询 UNION 到一起,拼出一个统一视图。",
+            "en": "UNION queries from different tags into one unified view."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://example.com,\n用 X-SQL 查询页面上所有 h2 标题和所有 a 链接,\n把它们合并成一张 \"nodes\" 表:\n  SELECT 'h2' AS tag, h2.text AS content, NULL AS href FROM h2\n  UNION ALL\n  SELECT 'a'  AS tag, a.text AS content, a.href AS href   FROM a\n  WHERE content IS NOT NULL\nORDER BY tag, content\n前 15 条。",
+          "difficulty": "medium",
+          "tech": {
+            "zh": "UNION ALL 跨选择器",
+            "en": "UNION ALL across selectors"
+          }
+        },
+        {
+          "emoji": "🔍",
+          "title": {
+            "zh": "htmlsnapshot grep 正则搜索",
+            "en": "htmlsnapshot grep regex search"
+          },
+          "desc": {
+            "zh": "不写 SQL,直接用正则在快照里 grep 关键信息。",
+            "en": "Skip SQL and grep the snapshot with a regex for the key details."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://news.ycombinator.com,\n用 snapshot-grep 搜索页面里所有 \"points\" 后面带数字的模式,\n再用 -w (whole word) 搜索 \"Comment\" 这个词,\n把两处结果分别告诉我。",
+          "difficulty": "easy",
+          "tech": {
+            "zh": "snapshot-grep -w -F -v",
+            "en": "snapshot-grep -w -F -v"
+          }
+        }
+      ]
+    },
+    {
+      "id": "crawl",
+      "icon": "🕷️",
+      "nav": {
+        "zh": "爬虫与调度",
+        "en": "Crawling & scheduling"
+      },
+      "title": {
+        "zh": "爬虫 · Loop 定时 · Batch 脚本化",
+        "en": "Crawling · Loop scheduling · Batch scripting"
+      },
+      "titleHtml": false,
+      "desc": {
+        "zh": "单个会话太简单?用 Loop 定时巡检出报告,Batch 串成工作流,WebMiner 带 checkpoint 批量跑。",
+        "en": "One session too simple? Use Loop for scheduled checks, Batch to chain commands into workflows, WebMiner for checkpointed bulk runs."
+      },
+      "examples": [
+        {
+          "emoji": "⏰",
+          "title": {
+            "zh": "Loop 定时巡检 + 差异报告",
+            "en": "Scheduled Loop check + diff report"
+          },
+          "desc": {
+            "zh": "每隔 15 分钟检查 Hacker News 首页有没有新内容,有变化就把差异列出来。",
+            "en": "Check the Hacker News homepage every 15 minutes and list the differences when something changes."
+          },
+          "descHtml": false,
+          "prompt": "启动一个 loop 任务,每 15 分钟运行一次:\n  1) 打开 https://news.ycombinator.com\n  2) 做 HTMLSnapshot\n  3) 和上一次的快照做 diff-snapshot\n  4) 如果有变化,把新增/删除的标题列出来\n跑 4 次后停止,把 4 次巡检的汇总报告给我。",
+          "difficulty": "hard",
+          "tech": {
+            "zh": "loop + diff-snapshot",
+            "en": "loop + diff-snapshot"
+          }
+        },
+        {
+          "emoji": "📜",
+          "title": {
+            "zh": "Batch 连续操作脚本",
+            "en": "Batch script of chained steps"
+          },
+          "desc": {
+            "zh": "不用一个 session 做太多事,用 batch 把一串命令串成一个工作流。",
+            "en": "Do not overload one session; chain a list of commands into a workflow with batch."
+          },
+          "descHtml": false,
+          "prompt": "用 batch 顺序执行:\n  open --fresh https://example.com\n  goto https://news.ycombinator.com\n  snapshot --stdout\n  screenshot screenshots/hn.png\n  close\n把每一步的结果告诉我,任何一步失败就停(--bail)。",
+          "difficulty": "medium",
+          "tech": {
+            "zh": "batch --bail",
+            "en": "batch --bail"
+          }
+        },
+        {
+          "emoji": "⛏️",
+          "title": {
+            "zh": "WebMiner 批量挖站",
+            "en": "Bulk site mining with WebMiner"
+          },
+          "desc": {
+            "zh": "给一个种子 URL,让 WebMiner 自动爬 N 层深度,结果落地到目录。",
+            "en": "Give one seed URL and let WebMiner crawl N levels deep, writing results to a directory."
+          },
+          "descHtml": false,
+          "prompt": "对 https://example.com 跑一次 WebMiner:\n  - max-depth = 2\n  - max-pages = 20\n  - output-dir = ./webdb/example\n完成后把抓到的页面数量、每个页面的 title 和主文本摘要列出来。",
+          "difficulty": "hard",
+          "tech": {
+            "zh": "webminer / webdb-export",
+            "en": "webminer / webdb-export"
+          }
+        },
+        {
+          "emoji": "🔁",
+          "title": {
+            "zh": "Loop 任务管理(暂停/续跑/停)",
+            "en": "Loop task management (pause/resume/stop)"
+          },
+          "desc": {
+            "zh": "一个 loop 任务可以中途 pause 再 resume,历史会被保留,重启不丢。",
+            "en": "A loop task can pause and resume mid-run; history is kept across restarts."
+          },
+          "descHtml": false,
+          "prompt": "启动一个 loop 任务:每 10 分钟打开 https://example.com\n取 title,跑 6 次。任务名叫 \"example-titles\"。\n3 分钟后 pause 它,再 2 分钟后 resume,等它跑完。\n最后用 loop history 把 6 次的结果列出来,\n并把 loop status 的 JSON 也给我。",
+          "difficulty": "hard",
+          "tech": {
+            "zh": "loop pause/resume/history",
+            "en": "loop pause/resume/history"
+          }
+        },
+        {
+          "emoji": "🔌",
+          "title": {
+            "zh": "scrape + summarize 组合",
+            "en": "scrape + summarize combo"
+          },
+          "desc": {
+            "zh": "scrape 提取主文本,summarize 生成摘要,两个 CLI 命令串起来。",
+            "en": "scrape extracts the main text and summarize condenses it — two CLI commands chained."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://news.ycombinator.com,\n用 scrape 提取首页正文,\n再用 summarize 生成一句话摘要,\n最后把 scrape 的字符数和 summarize 的摘要一起给我。",
+          "difficulty": "medium",
+          "tech": {
+            "zh": "scrape + summarize",
+            "en": "scrape + summarize"
+          }
+        }
+      ]
+    },
+    {
+      "id": "cli",
+      "icon": "🖥️",
+      "nav": {
+        "zh": "CLI 精粒度",
+        "en": "Fine-grained CLI"
+      },
+      "title": {
+        "zh": "CLI 精粒度 · 开发与调试",
+        "en": "Fine-grained CLI · dev & debug"
+      },
+      "titleHtml": false,
+      "desc": {
+        "zh": "不想启动浏览器?attach 到已有的 Chrome。需要 state 续跑?cookie/localstorage 精确读写。",
+        "en": "Don't want to launch a browser? Attach to an existing Chrome. Need to resume state? Read and write cookies/localstorage precisely."
+      },
+      "examples": [
+        {
+          "emoji": "🔗",
+          "title": {
+            "zh": "Attach 到现有 Chrome",
+            "en": "Attach to an existing Chrome"
+          },
+          "desc": {
+            "zh": "不想让 Browser4 启动新浏览器?用 CDP endpoint、Chrome 扩展,或本地 remote-debugging 端口直接 attach。",
+            "en": "Do not want Browser4 to launch a browser? Attach via a CDP endpoint, the Chrome extension, or a local remote-debugging port."
+          },
+          "descHtml": false,
+          "prompt": "列出当前能 attach 的浏览器通道。\n然后 attach 到列表里的第一个(CDP endpoint),\n告诉我它的版本、有多少个 tab、当前活跃的 URL。",
+          "difficulty": "medium",
+          "tech": {
+            "zh": "attach list → attach --cdp",
+            "en": "attach list → attach --cdp"
+          }
+        },
+        {
+          "emoji": "🍪",
+          "title": {
+            "zh": "Cookie 精确读写",
+            "en": "Precise cookie read/write"
+          },
+          "desc": {
+            "zh": "列出、读取、设置、删除特定域名的 cookie,用于自动登录态维护。",
+            "en": "List, read, set, and delete cookies for a given domain to maintain login state automatically."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://example.com,\n列出当前所有 cookies,\n然后找到 name 包含 \"sid\" 或 \"session\" 的 cookie,\n读出它的 value、domain、expires,\n再设一个新 cookie(b4test=hello),验证它真的被 set 了。",
+          "difficulty": "medium",
+          "tech": {
+            "zh": "cookie-list / cookie-get / cookie-set",
+            "en": "cookie-list / cookie-get / cookie-set"
+          }
+        },
+        {
+          "emoji": "💾",
+          "title": {
+            "zh": "state-save / state-load",
+            "en": "state-save / state-load"
+          },
+          "desc": {
+            "zh": "一次会话跑完,把完整浏览器状态存到磁盘,下次直接 load 回来续跑。",
+            "en": "After a session, save the full browser state to disk and load it back next time to continue."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://github.com,检查当前是否有登录态。\n  - 如果已登录:state-save 到 github_state.json\n  - 如果未登录:让我手动登录,等我提示\"好了\"后 state-save\n然后关闭会话。\n新的会话里用 state-load github_state.json,\n再打开 https://github.com,应该还是登录态。验证一下。",
+          "difficulty": "hard",
+          "tech": {
+            "zh": "state-save / state-load",
+            "en": "state-save / state-load"
+          }
+        },
+        {
+          "emoji": "📐",
+          "title": {
+            "zh": "Resize + 可见性验证",
+            "en": "Resize + visibility checks"
+          },
+          "desc": {
+            "zh": "把窗口调到不同尺寸,用 is-visible / is-enabled / wait 验证关键元素状态。",
+            "en": "Resize the window and verify key element states with is-visible / is-enabled / wait."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://example.com,\n把窗口 resize 到手机尺寸 375x667,\n告诉我 h1 是否可见、有多少个链接还在 viewport 里,\n再 resize 到桌面尺寸 1440x900,\n同样指标再读一遍,对比两版差异。",
+          "difficulty": "easy",
+          "tech": {
+            "zh": "resize + is-visible + is-enabled",
+            "en": "resize + is-visible + is-enabled"
+          }
+        },
+        {
+          "emoji": "📈",
+          "title": {
+            "zh": "Web Vitals 性能采集",
+            "en": "Web Vitals collection"
+          },
+          "desc": {
+            "zh": "LCP / FID / CLS / INP——直接在浏览器里跑 performance API。",
+            "en": "LCP / FID / CLS / INP — run the performance API right inside the browser."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://news.ycombinator.com,\n等页面完全加载,\n用 vitals / web-vitals 采集这次导航的 Core Web Vitals,\n告诉我 LCP、FID(如果有)、CLS,\n以及 performance.now() 从导航开始到现在过了多少毫秒。",
+          "difficulty": "medium",
+          "tech": {
+            "zh": "vitals / web-vitals / eval",
+            "en": "vitals / web-vitals / eval"
+          }
+        }
+      ]
+    },
+    {
+      "id": "powercss",
+      "icon": "🎛️",
+      "nav": {
+        "zh": "PowerCSS :expr()",
+        "en": "PowerCSS :expr()"
+      },
+      "title": {
+        "zh": "PowerCSS <code>:expr()</code> — 视觉特征选择器",
+        "en": "PowerCSS <code>:expr()</code> — visual feature selectors"
+      },
+      "titleHtml": true,
+      "desc": {
+        "zh": "Browser4 独有的扩展:用 width / height / top / left / char / img / a / sibling / dep 等 13 个数值特征在 CSS 里过滤 DOM。页面结构会变,视觉布局不会变。",
+        "en": "A Browser4-only extension: filter the DOM in CSS with 13 numeric features such as width / height / top / left / char / img / a / sibling / dep. Page structure changes; the visual layout does not."
+      },
+      "examples": [
+        {
+          "emoji": "🛒",
+          "title": {
+            "zh": "电商主图自动识别",
+            "en": "Auto-detect the main product image"
+          },
+          "desc": {
+            "zh": "用 <code>:expr(width > 400)</code> 直接捞主图,不用猜它的 CSS class。",
+            "en": "Use <code>:expr(width > 400)</code> to grab the hero image without guessing its CSS class."
+          },
+          "descHtml": true,
+          "prompt": "打开 https://www.amazon.com,\n用 X-SQL + PowerCSS 找一张主图:\n  SELECT DOM_FIRST_IMG(DOM, 'img:expr(width > 400)') AS hero\n  FROM DOM_LOAD_AND_SELECT(CURRENT_URL, ':root')\n把主图的 src 和 width/height 告诉我。",
+          "difficulty": "medium",
+          "tech": {
+            "zh": ":expr + DOM_FIRST_IMG",
+            "en": ":expr + DOM_FIRST_IMG"
+          }
+        },
+        {
+          "emoji": "📐",
+          "title": {
+            "zh": "正文主栏定位(width + left + char)",
+            "en": "Locate the main column (width + left + char)"
+          },
+          "desc": {
+            "zh": "主栏通常宽、靠左、文本多,用三个特征交叉命中。",
+            "en": "The main column is usually wide, left-aligned, and text-heavy — intersect all three features."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://news.ycombinator.com,\n找主内容列:\n  SELECT DOM_FIRST_TEXT(DOM, 'div:expr(width > 400 && left > 100 && char > 500)')\n  FROM DOM_LOAD_AND_SELECT(CURRENT_URL, ':root')\n把匹配到的 div 的 width、left、char、DOM_CSS_SELECTOR 列出来。",
+          "difficulty": "medium",
+          "tech": {
+            "zh": "多特征 && 组合",
+            "en": "multi-feature && combination"
+          }
+        },
+        {
+          "emoji": "🔗",
+          "title": {
+            "zh": "导航链接 vs 正文链接区分",
+            "en": "Tell nav links from body links"
+          },
+          "desc": {
+            "zh": "导航栏的链接一般 left 小、sibling 多、width 小——正文的相反。",
+            "en": "Nav links usually have a small left, many siblings, and a small width — body links are the opposite."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://example.com,\n分别统计:\n  a) 导航链接: a:expr(left < 100 && sibling > 10) 的数量和文字长度分布\n  b) 正文链接: a:expr(left > 100 && sibling < 5) 的数量和文字长度分布\n把两类链接分别列前 5 条。",
+          "difficulty": "medium",
+          "tech": {
+            "zh": "位置 + sibling 特征",
+            "en": "position + sibling features"
+          }
+        },
+        {
+          "emoji": "🧹",
+          "title": {
+            "zh": "噪音块过滤(正文提取增强)",
+            "en": "Filter noise blocks (better content extraction)"
+          },
+          "desc": {
+            "zh": "排除 img/a 多但 text 少的 div,只留真正有内容的块。",
+            "en": "Drop divs with many img/a but little text, keeping only blocks with real content."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://news.ycombinator.com,\n过滤掉小 div、纯图片块、导航块:\n  SELECT DOM_TEXT(DOM), DOM_WIDTH(DOM), DOM_CHAR(DOM), DOM_IMG(DOM), DOM_A(DOM)\n  FROM DOM_LOAD_AND_SELECT(CURRENT_URL,\n    'div:expr(width > 200 && height > 50 && char > 100 && img == 0 && a < 3)')\nORDER BY DOM_CHAR(DOM) DESC\n取前 5 行。",
+          "difficulty": "medium",
+          "tech": {
+            "zh": "img/a 特征 + 噪音过滤",
+            "en": "img/a features + noise filtering"
+          }
+        },
+        {
+          "emoji": "📱",
+          "title": {
+            "zh": "响应式列数检测",
+            "en": "Detect responsive column count"
+          },
+          "desc": {
+            "zh": "看 <code>:expr(width / height)</code> 的分位数分布,自动推断当前 viewport 下有几列。",
+            "en": "Look at the quantiles of <code>:expr(width / height)</code> to infer how many columns the current viewport has."
+          },
+          "descHtml": true,
+          "prompt": "打开 https://example.com,\n把窗口 resize 到 1440x900,\n统计所有可见 div 的 width 分布(用 expr 做条件筛选:\n  div:expr(width > 200 && width < 800 && height > 100 && height < 400)\n),然后告诉我:\n  - 中间 50% 分位数的 width 是多少\n  - 如果把页面里所有匹配的 div 按 left 分组,能分成几列",
+          "difficulty": "hard",
+          "tech": {
+            "zh": "width 分布 + left 分组",
+            "en": "width distribution + left grouping"
+          }
+        },
+        {
+          "emoji": "🎁",
+          "title": {
+            "zh": "商品卡批量识别",
+            "en": "Bulk product card detection"
+          },
+          "desc": {
+            "zh": "商品卡通常:一张图 + 适中文字 + 固定尺寸区间。用组合特征一把抓。",
+            "en": "Product cards usually have one image, moderate text, and a fixed size range — catch them with combined features."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://www.amazon.com 搜索页(随便搜个东西),\n批量识别商品卡:\n  SELECT DOM_ALL_SLIM_HTML(DOM,\n    'div:expr(img == 1 && a > 0 && width > 150 && width < 350 && height > 200 && height < 500 && char > 20)')\n  FROM DOM_LOAD_AND_SELECT(CURRENT_URL, ':root')\n然后告诉我:\n  - 匹配到多少张商品卡\n  - 前 3 张的 width、height、char、img、a 各是多少\n  - 如果匹配不到,说明可能 viewport 太小,resize 到 1440x900 再试一次",
+          "difficulty": "hard",
+          "tech": {
+            "zh": "img==1 + 多特征组合 + DOM_ALL_*",
+            "en": "img==1 + combined features + DOM_ALL_*"
+          }
+        },
+        {
+          "emoji": "🔄",
+          "title": {
+            "zh": "Fallback 链:多选择器依次尝试",
+            "en": "Fallback chain: try selectors in order"
+          },
+          "desc": {
+            "zh": "先试稳定的 CSS class,失败再退化到 :expr() 视觉特征兜底。",
+            "en": "Try stable CSS classes first, then fall back to :expr() visual features."
+          },
+          "descHtml": false,
+          "prompt": "打开 https://www.amazon.com 商品页,\n尝试依次取主图:\n  1) #landingImage → data-old-hires\n  2) #imgTagWrapperId img → src\n  3) img:expr(width > 400 && height > 400) → src\n  4) img:expr(width * height > 100000) → src\n把真正命中的那一行告诉我,\n并说明前几行为什么没命中(如果有的话)。",
+          "difficulty": "hard",
+          "tech": {
+            "zh": "Fallback 链 + area 特征",
+            "en": "fallback chain + area features"
+          }
+        }
+      ]
+    }
+  ]
+}

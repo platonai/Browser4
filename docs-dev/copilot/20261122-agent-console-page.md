@@ -1,4 +1,4 @@
-# Agent 控制台：`agent run -i` 的单文件网页版
+# Agent 控制台：`agent run -i` 的网页版
 
 > 状态：已实现（2026-11-22）。入口：`browser4-rest/src/main/resources/static/agent.html`。后端三个入口都会 302 到它：根路径 `/`、短路径 `/agent`、完整路径 `/agent.html`；查询串（如 `?session=…`）会透传。
 
@@ -6,7 +6,7 @@
 
 面向**终端用户**：已经会在终端里跑 `agent run`，但希望用浏览器看步骤、插话、停止、读结果，而不必记 CLI 参数或读 JSON。
 
-刻意保持"最简单"：**单个静态 HTML**，无构建、无 npm、无 CDN、无框架，离线可用；只调用本机后端已有的 REST 接口。它**不是**完整控制台：
+刻意保持"最简单"：**一个静态页面，三个纯文件**——`agent.html`（结构）、`agent.css`（样式）、`agent.js`（脚本），同源同级、无需构建、无 npm、无 CDN、无框架，离线可用；只调用本机后端已有的 REST 接口。它**不是**完整控制台：
 
 | 能力 | 网页 | 终端 `agent run -i` |
 |---|---|---|
@@ -72,7 +72,7 @@
 
 - **两段令牌，一套规则**。`:root` 是深色取值，`:root[data-theme="light"]` 只重写同名令牌；两段之后的所有规则只写 `var(--*)`，CSS 里不再出现字面量颜色（`AgentConsolePageTest.consolePageDeclaresBothPalettesAsTokens` 守住这条）。令牌约 120 个，按 surfaces / lines / text / accents / status tones / washes / gradients / shadows / exercise chips 分组：深色下"深底 + 暗调边框"的三件套（`.pill.*`、`.badge.*`、`.turn-role.*`、结果卡、toast、示例 chip）因此各有浅色对应值，而不是把深色反相。
 - **原生控件跟着走**：`<meta name="color-scheme" content="light dark">` 加两段里的 `color-scheme`，滚动条、`select`、`dialog` 遮罩不再固定深色。
-- **首屏不闪**：`<head>` 里的内联脚本在样式表解析前就把 `data-theme` 写好（读 `b4.agent.web.theme`，`auto` 时按 `prefers-color-scheme` 解析）；设置对话框的「界面外观」把选择写回 localStorage，`auto` 时监听系统切换并即时重解析，`data-theme-choice` 保留"跟随系统"这个状态给控件回填。
+- **首屏不闪**：`agent.js` 从 `<head>` 同步加载，主题引导（文件开头那段 IIFE）在样式表解析前就把 `data-theme` 写好（读 `b4.agent.web.theme`，`auto` 时按 `prefers-color-scheme` 解析）；设置对话框的「界面外观」把选择写回 localStorage，`auto` 时监听系统切换并即时重解析，`data-theme-choice` 保留"跟随系统"这个状态给控件回填。
 - **对比度**：浅色下承载文字的颜色统一压暗（`--blue` `#58a6ff` → `#0969da` 等），正文、次要文字、状态标签、错误卡、危险按钮全部 ≥ 4.5:1；`--placeholder` 与 10.5px 的 tertiary 文字按 AA 下限重新取值。
 - 深色外观保持不变：同一个渲染结果，改动是"把字面量提取成令牌"，不是"重新配深色"。
 
@@ -94,7 +94,7 @@
     - `9d96a2f1…`，重建 runtime bundle 并重启 dev 后端之后，在**真实入口**（`agent run -i` 横幅里的 `http://127.0.0.1:8282/agent.html`）上从页面提交：10 秒完成，标题「说明config.md用途」，1 张意图卡片 + 1 个折叠按钮，结果卡「已完成」；该地址返回的页面与源码文件逐字节一致。
   - 页面实测：恢复视图 `?session=…&task=c4942c76…` 的面板标题与结果标题都是模型标题，「任务：…」一行给出原文，耗时是事件里的 58 秒（不是打开页面的时刻）；展开前 0 行工具调用可见，点开第一组后可见 2 行。
 - **深浅色外观（2026-11-28）**：
-  - 契约：`AgentConsolePageTest` 16/16（新增两段令牌 + 规则里不得出现裸 hex/rgba + 外观开关三档与存储键）；两段内联脚本 `node --check` 通过；`<style>` 前后括号平衡。
+  - 契约：`AgentConsolePageTest`（页面是 shell + 同源 `agent.css`/`agent.js`，不允许内联 `<style>`/`<script>` 回潮；两段令牌 + 规则里不得出现裸 hex/rgba + 外观开关三档与存储键）；`agent.js` 通过 `node --check`；`agent.css` 前后括号平衡；`src/test/js` 的 Node 用例全绿。
   - 令牌自检：CSS 规则区（两段令牌之后）残留 hex 0 处、`rgba()` 0 处；120 个令牌全部有定义、无 `var()` 悬空引用；浅色段覆盖了深色段的每个令牌（只有 `--grad-brand`/`--grad-primary*` 与三个布局量刻意共用）。
   - 对比度自检（脚本按 WCAG 相对亮度计算）：浅色下 23 组"文字/底色"最低 4.63:1（占位符），正文 15.04:1、链接 5.19:1、状态标签 4.87–5.36:1；深色同组不再低于改动前。
   - 未能做像素级核对：本机 Chrome 起不来（`--headless --screenshot`/`--dump-dom` 都静默退出、无输出），后台静态服务器会被执行环境回收，浏览器子代理访问 `127.0.0.1` 也不通，与第 6 节的环境限制同源。需要肉眼看的话：`node dev-server.js`（8765）或重建 bundle 后打开页面，在设置里切三档。
