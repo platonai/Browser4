@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src http: https:; img-src data:; base-uri 'none'; form-action 'none'">
-<meta name="description" content="Browser4：在浏览器里提交 agent 任务、实时看每一步、插话、停止、读结果。">
-<title>Browser4 · agent run -i 的网页版</title>
+<meta name="description" content="Browser4：在浏览器里提交 agent 任务、实时看每一步、插话、停止、读结果。" data-i18n-content="page.description">
+<title data-i18n="page.title">Browser4 · agent run -i 的网页版</title>
 <!-- Theme bootstrap. It runs before the stylesheet is parsed, so the first paint already
      has the right palette instead of flashing dark on a light page. The main script below
      keeps these two attributes current; `data-theme-choice` keeps "auto" for the dialog. -->
@@ -394,7 +394,9 @@
   /* While the column is open its own head carries the collapse control, so this compact
      opener stays out of the way; once the column is gone the same control floats back in
      at the window's top-left corner, above the content. */
-  .sidebar-opener { display: none; }
+  /* `.btn` below also sets `display`, and it comes later in this sheet: this rule has to
+     out-specify it or the opener stays visible while the column is open. */
+  body:not(.sidebar-collapsed) .sidebar-opener { display: none; }
   body.sidebar-collapsed .sidebar-opener {
     position: fixed; top: 12px; left: 12px; z-index: 45;
     display: inline-flex; padding: 3px 9px; border-radius: 8px;
@@ -1057,6 +1059,12 @@
     border: 1px solid var(--border-soft); border-radius: 9px; padding: 7px 11px;
     width: 100%; text-align: left; font-size: 12.5px;
   }
+  /* Last row of the list: a link out to the full case library (showcase page). */
+  .fd-examples-list a.ex {
+    display: block; text-decoration: none; color: var(--text-soft);
+    border-color: var(--border);
+  }
+  .fd-examples-list a.ex:hover { background: var(--panel3); color: var(--text); text-decoration: none; }
 
   /* The composer's control row: the workspace the next task runs in (the one dropdown this
      layout keeps in the dialog), plus the send action on the right. */
@@ -1271,26 +1279,26 @@
 </head>
 <body>
 <!-- ---------- left column: workspaces -> sessions, full height ---------- -->
-<aside id="sidebar" class="sidebar" aria-label="工作区与会话">
+<aside id="sidebar" class="sidebar" aria-label="工作区与会话" data-i18n-aria="sidebar.aria.label">
   <div class="sidebar-head">
-    <span class="sidebar-title">工作区 · 会话</span>
+    <span class="sidebar-title" data-i18n="sidebar.title">工作区 · 会话</span>
     <span class="spacer"></span>
-    <button id="sidebarRefresh" class="btn small ghost" type="button" title="刷新会话列表">⟳</button>
-    <button id="sidebarCollapse" class="btn small ghost" type="button" title="收起侧边栏">‹</button>
+    <button id="sidebarRefresh" class="btn small ghost" type="button" title="刷新会话列表" data-i18n-title="sidebar.refresh.title">⟳</button>
+    <button id="sidebarCollapse" class="btn small ghost" type="button" title="收起侧边栏" data-i18n-title="sidebar.collapse.title">‹</button>
   </div>
-  <div id="sessionTree" class="session-tree" role="tree" aria-label="按工作区分组的会话"></div>
-  <div id="sidebarEmpty" class="sidebar-empty">还没有会话。提交一个任务，它就会出现在这里。</div>
+  <div id="sessionTree" class="session-tree" role="tree" aria-label="按工作区分组的会话" data-i18n-aria="sidebar.tree.aria"></div>
+  <div id="sidebarEmpty" class="sidebar-empty" data-i18n="sidebar.empty">还没有会话。提交一个任务，它就会出现在这里。</div>
   <div class="sidebar-foot">
-    <button id="sidebarNewSession" class="btn small" type="button" title="开一个新会话">＋ 新会话</button>
+    <button id="sidebarNewSession" class="btn small" type="button" title="开一个新会话" data-i18n-title="sidebar.new.title"><span data-i18n="sidebar.new">＋ 新会话</span></button>
   </div>
 </aside>
 
 <!-- ---------- floating dot nav: one dot per task in the active session ---------- -->
-<nav id="taskNav" class="task-nav hidden" aria-label="任务切换"></nav>
+<nav id="taskNav" class="task-nav hidden" aria-label="任务切换" data-i18n-aria="nav.tasks.aria"></nav>
 
 <!-- ---------- sidebar opener: only visible when sidebar is collapsed ---------- -->
 <button id="sidebarToggle" class="btn small ghost sidebar-opener" type="button" aria-expanded="false"
-  aria-controls="sidebar" title="展开工作区与会话侧边栏">☰</button>
+  aria-controls="sidebar" title="展开工作区与会话侧边栏" data-i18n-title="sidebar.expand.title">☰</button>
 
 <!-- ---------- right column: header, run panel, result ---------- -->
 <div class="wrap">
@@ -1300,13 +1308,14 @@
       <h1>Browser4</h1>
     </div>
     <div class="top-right">
-      <button id="openBrowsersBtn" class="btn small ghost" type="button" title="查看所有可用浏览器通道">🌐 浏览器</button>
+      <button id="openBrowsersBtn" class="btn small ghost" type="button" title="查看所有可用浏览器通道" data-i18n-title="top.browsers.title"><span data-i18n="top.browsers">🌐 浏览器</span></button>
       <div class="top-links">
-        <a id="linkShowcase" class="btn small ghost" href="/showcase.html" rel="noopener">📚 案例</a>
-        <a id="linkStatus" class="btn small ghost" href="/status.html" target="_blank" rel="noopener">📊 状态</a>
-        <a id="linkPages" class="btn small ghost" href="/pages.html" target="_blank" rel="noopener">📸 截图</a>
+        <a id="linkShowcase" class="btn small ghost" href="./showcase.html" target="_blank" rel="noopener"><span data-i18n="top.showcase">📚 案例</span></a>
+        <a id="linkStatus" class="btn small ghost" href="./status.html" target="_blank" rel="noopener"><span data-i18n="top.status">📊 状态</span></a>
+        <a id="linkPages" class="btn small ghost" href="./pages.html" target="_blank" rel="noopener"><span data-i18n="top.pages">📸 截图</span></a>
       </div>
-      <button id="openSettingsBtn" class="btn small ghost" type="button" title="会话、后端地址与已有任务">⚙ 设置</button>
+      <button id="openSettingsBtn" class="btn small ghost" type="button" title="会话、后端地址与已有任务" data-i18n-title="top.settings.title"><span data-i18n="top.settings">⚙ 设置</span></button>
+      <button id="langToggle" class="btn small ghost" type="button" title="切换语言" data-i18n-title="lang.title">中文 / EN</button>
     </div>
   </header>
 
@@ -1315,21 +1324,21 @@
          (or a session is opened) the composer docks to the bottom and this disappears. -->
     <div id="idleHero" class="idle-hero">
       <div class="idle-logo" aria-hidden="true">B4</div>
-      <h2>让 agent 在浏览器里替你做</h2>
-      <p>一句话说清要它做什么。它会在浏览器里打开页面、点击、读取，把结果和写出的文件交回来。</p>
+      <h2 data-i18n="idle.title">让你的所有浏览器自动工作</h2>
+      <p data-i18n="idle.subtitle">一句话说清要它做什么。它会在浏览器里打开页面、点击、读取，把结果和写出的文件交回来。</p>
     </div>
     <div id="backendBanner" class="banner hidden" role="alert">
       <div class="grow">
-        <b>连不上后端 <span id="backendBannerUrl" class="mono"></span></b>
+        <b><span data-i18n="backend.disconnected">连不上后端 </span><span id="backendBannerUrl" class="mono"></span></b>
         <div>
-          后端没启动，或者地址/端口不对。在终端里运行
-          <code>browser4-cli open https://example.com</code>（源码树用
-          <code>pwsh ./b4w.ps1 open https://example.com</code>）即可拉起默认的
-          <code>18182</code> 端口。
+          <span data-i18n="backend.reason1">后端没启动，或者地址/端口不对。在终端里运行</span>
+          <code>browser4-cli open https://example.com</code><span data-i18n="backend.reason2">（源码树用</span>
+          <code>pwsh ./b4w.ps1 open https://example.com</code><span data-i18n="backend.reason3">）即可拉起默认的</span>
+          <code>18182</code><span data-i18n="backend.reason4">端口。</span>
         </div>
         <div class="actions">
-          <button id="retryBackendBtn" type="button" class="btn small">重新检测</button>
-          <button id="closeBannerBtn" type="button" class="btn small ghost">先不管</button>
+          <button id="retryBackendBtn" type="button" class="btn small" data-i18n="backend.retry">重新检测</button>
+          <button id="closeBannerBtn" type="button" class="btn small ghost" data-i18n="backend.ignore">先不管</button>
         </div>
       </div>
     </div>
@@ -1339,34 +1348,34 @@
       <div class="run-head">
         <!-- The heading is the task's model-written title (task.titled); the instruction
              stands in until the model has named it. -->
-        <button id="runToggle" type="button" class="run-toggle" aria-expanded="true" title="收起 / 展开执行过程">
+        <button id="runToggle" type="button" class="run-toggle" aria-expanded="true" data-i18n-title="run.toggle.title">
           <span class="chev" aria-hidden="true">▾</span>
           <span class="run-name">
-            <span id="runTitle" class="run-title idle">还没有任务</span>
+            <span id="runTitle" class="run-title idle" data-i18n="run.no_task">还没有任务</span>
           </span>
         </button>
-        <span id="runPill" class="pill idle">空闲</span>
+        <span id="runPill" class="pill idle" data-i18n="run.idle">空闲</span>
         <span id="stepCount" class="hint"></span>
-        <span id="sourceBadge" class="badge info hidden" title="步骤的传输方式"></span>
-        <span id="runIntentLine" class="run-intent hidden" title="下一步意图"></span>
+        <span id="sourceBadge" class="badge info hidden" data-i18n-title="run.source.title"></span>
+        <span id="runIntentLine" class="run-intent hidden" data-i18n-title="run.intent.title"></span>
         <span class="spacer"></span>
         <span id="elapsed" class="mono run-elapsed">—</span>
-        <button id="cancelBtn" type="button" class="btn danger small hidden">停止任务</button>
+        <button id="cancelBtn" type="button" class="btn danger small hidden" data-i18n="run.stop">停止任务</button>
       </div>
 
       <div id="runBody" class="run-body">
-        <div id="liveNote" class="live-note" aria-live="polite">还没有任务。在下面写一句话就开始。</div>
+        <div id="liveNote" class="live-note" aria-live="polite" data-i18n="run.live_note.no_task">还没有任务。在下面写一句话就开始。</div>
         <div id="heartbeat" class="heartbeat"></div>
 
-        <div id="steps" class="steps" role="log" aria-label="任务的实时步骤">
+        <div id="steps" class="steps" role="log" data-i18n-aria="run.steps.aria">
           <div id="stepsEmpty" class="empty">
             <div class="empty-icon" aria-hidden="true">🤖</div>
-            <p><b>它会在浏览器里替你做。</b></p>
-            <p class="muted">模型每一步打算做什么会出现在这里；具体的工具调用折叠在每一步里，想看再展开。</p>
+            <p><b data-i18n="run.empty.title">它会在浏览器里替你做。</b></p>
+            <p class="muted" data-i18n="run.empty.subtitle">模型每一步打算做什么会出现在这里；具体的工具调用折叠在每一步里，想看再展开。</p>
           </div>
         </div>
         <div class="steps-foot">
-          <button id="jumpBtn" type="button" class="btn small hidden">有新步骤 · 跳到最新 ↓</button>
+          <button id="jumpBtn" type="button" class="btn small hidden" data-i18n="run.jump">有新步骤 · 跳到最新 ↓</button>
         </div>
       </div>
     </section>
@@ -1379,20 +1388,20 @@
           <span id="resultIcon" class="result-icon ok" aria-hidden="true">✓</span>
           <div class="result-heading">
             <span id="resultBadge" class="pill idle">—</span>
-            <h2 id="resultTitle">结果</h2>
+            <h2 id="resultTitle" data-i18n="result.title">结果</h2>
             <div id="resultTaskLine" class="result-task-line" hidden></div>
           </div>
           <div class="result-actions">
-            <button id="copyTextBtn" type="button" class="btn small ghost" title="把结论 + 所有分区拼成人类可读的纯文本复制">复制文本</button>
-            <button id="downloadMdBtn" type="button" class="btn small ghost" title="下载一份 Markdown 文件">下载 .md</button>
-            <button id="copyResultBtn" type="button" class="btn small ghost" title="原始 JSON（给脚本用）">复制 JSON</button>
+            <button id="copyTextBtn" type="button" class="btn small ghost" data-i18n-title="result.copy.title" data-i18n="result.copy">复制文本</button>
+            <button id="downloadMdBtn" type="button" class="btn small ghost" data-i18n-title="result.download.title">下载 .md</button>
+            <button id="copyResultBtn" type="button" class="btn small ghost" data-i18n-title="result.copyjson.title" data-i18n="result.copyjson">复制 JSON</button>
           </div>
         </div>
         <div id="resultStats" class="result-stats"></div>
       </div>
       <div id="resultBody"></div>
       <details class="raw">
-        <summary>原始 JSON（给脚本用）</summary>
+        <summary data-i18n="result.rawjson">原始 JSON（给脚本用）</summary>
         <pre id="rawJson"></pre>
       </details>
     </section>
@@ -1400,85 +1409,85 @@
     <!-- ---------- the one composer: centered while idle, docked once a task runs ---------- -->
     <div id="composerWrap" class="composer-wrap">
       <div id="composer" class="composer">
-        <textarea id="taskInput" rows="2" spellcheck="false" aria-label="任务描述"
-          placeholder="用一句话说清要它做什么，例如：打开 https://example.com ，把页面标题和第一段文字告诉我。"></textarea>
+        <textarea id="taskInput" rows="2" spellcheck="false" data-i18n-aria="task.aria"
+          data-i18n-placeholder="task.placeholder"></textarea>
         <div id="composerControls" class="composer-controls">
-          <label class="ws-pick" title="新任务在哪个目录里就地读写（工作区必须已存在）">
-            <span class="ws-pick-label">工作区</span>
+          <label class="ws-pick" data-i18n-title="workspace.title">
+            <span class="ws-pick-label" data-i18n="workspace.label">工作区</span>
             <select id="workspaceSelect" autocomplete="off">
-              <option value="">临时工作区</option>
+              <option value="" data-i18n="workspace.temporary">临时工作区</option>
             </select>
           </label>
-          <button id="refreshWorkspacesBtn" class="btn small ghost" type="button" title="重新读取工作区列表">⟳</button>
+          <button id="refreshWorkspacesBtn" class="btn small ghost" type="button" data-i18n-title="workspace.refresh.title">⟳</button>
           <span class="spacer"></span>
-          <button id="minComposerBtn" class="btn small ghost" type="button" title="最小化输入框" aria-label="最小化">—</button>
-          <button id="submitBtn" class="btn primary icon" type="button" title="开始任务（Enter）" aria-label="开始任务">↑</button>
+          <button id="minComposerBtn" class="btn small ghost" type="button" data-i18n-title="composer.min.title" data-i18n-aria="composer.min.aria">—</button>
+          <button id="submitBtn" class="btn primary icon" type="button" title="开始任务（Enter）" aria-label="开始任务" data-i18n-title="composer.submit.title" data-i18n-aria="composer.submit.aria">↑</button>
         </div>
         <!-- Task-scoped LLM overrides.  There is no separate provider picker: every model
              is grouped under its provider with <optgroup>, so picking a model IS picking the
              provider (the option value carries both, see `parseModelPick`).  "跟随后端默认"
              is the blank default → the backend uses llm.provider / auto-detect. -->
-        <div class="llm-picks" aria-label="模型与推理强度">
+        <div class="llm-picks" data-i18n-aria="llm.aria">
           <div class="llm-pick-wrap" data-has-value>
-            <label class="llm-pick" title="选模型就定了提供商；不选则跟随后端默认">
-              <span class="llm-pick-label">模型</span>
+            <label class="llm-pick" data-i18n-title="llm.model.title">
+              <span class="llm-pick-label" data-i18n="llm.model">模型</span>
               <select id="modelSelect" autocomplete="off">
-                <option value="">跟随后端默认</option>
+                <option value="" data-i18n="llm.default">跟随后端默认</option>
               </select>
             </label>
-            <button class="llm-pick-clear" type="button" title="还原为跟随后端默认" data-clear="model" aria-label="还原模型">✕</button>
+            <button class="llm-pick-clear" type="button" data-i18n-title="llm.model.reset.title" data-i18n-aria="llm.model.reset.aria" data-clear="model">✕</button>
           </div>
           <div class="llm-pick-wrap" data-has-value>
-            <label class="llm-pick" title="推理强度 / thinking 强度（仅支持的模型生效）">
-              <span class="llm-pick-label">推理</span>
+            <label class="llm-pick" data-i18n-title="llm.effort.title">
+              <span class="llm-pick-label" data-i18n="llm.effort">推理</span>
               <select id="effortSelect" autocomplete="off"></select>
             </label>
-            <button class="llm-pick-clear" type="button" title="还原为默认" data-clear="effort" aria-label="还原推理强度">✕</button>
+            <button class="llm-pick-clear" type="button" data-i18n-title="llm.effort.reset.title" data-i18n-aria="llm.effort.reset.aria" data-clear="effort">✕</button>
           </div>
-          <button id="llmResetAll" class="btn tiny ghost" type="button" title="模型与推理强度一次性还原">全部还原</button>
+          <button id="llmResetAll" class="btn tiny ghost" type="button" data-i18n-title="llm.resetall.title" data-i18n="llm.resetall">全部还原</button>
         </div>
-        <div id="examples" class="examples" aria-label="示例任务">
-          <span class="ex-hint">试试这些：</span>
+        <div id="examples" class="examples" data-i18n-aria="examples.aria">
+          <span class="ex-hint" data-i18n="examples.hint">试试这些：</span>
           <div class="examples-scroll-wrap">
             <div class="examples-track">
-          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://example.com ，告诉我页面标题和第一段文字。">🌐 网页总结</button>
-          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://news.ycombinator.com ，把首页前 5 条新闻的标题和链接列出来。">📰 列表抓取</button>
-          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://www.bing.com ，搜索 “Browser4”，把前 3 条结果的标题和链接告诉我。">🔍 搜索查询</button>
-          <button class="ex ex-form" type="button" data-category="form" data-task="打开 https://www.wikipedia.org ，在搜索框里输入 “Browser4”，回车后告诉我第一页有几个结果。">✍️ 填写表单</button>
-          <button class="ex ex-sql" type="button" data-category="sql" data-task='打开 https://example.com ，把所有 a 标签的 href 和文字用 JSON 格式导出。'>📊 结构化提取</button>
-          <button class="ex ex-file" type="button" data-category="file" data-task='打开 https://example.com ，把页面正文保存为 markdown 写到本地文件，文件名为 example.md。'>💾 写本地文件</button>
-          <button class="ex ex-compare" type="button" data-category="compare" data-task="打开 https://github.com/platonai/Browser4 和 https://github.com/browser-use/browser-use ，比较两个仓库的最新 release 版本和 star 数，用表格展示。">⚖️ 对比两个页面</button>
-          <button class="ex ex-data" type="button" data-category="data" data-task="打开 https://example.com ，截图保存到 screenshots/example.png，然后用一句话总结页面内容。">📸 截图 + 总结</button>
-          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://duckduckgo.com ，搜索 AI agent browser，告诉我首页前 5 条结果各自来自什么网站。">🦆 多源搜索</button>
-          <button class="ex ex-sql" type="button" data-category="sql" data-task="打开 https://news.ycombinator.com ，用 XPath 抓出所有标题的文字和作者，写成 CSV 文件保存到本地。">🧮 抓成 CSV</button>
-          <button class="ex ex-file" type="button" data-category="file" data-task="打开 https://example.com ，把页面 HTML 存到本地 example.html 文件。">📥 下载页面源码</button>
-          <button class="ex ex-compare" type="button" data-category="compare" data-task="打开 https://github.com 搜索 Browser4，再打开 https://github.com 搜索 Playwright，比较两个搜索结果列表各前 3 条的 star 数，用表格列出。">🤖 Star 对比</button>
-          <button class="ex ex-form" type="button" data-category="form" data-task="打开 https://httpbin.org/forms/post ，在 name 里填 Browser4 测试，在 comment 里写 agent 自动填写，点提交，然后把返回的 JSON 告诉我。">📮 提交测试表单</button>
-          <button class="ex ex-data" type="button" data-category="data" data-task="打开 https://news.ycombinator.com ，对首页截一张完整长图，保存到 hn_home.png。">🖼️ 长图截首页</button>
-          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://www.google.com/search?q=Browser4+agent ，等页面加载完，把搜索框的 placeholder 文字原样告诉我。">🧩 交互细节</button>
-          <button class="ex ex-file" type="button" data-category="file" data-task="打开 https://example.com ，等页面渲染完，把 document.title、浏览器 userAgent 和 viewport 尺寸写成 info.json。">🧾 环境快照</button>
+          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://example.com ，告诉我页面标题和第一段文字。" data-i18n="examples.web">🌐 网页总结</button>
+          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://news.ycombinator.com ，把首页前 5 条新闻的标题和链接列出来。" data-i18n="examples.list">📰 列表抓取</button>
+          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://www.bing.com ，搜索 “Browser4”，把前 3 条结果的标题和链接告诉我。" data-i18n="examples.search">🔍 搜索查询</button>
+          <button class="ex ex-form" type="button" data-category="form" data-task="打开 https://www.wikipedia.org ，在搜索框里输入 “Browser4”，回车后告诉我第一页有几个结果。" data-i18n="examples.form">✍️ 填写表单</button>
+          <button class="ex ex-sql" type="button" data-category="sql" data-task='打开 https://example.com ，把所有 a 标签的 href 和文字用 JSON 格式导出。' data-i18n="examples.structured">📊 结构化提取</button>
+          <button class="ex ex-file" type="button" data-category="file" data-task='打开 https://example.com ，把页面正文保存为 markdown 写到本地文件，文件名为 example.md。' data-i18n="examples.file">💾 写本地文件</button>
+          <button class="ex ex-compare" type="button" data-category="compare" data-task="打开 https://github.com/platonai/Browser4 和 https://github.com/browser-use/browser-use ，比较两个仓库的最新 release 版本和 star 数，用表格展示。" data-i18n="examples.compare">⚖️ 对比两个页面</button>
+          <button class="ex ex-data" type="button" data-category="data" data-task="打开 https://example.com ，截图保存到 screenshots/example.png，然后用一句话总结页面内容。" data-i18n="examples.screenshot">📸 截图 + 总结</button>
+          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://duckduckgo.com ，搜索 AI agent browser，告诉我首页前 5 条结果各自来自什么网站。" data-i18n="examples.multisource">🦆 多源搜索</button>
+          <button class="ex ex-sql" type="button" data-category="sql" data-task="打开 https://news.ycombinator.com ，用 XPath 抓出所有标题的文字和作者，写成 CSV 文件保存到本地。" data-i18n="examples.csv">🧮 抓成 CSV</button>
+          <button class="ex ex-file" type="button" data-category="file" data-task="打开 https://example.com ，把页面 HTML 存到本地 example.html 文件。" data-i18n="examples.download_html">📥 下载页面源码</button>
+          <button class="ex ex-compare" type="button" data-category="compare" data-task="打开 https://github.com 搜索 Browser4，再打开 https://github.com 搜索 Playwright，比较两个搜索结果列表各前 3 条的 star 数，用表格列出。" data-i18n="examples.star_compare">🤖 Star 对比</button>
+          <button class="ex ex-form" type="button" data-category="form" data-task="打开 https://httpbin.org/forms/post ，在 name 里填 Browser4 测试，在 comment 里写 agent 自动填写，点提交，然后把返回的 JSON 告诉我。" data-i18n="examples.submit_form">📮 提交测试表单</button>
+          <button class="ex ex-data" type="button" data-category="data" data-task="打开 https://news.ycombinator.com ，对首页截一张完整长图，保存到 hn_home.png。" data-i18n="examples.long_screenshot">🖼️ 长图截首页</button>
+          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://www.google.com/search?q=Browser4+agent ，等页面加载完，把搜索框的 placeholder 文字原样告诉我。" data-i18n="examples.interaction">🧩 交互细节</button>
+          <button class="ex ex-file" type="button" data-category="file" data-task="打开 https://example.com ，等页面渲染完，把 document.title、浏览器 userAgent 和 viewport 尺寸写成 info.json。" data-i18n="examples.env_snapshot">🧾 环境快照</button>
           <!-- 第二遍（无缝循环） -->
-          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://example.com ，告诉我页面标题和第一段文字。">🌐 网页总结</button>
-          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://news.ycombinator.com ，把首页前 5 条新闻的标题和链接列出来。">📰 列表抓取</button>
-          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://www.bing.com ，搜索 Browser4，把前 3 条结果的标题和链接告诉我。">🔍 搜索查询</button>
-          <button class="ex ex-form" type="button" data-category="form" data-task="打开 https://www.wikipedia.org ，在搜索框里输入 Browser4，回车后告诉我第一页有几个结果。">✍️ 填写表单</button>
-          <button class="ex ex-sql" type="button" data-category="sql" data-task="打开 https://example.com ，把所有 a 标签的 href 和文字用 JSON 格式导出。">📊 结构化提取</button>
-          <button class="ex ex-file" type="button" data-category="file" data-task="打开 https://example.com ，把页面正文保存为 markdown 写到本地文件，文件名为 example.md。">💾 写本地文件</button>
-          <button class="ex ex-compare" type="button" data-category="compare" data-task="打开 https://github.com/platonai/Browser4 和 https://github.com/browser-use/browser-use ，比较两个仓库的最新 release 版本和 star 数，用表格展示。">⚖️ 对比两个页面</button>
-          <button class="ex ex-data" type="button" data-category="data" data-task="打开 https://example.com ，截图保存到 screenshots/example.png，然后用一句话总结页面内容。">📸 截图 + 总结</button>
-          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://duckduckgo.com ，搜索 AI agent browser，告诉我首页前 5 条结果各自来自什么网站。">🦆 多源搜索</button>
-          <button class="ex ex-sql" type="button" data-category="sql" data-task="打开 https://news.ycombinator.com ，用 XPath 抓出所有标题的文字和作者，写成 CSV 文件保存到本地。">🧮 抓成 CSV</button>
-          <button class="ex ex-file" type="button" data-category="file" data-task="打开 https://example.com ，把页面 HTML 存到本地 example.html 文件。">📥 下载页面源码</button>
-          <button class="ex ex-compare" type="button" data-category="compare" data-task="打开 https://github.com 搜索 Browser4，再打开 https://github.com 搜索 Playwright，比较两个搜索结果列表各前 3 条的 star 数，用表格列出。">🤖 Star 对比</button>
-          <button class="ex ex-form" type="button" data-category="form" data-task="打开 https://httpbin.org/forms/post ，在 name 里填 Browser4 测试，在 comment 里写 agent 自动填写，点提交，然后把返回的 JSON 告诉我。">📮 提交测试表单</button>
-          <button class="ex ex-data" type="button" data-category="data" data-task="打开 https://news.ycombinator.com ，对首页截一张完整长图，保存到 hn_home.png。">🖼️ 长图截首页</button>
-          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://www.google.com/search?q=Browser4+agent ，等页面加载完，把搜索框的 placeholder 文字原样告诉我。">🧩 交互细节</button>
-          <button class="ex ex-file" type="button" data-category="file" data-task="打开 https://example.com ，等页面渲染完，把 document.title、浏览器 userAgent 和 viewport 尺寸写成 info.json。">🧾 环境快照</button>
+          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://example.com ，告诉我页面标题和第一段文字。" data-i18n="examples.web">🌐 网页总结</button>
+          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://news.ycombinator.com ，把首页前 5 条新闻的标题和链接列出来。" data-i18n="examples.list">📰 列表抓取</button>
+          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://www.bing.com ，搜索 Browser4，把前 3 条结果的标题和链接告诉我。" data-i18n="examples.search">🔍 搜索查询</button>
+          <button class="ex ex-form" type="button" data-category="form" data-task="打开 https://www.wikipedia.org ，在搜索框里输入 Browser4，回车后告诉我第一页有几个结果。" data-i18n="examples.form">✍️ 填写表单</button>
+          <button class="ex ex-sql" type="button" data-category="sql" data-task="打开 https://example.com ，把所有 a 标签的 href 和文字用 JSON 格式导出。" data-i18n="examples.structured">📊 结构化提取</button>
+          <button class="ex ex-file" type="button" data-category="file" data-task="打开 https://example.com ，把页面正文保存为 markdown 写到本地文件，文件名为 example.md。" data-i18n="examples.file">💾 写本地文件</button>
+          <button class="ex ex-compare" type="button" data-category="compare" data-task="打开 https://github.com/platonai/Browser4 和 https://github.com/browser-use/browser-use ，比较两个仓库的最新 release 版本和 star 数，用表格展示。" data-i18n="examples.compare">⚖️ 对比两个页面</button>
+          <button class="ex ex-data" type="button" data-category="data" data-task="打开 https://example.com ，截图保存到 screenshots/example.png，然后用一句话总结页面内容。" data-i18n="examples.screenshot">📸 截图 + 总结</button>
+          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://duckduckgo.com ，搜索 AI agent browser，告诉我首页前 5 条结果各自来自什么网站。" data-i18n="examples.multisource">🦆 多源搜索</button>
+          <button class="ex ex-sql" type="button" data-category="sql" data-task="打开 https://news.ycombinator.com ，用 XPath 抓出所有标题的文字和作者，写成 CSV 文件保存到本地。" data-i18n="examples.csv">🧮 抓成 CSV</button>
+          <button class="ex ex-file" type="button" data-category="file" data-task="打开 https://example.com ，把页面 HTML 存到本地 example.html 文件。" data-i18n="examples.download_html">📥 下载页面源码</button>
+          <button class="ex ex-compare" type="button" data-category="compare" data-task="打开 https://github.com 搜索 Browser4，再打开 https://github.com 搜索 Playwright，比较两个搜索结果列表各前 3 条的 star 数，用表格列出。" data-i18n="examples.star_compare">🤖 Star 对比</button>
+          <button class="ex ex-form" type="button" data-category="form" data-task="打开 https://httpbin.org/forms/post ，在 name 里填 Browser4 测试，在 comment 里写 agent 自动填写，点提交，然后把返回的 JSON 告诉我。" data-i18n="examples.submit_form">📮 提交测试表单</button>
+          <button class="ex ex-data" type="button" data-category="data" data-task="打开 https://news.ycombinator.com ，对首页截一张完整长图，保存到 hn_home.png。" data-i18n="examples.long_screenshot">🖼️ 长图截首页</button>
+          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://www.google.com/search?q=Browser4+agent ，等页面加载完，把搜索框的 placeholder 文字原样告诉我。" data-i18n="examples.interaction">🧩 交互细节</button>
+          <button class="ex ex-file" type="button" data-category="file" data-task="打开 https://example.com ，等页面渲染完，把 document.title、浏览器 userAgent 和 viewport 尺寸写成 info.json。" data-i18n="examples.env_snapshot">🧾 环境快照</button>
             </div>
           </div>
         </div>
         <div class="composer-actions">
-          <label id="runningOptions" class="switch hidden" title="运行中发的这句话有两种送达方式：不勾选＝立刻交给 agent，用来纠正正在进行的这一步；勾选＝先排队，等这一步做完再当作下一步指令"><input type="checkbox" id="followupToggle"> <span id="followupLabel">这句立刻生效（纠正当前步骤）</span></label>
+          <label id="runningOptions" class="switch hidden" data-i18n-title="followup.title"><input type="checkbox" id="followupToggle"> <span id="followupLabel" data-i18n="followup.label">这句立刻生效（纠正当前步骤）</span></label>
           <span class="spacer"></span>
           <span id="composerSession" class="hint mono"></span>
         </div>
@@ -1488,17 +1497,17 @@
 </div>
 
 <!-- ---------- floating dock: always visible, right side, vertically centered ---------- -->
-<nav id="floatingDock" class="floating-dock" aria-label="快捷操作">
-  <button id="fdExpandComposer" class="fd-btn" type="button" title="展开输入框" aria-label="展开输入框">✏️</button>
-  <button id="fdExamples" class="fd-btn" type="button" title="推荐案例" aria-label="推荐案例">✨</button>
-  <button id="fdBrowsers" class="fd-btn" type="button" title="可用浏览器" aria-label="可用浏览器">🌐</button>
-  <button id="fdSettings" class="fd-btn" type="button" title="设置" aria-label="设置">⚙️</button>
+<nav id="floatingDock" class="floating-dock" aria-label="快捷操作" data-i18n-aria="nav.dock.aria">
+  <button id="fdExpandComposer" class="fd-btn" type="button" data-i18n-title="dock.expand.title" data-i18n-aria="dock.expand.title">✏️</button>
+  <button id="fdExamples" class="fd-btn" type="button" data-i18n-title="dock.examples.title" data-i18n-aria="dock.examples.title">✨</button>
+  <button id="fdBrowsers" class="fd-btn" type="button" data-i18n-title="dock.browsers.title" data-i18n-aria="dock.browsers.title">🌐</button>
+  <button id="fdSettings" class="fd-btn" type="button" data-i18n-title="dock.settings.title" data-i18n-aria="dock.settings.title">⚙️</button>
 </nav>
 <!-- Expanded examples panel that slides out from the dock -->
-<div id="fdExamplesPanel" class="fd-examples-panel hidden" role="dialog" aria-label="推荐案例">
+<div id="fdExamplesPanel" class="fd-examples-panel hidden" role="dialog" aria-label="推荐案例" data-i18n-aria="fd.examples.title">
   <div class="fd-examples-head">
-    <span class="fd-examples-title">推荐案例</span>
-    <button id="fdExamplesClose" class="fd-examples-close" type="button" aria-label="关闭">×</button>
+    <span class="fd-examples-title" data-i18n="fd.examples.title">推荐案例</span>
+    <button id="fdExamplesClose" class="fd-examples-close" type="button" data-i18n-aria="fd.close.aria">×</button>
   </div>
   <div id="fdExamplesList" class="fd-examples-list">
     <!-- examples are mirrored here by JS from #examples track -->
@@ -1507,67 +1516,67 @@
 
 <dialog id="settingsDialog" class="settings" aria-labelledby="settingsTitle">
   <div class="settings-head">
-    <h2 id="settingsTitle">设置</h2>
-    <button id="closeSettingsBtn" type="button" class="btn small ghost">关闭</button>
+    <h2 id="settingsTitle" data-i18n="settings.title">设置</h2>
+    <button id="closeSettingsBtn" type="button" class="btn small ghost" data-i18n="settings.close">关闭</button>
   </div>
   <div class="adv-grid">
-    <label>当前会话：<span id="sessionLabel" class="mono"></span>
-      <span class="hint">同一会话会记住上文；终端里可以用 <code>-s &lt;会话&gt;</code> 复用</span>
+    <label><span data-i18n="settings.current_session">当前会话：</span><span id="sessionLabel" class="mono"></span>
+      <span class="hint" data-i18n-html="true" data-i18n="settings.session_hint">同一会话会记住上文；终端里可以用 <code>-s &lt;会话&gt;</code> 复用</span>
       <div class="input-row">
         <input id="sessionInput" type="text" class="mono" autocomplete="off" spellcheck="false">
-        <button id="copySessionBtn" type="button" class="btn small ghost">复制</button>
-        <button id="newSessionBtn" type="button" class="btn small ghost">新会话</button>
+        <button id="copySessionBtn" type="button" class="btn small ghost" data-i18n="settings.copy">复制</button>
+        <button id="newSessionBtn" type="button" class="btn small ghost" data-i18n="settings.new_session">新会话</button>
       </div>
     </label>
-    <label>后端地址：<span class="hint">默认本机 <code>18182</code>；用 <code>file://</code> 打开本页时才需要改</span>
+    <label><span data-i18n="settings.backend">后端地址：</span><span class="hint" data-i18n-html="true" data-i18n="settings.backend_hint">默认本机 <code>18182</code>；用 <code>file://</code> 打开本页时才需要改</span>
       <div class="input-row">
         <input id="backendInput" type="url" class="mono" autocomplete="off" spellcheck="false">
-        <button id="saveBackendBtn" type="button" class="btn small ghost">保存并检测</button>
+        <button id="saveBackendBtn" type="button" class="btn small ghost" data-i18n="settings.save">保存并检测</button>
       </div>
     </label>
-    <label>查看已有任务：<span class="hint">粘贴 <code>agent run</code> 打印的任务 ID，可以看它的实时步骤</span>
+    <label><span data-i18n="settings.load_task">查看已有任务：</span><span class="hint" data-i18n-html="true" data-i18n="settings.load_task_hint">粘贴 <code>agent run</code> 打印的任务 ID，可以看它的实时步骤</span>
       <div class="input-row">
-        <input id="taskIdInput" type="text" class="mono" placeholder="例如 5b0c3f2a-…" autocomplete="off" spellcheck="false">
-        <button id="loadTaskBtn" type="button" class="btn small ghost">查看</button>
+        <input id="taskIdInput" type="text" class="mono" data-i18n-placeholder="settings.task_placeholder" autocomplete="off" spellcheck="false">
+        <button id="loadTaskBtn" type="button" class="btn small ghost" data-i18n="settings.view">查看</button>
       </div>
     </label>
-    <label>界面外观：<span class="hint">跟随系统时，系统切换深浅色这里会立刻跟上；选择会记住</span>
+    <label><span data-i18n="settings.theme">界面外观：</span><span class="hint" data-i18n="settings.theme_hint">跟随系统时，系统切换深浅色这里会立刻跟上；选择会记住</span>
       <div class="input-row">
         <select id="themeSelect" class="mono">
-          <option value="auto">跟随系统</option>
-          <option value="light">浅色</option>
-          <option value="dark">深色</option>
+          <option value="auto" data-i18n="settings.theme.auto">跟随系统</option>
+          <option value="light" data-i18n="settings.theme.light">浅色</option>
+          <option value="dark" data-i18n="settings.theme.dark">深色</option>
         </select>
       </div>
     </label>
     <!-- Model / reasoning picks: the same pair the composer carries, repeated here because
          the composer hides its pickers while a task runs.  Both mirrors write the same
          storage keys, so whichever is used last wins for the next submission. -->
-    <label>任务模型：<span class="hint">选模型就确定了提供商；不选则跟随后端默认。只影响之后提交的任务</span>
+    <label><span data-i18n="settings.model">任务模型：</span><span class="hint" data-i18n="settings.model_hint">选模型就确定了提供商；不选则跟随后端默认。只影响之后提交的任务</span>
       <div class="input-row">
         <select id="settingsModelSelect" autocomplete="off">
-          <option value="">跟随后端默认</option>
+          <option value="" data-i18n="llm.default">跟随后端默认</option>
         </select>
       </div>
     </label>
-    <label>推理强度：<span class="hint">thinking 强度，仅支持的模型生效；不选则由模型决定</span>
+    <label><span data-i18n="settings.effort">推理强度：</span><span class="hint" data-i18n="settings.effort_hint">thinking 强度，仅支持的模型生效；不选则由模型决定</span>
       <div class="input-row">
         <select id="settingsEffortSelect" autocomplete="off"></select>
-        <button id="settingsLlmReset" type="button" class="btn small ghost" title="模型与推理强度一次性还原为后端默认">还原默认</button>
+        <button id="settingsLlmReset" type="button" class="btn small ghost" data-i18n-title="settings.effort.reset.title" data-i18n="settings.effort.reset">还原默认</button>
       </div>
     </label>
     <div class="adv-group">
-      <div class="adv-group-title">执行过程显示</div>
-      <label class="switch" title="显示模型为下一步写的目的与动机；关闭可以节省 ~20% token 和步骤数">
-        <input type="checkbox" id="intentToggle" checked> 下一步意图
-        <span class="toggle-hint">(关闭省 token)</span>
+      <div class="adv-group-title" data-i18n="settings.run_display">执行过程显示</div>
+      <label class="switch" data-i18n-title="settings.intent.title">
+        <input type="checkbox" id="intentToggle" checked> <span data-i18n="settings.intent">下一步意图</span>
+        <span class="toggle-hint" data-i18n="settings.intent.hint">(关闭省 token)</span>
       </label>
-      <label class="switch" title="展开每一次工具调用的参数与结果；默认折叠，只看意图，点意图卡片可以单独展开"><input type="checkbox" id="toolToggle"> 工具调用</label>
-      <label class="switch" title="显示步骤的原始技术细节（引擎事件、耗时等）"><input type="checkbox" id="verboseToggle"> 技术细节</label>
-      <label class="switch" title="出现新步骤时自动滚到底部"><input type="checkbox" id="autoScroll" checked> 自动滚动</label>
+      <label class="switch" data-i18n-title="settings.tool.title"><input type="checkbox" id="toolToggle"> <span data-i18n="settings.tool">工具调用</span></label>
+      <label class="switch" data-i18n-title="settings.verbose.title"><input type="checkbox" id="verboseToggle"> <span data-i18n="settings.verbose">技术细节</span></label>
+      <label class="switch" data-i18n-title="settings.autoscroll.title"><input type="checkbox" id="autoScroll" checked> <span data-i18n="settings.autoscroll">自动滚动</span></label>
     </div>
   </div>
-  <p class="note">
+  <p class="note" data-i18n-html="true" data-i18n="settings.note_html">
     <b>不会弹逐项审批。</b>这个页面按「无人值守」方式提交：写文件、跑命令会按后端的
     <code>browser4.agent.access.unattended</code> 策略直接执行（默认 full，仍受工作区边界和受保护路径约束）。
     想让每一步敏感操作都由你确认，请用终端 <code>agent run -i</code> 的 <code>/approve</code>。
@@ -1578,13 +1587,13 @@
      click doesn't blow away a long-running task. -->
 <dialog id="confirmDialog" class="settings confirm" aria-labelledby="confirmTitle">
   <div class="settings-head">
-    <h2 id="confirmTitle">确认</h2>
+    <h2 id="confirmTitle" data-i18n="confirm.title">确认</h2>
     <span id="confirmCountdown" class="hint"></span>
   </div>
   <p id="confirmBody" class="confirm-body"></p>
   <div class="confirm-actions">
-    <button id="confirmCancel" type="button" class="btn ghost">取消</button>
-    <button id="confirmOk" type="button" class="btn danger">确认</button>
+    <button id="confirmCancel" type="button" class="btn ghost" data-i18n="confirm.cancel">取消</button>
+    <button id="confirmOk" type="button" class="btn danger" data-i18n="confirm.ok">确认</button>
   </div>
 </dialog>
 
@@ -1592,30 +1601,30 @@
      from the backend (`GET api/system/fs/list`), which is also the process a task runs in. -->
 <dialog id="folderDialog" class="settings folder-picker" aria-labelledby="folderTitle">
   <div class="settings-head">
-    <h2 id="folderTitle">选择工作区文件夹</h2>
-    <button id="folderCloseBtn" type="button" class="btn small ghost">取消</button>
+    <h2 id="folderTitle" data-i18n="folder.title">选择工作区文件夹</h2>
+    <button id="folderCloseBtn" type="button" class="btn small ghost" data-i18n="folder.cancel">取消</button>
   </div>
   <div class="folder-bar">
-    <button id="folderUpBtn" type="button" class="btn tiny ghost" title="上一级">↑ 上级</button>
-    <button id="folderHomeBtn" type="button" class="btn tiny ghost" title="回到根列表">⌂ 起始位置</button>
+    <button id="folderUpBtn" type="button" class="btn tiny ghost" data-i18n-title="folder.up.title" data-i18n="folder.up">↑ 上级</button>
+    <button id="folderHomeBtn" type="button" class="btn tiny ghost" data-i18n-title="folder.home.title" data-i18n="folder.home">⌂ 起始位置</button>
     <code id="folderPath" class="folder-path">—</code>
   </div>
-  <div id="folderList" class="folder-list" role="listbox" aria-label="文件夹列表"></div>
+  <div id="folderList" class="folder-list" role="listbox" data-i18n-aria="folder.list.aria"></div>
   <div class="folder-foot">
     <span id="folderHint" class="hint"></span>
-    <button id="folderPickBtn" type="button" class="btn primary" disabled>选这个文件夹</button>
+    <button id="folderPickBtn" type="button" class="btn primary" disabled data-i18n="folder.pick">选这个文件夹</button>
   </div>
 </dialog>
 
 <!-- All available browser channels registered in BrowserBinaryResolverRegistry -->
 <dialog id="browsersDialog" class="settings browsers" aria-labelledby="browsersTitle">
   <div class="settings-head">
-    <h2 id="browsersTitle">可用浏览器通道</h2>
-    <button id="closeBrowsersBtn" type="button" class="btn small ghost">关闭</button>
+    <h2 id="browsersTitle" data-i18n="browsers.title">可用浏览器通道</h2>
+    <button id="closeBrowsersBtn" type="button" class="btn small ghost" data-i18n="browsers.close">关闭</button>
   </div>
-  <p class="hint browsers-sub">Browser4 已注册 <span id="browsersCount" class="mono"></span> 个浏览器通道，在启动任务时通过 <code>--browser</code> 或会话 capability <code>browser</code> 选择。通过 Browser4 Extension 接入的浏览器也列在下方。</p>
-  <div id="browsersList" class="browsers-list" role="listbox" aria-label="浏览器列表">
-    <div class="browsers-loading">加载中…</div>
+  <p class="hint browsers-sub" data-i18n-html="true" data-i18n="browsers.hint">Browser4 已注册 <span id="browsersCount" class="mono"></span> 个浏览器通道，在启动任务时通过 <code>--browser</code> 或会话 capability <code>browser</code> 选择。通过 Browser4 Extension 接入的浏览器也列在下方。</p>
+  <div id="browsersList" class="browsers-list" role="listbox" data-i18n-aria="browsers.list.aria">
+    <div class="browsers-loading" data-i18n="browsers.loading">加载中…</div>
   </div>
 </dialog>
 
@@ -1624,25 +1633,988 @@
      one — the run just fails.  Raising this at pick time names the key to configure. -->
 <dialog id="apiKeyDialog" class="settings confirm api-key-hint" aria-labelledby="apiKeyTitle">
   <div class="settings-head">
-    <h2 id="apiKeyTitle">这个模型还没有配置 API KEY</h2>
+    <h2 id="apiKeyTitle" data-i18n="apikey.title">这个模型还没有配置 API KEY</h2>
   </div>
   <p id="apiKeyLine" class="api-key-line"></p>
   <p id="apiKeyHow" class="note warn"></p>
   <div class="confirm-actions">
-    <button id="apiKeyReset" type="button" class="btn ghost">换回后端默认模型</button>
-    <button id="apiKeyKeep" type="button" class="btn primary">仍然使用</button>
+    <button id="apiKeyReset" type="button" class="btn ghost" data-i18n="apikey.reset">换回后端默认模型</button>
+    <button id="apiKeyKeep" type="button" class="btn primary" data-i18n="apikey.keep">仍然使用</button>
   </div>
 </dialog>
 
 <div id="toast" role="status" aria-live="polite"></div>
 
 <noscript>
-  <div class="wrap" style="padding:20px;color:var(--err-fg-soft);">这个页面需要启用 JavaScript 才能提交任务。</div>
+  <div class="wrap" style="padding:20px;color:var(--err-fg-soft);" data-i18n="noscript">这个页面需要启用 JavaScript 才能提交任务。</div>
 </noscript>
 
 <script>
 (() => {
   'use strict';
+
+  // ---------------------------------------------------------------------------
+  // i18n — Chinese (default) and English dictionaries, plus application logic
+  // ---------------------------------------------------------------------------
+  const STORE_LANG = 'b4.agent.web.lang';
+  const I18N = {
+    zh: {
+      'page.title': 'Browser4 · agent run -i 的网页版',
+      'page.description': 'Browser4：在浏览器里提交 agent 任务、实时看每一步、插话、停止、读结果。',
+      'sidebar.aria.label': '工作区与会话',
+      'sidebar.title': '工作区 · 会话',
+      'sidebar.refresh.title': '刷新会话列表',
+      'sidebar.collapse.title': '收起侧边栏',
+      'sidebar.tree.aria': '按工作区分组的会话',
+      'sidebar.empty': '还没有会话。提交一个任务，它就会出现在这里。',
+      'sidebar.new.title': '开一个新会话',
+      'sidebar.new': '＋ 新会话',
+      'sidebar.expand.title': '展开工作区与会话侧边栏',
+      'nav.tasks.aria': '任务切换',
+      'nav.dock.aria': '快捷操作',
+      'top.browsers.title': '查看所有可用浏览器通道',
+      'top.browsers': '🌐 浏览器',
+      'top.showcase': '📚 案例',
+      'top.status': '📊 状态',
+      'top.pages': '📸 截图',
+      'top.settings.title': '会话、后端地址与已有任务',
+      'top.settings': '⚙ 设置',
+      'lang.title': '切换语言',
+      'lang.zh': '中文',
+      'lang.en': 'EN',
+      'idle.title': '让你的所有浏览器自动工作',
+      'idle.subtitle': '一句话说清要它做什么。它会在浏览器里打开页面、点击、读取，把结果和写出的文件交回来。',
+      'backend.disconnected': '连不上后端 ',
+      'backend.reason1': '后端没启动，或者地址/端口不对。在终端里运行',
+      'backend.reason2': '（源码树用',
+      'backend.reason3': '）即可拉起默认的',
+      'backend.reason4': '端口。',
+      'backend.retry': '重新检测',
+      'backend.ignore': '先不管',
+      'run.toggle.title': '收起 / 展开执行过程',
+      'run.no_task': '还没有任务',
+      'run.idle': '空闲',
+      'run.source.title': '步骤的传输方式',
+      'run.intent.title': '下一步意图',
+      'run.stop': '停止任务',
+      'run.live_note.no_task': '还没有任务。在下面写一句话就开始。',
+      'run.steps.aria': '任务的实时步骤',
+      'run.empty.title': '它会在浏览器里替你做。',
+      'run.empty.subtitle': '模型每一步打算做什么会出现在这里；具体的工具调用折叠在每一步里，想看再展开。',
+      'run.jump': '有新步骤 · 跳到最新 ↓',
+      'result.title': '结果',
+      'result.copy.title': '把结论 + 所有分区拼成人类可读的纯文本复制',
+      'result.copy': '复制文本',
+      'result.download.title': '下载一份 Markdown 文件',
+      'result.copyjson.title': '原始 JSON（给脚本用）',
+      'result.copyjson': '复制 JSON',
+      'result.rawjson': '原始 JSON（给脚本用）',
+      'task.placeholder': '用一句话说清要它做什么，例如：打开 https://example.com ，把页面标题和第一段文字告诉我。',
+      'task.aria': '任务描述',
+      'workspace.title': '新任务在哪个目录里就地读写（工作区必须已存在）',
+      'workspace.label': '工作区',
+      'workspace.temporary': '临时工作区',
+      'workspace.refresh.title': '重新读取工作区列表',
+      'composer.min.title': '最小化输入框',
+      'composer.expand.title': '展开输入框',
+      'composer.min.aria': '最小化',
+      'composer.submit.title': '开始任务（Enter）',
+      'composer.submit.aria': '开始任务',
+      'llm.aria': '模型与推理强度',
+      'llm.model.title': '选模型就定了提供商；不选则跟随后端默认',
+      'llm.model': '模型',
+      'llm.default': '跟随后端默认',
+      'llm.model.reset.title': '还原为跟随后端默认',
+      'llm.model.reset.aria': '还原模型',
+      'llm.effort.title': '推理强度 / thinking 强度（仅支持的模型生效）',
+      'llm.effort': '推理',
+      'llm.effort.reset.title': '还原为默认',
+      'llm.effort.reset.aria': '还原推理强度',
+      'llm.resetall.title': '模型与推理强度一次性还原',
+      'llm.resetall': '全部还原',
+      'examples.hint': '试试这些：',
+      'examples.aria': '示例任务',
+      'examples.web': '🌐 网页总结',
+      'examples.list': '📰 列表抓取',
+      'examples.search': '🔍 搜索查询',
+      'examples.form': '✍️ 填写表单',
+      'examples.structured': '📊 结构化提取',
+      'examples.file': '💾 写本地文件',
+      'examples.compare': '⚖️ 对比两个页面',
+      'examples.screenshot': '📸 截图 + 总结',
+      'examples.multisource': '🦆 多源搜索',
+      'examples.csv': '🧮 抓成 CSV',
+      'examples.download_html': '📥 下载页面源码',
+      'examples.star_compare': '🤖 Star 对比',
+      'examples.submit_form': '📮 提交测试表单',
+      'examples.long_screenshot': '🖼️ 长图截首页',
+      'examples.interaction': '🧩 交互细节',
+      'examples.env_snapshot': '🧾 环境快照',
+      'followup.title': '运行中发的这句话有两种送达方式：不勾选＝立刻交给 agent，用来纠正正在进行的这一步；勾选＝先排队，等这一步做完再当作下一步指令',
+      'followup.label': '这句立刻生效（纠正当前步骤）',
+      'dock.expand.title': '展开输入框',
+      'dock.examples.title': '推荐案例',
+      'dock.browsers.title': '可用浏览器',
+      'dock.settings.title': '设置',
+      'fd.examples.title': '推荐案例',
+      'fd.examples.more': '📚 更多案例 →',
+      'fd.close.aria': '关闭',      'settings.title': '设置',
+      'settings.close': '关闭',
+      'settings.current_session': '当前会话：',
+      'settings.session_hint': '同一会话会记住上文；终端里可以用 <code>-s &lt;会话&gt;</code> 复用',
+      'settings.copy': '复制',
+      'settings.new_session': '新会话',
+      'settings.backend': '后端地址：',
+      'settings.backend_hint': '默认本机 <code>18182</code>；用 <code>file://</code> 打开本页时才需要改',
+      'settings.save': '保存并检测',
+      'settings.load_task': '查看已有任务：',
+      'settings.load_task_hint': '粘贴 <code>agent run</code> 打印的任务 ID，可以看它的实时步骤',
+      'settings.task_placeholder': '例如 5b0c3f2a-…',
+      'settings.view': '查看',
+      'settings.theme': '界面外观：',
+      'settings.theme_hint': '跟随系统时，系统切换深浅色这里会立刻跟上；选择会记住',
+      'settings.theme.auto': '跟随系统',
+      'settings.theme.light': '浅色',
+      'settings.theme.dark': '深色',
+      'settings.model': '任务模型：',
+      'settings.model_hint': '选模型就确定了提供商；不选则跟随后端默认。只影响之后提交的任务',
+      'settings.effort': '推理强度：',
+      'settings.effort_hint': 'thinking 强度，仅支持的模型生效；不选则由模型决定',
+      'settings.effort.reset': '还原默认',
+      'settings.effort.reset.title': '模型与推理强度一次性还原为后端默认',
+      'settings.run_display': '执行过程显示',
+      'settings.intent.title': '显示模型为下一步写的目的与动机；关闭可以节省 ~20% token 和步骤数',
+      'settings.intent': '下一步意图',
+      'settings.intent.hint': '(关闭省 token)',
+      'settings.tool.title': '展开每一次工具调用的参数与结果；默认折叠，只看意图，点意图卡片可以单独展开',
+      'settings.tool': '工具调用',
+      'settings.verbose.title': '显示步骤的原始技术细节（引擎事件、耗时等）',
+      'settings.verbose': '技术细节',
+      'settings.autoscroll.title': '出现新步骤时自动滚到底部',
+      'settings.autoscroll': '自动滚动',
+      'settings.note_html': '<b>不会弹逐项审批。</b>这个页面按「无人值守」方式提交：写文件、跑命令会按后端的 <code>browser4.agent.access.unattended</code> 策略直接执行（默认 full，仍受工作区边界和受保护路径约束）。想让每一步敏感操作都由你确认，请用终端 <code>agent run -i</code> 的 <code>/approve</code>。',
+      'confirm.title': '确认',
+      'confirm.cancel': '取消',
+      'confirm.ok': '确认',
+      'folder.title': '选择工作区文件夹',
+      'folder.cancel': '取消',
+      'folder.up.title': '上一级',
+      'folder.up': '↑ 上级',
+      'folder.home.title': '回到根列表',
+      'folder.home': '⌂ 起始位置',
+      'folder.list.aria': '文件夹列表',
+      'folder.pick': '选这个文件夹',
+      'browsers.title': '可用浏览器通道',
+      'browsers.close': '关闭',
+      'browsers.hint': 'Browser4 已注册 {count} 个浏览器通道，在启动任务时通过 <code>--browser</code> 或会话 capability <code>browser</code> 选择。通过 Browser4 Extension 接入的浏览器也列在下方。',
+      'browsers.list.aria': '浏览器列表',
+      'browsers.loading': '加载中…',
+      'apikey.title': '这个模型还没有配置 API KEY',
+      'apikey.reset': '换回后端默认模型',
+      'apikey.keep': '仍然使用',
+      'noscript': '这个页面需要启用 JavaScript 才能提交任务。',
+      'duration.sec': '秒',
+      'duration.min': '分',
+      'duration.min_sec_fmt': '{min} 分 {sec} 秒',
+      'duration.sec_fmt': '{sec} 秒',
+      'status.queued': '排队中',
+      'status.running': '运行中',
+      'status.done': '已完成',
+      'status.failed': '失败',
+      'status.cancelled': '已停止',
+      'status.notfound': '未找到',
+      'status.unknown': '状态未知',
+      'status.idle': '空闲',
+      'backend.connected': '后端已连接',
+      'backend.disconnected': '后端未连接',
+      'backend.checking': '正在检查后端…',
+      'source.sse': '实时流',
+      'source.sse.title': '步骤由后端 SSE 实时推送',
+      'source.poll': '轮询',
+      'source.poll.title': '实时流不可用，改为轮询步骤（不影响使用）',
+      'step.count': '{count} 步',
+      'result.badge.done': '已完成',
+      'result.badge.failed': '失败',
+      'result.badge.cancelled': '已停止',
+      'step.group.tool.title': '工具调用',
+      'step.group.tool.count': '{count} 次工具调用',
+      'step.badge.running': '执行中',
+      'step.badge.failed': '失败',
+      'step.badge.done': '完成',
+      'step.details.error_code': '错误码：',
+      'step.details.tool_output': '工具输出（{count} 字符）',
+      'step.details.truncated': '…（已截断，完整内容看 trace）',
+      'step.details.next': '下一步',
+      'step.toggle.expand': '展开',
+      'step.toggle.collapse': '收起',
+      'step.model_thinking': '模型的思路',
+      'step.followup.effective_you': '你的补充指令（已生效）',
+      'step.followup.effective_interrupt': '你的插话（已生效）',
+      'step.followup.not_delivered': '插话没有送到',
+      'step.auth.pending': '等待授权：',
+      'step.auth.action': '一次受保护的操作',
+      'step.auth.requested': '需要你批准',
+      'step.auth.denied_prefix': '被拒绝：',
+      'section.findings': '发现',
+      'section.fields': '字段',
+      'section.files': '文件',
+      'section.problems': '问题',
+      'section.links': '链接',
+      'section.workspace': '工作区',
+      'section.next': '下一步',
+      'section.sql': 'SQL 查询',
+      'section.page': '页面内容',
+      'section.timings': '耗时',
+      'section.evidence': '证据',
+      'section.summary': '摘要',
+      'export.stats': '统计',
+      'export.result': '结果',
+      'error.unknown': '未知错误',
+      'error.timeout': '请求超时（后端可能还在启动，稍后再试）',
+      'error.no_backend': '连不上后端 ',
+      'error.task_no_result': '这个任务还没有结果（可能刚跑完或已过期）',
+      'error.task_jump_failed': '切不到那个任务：',
+      'error.address_format': '后端地址要以 http:// 或 https:// 开头',
+      'error.no_task_id': '先粘贴 agent run 打印的任务 ID',
+      'error.busy_session': '运行中的任务属于旧会话；结束后再切换',
+      'running': '正在执行…',
+      'finished.done': '已做完',
+      'finished.notdone': '未完成',
+      'ui.theme.light': '外观：浅色',
+      'ui.theme.dark': '外观：深色',
+      'ui.theme.auto': '外观：跟随系统',
+      'provider.openrouter': 'OpenRouter（聚合）',
+      'provider.moonshot': '月之暗面（Kimi）',
+      'provider.volcengine': '火山引擎（豆包）',
+      'provider.bailian': '阿里云百炼（通义）',
+      'provider.zhipu': '智谱 AI（GLM）',
+      'effort.default': '默认（模型决定）',
+      'effort.low': '低（快，够用）',
+      'effort.medium': '中（平衡）',
+      'effort.high': '高（慢，深度思考）',
+      'effort.off': '关闭（纯执行）',
+      'stat.elapsed': '已运行',
+      'stat.token': 'tokens',
+      'stat.steps': '步骤',
+      'stat.tools': '工具',
+      'stat.answer_empty': '（还没有答案）',
+      'steer.placeholder': '插一句话：agent 会在下一轮看到它，不会打断当前任务。例如：用中文回答 · 只看前 3 条 · 结果整理成表格。',
+      'export.stats_line': '**统计**：',
+      'export.result_prefix': '结果: ',
+      'export.stats_prefix': '统计: ',
+      'step.tool.result': '{tool} 的结果',
+      'step.badge.in_progress': '进行中',
+      'step.intent.title': '下一步',
+      'step.intent.digest': '下一步：{text}',
+      'step.auth.request': '（请求 {id}）',
+      'step.auth.reason': '，原因：{reason}',
+      'step.auth.guidance': ' — 网页控制台不能审批，请在终端 agent run -i 里处理。',
+      'step.goal.title': '目标（引擎每轮都会钉住它）',
+      'step.plan.progress': '计划进度 {done}/{steps}',
+      'step.plan.pending': '（{count} 步待做）',
+      'step.usage.round': '第 {turn} 轮 · {tokens} tokens',
+      'step.details.structured': '结构化细节',
+      'step.lifecycle.created': '任务已创建，等待执行',
+      'step.lifecycle.started': '开始执行',
+      'step.lifecycle.done': '任务完成',
+      'step.lifecycle.failed': '任务失败',
+      'step.lifecycle.cancelled': '任务已停止',
+      'step.hint.title': '可以这样处理',
+      'step.hint.inline': '可以这样处理：',
+      'step.round.divider': '── 第 {turn} 轮 · {time} ──',
+      'live.queued': '任务已进入队列，等待后端开始…',
+      'live.running': '正在执行。每一步都会出现在这里；慢的时候是在等页面或模型。',
+      'live.heartbeat': '还在运行：最近 {seconds} 秒没有新步骤（模型思考或长工具调用），不是卡死。',
+      'live.poll.no_stream': '浏览器不支持实时流，已自动切换为轮询',
+      'live.poll.disconnected': '实时流断开，已自动切换为轮询（不影响使用）',
+      'live.sync': '正在同步任务步骤…',
+      'live.resynced': '部分早期步骤已被后端清理，从最新的一段继续显示',
+      'live.log.gone_running': '任务似乎还在运行，但后端已经读不到它的步骤日志（可能后端重启过）。可以稍后重新打开这个任务看结果。',
+      'live.log.gone': '后端查不到这个任务的事件了（可能重启过或已被清理）。',
+      'live.sync.failed': '同步步骤失败：{reason}（会自动重试）',
+      'submit.empty': '先写一句话：要它打开哪个页面、拿到什么。',
+      'submit.submitting': '正在提交任务…',
+      'submit.elapsed_zero': '⏱ 0.0 秒',
+      'submit.no_task_id': '后端没有返回任务 ID：{detail}',
+      'submit.empty_response': '(空响应)',
+      'submit.submitted': '任务已提交，正在等第一步…（第一次运行要先启动浏览器，可能 10–60 秒）',
+      'submit.failed': '提交失败：{reason}',
+      'submit.failed.title': '提交失败',
+      'finish.note.failed': '任务失败，原因见结果的红色提示。',
+      'finish.note.cancelled': '任务已停止。已经完成的步骤仍保留在上面。',
+      'finish.note.reading': '任务结束，正在读取结果…',
+      'finish.note.failed_retry': '任务失败。原因见结果的红色提示；可以改一下任务再试。',
+      'finish.note.done': '任务结束。结果在下面的「结果」里；想接着做，就在同一个会话里写下一句，或点结果里的「接着做」。',
+      'finish.toast.done': '任务完成',
+      'finish.toast.failed': '任务失败，看看结果里的原因',
+      'stat.rounds': '轮数',
+      'stat.tool_calls': '工具调用',
+      'stat.tool_failures': '（{count} 次失败）',
+      'stat.cache_hit': '缓存命中',
+      'stat.model_requests': '模型请求',
+      'stat.request_count': '{count} 次',
+      'result.retry': '重试这个任务',
+      'result.retry.toast': '重新执行同一个任务',
+      'result.failure.fallback': '任务没有正常完成，具体原因见上面的步骤。',
+      'result.no_result_hint': '没有拿到结构化结果。上面的「执行过程」就是它这次做的全部动作；失败原因通常写在红色提示里。',
+      'result.partial_output': '中断前的输出',
+      'result.no_text_answer': '模型没有留下文字结论，下面是它整理出的结构化结果。',
+      'result.engine_summary': '引擎记录的摘要（{chars}）',
+      'result.copy_path': '复制路径',
+      'result.path_copied': '路径已复制',
+      'result.none': '还没有结果',
+      'result.next.title': '点击直接执行：{text}',
+      'result.next.go': '执行 →',
+      'result.next.started': '已开始：{text}',
+      'result.next.section': '接着做（点一下直接执行）',
+      'section.conclusion': '结论',
+      'section.sql_rows': 'SQL 查询结果（{count} 行）',
+      'section.page_summary': '页面摘要',
+      'section.failure_evidence_detail': '结构化失败证据（系统判定）',
+      'hint.route': '后端没有这个接口，可能是版本太旧：升级后会恢复。',
+      'hint.no_backend': '确认后端在运行：在终端执行 browser4-cli open https://example.com（源码树用 pwsh ./b4w.ps1 open https://example.com），再点「重新检测」。',
+      'hint.token_budget': 'Token 预算用完了。可以在终端用 agent run --token-budget <更大的数> 继续，或把任务拆小。',
+      'hint.noop_limit': '连续几轮没有进展，引擎主动停了。把任务说得更具体，或先在终端 agent run -i 里试。',
+      'hint.cancelled': '任务是你自己停掉的，已完成的部分仍在上面。',
+      'hint.missing_key': '后端还没配置模型 Key。设置 DEEPSEEK_API_KEY / OPENROUTER_API_KEY 等环境变量后重启后端。',
+      'hint.needs_approval': '任务需要授权。请在终端 agent run -i 里逐项审批，网页控制台不能代为批准。',
+      'hint.browser': '浏览器可能没启动或端口被占用。打开「状态面板」看看，或重启后端。',
+      'steer.no_task': '当前没有在跑的任务；直接把它写成新任务吧',
+      'steer.queued': '已排队',
+      'steer.accepted_suffix': ' · 生效后会在步骤里出现',
+      'steer.not_delivered': '任务已结束，这句没有送到',
+      'steer.failed': '插话失败：{reason}',
+      'cancel.no_task': '当前没有在跑的任务',
+      'cancel.confirm.title': '停止这个任务？',
+      'cancel.confirm.body': '已经做出的修改不会回滚，但你会立刻拿回控制权。任务会在下一个检查点退出。',
+      'cancel.requested': '已请求停止，等它收尾…',
+      'cancel.stopping': '正在停止…（agent 会在下一个检查点退出）',
+      'cancel.failed': '停止失败：{reason}',
+      'confirm.auto_cancel': '({count} 秒后自动取消)',
+      'confirm.auto_cancel.final': '(自动取消)',
+      'followup.mode.queue': '等这一步做完再继续',
+      'followup.switched.queue': '已切换：这句话会排队，等当前这一步做完后再作为下一步指令交给 agent',
+      'followup.switched.steer': '已切换：这句话会立刻交给 agent，用来纠正正在进行的这一步',
+      'composer.steer.title': '发送插话（Enter）',
+      'composer.steer.aria': '发送',
+      'load.busy': '先等当前任务结束，或点「停止任务」',
+      'load.reading': '正在读取任务 {id}…',
+      'load.task_label': '任务 {id}',
+      'load.replay_done': '正在读取这个任务已经做过的步骤…',
+      'load.replay_running': '已连接到任务 {id}，正在同步它已经做过的步骤…',
+      'load.not_found': '找不到这个任务。确认「会话」选对了，或者它已经被后端清理。',
+      'load.failed': '读取任务失败：{reason}',
+      'workspace.none': '（还没有历史工作区）',
+      'workspace.stale': '{path}（不在当前会话列表里）',
+      'workspace.browse': '📁 浏览文件夹…',
+      'workspace.set': '工作区设为 {path}',
+      'workspace.toast.set': '新任务会写进 {path}',
+      'workspace.toast.temp': '新任务使用临时工作区',
+      'browsers.load_failed': '加载失败：{reason}',
+      'browsers.ext.title': 'Browser4 Extension 接入 · {count} 个',
+      'browsers.ext.title_detail': 'Browser4 Extension 接入 · {total} 个（已连接 {connected}，等待中 {pending}）',
+      'browsers.ext.section': 'Browser4 Extension 接入',
+      'browsers.ext.wait': 'Browser4 Extension 尚未连接，在浏览器中打开扩展并点「连接」按钮。',
+      'browsers.ext.hint': '通过 Browser4 Chrome/Edge 扩展连接后，这里会显示它接入的浏览器。 可用 browser4-cli attach --extension 创建等待连接的会话。',
+      'browsers.browser': '浏览器',
+      'browsers.connected': '已连接',
+      'browsers.pending': '等待中',
+      'browsers.version': '版本:',
+      'browsers.session': '会话:',
+      'browsers.channel': '请求通道:',
+      'browsers.registered': '已注册浏览器通道 · {count} 个',
+      'browsers.fingerprint': '指纹',
+      'browsers.source.config': '配置',
+      'browsers.source.builtin': '内建',
+      'browsers.installed': '已安装',
+      'browsers.not_found': '未找到',
+      'browsers.binary': '二进制:',
+      'browsers.binary.auto': '（由外部库自动查找，未显式配置路径）',
+      'browsers.binary.inaccessible': '（二进制不可访问）',
+      'browsers.none': '还没有注册的浏览器通道',
+      'folder.start': '起始位置',
+      'folder.hint.pick': '先选一个位置，再逐级进入文件夹',
+      'folder.empty.sub': '这个文件夹里没有子文件夹',
+      'folder.empty.roots': '没有可用的位置',
+      'folder.enter': '进入 ›',
+      'folder.loading': '正在读取…',
+      'folder.load_failed': '读取失败：{reason}',
+      'session.label': '会话 {name}',
+      'session.default': '默认会话',
+      'session.task_count': '{count} 个任务',
+      'session.turn_count': '{count} 轮上下文',
+      'session.current': '当前',
+      'session.busy_switch': '先等当前任务结束，或点「停止任务」再切换会话',
+      'session.busy_new': '先等任务结束或停止它',
+      'session.busy_wait': '先等当前任务结束',
+      'session.created': '已换到新会话 {id}',
+      'session.restoring': '正在恢复会话 {name} 的上下文…',
+      'session.empty_restore': '这个会话还没有可恢复的上下文。在下面写一句话，就会在会话 {name} 里开始。',
+      'session.restore_failed': '恢复会话上下文失败：{reason}',
+      'session.time_unknown': '时间未知',
+      'sidebar.empty_detail': '还没有会话。提交一个任务，它就会出现在这里；指定了 --workspace 的会话会归到对应的工作区。',
+      'sidebar.ws.temporary_hint': '没有指定工作区（agent run --workspace）的会话：每次任务写在自己的临时目录里',
+      'sidebar.ws.title': '工作区 {path}',
+      'sidebar.unavailable': '会话列表暂时读不到：{reason}',
+      'time.just_now': '刚刚',
+      'time.minutes_ago': '{count} 分钟前',
+      'time.hours_ago': '{count} 小时前',
+      'time.days_ago': '{count} 天前',
+      'restore.workspace': '工作区 · {path}',
+      'restore.temporary_badge': '临时',
+      'restore.compressed': '含压缩记忆',
+      'restore.follow_running': '跟随运行中的任务',
+      'restore.view_latest': '查看最新任务',
+      'restore.continue': '在这个会话继续',
+      'restore.turns': '会话对话 · {count} 轮',
+      'restore.turns.none': '会话对话 · 没有记录',
+      'restore.turns.truncated': '（更早的已省略）',
+      'restore.tasks': '这个会话的任务 · {count}',
+      'restore.tasks.running': ' · 有任务正在运行',
+      'restore.note_temporary': '已恢复会话（临时工作区）。在下面接着写，就会继续这个会话。',
+      'restore.note': '已恢复会话。在下面接着写，就会继续这个会话。',
+      'turn.task': '任务',
+      'turn.model': '模型',
+      'turn.tool': '工具',
+      'turn.result': '结果',
+      'turn.user': '插话',
+      'turn.outcome': '结局',
+      'turn.record': '记录',
+      'task.open': '打开这个任务：{id}',
+      'task.temp_dir': '（临时目录）',
+      'task.file_count': '{count} 个文件',
+      'task.finished_at': '完成于 {time}',
+      'llm.model.recommended': '推荐：{provider} 的默认模型',
+      'llm.toast.model': '模型设为 {provider} / {model}',
+      'llm.toast.effort': '推理强度设为 {value}',
+      'llm.toast.model_reset': '模型已还原',
+      'llm.toast.effort_reset': '推理强度已还原',
+      'llm.toast.reset_all': '模型与推理强度已还原为后端默认',
+      'apikey.line.prefix': '已选择 ',
+      'apikey.line.suffix': '（{provider}），但后端没有检测到该提供商的 API KEY。提交任务后模型调用会直接失败。',
+      'apikey.how.env': '设置环境变量 ',
+      'apikey.how.after_env': ' 后重启后端；或在配置文件 ',
+      'apikey.how.write': ' 中写入 ',
+      'apikey.how.end': '。',
+      'apikey.how.config_dir': '（后端 config 目录）',
+      'copy.failed': '复制失败，请手动选中',
+      'copy.json_done': '结果 JSON 已复制',
+      'copy.text_done': '结果文本已复制',
+      'copy.session_done': '会话 ID 已复制',
+      'download.done': '已下载 {name}',
+      'retry.no_text': '没有记住上次的任务文本',
+      'retry.toast': '重跑：{text}',
+      'backend.toast.connected': '已连接到 {url}',
+      'backend.toast.unreachable': '连不上 {url}',
+      'backend.toast.still_down': '还是连不上：看看终端里的后端是否启动',
+    },
+    en: {
+      'page.title': 'Browser4 · agent run -i web console',
+      'page.description': 'Browser4: submit agent tasks in the browser, watch every step live, interject, stop, read results.',
+      'sidebar.aria.label': 'Workspaces & Sessions',
+      'sidebar.title': 'Workspaces · Sessions',
+      'sidebar.refresh.title': 'Refresh session list',
+      'sidebar.collapse.title': 'Collapse sidebar',
+      'sidebar.tree.aria': 'Sessions grouped by workspace',
+      'sidebar.empty': 'No sessions yet. Submit a task and it will appear here.',
+      'sidebar.new.title': 'Start a new session',
+      'sidebar.new': '＋ New Session',
+      'sidebar.expand.title': 'Expand workspaces & sessions sidebar',
+      'nav.tasks.aria': 'Task navigation',
+      'nav.dock.aria': 'Quick actions',
+      'top.browsers.title': 'View all available browser channels',
+      'top.browsers': '🌐 Browsers',
+      'top.showcase': '📚 Showcase',
+      'top.status': '📊 Status',
+      'top.pages': '📸 Screenshots',
+      'top.settings.title': 'Session, backend URL, and saved tasks',
+      'top.settings': '⚙ Settings',
+      'lang.title': 'Switch language',
+      'lang.zh': '中文',
+      'lang.en': 'EN',
+      'idle.title': 'Let all your browsers work automatically',
+      'idle.subtitle': 'Describe what you want in one sentence. It will open pages, click, read, and return results plus any files it writes.',
+      'backend.disconnected': 'Cannot reach backend ',
+      'backend.reason1': 'The backend is not running, or the URL/port is wrong. Run',
+      'backend.reason2': ' (in source tree use',
+      'backend.reason3': ') to start the default',
+      'backend.reason4': ' port.',
+      'backend.retry': 'Retry',
+      'backend.ignore': 'Dismiss',
+      'run.toggle.title': 'Collapse / expand execution log',
+      'run.no_task': 'No task yet',
+      'run.idle': 'Idle',
+      'run.source.title': 'Step delivery method',
+      'run.intent.title': 'Next intent',
+      'run.stop': 'Stop task',
+      'run.live_note.no_task': 'No task yet. Type a sentence below to begin.',
+      'run.steps.aria': 'Real-time task steps',
+      'run.empty.title': 'It will do it in the browser.',
+      'run.empty.subtitle': "The model's plan for each step appears here; detailed tool calls are folded inside each step — click to expand.",
+      'run.jump': 'New steps · Jump to latest ↓',
+      'result.title': 'Result',
+      'result.copy.title': 'Combine the conclusion + all sections into human-readable plain text and copy',
+      'result.copy': 'Copy text',
+      'result.download.title': 'Download a Markdown file',
+      'result.copyjson.title': 'Raw JSON (for scripts)',
+      'result.copyjson': 'Copy JSON',
+      'result.rawjson': 'Raw JSON (for scripts)',
+      'task.placeholder': 'Describe what you want in one sentence, e.g.: Open https://example.com and tell me the page title and first paragraph.',
+      'task.aria': 'Task description',
+      'workspace.title': 'Which directory the new task reads/writes in place (workspace must already exist)',
+      'workspace.label': 'Workspace',
+      'workspace.temporary': 'Temporary workspace',
+      'workspace.refresh.title': 'Reload workspace list',
+      'composer.min.title': 'Minimize input box',
+      'composer.expand.title': 'Expand input box',
+      'composer.min.aria': 'Minimize',
+      'composer.submit.title': 'Start task (Enter)',
+      'composer.submit.aria': 'Start',
+      'llm.aria': 'Model & reasoning',
+      'llm.model.title': 'Choosing a model picks the provider; leave blank to use backend default',
+      'llm.model': 'Model',
+      'llm.default': 'Backend default',
+      'llm.model.reset.title': 'Reset to backend default',
+      'llm.model.reset.aria': 'Reset model',
+      'llm.effort.title': 'Reasoning / thinking intensity (only works on supported models)',
+      'llm.effort': 'Reasoning',
+      'llm.effort.reset.title': 'Reset to default',
+      'llm.effort.reset.aria': 'Reset reasoning',
+      'llm.resetall.title': 'Reset model and reasoning at once',
+      'llm.resetall': 'Reset all',
+      'examples.hint': 'Try these:',
+      'examples.aria': 'Example tasks',
+      'examples.web': '🌐 Web summary',
+      'examples.list': '📰 List scrape',
+      'examples.search': '🔍 Search query',
+      'examples.form': '✍️ Fill form',
+      'examples.structured': '📊 Structured extract',
+      'examples.file': '💾 Write local file',
+      'examples.compare': '⚖️ Compare pages',
+      'examples.screenshot': '📸 Screenshot + summary',
+      'examples.multisource': '🦆 Multi-source search',
+      'examples.csv': '🧮 Export as CSV',
+      'examples.download_html': '📥 Download source',
+      'examples.star_compare': '🤖 Star compare',
+      'examples.submit_form': '📮 Submit test form',
+      'examples.long_screenshot': '🖼️ Long homepage screenshot',
+      'examples.interaction': '🧩 Interaction detail',
+      'examples.env_snapshot': '🧾 Environment snapshot',
+      'followup.title': 'Two ways to deliver this sentence while running: unchecked = hand to agent immediately to correct the current step; checked = queue it as the next instruction after the current step finishes',
+      'followup.label': 'Take effect now (correct current step)',
+      'dock.expand.title': 'Expand input box',
+      'dock.examples.title': 'Recommended examples',
+      'dock.browsers.title': 'Available browsers',
+      'dock.settings.title': 'Settings',
+      'fd.examples.title': 'Recommended examples',
+      'fd.examples.more': '📚 More examples →',
+      'fd.close.aria': 'Close',
+      'settings.title': 'Settings',
+      'settings.close': 'Close',
+      'settings.current_session': 'Current session:',
+      'settings.session_hint': 'The same session remembers context; use <code>-s &lt;session&gt;</code> in the terminal to reuse',
+      'settings.copy': 'Copy',
+      'settings.new_session': 'New session',
+      'settings.backend': 'Backend URL:',
+      'settings.backend_hint': 'Default is localhost <code>18182</code>; only needed when opening this page via <code>file://</code>',
+      'settings.save': 'Save & test',
+      'settings.load_task': 'View an existing task:',
+      'settings.load_task_hint': 'Paste a task ID printed by <code>agent run</code> to watch its live steps',
+      'settings.task_placeholder': 'e.g. 5b0c3f2a-…',
+      'settings.view': 'View',
+      'settings.theme': 'Appearance:',
+      'settings.theme_hint': 'When following system, switching light/dark here follows instantly; your choice is remembered',
+      'settings.theme.auto': 'Follow system',
+      'settings.theme.light': 'Light',
+      'settings.theme.dark': 'Dark',
+      'settings.model': 'Task model:',
+      'settings.model_hint': 'Choosing a model sets the provider; leave blank to use backend default. Only affects tasks submitted after this',
+      'settings.effort': 'Reasoning effort:',
+      'settings.effort_hint': 'Thinking intensity; only works on supported models; leave blank to let the model decide',
+      'settings.effort.reset': 'Reset to default',
+      'settings.effort.reset.title': 'Reset model and reasoning to backend default',
+      'settings.run_display': 'Execution log display',
+      'settings.intent.title': "Show the model's stated purpose for each next step; turning off saves ~20% tokens and steps",
+      'settings.intent': 'Next intent',
+      'settings.intent.hint': '(off saves tokens)',
+      'settings.tool.title': "Expand each tool call's parameters and result; collapsed by default, only intents shown, click an intent card to expand just that group",
+      'settings.tool': 'Tool calls',
+      'settings.verbose.title': 'Show raw technical details of each step (engine events, timing, etc.)',
+      'settings.verbose': 'Technical detail',
+      'settings.autoscroll.title': 'Auto-scroll to bottom when new steps appear',
+      'settings.autoscroll': 'Auto-scroll',
+      'settings.note_html': '<b>No per-step approval prompts.</b> This page submits in "unattended" mode: file writes and commands execute directly per the backend\'s <code>browser4.agent.access.unattended</code> policy (default full, still bounded by workspace boundaries and protected paths). To confirm every sensitive step yourself, use <code>/approve</code> in the terminal <code>agent run -i</code>.',
+      'confirm.title': 'Confirm',
+      'confirm.cancel': 'Cancel',
+      'confirm.ok': 'OK',
+      'folder.title': 'Select workspace folder',
+      'folder.cancel': 'Cancel',
+      'folder.up.title': 'Go up one level',
+      'folder.up': '↑ Parent',
+      'folder.home.title': 'Back to root',
+      'folder.home': '⌂ Start',
+      'folder.list.aria': 'Folder list',
+      'folder.pick': 'Pick this folder',
+      'browsers.title': 'Available browser channels',
+      'browsers.close': 'Close',
+      'browsers.hint': 'Browser4 has registered {count} browser channels; select one via <code>--browser</code> or session capability <code>browser</code> when starting a task. Browsers connected through the Browser4 Extension are also listed below.',
+      'browsers.list.aria': 'Browser list',
+      'browsers.loading': 'Loading…',
+      'apikey.title': 'This model does not have an API KEY configured',
+      'apikey.reset': 'Use backend default model instead',
+      'apikey.keep': 'Use it anyway',
+      'noscript': 'This page requires JavaScript to submit tasks.',
+      'duration.sec': 's',
+      'duration.min': 'm',
+      'duration.min_sec_fmt': '{min}m {sec}s',
+      'duration.sec_fmt': '{sec}s',
+      'status.queued': 'Queued',
+      'status.running': 'Running',
+      'status.done': 'Done',
+      'status.failed': 'Failed',
+      'status.cancelled': 'Stopped',
+      'status.notfound': 'Not found',
+      'status.unknown': 'Unknown',
+      'status.idle': 'Idle',
+      'backend.connected': 'Backend connected',
+      'backend.disconnected': 'Backend disconnected',
+      'backend.checking': 'Checking backend…',
+      'source.sse': 'Live stream',
+      'source.sse.title': 'Steps pushed in real-time by backend SSE',
+      'source.poll': 'Polling',
+      'source.poll.title': 'Live stream unavailable, switched to polling (no impact on usage)',
+      'step.count': '{count} steps',
+      'result.badge.done': 'Done',
+      'result.badge.failed': 'Failed',
+      'result.badge.cancelled': 'Stopped',
+      'step.group.tool.title': 'Tool calls',
+      'step.group.tool.count': '{count} tool calls',
+      'step.badge.running': 'Running',
+      'step.badge.failed': 'Failed',
+      'step.badge.done': 'Done',
+      'step.details.error_code': 'Error code:',
+      'step.details.tool_output': 'Tool output ({count} chars)',
+      'step.details.truncated': '… (truncated, see trace for full content)',
+      'step.details.next': 'Next:',
+      'step.toggle.expand': 'Expand',
+      'step.toggle.collapse': 'Collapse',
+      'step.model_thinking': 'Model thinking',
+      'step.followup.effective_you': 'Your follow-up (delivered)',
+      'step.followup.effective_interrupt': 'Your interrupt (delivered)',
+      'step.followup.not_delivered': 'Interrupt not delivered',
+      'step.auth.pending': 'Waiting for approval: ',
+      'step.auth.action': 'a protected operation',
+      'step.auth.requested': 'Needs your approval',
+      'step.auth.denied_prefix': 'Denied: ',
+      'section.findings': 'Findings',
+      'section.fields': 'Fields',
+      'section.files': 'Files',
+      'section.problems': 'Problems',
+      'section.links': 'Links',
+      'section.workspace': 'Workspace',
+      'section.next': 'Next steps',
+      'section.sql': 'SQL query',
+      'section.page': 'Page content',
+      'section.timings': 'Timing',
+      'section.evidence': 'Evidence',
+      'section.summary': 'Summary',
+      'export.stats': 'Stats',
+      'export.result': 'Result',
+      'error.unknown': 'Unknown error',
+      'error.timeout': 'Request timed out (backend may still be starting, try again later)',
+      'error.no_backend': 'Cannot reach backend ',
+      'error.task_no_result': 'This task has no result yet (may have just finished or expired)',
+      'error.task_jump_failed': 'Cannot switch to that task: ',
+      'error.address_format': 'Backend URL must start with http:// or https://',
+      'error.no_task_id': 'Paste a task ID from agent run first',
+      'error.busy_session': 'The running task belongs to the old session; wait for it to finish before switching',
+      'running': 'Executing…',
+      'finished.done': 'Done',
+      'finished.notdone': 'Not done',
+      'ui.theme.light': 'Appearance: light',
+      'ui.theme.dark': 'Appearance: dark',
+      'ui.theme.auto': 'Appearance: follow system',
+      'provider.openrouter': 'OpenRouter (aggregator)',
+      'provider.moonshot': 'Moonshot (Kimi)',
+      'provider.volcengine': 'Volcengine (Doubao)',
+      'provider.bailian': 'Alibaba Bailian (Tongyi)',
+      'provider.zhipu': 'Zhipu AI (GLM)',
+      'effort.default': 'Default (model decides)',
+      'effort.low': 'Low (fast, enough)',
+      'effort.medium': 'Medium (balanced)',
+      'effort.high': 'High (slow, deep thinking)',
+      'effort.off': 'Off (pure execution)',
+      'stat.elapsed': 'Elapsed',
+      'stat.token': 'tokens',
+      'stat.steps': 'steps',
+      'stat.tools': 'tools',
+      'stat.answer_empty': '(no answer yet)',
+      'steer.placeholder': 'Interject a sentence: the agent sees it on the next round without interrupting the current task. e.g. Answer in English · only the first 3 · put the result in a table.',
+      'export.stats_line': '**Stats**: ',
+      'export.result_prefix': 'Result: ',
+      'export.stats_prefix': 'Stats: ',
+      'step.tool.result': 'Result of {tool}',
+      'step.badge.in_progress': 'In progress',
+      'step.intent.title': 'Next step',
+      'step.intent.digest': 'Next: {text}',
+      'step.auth.request': ' (request {id})',
+      'step.auth.reason': ', reason: {reason}',
+      'step.auth.guidance': ' — the web console cannot approve; handle it in the terminal with agent run -i.',
+      'step.goal.title': 'Goal (the engine pins it every round)',
+      'step.plan.progress': 'Plan progress {done}/{steps}',
+      'step.plan.pending': ' ({count} pending)',
+      'step.usage.round': 'Round {turn} · {tokens} tokens',
+      'step.details.structured': 'Structured details',
+      'step.lifecycle.created': 'Task created, waiting to run',
+      'step.lifecycle.started': 'Started',
+      'step.lifecycle.done': 'Task finished',
+      'step.lifecycle.failed': 'Task failed',
+      'step.lifecycle.cancelled': 'Task stopped',
+      'step.hint.title': 'What you can do',
+      'step.hint.inline': 'What you can do: ',
+      'step.round.divider': '── Round {turn} · {time} ──',
+      'live.queued': 'Task queued, waiting for the backend to start…',
+      'live.running': 'Running. Every step shows up here; slow means it is waiting on a page or the model.',
+      'live.heartbeat': 'Still running: no new step for {seconds}s (model thinking or a long tool call) — not stuck.',
+      'live.poll.no_stream': 'This browser does not support live streaming; switched to polling automatically',
+      'live.poll.disconnected': 'Live stream dropped; switched to polling automatically (no impact)',
+      'live.sync': 'Syncing task steps…',
+      'live.resynced': 'Some early steps were cleaned up by the backend; continuing from the most recent ones',
+      'live.log.gone_running': 'The task seems to still be running, but the backend can no longer find its step log (it may have restarted). You can re-open this task later to read the result.',
+      'live.log.gone': 'The backend no longer has events for this task (restarted or cleaned up).',
+      'live.sync.failed': 'Failed to sync steps: {reason} (retrying automatically)',
+      'submit.empty': 'Write one sentence first: which page to open, and what to bring back.',
+      'submit.submitting': 'Submitting the task…',
+      'submit.elapsed_zero': '⏱ 0.0s',
+      'submit.no_task_id': 'The backend returned no task ID: {detail}',
+      'submit.empty_response': '(empty response)',
+      'submit.submitted': 'Task submitted, waiting for the first step… (the first run has to start the browser, which can take 10–60s)',
+      'submit.failed': 'Submit failed: {reason}',
+      'submit.failed.title': 'Submit failed',
+      'finish.note.failed': 'The task failed; the reason is in the red notice in the result.',
+      'finish.note.cancelled': 'The task was stopped. Completed steps remain above.',
+      'finish.note.reading': 'Task finished, reading the result…',
+      'finish.note.failed_retry': 'The task failed. The reason is in the red notice in the result; adjust the task and try again.',
+      'finish.note.done': 'Task finished. The result is in "Result" below; to continue, write the next sentence in the same session, or click "Continue" in the result.',
+      'finish.toast.done': 'Task finished',
+      'finish.toast.failed': 'Task failed — check the reason in the result',
+      'stat.rounds': 'Rounds',
+      'stat.tool_calls': 'Tool calls',
+      'stat.tool_failures': ' ({count} failed)',
+      'stat.cache_hit': 'Cache hit',
+      'stat.model_requests': 'Model requests',
+      'stat.request_count': '{count} requests',
+      'result.retry': 'Retry this task',
+      'result.retry.toast': 'Re-running the same task',
+      'result.failure.fallback': 'The task did not complete normally; see the steps above for the details.',
+      'result.no_result_hint': 'No structured result was produced. The "execution log" above is everything it did this time; the reason for failure is usually in the red notice.',
+      'result.partial_output': 'Output before the interruption',
+      'result.no_text_answer': 'The model left no written conclusion; the structured result it assembled follows.',
+      'result.engine_summary': 'Summary recorded by the engine ({chars})',
+      'result.copy_path': 'Copy path',
+      'result.path_copied': 'Path copied',
+      'result.none': 'No result yet',
+      'result.next.title': 'Click to run: {text}',
+      'result.next.go': 'Run →',
+      'result.next.started': 'Started: {text}',
+      'result.next.section': 'Next steps (click to run)',
+      'section.conclusion': 'Conclusion',
+      'section.sql_rows': 'SQL result ({count} rows)',
+      'section.page_summary': 'Page summary',
+      'section.failure_evidence_detail': 'Structured failure evidence (system verdict)',
+      'hint.route': 'The backend does not have this endpoint; it is probably an older version. Upgrading restores it.',
+      'hint.no_backend': 'Make sure the backend is running: run browser4-cli open https://example.com in a terminal (from the source tree use pwsh ./b4w.ps1 open https://example.com), then click "Retry".',
+      'hint.token_budget': 'The token budget ran out. Continue in a terminal with agent run --token-budget <a bigger number>, or split the task up.',
+      'hint.noop_limit': 'Several rounds made no progress, so the engine stopped it. Make the task more specific, or try it in the terminal with agent run -i first.',
+      'hint.cancelled': 'You stopped this task yourself; the completed part is still above.',
+      'hint.missing_key': 'The backend has no model key configured. Set DEEPSEEK_API_KEY / OPENROUTER_API_KEY (etc.) and restart the backend.',
+      'hint.needs_approval': 'The task needs approval. Approve each item in the terminal with agent run -i; the web console cannot approve for you.',
+      'hint.browser': 'The browser may not be running or its port is taken. Open the status panel, or restart the backend.',
+      'steer.no_task': 'No task is running; just write it as a new task',
+      'steer.queued': 'Queued',
+      'steer.accepted_suffix': ' · appears in the steps once it takes effect',
+      'steer.not_delivered': 'The task already ended; this sentence was not delivered',
+      'steer.failed': 'Could not send: {reason}',
+      'cancel.no_task': 'No task is running',
+      'cancel.confirm.title': 'Stop this task?',
+      'cancel.confirm.body': 'Changes already made are not rolled back, but you get control back immediately. The task exits at the next checkpoint.',
+      'cancel.requested': 'Stop requested, waiting for it to wind down…',
+      'cancel.stopping': 'Stopping… (the agent exits at the next checkpoint)',
+      'cancel.failed': 'Stop failed: {reason}',
+      'confirm.auto_cancel': '({count}s until auto-cancel)',
+      'confirm.auto_cancel.final': '(auto-cancelling)',
+      'followup.mode.queue': 'Wait for this step to finish',
+      'followup.switched.queue': 'Switched: this sentence is queued and becomes the next instruction after the current step',
+      'followup.switched.steer': 'Switched: this sentence goes to the agent immediately to correct the step in progress',
+      'composer.steer.title': 'Send message (Enter)',
+      'composer.steer.aria': 'Send',
+      'load.busy': 'Wait for the current task to finish, or click "Stop task"',
+      'load.reading': 'Reading task {id}…',
+      'load.task_label': 'Task {id}',
+      'load.replay_done': 'Reading the steps this task already ran…',
+      'load.replay_running': 'Attached to task {id}, syncing the steps it already ran…',
+      'load.not_found': 'Task not found. Check that "Session" is the right one, or the backend may have cleaned it up.',
+      'load.failed': 'Could not read the task: {reason}',
+      'workspace.none': '(no workspace history yet)',
+      'workspace.stale': '{path} (not in the current session list)',
+      'workspace.browse': '📁 Browse folders…',
+      'workspace.set': 'Workspace set to {path}',
+      'workspace.toast.set': 'New tasks will write into {path}',
+      'workspace.toast.temp': 'New tasks use a temporary workspace',
+      'browsers.load_failed': 'Load failed: {reason}',
+      'browsers.ext.title': 'Browser4 Extension access · {count}',
+      'browsers.ext.title_detail': 'Browser4 Extension access · {total} (connected {connected}, waiting {pending})',
+      'browsers.ext.section': 'Browser4 Extension access',
+      'browsers.ext.wait': 'The Browser4 Extension is not connected yet; open the extension in the browser and click "Connect".',
+      'browsers.ext.hint': 'Browsers connected through the Browser4 Chrome/Edge extension appear here. Create a session that waits for a connection with browser4-cli attach --extension.',
+      'browsers.browser': 'Browser',
+      'browsers.connected': 'Connected',
+      'browsers.pending': 'Waiting',
+      'browsers.version': 'Version:',
+      'browsers.session': 'Session:',
+      'browsers.channel': 'Attach channel:',
+      'browsers.registered': 'Registered browser channels · {count}',
+      'browsers.fingerprint': 'Fingerprint',
+      'browsers.source.config': 'Config',
+      'browsers.source.builtin': 'Built-in',
+      'browsers.installed': 'Installed',
+      'browsers.not_found': 'Not found',
+      'browsers.binary': 'Binary:',
+      'browsers.binary.auto': '(found automatically by an external library; no explicit path configured)',
+      'browsers.binary.inaccessible': '(binary not accessible)',
+      'browsers.none': 'No browser channels registered yet',
+      'folder.start': 'Start',
+      'folder.hint.pick': 'Pick a location first, then walk into its folders',
+      'folder.empty.sub': 'This folder has no subfolders',
+      'folder.empty.roots': 'No locations available',
+      'folder.enter': 'Open ›',
+      'folder.loading': 'Loading…',
+      'folder.load_failed': 'Load failed: {reason}',
+      'session.label': 'Session {name}',
+      'session.default': 'Default session',
+      'session.task_count': '{count} tasks',
+      'session.turn_count': '{count} turns of context',
+      'session.current': 'Current',
+      'session.busy_switch': 'Wait for the current task to finish, or click "Stop task" before switching sessions',
+      'session.busy_new': 'Wait for the task to finish or stop it first',
+      'session.busy_wait': 'Wait for the current task to finish',
+      'session.created': 'Switched to new session {id}',
+      'session.restoring': 'Restoring the context of session {name}…',
+      'session.empty_restore': 'This session has nothing to restore yet. Write a sentence below to start in session {name}.',
+      'session.restore_failed': 'Could not restore the session context: {reason}',
+      'session.time_unknown': 'unknown time',
+      'sidebar.empty_detail': 'No sessions yet. Submit a task and it appears here; sessions started with --workspace are grouped under that workspace.',
+      'sidebar.ws.temporary_hint': 'Sessions without a workspace (agent run --workspace): each task writes into its own temporary directory',
+      'sidebar.ws.title': 'Workspace {path}',
+      'sidebar.unavailable': 'Cannot read the session list right now: {reason}',
+      'time.just_now': 'just now',
+      'time.minutes_ago': '{count} min ago',
+      'time.hours_ago': '{count} h ago',
+      'time.days_ago': '{count} d ago',
+      'restore.workspace': 'Workspace · {path}',
+      'restore.temporary_badge': 'Temp',
+      'restore.compressed': 'compressed memory',
+      'restore.follow_running': 'Follow the running task',
+      'restore.view_latest': 'View the latest task',
+      'restore.continue': 'Continue in this session',
+      'restore.turns': 'Session transcript · {count} turns',
+      'restore.turns.none': 'Session transcript · nothing recorded',
+      'restore.turns.truncated': ' (earlier entries omitted)',
+      'restore.tasks': 'Tasks in this session · {count}',
+      'restore.tasks.running': ' · a task is running',
+      'restore.note_temporary': 'Session restored (temporary workspace). Keep writing below to continue it.',
+      'restore.note': 'Session restored. Keep writing below to continue it.',
+      'turn.task': 'Task',
+      'turn.model': 'Model',
+      'turn.tool': 'Tool',
+      'turn.result': 'Result',
+      'turn.user': 'Interject',
+      'turn.outcome': 'Outcome',
+      'turn.record': 'Record',
+      'task.open': 'Open this task: {id}',
+      'task.temp_dir': ' (temporary dir)',
+      'task.file_count': '{count} files',
+      'task.finished_at': 'finished {time}',
+      'llm.model.recommended': 'Recommended: the default model of {provider}',
+      'llm.toast.model': 'Model set to {provider} / {model}',
+      'llm.toast.effort': 'Reasoning effort set to {value}',
+      'llm.toast.model_reset': 'Model reset',
+      'llm.toast.effort_reset': 'Reasoning effort reset',
+      'llm.toast.reset_all': 'Model and reasoning effort reset to the backend default',
+      'apikey.line.prefix': 'Selected ',
+      'apikey.line.suffix': ' ({provider}), but the backend detected no API KEY for this provider. Model calls will fail right after you submit.',
+      'apikey.how.env': 'Set the environment variable ',
+      'apikey.how.after_env': ' and restart the backend; or write it into the config file ',
+      'apikey.how.write': ' as ',
+      'apikey.how.end': '.',
+      'apikey.how.config_dir': '(the backend config directory)',
+      'copy.failed': 'Copy failed; select it manually',
+      'copy.json_done': 'Result JSON copied',
+      'copy.text_done': 'Result text copied',
+      'copy.session_done': 'Session ID copied',
+      'download.done': 'Downloaded {name}',
+      'retry.no_text': 'No previous task text remembered',
+      'retry.toast': 'Re-running: {text}',
+      'backend.toast.connected': 'Connected to {url}',
+      'backend.toast.unreachable': 'Cannot reach {url}',
+      'backend.toast.still_down': 'Still unreachable: check that the backend is running in your terminal',
+    },
+  };
+
+  /** Current language: an explicit choice ('zh' | 'en'), else the browser's, else English. */
+  function currentLang() {
+    const stored = readStore(STORE_LANG);
+    if (stored === 'en' || stored === 'zh') return stored;
+    // First visit: follow the browser. A Chinese browser gets Chinese, everything else English.
+    const preferred = navigator.language || navigator.userLanguage || '';
+    return /^zh/i.test(preferred) ? 'zh' : 'en';
+  }
+
+  /** Translate a key to the current language, with optional {placeholder} substitution. */
+  function t(key, params) {
+    const dict = I18N[currentLang()] || I18N.zh;
+    let str = dict[key] ?? I18N.zh[key] ?? key;
+    if (params) {
+      for (const [k, v] of Object.entries(params)) {
+        str = str.replace(new RegExp('\\{' + k + '\\}', 'g'), String(v));
+      }
+    }
+    return str;
+  }
+
+  /** Apply language to all HTML elements marked with data-i18n, data-i18n-title, data-i18n-placeholder. */
+  function applyLanguage() {
+    const lang = currentLang();
+    document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
+
+    document.querySelectorAll('[data-i18n]').forEach((el) => {
+      if (el.dataset.i18nHtml) el.innerHTML = t(el.dataset.i18n);
+      else el.textContent = t(el.dataset.i18n);
+    });
+    document.querySelectorAll('[data-i18n-title]').forEach((el) => {
+      el.title = t(el.dataset.i18nTitle);
+    });
+    document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
+      el.placeholder = t(el.dataset.i18nPlaceholder);
+    });
+    document.querySelectorAll('[data-i18n-aria]').forEach((el) => {
+      el.setAttribute('aria-label', t(el.dataset.i18nAria));
+    });
+    document.querySelectorAll('[data-i18n-content]').forEach((el) => {
+      el.setAttribute('content', t(el.dataset.i18nContent));
+    });
+
+    // Update document title and meta
+    if (document.title) document.title = t('page.title');
+    const metaDesc = document.querySelector('meta[name="description"]');
+    if (metaDesc) metaDesc.content = t('page.description');
+  }
+
+  /** Set language and persist it. */
+  function setLanguage(lang) {
+    writeStore(STORE_LANG, lang);
+    applyLanguage();
+  }
 
   // ---------------------------------------------------------------------------
   // Constants
@@ -1698,33 +2670,42 @@
     groq:       ['openai/gpt-oss-120b', 'openai/gpt-oss-20b'],
   };
 
-  /** Human-readable provider labels used as the model dropdown's `<optgroup>` labels. */
+  /**
+   * English fallback labels for the model dropdown's `<optgroup>`s. The localized label is
+   * `provider.<name>` in the dictionary; a provider without such a key keeps this name.
+   */
   const PROVIDER_DISPLAY = {
     deepseek:   'DeepSeek',
-    openrouter: 'OpenRouter（聚合）',
+    openrouter: 'OpenRouter',
     openai:     'OpenAI',
-    anthropic:  'Anthropic（Claude）',
-    moonshot:   '月之暗面（Kimi）',
-    volcengine: '火山引擎（豆包）',
-    bailian:    '阿里云百炼（通义）',
-    zhipu:      '智谱 AI（GLM）',
-    gemini:     'Google（Gemini）',
+    anthropic:  'Anthropic',
+    moonshot:   'Moonshot',
+    volcengine: 'Volcengine',
+    bailian:    'Bailian',
+    zhipu:      'Zhipu AI',
+    gemini:     'Google Gemini',
     mistral:    'Mistral',
-    xai:        'xAI（Grok）',
+    xai:        'xAI',
     groq:       'Groq',
   };
-  function providerLabel(name) { return PROVIDER_DISPLAY[name] || name; }
+  function providerLabel(name) {
+    const key = 'provider.' + name;
+    const dict = I18N[currentLang()] || I18N.zh;
+    if (dict[key]) return dict[key];
+    return PROVIDER_DISPLAY[name] || name;
+  }
 
   /**
    * Reasoning-effort choices, shared by the composer's picker and the same pair in the
    * settings dialog. The blank value means "let the model decide".
+   * Second column is an i18n key resolved at use time so language switches propagate.
    */
   const EFFORT_OPTIONS = [
-    ['', '默认（模型决定）'],
-    ['low', '低（快，够用）'],
-    ['medium', '中（平衡）'],
-    ['high', '高（慢，深度思考）'],
-    ['off', '关闭（纯执行）'],
+    ['', 'effort.default'],
+    ['low', 'effort.low'],
+    ['medium', 'effort.medium'],
+    ['high', 'effort.high'],
+    ['off', 'effort.off'],
   ];
 
   /** Event names the backend publishes on the SSE step stream. */
@@ -1738,8 +2719,11 @@
     'goal.pinned', 'plan.update', 'goal.changed',
   ];
 
-  const TASK_PLACEHOLDER = '用一句话说清要它做什么，例如：打开 https://example.com ，把页面标题和第一段文字告诉我。';
-  const STEER_PLACEHOLDER = '插一句话：agent 会在下一轮看到它，不会打断当前任务。例如：用中文回答 · 只看前 3 条 · 结果整理成表格。';
+  /** The composer's two placeholder texts live in the dictionary (`task.placeholder`,
+   *  `steer.placeholder`) and are resolved at use time so a language switch sticks. */
+  function composerPlaceholder(running) {
+    return t(running ? 'steer.placeholder' : 'task.placeholder');
+  }
 
   /** Storage that never throws: file:// pages and private modes can refuse it. */
   function readStore(key) {
@@ -2103,8 +3087,8 @@
     const btn = $('minComposerBtn');
     if (btn) {
       btn.textContent = next ? '▴' : '—';
-      btn.title = next ? '展开输入框' : '最小化输入框';
-      btn.setAttribute('aria-label', next ? '展开输入框' : '最小化输入框');
+      btn.title = next ? t('composer.expand.title') : t('composer.min.title');
+      btn.setAttribute('aria-label', next ? t('composer.expand.title') : t('composer.min.title'));
     }
     // The floating dock is always visible; minimizing only collapses the examples panel.
     const dockPanel = $('fdExamplesPanel');
@@ -2176,28 +3160,29 @@
 
   function fmtClock(ms) {
     const date = new Date(ms || Date.now());
-    return date.toLocaleTimeString('zh-CN', { hour12: false });
+    const locale = currentLang() === 'en' ? 'en-US' : 'zh-CN';
+    return date.toLocaleTimeString(locale, { hour12: false });
   }
 
   function fmtDuration(ms) {
     const seconds = Math.max(0, Math.round(ms / 1000));
-    if (seconds < 60) return seconds + ' 秒';
+    if (seconds < 60) return t('duration.sec_fmt', { sec: seconds });
     const minutes = Math.floor(seconds / 60);
     const rest = seconds % 60;
-    return minutes + ' 分 ' + String(rest).padStart(2, '0') + ' 秒';
+    return t('duration.min_sec_fmt', { min: minutes, sec: String(rest).padStart(2, '0') });
   }
 
   /** 实时计时：0.1 秒跳动，给进度区增加动态感。超过 10 分钟后回落为整秒。 */
   function fmtElapsedLive(ms) {
     const total = Math.max(0, ms);
     const totalSec = total / 1000;
-    if (totalSec < 60) return totalSec.toFixed(1) + ' 秒';
+    if (totalSec < 60) return t('duration.sec_fmt', { sec: totalSec.toFixed(1) });
     const minutes = Math.floor(totalSec / 60);
     const rest = totalSec - minutes * 60;
-    if (minutes < 10) return minutes + ' 分 ' + rest.toFixed(1).padStart(4, '0') + ' 秒';
+    if (minutes < 10) return t('duration.min_sec_fmt', { min: minutes, sec: rest.toFixed(1).padStart(4, '0') });
     // 超过 10 分钟，整秒足够
     const restInt = Math.round(rest);
-    return minutes + ' 分 ' + String(restInt).padStart(2, '0') + ' 秒';
+    return t('duration.min_sec_fmt', { min: minutes, sec: String(restInt).padStart(2, '0') });
   }
 
   function fmtTokens(n) {
@@ -2226,14 +3211,14 @@
 
   function statusText(word) {
     switch (word) {
-      case 'queued': return '排队中';
-      case 'running': return '运行中';
-      case 'done': return '已完成';
-      case 'failed': return '失败';
-      case 'cancelled': return '已停止';
-      case 'notfound': return '未找到';
-      case 'unknown': return '状态未知';
-      default: return '空闲';
+      case 'queued': return t('status.queued');
+      case 'running': return t('status.running');
+      case 'done': return t('status.done');
+      case 'failed': return t('status.failed');
+      case 'cancelled': return t('status.cancelled');
+      case 'notfound': return t('status.notfound');
+      case 'unknown': return t('status.unknown');
+      default: return t('status.idle');
     }
   }
 
@@ -2244,7 +3229,7 @@
       failed: 'pill err', cancelled: 'pill warn', notfound: 'pill warn', idle: 'pill idle',
     }[word] || 'pill warn';
     pill.className = cls;
-    pill.textContent = word === 'idle' ? '空闲' : statusText(word);
+    pill.textContent = word === 'idle' ? t('run.idle') : statusText(word);
   }
 
   function setLiveNote(text, isError) {
@@ -2282,11 +3267,11 @@
   function showPendingTitle(instruction) {
     state.taskTitle = '';
     const node = $('runTitle');
-    node.textContent = shorten(instruction, 80) || '正在执行…';
+    node.textContent = shorten(instruction, 80) || t('running');
     node.classList.remove('idle');
     node.classList.add('pending');
     node.title = instruction || '';
-    document.title = 'Browser4 · agent run -i 的网页版';
+    document.title = t('page.title');
   }
 
   /**
@@ -2309,11 +3294,11 @@
     state.taskTitle = '';
     state.taskText = '';
     const node = $('runTitle');
-    node.textContent = '还没有任务';
+    node.textContent = t('run.no_task');
     node.classList.remove('pending');
     node.classList.add('idle');
     node.title = '';
-    document.title = 'Browser4 · agent run -i 的网页版';
+    document.title = t('page.title');
   }
 
   /** A file-name-safe form of the task title, for the downloaded report. */
@@ -2385,10 +3370,10 @@
         void renderTaskNav();
         scrollTo({ top: 0, behavior: 'smooth' });
       } else {
-        toast('这个任务还没有结果（可能刚跑完或已过期）', 'warn');
+        toast(t('error.task_no_result'), 'warn');
       }
     } catch (error) {
-      toast('切不到那个任务：' + friendlyError(error), 'err');
+      toast(t('error.task_jump_failed') + friendlyError(error), 'err');
     } finally {
       // Only ever restore running state — state.taskId still tracks the active task
       // throughout (we never repointed it), so restoring running lets the live follow
@@ -2419,12 +3404,12 @@
     const badgeNode = $('sourceBadge');
     if (kind === 'sse') {
       badgeNode.className = 'badge info';
-      badgeNode.textContent = '实时流';
-      badgeNode.title = '步骤由后端 SSE 实时推送';
+      badgeNode.textContent = t('source.sse');
+      badgeNode.title = t('source.sse.title');
     } else if (kind === 'poll') {
       badgeNode.className = 'badge';
-      badgeNode.textContent = '轮询';
-      badgeNode.title = '实时流不可用，改为轮询步骤（不影响使用）';
+      badgeNode.textContent = t('source.poll');
+      badgeNode.title = t('source.poll.title');
     } else {
       badgeNode.className = 'badge info hidden';
       badgeNode.textContent = '';
@@ -2482,7 +3467,7 @@
     if (stats) {
       const chips = stats.querySelectorAll('.stat-chip');
       if (chips.length) {
-        parts.push('\n**统计**：' + Array.from(chips).map((c) => c.textContent.trim()).join(' · ') + '\n');
+        parts.push('\n' + t('export.stats_line') + Array.from(chips).map((c) => c.textContent.trim()).join(' · ') + '\n');
       }
     }
     const body = $('resultBody');
@@ -2505,8 +3490,8 @@
     const badgeText = (($('resultBadge') || {}).textContent || '').trim();
     const title = (($('resultTitle') || {}).textContent || '').trim();
     const chips = ($('resultStats') || {}).querySelectorAll ? Array.from($('resultStats').querySelectorAll('.stat-chip')).map((c) => c.textContent.trim()) : [];
-    out.push((title ? title + ' · ' : '') + '结果: ' + badgeText);
-    if (chips.length) out.push('统计: ' + chips.join(' · '));
+    out.push((title ? title + ' · ' : '') + t('export.result_prefix') + badgeText);
+    if (chips.length) out.push(t('export.stats_prefix') + chips.join(' · '));
     const body = $('resultBody');
     if (body) {
       body.querySelectorAll('.result-section, .alert').forEach((block) => {
@@ -2579,11 +3564,11 @@
   }
 
   function friendlyError(error) {
-    if (!error) return '未知错误';
-    if (error.name === 'AbortError') return '请求超时（后端可能还在启动，稍后再试）';
+    if (!error) return t('error.unknown');
+    if (error.name === 'AbortError') return t('error.timeout');
     if (error instanceof ApiError) return 'HTTP ' + error.status + ' · ' + error.message;
     if (error.message && /Failed to fetch|NetworkError|Load failed/i.test(error.message)) {
-      return '连不上后端 ' + state.backend;
+      return t('error.no_backend') + state.backend;
     }
     return error.message || String(error);
   }
@@ -2631,15 +3616,15 @@
     if (!pill) return;
     if (up === true) {
       pill.className = 'pill ok';
-      pill.textContent = '后端已连接';
+      pill.textContent = t('backend.connected');
       pill.title = state.backend;
     } else if (up === false) {
       pill.className = 'pill err';
-      pill.textContent = '后端未连接';
+      pill.textContent = t('backend.disconnected');
       pill.title = detail || state.backend;
     } else {
       pill.className = 'pill idle pulse';
-      pill.textContent = '正在检查后端…';
+      pill.textContent = t('backend.checking');
       pill.title = state.backend;
     }
   }
@@ -2720,7 +3705,7 @@
    */
   function updateStepCount() {
     const count = $('steps').querySelectorAll('.step:not(.divider):not(.tech):not(.step-tool):not(.step-group)').length;
-    $('stepCount').textContent = count ? count + ' 步' : '';
+    $('stepCount').textContent = count ? t('step.count', {count}) : '';
   }
 
   function addRow(options) {
@@ -2786,14 +3771,14 @@
     group.head.classList.remove('current');
     group.head.classList.add('done');
     if (!group.stateBadge) return;
-    const ended = { done: ['已做完', 'ok'], failed: ['未完成', 'err'], cancelled: ['未完成', 'warn'] }[word || 'done'];
+    const ended = { done: [t('finished.done'), 'ok'], failed: [t('finished.notdone'), 'err'], cancelled: [t('finished.notdone'), 'warn'] }[word || 'done'];
     group.stateBadge.className = 'badge ' + ended[1];
     group.stateBadge.textContent = ended[0];
   }
 
   /** A fold for tool calls that have no intent to sit under. */
   function openPlainGroup(timeMs) {
-    const parts = addRow({ icon: '🔧', title: '工具调用', timeMs, cls: 'step-group' });
+    const parts = addRow({ icon: '🔧', title: t('step.group.tool.title'), timeMs, cls: 'step-group' });
     const foot = el('div', 'group-foot');
     parts.content.appendChild(foot);
     return openGroup({ head: parts.row, foot });
@@ -2801,7 +3786,7 @@
 
   function refreshGroup(group) {
     if (!group.toggle) return;
-    group.toggle.textContent = (group.open ? '▾ ' : '▸ ') + group.rows.length + ' 次工具调用';
+    group.toggle.textContent = (group.open ? '▾ ' : '▸ ') + t('step.group.tool.count', { count: group.rows.length });
     group.toggle.setAttribute('aria-expanded', group.open ? 'true' : 'false');
   }
 
@@ -2831,7 +3816,7 @@
     const tool = ev.tool || 'tool';
     // The head goes in first, so the fold precedes the rows it unfolds.
     const group = state.currentGroup || openPlainGroup(ev.epochMillis || Date.now());
-    const running = badge('执行中', 'busy');
+    const running = badge(t('step.badge.running'), 'busy');
     const parts = addRow({
       icon: '🔧', title: tool, mono: true, badges: [running],
       detail: ev.arguments ? shorten(ev.arguments, 260) : '',
@@ -2868,15 +3853,15 @@
     if (!entry) {
       const group = state.currentGroup || openPlainGroup(ev.epochMillis || Date.now());
       entry = addRow({
-        icon: '🔧', title: (ev.tool || 'tool') + ' 的结果', mono: true,
-        badges: [badge(ev.ok === false ? '失败' : '完成', ev.ok === false ? 'err' : 'ok')],
+        icon: '🔧', title: t('step.tool.result', { tool: ev.tool || 'tool' }), mono: true,
+        badges: [badge(ev.ok === false ? t('step.badge.failed') : t('step.badge.done'), ev.ok === false ? 'err' : 'ok')],
         detail: shorten(ev.text || '', 260), timeMs: ev.epochMillis, cls: 'step-tool',
       });
       attachToGroup(group, entry.row);
     } else {
       if (entry.running && entry.running.parentNode) entry.running.remove();
       if (entry.badges) {
-        entry.badges.appendChild(badge(ev.ok === false ? '失败' : '完成', ev.ok === false ? 'err' : 'ok'));
+        entry.badges.appendChild(badge(ev.ok === false ? t('step.badge.failed') : t('step.badge.done'), ev.ok === false ? 'err' : 'ok'));
         if (typeof ev.durationMs === 'number') {
           entry.badges.appendChild(badge(fmtMs(ev.durationMs), 'info'));
         }
@@ -2885,15 +3870,15 @@
       entry.running = null;
       state.toolRows.delete(matchedKey);
       if (ev.text) entry.content.appendChild(outputDetails(ev.text));
-      if (ev.errorCode) entry.content.appendChild(el('div', 'step-detail', '错误码：' + ev.errorCode));
+      if (ev.errorCode) entry.content.appendChild(el('div', 'step-detail', t('step.details.error_code') + ev.errorCode));
     }
   }
 
   function outputDetails(text) {
     const value = String(text || '');
     const details = el('details', 'more');
-    details.appendChild(el('summary', '', '工具输出（' + value.length + ' 字符）'));
-    details.appendChild(el('pre', '', value.length > 20000 ? value.slice(0, 20000) + '\n…（已截断，完整内容看 trace）' : value));
+    details.appendChild(el('summary', '', t('step.details.tool_output', { count: value.length })));
+    details.appendChild(el('pre', '', value.length > 20000 ? value.slice(0, 20000) + '\n' + t('step.details.truncated') : value));
     return details;
   }
 
@@ -2915,8 +3900,8 @@
       line.removeAttribute('title');
       return;
     }
-    // The pill reads "下一步：…" so a glance says what it is — no room for a label.
-    const digest = '下一步：' + String(text).trim().slice(0, 140);
+    // The pill reads "Next: …" so a glance says what it is — no room for a label.
+    const digest = t('step.intent.digest', { text: String(text).trim().slice(0, 140) });
     line.textContent = digest;
     line.title = digest;
     line.classList.remove('hidden');
@@ -2935,18 +3920,18 @@
     const text = String(ev.text || '').trim();
     if (!text) return;
     closeCurrentGroup();
-    const stateBadge = badge('进行中', 'busy');
+    const stateBadge = badge(t('step.badge.in_progress'), 'busy');
     const parts = addRow({
-      icon: '🧭', title: '下一步', timeMs: ev.epochMillis, cls: 'step-intent current', badges: [stateBadge],
+      icon: '🧭', title: t('step.intent.title'), timeMs: ev.epochMillis, cls: 'step-intent current', badges: [stateBadge],
     });
     const body = el('div', 'step-text' + (text.length > 320 ? ' clamped' : ''), text);
     parts.content.appendChild(body);
     if (text.length > 320) {
-      const toggle = el('button', 'linkbtn', '展开');
+      const toggle = el('button', 'linkbtn', t('step.toggle.expand'));
       toggle.type = 'button';
       toggle.addEventListener('click', () => {
         const clamped = body.classList.toggle('clamped');
-        toggle.textContent = clamped ? '展开' : '收起';
+        toggle.textContent = clamped ? t('step.toggle.expand') : t('step.toggle.collapse');
       });
       parts.content.appendChild(toggle);
     }
@@ -2966,14 +3951,14 @@
     // including the final one. We stash it so renderResult can surface it after
     // the collapse — runPanel collapses but the answer still needs to be readable.
     state.finalModelText = text;
-    const parts = addRow({ icon: '💬', title: '模型的思路', timeMs: ev.epochMillis });
+    const parts = addRow({ icon: '💬', title: t('step.model_thinking'), timeMs: ev.epochMillis });
     const body = el('div', 'step-text' + (text.length > 320 ? ' clamped' : ''), text);
     parts.content.appendChild(body);
     if (text.length > 320) {
-      const toggle = el('button', 'linkbtn', '展开');
+      const toggle = el('button', 'linkbtn', t('step.toggle.expand'));
       toggle.addEventListener('click', () => {
         const clamped = body.classList.toggle('clamped');
-        toggle.textContent = clamped ? '展开' : '收起';
+        toggle.textContent = clamped ? t('step.toggle.expand') : t('step.toggle.collapse');
       });
       parts.content.appendChild(toggle);
     }
@@ -2983,7 +3968,9 @@
     const mine = ev.type === 'steer' || ev.type === 'follow_up';
     addRow({
       icon: mine ? '✍️' : '⚠️',
-      title: mine ? (ev.type === 'follow_up' ? '你的补充指令（已生效）' : '你的插话（已生效）') : '插话没有送到',
+      title: mine
+        ? (ev.type === 'follow_up' ? t('step.followup.effective_you') : t('step.followup.effective_interrupt'))
+        : t('step.followup.not_delivered'),
       detail: ev.text || '',
       cls: 'mine',
       timeMs: ev.epochMillis,
@@ -2992,12 +3979,12 @@
 
   function renderAccess(ev) {
     const detail = ev.detail || {};
-    const what = detail.effect || detail.target || '一次受保护的操作';
-    const text = '等待授权：' + what +
-      (detail.requestId ? '（请求 ' + detail.requestId + '）' : '') +
-      (detail.reason ? '，原因：' + detail.reason : '') +
-      ' — 网页控制台不能审批，请在终端 agent run -i 里处理。';
-    addRow({ icon: '🔐', title: '需要你批准', detail: text, cls: 'bad', timeMs: ev.epochMillis });
+    const what = detail.effect || detail.target || t('step.auth.action');
+    const text = t('step.auth.pending') + what +
+      (detail.requestId ? t('step.auth.request', { id: detail.requestId }) : '') +
+      (detail.reason ? t('step.auth.reason', { reason: detail.reason }) : '') +
+      t('step.auth.guidance');
+    addRow({ icon: '🔐', title: t('step.auth.requested'), detail: text, cls: 'bad', timeMs: ev.epochMillis });
   }
 
   function renderGoal(ev) {
@@ -3005,7 +3992,7 @@
     const text = detail.text || ev.text || '';
     if (!text) return;
     addRow({
-      icon: '🎯', title: '目标（引擎每轮都会钉住它）',
+      icon: '🎯', title: t('step.goal.title'),
       detail: shorten(text, 600), timeMs: ev.epochMillis,
     });
   }
@@ -3016,7 +4003,8 @@
     const done = detail.done != null ? detail.done : '?';
     const pending = detail.pending != null ? detail.pending : '?';
     addRow({
-      icon: '🗺️', title: '计划进度 ' + done + '/' + steps + (pending ? '（' + pending + ' 步待做）' : ''),
+      icon: '🗺️',
+      title: t('step.plan.progress', { done, steps }) + (pending ? t('step.plan.pending', { count: pending }) : ''),
       timeMs: ev.epochMillis, tech: true,
     });
   }
@@ -3024,7 +4012,7 @@
   function renderUsage(ev) {
     const tokens = ev.totalTokens != null ? ev.totalTokens : ((ev.inputTokens || 0) + (ev.outputTokens || 0));
     addRow({
-      icon: '🪙', title: '第 ' + (ev.turn != null ? ev.turn : '?') + ' 轮 · ' + fmtTokens(tokens) + ' tokens',
+      icon: '🪙', title: t('step.usage.round', { turn: ev.turn != null ? ev.turn : '?', tokens: fmtTokens(tokens) }),
       timeMs: ev.epochMillis, tech: true,
     });
   }
@@ -3038,7 +4026,7 @@
     });
     if (Object.keys(detail).length) {
       const details = el('details', 'more');
-      details.appendChild(el('summary', '', '结构化细节'));
+      details.appendChild(el('summary', '', t('step.details.structured')));
       details.appendChild(el('pre', '', JSON.stringify(detail, null, 2)));
       parts.content.appendChild(details);
     }
@@ -3054,31 +4042,31 @@
     switch (ev.type) {
       case 'task.created':
         setRunPill('queued');
-        addRow({ icon: '📥', title: '任务已创建，等待执行', timeMs: ev.epochMillis, cls: 'lifecycle' });
-        setLiveNote('任务已进入队列，等待后端开始…');
+        addRow({ icon: '📥', title: t('step.lifecycle.created'), timeMs: ev.epochMillis, cls: 'lifecycle' });
+        setLiveNote(t('live.queued'));
         break;
       case 'task.started':
         setRunPill('running');
-        addRow({ icon: '▶️', title: '开始执行', timeMs: ev.epochMillis, cls: 'lifecycle' });
-        setLiveNote('正在执行。每一步都会出现在这里；慢的时候是在等页面或模型。');
+        addRow({ icon: '▶️', title: t('step.lifecycle.started'), timeMs: ev.epochMillis, cls: 'lifecycle' });
+        setLiveNote(t('live.running'));
         break;
       case 'task.done':
-        addRow({ icon: '✅', title: '任务完成', timeMs: ev.epochMillis, cls: 'good' });
+        addRow({ icon: '✅', title: t('step.lifecycle.done'), timeMs: ev.epochMillis, cls: 'good' });
         void finishTask('done');
         break;
       case 'task.failed': {
-        const text = ev.text || '任务失败';
+        const text = ev.text || t('step.lifecycle.failed');
         state.failure = { text, errorCode: ev.errorCode || null, resumable: ev.resumable || false };
         addRow({
-          icon: '❌', title: '任务失败', detail: shorten(text, 400), cls: 'bad', timeMs: ev.epochMillis,
+          icon: '❌', title: t('step.lifecycle.failed'), detail: shorten(text, 400), cls: 'bad', timeMs: ev.epochMillis,
         });
         const hint = failureHint(text, ev.errorCode);
-        if (hint) addRow({ icon: '💡', title: '可以这样处理', detail: hint, cls: 'bad' });
+        if (hint) addRow({ icon: '💡', title: t('step.hint.title'), detail: hint, cls: 'bad' });
         void finishTask('failed');
         break;
       }
       case 'task.cancelled':
-        addRow({ icon: '⏹', title: '任务已停止', timeMs: ev.epochMillis, cls: 'lifecycle' });
+        addRow({ icon: '⏹', title: t('step.lifecycle.cancelled'), timeMs: ev.epochMillis, cls: 'lifecycle' });
         void finishTask('cancelled');
         break;
       default:
@@ -3109,7 +4097,7 @@
     else if (type === 'round.start') {
       // A new round is a new plan: what ran before it is history.
       closeCurrentGroup();
-      addDivider('── 第 ' + (ev.turn != null ? ev.turn : '?') + ' 轮 · ' + fmtClock(ev.epochMillis) + ' ──', true);
+      addDivider(t('step.round.divider', { turn: ev.turn != null ? ev.turn : '?', time: fmtClock(ev.epochMillis) }), true);
     }
     else if (type === 'task.created' || type === 'task.started' || type === 'task.done' || type === 'task.failed' || type === 'task.cancelled') renderLifecycle(ev);
     else if (type) renderDecision(ev);
@@ -3150,7 +4138,7 @@
       if (state.startedAt) $('elapsed').textContent = '⏱ ' + fmtElapsedLive(Date.now() - state.startedAt);
       const idle = Date.now() - (state.lastEventAt || state.startedAt || Date.now());
       $('heartbeat').textContent = idle > 20000
-        ? '还在运行：最近 ' + Math.round(idle / 1000) + ' 秒没有新步骤（模型思考或长工具调用），不是卡死。'
+        ? t('live.heartbeat', { seconds: Math.round(idle / 1000) })
         : '';
     }, 100);
   }
@@ -3159,7 +4147,7 @@
     stopFollowing();
     state.source = 'sse';
     if (typeof EventSource === 'undefined') {
-      startPolling('浏览器不支持实时流，已自动切换为轮询');
+      startPolling(t('live.poll.no_stream'));
       return;
     }
     setSourceBadge('sse');
@@ -3177,7 +4165,7 @@
       if (state.sse !== source) return;
       source.close();
       state.sse = null;
-      if (!state.finished) startPolling('实时流断开，已自动切换为轮询（不影响使用）');
+      if (!state.finished) startPolling(t('live.poll.disconnected'));
     };
   }
 
@@ -3187,7 +4175,7 @@
     state.polling = true;
     state.source = 'poll';
     setSourceBadge('poll');
-    setLiveNote(reason || '正在同步任务步骤…');
+    setLiveNote(reason || t('live.sync'));
 
     (async function pollLoop() {
       let failures = 0;
@@ -3196,7 +4184,7 @@
           const page = await apiJson(eventsPath(state.lastSeq), {}, 20000);
           failures = 0;
           (page.events || []).forEach(renderEventSafely);
-          if (page.resynced) toast('部分早期步骤已被后端清理，从最新的一段继续显示', 'warn');
+          if (page.resynced) toast(t('live.resynced'), 'warn');
           if (page.done) { await finishTask(page.status || 'done'); return; }
           await sleep(700);
         } catch (error) {
@@ -3205,9 +4193,7 @@
             const recovery = await recoverFinishedTask();
             if (recovery === 'done') return;
             setLiveNote(
-              recovery === 'running'
-                ? '任务似乎还在运行，但后端已经读不到它的步骤日志（可能后端重启过）。可以稍后重新打开这个任务看结果。'
-                : '后端查不到这个任务的事件了（可能重启过或已被清理）。',
+              recovery === 'running' ? t('live.log.gone_running') : t('live.log.gone'),
               true,
             );
             stopFollowing();
@@ -3216,7 +4202,7 @@
           }
           failures += 1;
           if (failures >= 5) {
-            setLiveNote('同步步骤失败：' + friendlyError(error) + '（会自动重试）', true);
+            setLiveNote(t('live.sync.failed', { reason: friendlyError(error) }), true);
           }
           await sleep(Math.min(5000, 700 * failures));
         }
@@ -3265,7 +4251,7 @@
     if (state.submitting) return;
     const text = ($('taskInput').value || '').trim();
     if (!text) {
-      setLiveNote('先写一句话：要它打开哪个页面、拿到什么。', true);
+      setLiveNote(t('submit.empty'), true);
       $('taskInput').focus();
       return;
     }
@@ -3296,9 +4282,9 @@
     state.lastEventAt = Date.now();
     setRunningUi(true);
     setRunPill('queued');
-    setLiveNote('正在提交任务…');
+    setLiveNote(t('submit.submitting'));
     setSubmitButton('', true, true);
-    $('elapsed').textContent = '⏱ 0.0 秒';
+    $('elapsed').textContent = t('submit.elapsed_zero');
     window.scrollTo({ top: 0, behavior: 'smooth' });
 
     try {
@@ -3332,7 +4318,9 @@
       let payload = null;
       try { payload = raw ? JSON.parse(raw) : null; } catch (ignored) { payload = null; }
       const taskId = payload && (payload.id || payload.taskId);
-      if (!taskId) throw new Error('后端没有返回任务 ID：' + shorten(raw || '(空响应)', 300));
+      if (!taskId) {
+        throw new Error(t('submit.no_task_id', { detail: shorten(raw || t('submit.empty_response'), 300) }));
+      }
 
       state.taskId = taskId;
       state.viewingTaskId = null; // new run wins over any history view
@@ -3343,7 +4331,7 @@
       clearComposerDraft();
       syncUrl();
       setRunPill('queued');
-      setLiveNote('任务已提交，正在等第一步…（第一次运行要先启动浏览器，可能 10–60 秒）');
+      setLiveNote(t('submit.submitted'));
       startFollowing();
       startTicker();
       // The session and its workspace appear (or change) with this task.
@@ -3353,13 +4341,13 @@
       setRunningUi(false);
       setRunPill('failed');
       const message = friendlyError(error);
-      setLiveNote('提交失败：' + message, true);
+      setLiveNote(t('submit.failed', { reason: message }), true);
       show($('stepsEmpty'), false);
-      addRow({ icon: '❌', title: '提交失败', detail: message, cls: 'bad' });
+      addRow({ icon: '❌', title: t('submit.failed.title'), detail: message, cls: 'bad' });
       const hint = failureHint(message, error && error.status === 404 ? 'ROUTE' : null);
-      if (hint) addRow({ icon: '💡', title: '可以这样处理', detail: hint, cls: 'bad' });
+      if (hint) addRow({ icon: '💡', title: t('step.hint.title'), detail: hint, cls: 'bad' });
       if (!state.backendUp) show($('backendBanner'), true);
-      toast('提交失败：' + message, 'err');
+      toast(t('submit.failed', { reason: message }), 'err');
     } finally {
       state.submitting = false;
       $('submitBtn').disabled = false;
@@ -3395,8 +4383,8 @@
     // must not report the time passed since it ran.
     $('elapsed').textContent = state.startedAt ? '⏱ ' + fmtElapsedLive((state.finishedAt || Date.now()) - state.startedAt) : '—';
     $('heartbeat').textContent = '';
-    setLiveNote(word === 'failed' ? '任务失败，原因见结果的红色提示。' :
-      word === 'cancelled' ? '任务已停止。已经完成的步骤仍保留在上面。' : '任务结束，正在读取结果…');
+    setLiveNote(word === 'failed' ? t('finish.note.failed') :
+      word === 'cancelled' ? t('finish.note.cancelled') : t('finish.note.reading'));
     // Keep the form locked until the result is rendered: submitting another task
     // mid-load would race the outcome of the previous one into the new view.
     setSubmitButton('', true, true);
@@ -3412,7 +4400,7 @@
       // the envelope has it even when the stream did not.
       if (status && status.title) setTaskTitle(status.title);
       if (status && status.isDone && status.statusCode && Number(status.statusCode) !== 200 && !state.failure) {
-        state.failure = { text: status.message || '任务失败', errorCode: status.errorCode || null, resumable: !!status.resumable };
+        state.failure = { text: status.message || t('step.lifecycle.failed'), errorCode: status.errorCode || null, resumable: !!status.resumable };
       }
       const finalWord = status ? statusWord(status) : word;
       setRunPill(finalWord === 'unknown' ? 'done' : finalWord);
@@ -3424,12 +4412,12 @@
       if (state.taskId !== taskId) return;
       renderStats(stats);
       setLiveNote(finalWord === 'failed'
-        ? '任务失败。原因见结果的红色提示；可以改一下任务再试。'
+        ? t('finish.note.failed_retry')
         : finalWord === 'cancelled'
-          ? '任务已停止。已经完成的步骤仍保留在上面。'
-          : '任务结束。结果在下面的「结果」里；想接着做，就在同一个会话里写下一句，或点结果里的「接着做」。');
-      if (finalWord === 'done') toast('任务完成', 'ok');
-      else if (finalWord === 'failed') toast('任务失败，看看结果里的原因', 'err');
+          ? t('finish.note.cancelled')
+          : t('finish.note.done'));
+      if (finalWord === 'done') toast(t('finish.toast.done'), 'ok');
+      else if (finalWord === 'failed') toast(t('finish.toast.failed'), 'err');
     } finally {
       if (state.taskId === taskId) {
         // The result phase locked the button; the run is over, so give it back.
@@ -3480,19 +4468,19 @@
     if (!stats) return;
     const counters = stats.stats || {};
     const chips = [];
-    if (stats.elapsedMs != null) chips.push(['耗时', fmtDuration(stats.elapsedMs)]);
-    if (counters.rounds) chips.push(['轮数', String(counters.rounds)]);
+    if (stats.elapsedMs != null) chips.push([t('stat.elapsed'), fmtDuration(stats.elapsedMs)]);
+    if (counters.rounds) chips.push([t('stat.rounds'), String(counters.rounds)]);
     if (counters.toolCalls) {
-      chips.push(['工具调用', counters.toolCalls +
-        (counters.toolFailures ? '（' + counters.toolFailures + ' 次失败）' : '')]);
+      chips.push([t('stat.tool_calls'), String(counters.toolCalls) +
+        (counters.toolFailures ? t('stat.tool_failures', { count: counters.toolFailures }) : '')]);
     }
     if (counters.totalTokens) {
       chips.push(['tokens', fmtTokens(counters.totalTokens)]);
       if (counters.cacheReported && counters.inputTokens && counters.cachedInputTokens > 0) {
-        chips.push(['缓存命中', Math.round(100 * counters.cachedInputTokens / counters.inputTokens) + '%']);
+        chips.push([t('stat.cache_hit'), Math.round(100 * counters.cachedInputTokens / counters.inputTokens) + '%']);
       }
     } else if (counters.modelRequests) {
-      chips.push(['模型请求', counters.modelRequests + ' 次']);
+      chips.push([t('stat.model_requests'), t('stat.request_count', { count: counters.modelRequests })]);
     }
     chips.forEach(([label, value]) => {
       const chip = el('span', 'stat-chip');
@@ -3542,7 +4530,7 @@
     icon.title = statusText(word);
     // The model's title names the task; without one the instruction does, more quietly.
     const heading = $('resultTitle');
-    heading.textContent = state.taskTitle || shorten(state.taskText, 80) || '结果';
+    heading.textContent = state.taskTitle || shorten(state.taskText, 80) || t('result.title');
     heading.classList.toggle('fallback', !state.taskTitle);
     heading.title = state.taskText || '';
     // The instruction stays visible under the title, so the outcome is never read out of
@@ -3559,18 +4547,18 @@
     const code = (state.failure && state.failure.errorCode) || (status && status.errorCode);
     const alert = el('div', 'alert');
     const title = el('div', 'alert-title');
-    title.appendChild(el('b', '', '任务失败'));
+    title.appendChild(el('b', '', t('step.lifecycle.failed')));
     if (code) title.appendChild(el('span', 'alert-code', code));
     alert.appendChild(title);
     alert.appendChild(el('div', 'alert-reason', text));
     const hint = failureHint(text, code);
-    if (hint) alert.appendChild(el('div', 'alert-hint', '可以这样处理：' + hint));
+    if (hint) alert.appendChild(el('div', 'alert-hint', t('step.hint.inline') + hint));
     if (state.lastTaskText) {
       const actions = el('div', 'alert-actions');
-      const retry = el('button', 'btn small', '重试这个任务');
+      const retry = el('button', 'btn small', t('result.retry'));
       retry.type = 'button';
       retry.addEventListener('click', () => {
-        toast('重新执行同一个任务', 'ok');
+        toast(t('result.retry.toast'), 'ok');
         startTask(state.lastTaskText);
       });
       actions.appendChild(retry);
@@ -3590,12 +4578,12 @@
     renderResultHeading(word);
 
     const failureText = (state.failure && state.failure.text) ||
-      (status && status.message) || '任务没有正常完成，具体原因见上面的步骤。';
+      (status && status.message) || t('result.failure.fallback');
     if (word === 'failed') body.appendChild(renderFailure(failureText, status));
 
     if (!result) {
-      body.appendChild(section('结论', el('p', 'answer-empty',
-        '没有拿到结构化结果。上面的「执行过程」就是它这次做的全部动作；失败原因通常写在红色提示里。'),
+      body.appendChild(section(t('section.conclusion'), el('p', 'answer-empty',
+        t('result.no_result_hint')),
         { cls: 'answer-section' }));
       $('rawJson').textContent = status ? JSON.stringify(status, null, 2) : '';
       // Without a structured result the step log is the evidence: leave it open.
@@ -3618,18 +4606,18 @@
     if (primaryText) {
       const md = el('div', 'markdown answer-body');
       md.appendChild(renderMarkdown(primaryText));
-      body.appendChild(section(word === 'failed' ? '中断前的输出' : '结论', md, { cls: 'answer-section' }));
+      body.appendChild(section(word === 'failed' ? t('result.partial_output') : t('section.conclusion'), md, { cls: 'answer-section' }));
     } else if (word !== 'failed') {
-      body.appendChild(section('结论', el('p', 'answer-empty', '模型没有留下文字结论，下面是它整理出的结构化结果。'),
+      body.appendChild(section(t('section.conclusion'), el('p', 'answer-empty', t('result.no_text_answer')),
         { cls: 'answer-section' }));
     }
     if (answer && summary && !sameAnswer(answer, summary)) {
       const fold = el('details', 'more');
-      fold.appendChild(el('summary', '', '引擎记录的摘要（' + fmtChars(summary) + '）'));
+      fold.appendChild(el('summary', '', t('result.engine_summary', { chars: fmtChars(summary) })));
       const md = el('div', 'markdown');
       md.appendChild(renderMarkdown(summary));
       fold.appendChild(md);
-      body.appendChild(section('任务摘要', fold, { cls: 'sec-summary' }));
+      body.appendChild(section(t('section.summary'), fold, { cls: 'sec-summary' }));
     }
 
     // Next actions sit right under the answer: they are what the reader does with it.
@@ -3640,16 +4628,16 @@
         if (!text) return;
         const button = el('button', 'next');
         button.type = 'button';
-        button.title = '点击直接执行：' + text;
+        button.title = t('result.next.title', { text });
         button.appendChild(el('span', 'next-text', text));
-        button.appendChild(el('span', 'next-go', '执行 →'));
+        button.appendChild(el('span', 'next-go', t('result.next.go')));
         button.addEventListener('click', () => {
-          toast('已开始：' + shorten(text, 60), 'ok');
+          toast(t('result.next.started', { text: shorten(text, 60) }), 'ok');
           startTask(text);
         });
         next.appendChild(button);
       });
-      if (next.children.length) body.appendChild(section('接着做（点一下直接执行）', next, { cls: 'sec-next' }));
+      if (next.children.length) body.appendChild(section(t('result.next.section'), next, { cls: 'sec-next' }));
     }
 
     // --- Evidence: two-up cards; wide tables and logs span both columns ---
@@ -3657,7 +4645,7 @@
     if (Array.isArray(result.keyFindings) && result.keyFindings.length) {
       const list = el('ul');
       result.keyFindings.forEach((item) => list.appendChild(el('li', '', item)));
-      grid.appendChild(section('关键发现', list, { cls: 'sec-findings', wide: true }));
+      grid.appendChild(section(t('section.findings'), list, { cls: 'sec-findings', wide: true }));
     }
     if (result.fields && Object.keys(result.fields).length) {
       const table = el('table');
@@ -3667,17 +4655,17 @@
         row.appendChild(el('td', '', value));
         table.appendChild(row);
       });
-      grid.appendChild(section('字段', table, { cls: 'sec-fields' }));
+      grid.appendChild(section(t('section.fields'), table, { cls: 'sec-fields' }));
     }
     if (Array.isArray(result.filesChanged) && result.filesChanged.length) {
       const list = el('ul');
       result.filesChanged.forEach((file) => list.appendChild(el('li', 'files', file)));
-      grid.appendChild(section('写出的文件', list, { cls: 'sec-files', collapsed: true }));
+      grid.appendChild(section(t('section.files'), list, { cls: 'sec-files', collapsed: true }));
     }
     if (Array.isArray(result.problems) && result.problems.length) {
       const list = el('ul');
       result.problems.forEach((problem) => list.appendChild(el('li', '', problem)));
-      grid.appendChild(section('遗留问题', list, { cls: 'sec-problems', wide: true }));
+      grid.appendChild(section(t('section.problems'), list, { cls: 'sec-problems', wide: true }));
     }
     if (Array.isArray(result.links) && result.links.length) {
       const list = el('ul');
@@ -3694,18 +4682,18 @@
         }
         list.appendChild(item);
       });
-      grid.appendChild(section('链接', list, { cls: 'sec-links' }));
+      grid.appendChild(section(t('section.links'), list, { cls: 'sec-links' }));
     }
     if (result.workspace) {
       const path = el('div', 'path');
       path.appendChild(el('code', '', result.workspace));
-      const copy = el('button', 'btn small ghost', '复制路径');
+      const copy = el('button', 'btn small ghost', t('result.copy_path'));
       copy.type = 'button';
       copy.addEventListener('click', async () => {
-        toast((await copyText(result.workspace)) ? '路径已复制' : '复制失败，请手动选中', 'ok');
+        toast((await copyText(result.workspace)) ? t('result.path_copied') : t('copy.failed'), 'ok');
       });
       path.appendChild(copy);
-      grid.appendChild(section('工作目录', path, { cls: 'sec-workspace', collapsed: true }));
+      grid.appendChild(section(t('section.workspace'), path, { cls: 'sec-workspace', collapsed: true }));
     }
 
     // --- Fields the backend already computed ---
@@ -3729,7 +4717,7 @@
         tbody.appendChild(tr);
       });
       table.appendChild(tbody);
-      grid.appendChild(section('SQL 查询结果（' + Math.min(result.xsqlResultSet.length, 500) + ' 行）', table, { cls: 'sec-sql', wide: true }));
+      grid.appendChild(section(t('section.sql_rows', { count: Math.min(result.xsqlResultSet.length, 500) }), table, { cls: 'sec-sql', wide: true }));
     }
 
     // pageSummary — the page-level compress. Only show if the answer did not already cover it.
@@ -3737,7 +4725,7 @@
         !(answer && sameAnswer(answer, String(result.pageSummary)))) {
       const mdWrap = el('div', 'markdown');
       mdWrap.appendChild(renderMarkdown(result.pageSummary));
-      grid.appendChild(section('页面摘要', mdWrap, { cls: 'sec-page', wide: true }));
+      grid.appendChild(section(t('section.page_summary'), mdWrap, { cls: 'sec-page', wide: true }));
     }
 
     // timings — how the run spent its time, if the backend broke it down.
@@ -3761,19 +4749,19 @@
       });
       const box = document.createDocumentFragment();
       box.appendChild(chips);
-      grid.appendChild(section('耗时拆分', box, { cls: 'sec-timings', collapsed: true }));
+      grid.appendChild(section(t('section.timings'), box, { cls: 'sec-timings', collapsed: true }));
     }
 
     // failureDetail — structured failure evidence from the finish gate / repair loop.
     if (failureText && result.failureDetail && typeof result.failureDetail === 'object' &&
         Object.keys(result.failureDetail).length && word === 'failed') {
       const details = el('details', 'more');
-      const label = el('summary', '', '结构化失败证据（系统判定）');
+      const label = el('summary', '', t('section.failure_evidence_detail'));
       details.appendChild(label);
       const pre = el('pre');
       pre.textContent = JSON.stringify(result.failureDetail, null, 2);
       details.appendChild(pre);
-      grid.appendChild(section('系统判定的失败证据', details, { cls: 'sec-evidence', wide: true }));
+      grid.appendChild(section(t('section.evidence'), details, { cls: 'sec-evidence', wide: true }));
     }
 
     if (grid.children.length) body.appendChild(grid);
@@ -3796,25 +4784,26 @@
 
   function failureHint(text, code) {
     const value = String(text || '').toLowerCase();
-    if (code === 'ROUTE') return '后端没有这个接口，可能是版本太旧：升级后会恢复。';
-    if (/连不上后端|请求超时/.test(text || '')) {
-      return '确认后端在运行：在终端执行 browser4-cli open https://example.com（源码树用 pwsh ./b4w.ps1 open https://example.com），再点「重新检测」。';
+    if (code === 'ROUTE') return t('hint.route');
+    // Matches the backend's own wording in both languages; it is not UI copy.
+    if (/连不上后端|请求超时|cannot reach|timed out/i.test(text || '')) {
+      return t('hint.no_backend');
     }
     if (code === 'TOKEN_BUDGET') {
-      return 'Token 预算用完了。可以在终端用 agent run --token-budget <更大的数> 继续，或把任务拆小。';
+      return t('hint.token_budget');
     }
     if (code === 'NOOP_LIMIT') {
-      return '连续几轮没有进展，引擎主动停了。把任务说得更具体，或先在终端 agent run -i 里试。';
+      return t('hint.noop_limit');
     }
-    if (code === 'CANCELLED') return '任务是你自己停掉的，已完成的部分仍在上面。';
+    if (code === 'CANCELLED') return t('hint.cancelled');
     if (value.includes('llm') || value.includes('api key') || value.includes('no model') || value.includes('model is not configured')) {
-      return '后端还没配置模型 Key。设置 DEEPSEEK_API_KEY / OPENROUTER_API_KEY 等环境变量后重启后端。';
+      return t('hint.missing_key');
     }
     if (value.includes('approval') || value.includes('access') || value.includes('permission')) {
-      return '任务需要授权。请在终端 agent run -i 里逐项审批，网页控制台不能代为批准。';
+      return t('hint.needs_approval');
     }
     if (value.includes('browser') || value.includes('chrome') || value.includes('cdp')) {
-      return '浏览器可能没启动或端口被占用。打开「状态面板」看看，或重启后端。';
+      return t('hint.browser');
     }
     return null;
   }
@@ -3825,7 +4814,7 @@
   /** Send the composer text to the running task instead of starting a new one. */
   async function sendSteer(text) {
     if (!state.running || !state.taskId) {
-      toast('当前没有在跑的任务；直接把它写成新任务吧', 'warn');
+      toast(t('steer.no_task'), 'warn');
       return false;
     }
     if (state.steering) return false;
@@ -3841,14 +4830,14 @@
       if (payload && payload.accepted) {
         $('taskInput').value = '';
         autoGrow();
-        toast((payload.message || '已排队') + ' · 生效后会在步骤里出现', 'ok');
+        toast((payload.message || t('steer.queued')) + t('steer.accepted_suffix'), 'ok');
         return true;
       }
       // The text stays in the composer: the task ended while the user was typing.
-      toast((payload && payload.message) || '任务已结束，这句没有送到', 'warn');
+      toast((payload && payload.message) || t('steer.not_delivered'), 'warn');
       return false;
     } catch (error) {
-      toast('插话失败：' + friendlyError(error), 'err');
+      toast(t('steer.failed', { reason: friendlyError(error) }), 'err');
       return false;
     } finally {
       state.steering = false;
@@ -3860,23 +4849,23 @@
 
   async function cancelTask() {
     if (!state.running || !state.taskId) {
-      toast('当前没有在跑的任务', 'warn');
+      toast(t('cancel.no_task'), 'warn');
       return;
     }
-    const ok = await confirmWithTimeout('停止这个任务？',
-      '已经做出的修改不会回滚，但你会立刻拿回控制权。任务会在下一个检查点退出。',
+    const ok = await confirmWithTimeout(t('cancel.confirm.title'),
+      t('cancel.confirm.body'),
       { timeoutMs: 2500, danger: true });
     if (!ok) return;
     try {
       const payload = await apiJson(cancelPath(), { method: 'POST' }, 15000);
       if (payload && payload.cancelled) {
-        toast('已请求停止，等它收尾…', 'warn');
-        setLiveNote('正在停止…（agent 会在下一个检查点退出）');
+        toast(t('cancel.requested'), 'warn');
+        setLiveNote(t('cancel.stopping'));
       } else if (payload && payload.message) {
         toast(payload.message, 'warn');
       }
     } catch (error) {
-      toast('停止失败：' + friendlyError(error), 'err');
+      toast(t('cancel.failed', { reason: friendlyError(error) }), 'err');
     }
   }
 
@@ -3896,25 +4885,25 @@
     const timeoutMs = options.timeoutMs || 0;
     return new Promise((resolve) => {
       const d = $('confirmDialog');
-      $('confirmTitle').textContent = title || '确认';
+      $('confirmTitle').textContent = title || t('confirm.ok');
       $('confirmBody').textContent = body || '';
       const okBtn = $('confirmOk');
-      okBtn.textContent = options.okText || '确认';
+      okBtn.textContent = options.okText || t('confirm.ok');
       okBtn.classList.toggle('danger', !!options.danger);
       const cancelBtn = $('confirmCancel');
-      cancelBtn.textContent = options.cancelText || '取消';
+      cancelBtn.textContent = options.cancelText || t('confirm.cancel');
       const countdown = $('confirmCountdown');
       let remaining = Math.ceil(timeoutMs / 1000);
       let intervalId = null;
       if (timeoutMs > 0) {
-        countdown.textContent = '(' + remaining + ' 秒后自动取消)';
+        countdown.textContent = t('confirm.auto_cancel', { count: remaining });
         intervalId = setInterval(() => {
           remaining -= 1;
           if (remaining <= 0) {
             clearInterval(intervalId); intervalId = null;
-            countdown.textContent = '(自动取消)';
+            countdown.textContent = t('confirm.auto_cancel.final');
           } else {
-            countdown.textContent = '(' + remaining + ' 秒后自动取消)';
+            countdown.textContent = t('confirm.auto_cancel', { count: remaining });
           }
         }, 1000);
         setTimeout(() => {
@@ -3958,12 +4947,12 @@
     if (!toggle) return;
     const followUp = toggle.checked;
     $('followupLabel').textContent = followUp
-      ? '等这一步做完再继续'
-      : '这句立刻生效（纠正当前步骤）';
+      ? t('followup.mode.queue')
+      : t('followup.label');
     if (announce) {
       toast(followUp
-        ? '已切换：这句话会排队，等当前这一步做完后再作为下一步指令交给 agent'
-        : '已切换：这句话会立刻交给 agent，用来纠正正在进行的这一步', 'ok');
+        ? t('followup.switched.queue')
+        : t('followup.switched.steer'), 'ok');
     }
   }
 
@@ -3972,7 +4961,7 @@
     show($('runningOptions'), running);
     show($('examples'), !running);
     $('submitBtn').disabled = false;
-    $('taskInput').placeholder = running ? STEER_PLACEHOLDER : TASK_PLACEHOLDER;
+    $('taskInput').placeholder = composerPlaceholder(running);
     $('runPill').classList.toggle('pulse', running);
     document.querySelectorAll('#examples .ex').forEach((button) => { button.disabled = running; });
     syncSubmitButton();
@@ -3995,9 +4984,9 @@
     btn.classList.toggle('stop', stop);
     btn.textContent = stop ? '■' : '↑';
     btn.title = stop
-      ? '停止任务'
-      : (running ? '发送插话（Enter）' : '开始任务（Enter）');
-    btn.setAttribute('aria-label', stop ? '停止任务' : (running ? '发送' : '开始任务'));
+      ? t('run.stop')
+      : (running ? t('composer.steer.title') : t('composer.submit.title'));
+    btn.setAttribute('aria-label', stop ? t('run.stop') : (running ? t('composer.steer.aria') : t('composer.submit.aria')));
   }
 
   /** Control the submit button text + optional spinner for loading states. */
@@ -4033,9 +5022,9 @@
     empty.id = 'stepsEmpty';
     empty.appendChild(el('div', 'empty-icon', '🤖'));
     const headline = el('p');
-    headline.appendChild(el('b', '', '它会在浏览器里替你做。'));
+    headline.appendChild(el('b', '', t('run.empty.title')));
     empty.appendChild(headline);
-    empty.appendChild(el('p', 'muted', '模型每一步打算做什么会出现在这里；具体的工具调用折叠在每一步里，想看再展开。'));
+    empty.appendChild(el('p', 'muted', t('run.empty.subtitle')));
     $('steps').appendChild(empty);
 
     show($('resultCard'), false);
@@ -4045,13 +5034,13 @@
     $('elapsed').textContent = '';
     $('heartbeat').textContent = '';
     $('stepCount').textContent = '';
-    setLiveNote('还没有任务。在下面写一句话就开始。');
+    setLiveNote(t('run.live_note.no_task'));
     $('resultBody').innerHTML = '';
     $('resultStats').innerHTML = '';
     $('rawJson').textContent = '';
     resetTaskTitle();
     updateRunIntentLine('');
-    $('taskInput').placeholder = TASK_PLACEHOLDER;
+    $('taskInput').placeholder = t('task.placeholder');
     setRunPill('idle');
     setRunningUi(false);
   }
@@ -4062,7 +5051,7 @@
   async function loadExistingTask(taskId) {
     if (!taskId) return;
     if (state.running) {
-      toast('先等当前任务结束，或点「停止任务」', 'warn');
+      toast(t('load.busy'), 'warn');
       return;
     }
     resetRunUi();
@@ -4073,13 +5062,13 @@
     state.startedAt = Date.now();
     state.lastEventAt = Date.now();
     setRunningUi(true);
-    setLiveNote('正在读取任务 ' + taskId.slice(0, 8) + '…');
+    setLiveNote(t('load.reading', { id: taskId.slice(0, 8) }));
     // The session tree already knows what this task was asked to do: name the panel with
     // it until the model's title arrives (from the status envelope or the replayed log).
     const known = findKnownTask(taskId);
     state.taskText = (known && known.instruction) || '';
     if (known && known.title) setTaskTitle(known.title);
-    else showPendingTitle(state.taskText || '任务 ' + taskId.slice(0, 8));
+    else showPendingTitle(state.taskText || t('load.task_label', { id: taskId.slice(0, 8) }));
     syncUrl();
     try {
       const status = await apiJson(statusPath(), {}, 10000);
@@ -4089,8 +5078,8 @@
       // makes the result readable, and an empty log simply means the backend no
       // longer has them (the terminal event then arrives from the polling fallback).
       setLiveNote(status && status.isDone
-        ? '正在读取这个任务已经做过的步骤…'
-        : '已连接到任务 ' + taskId.slice(0, 8) + '，正在同步它已经做过的步骤…');
+        ? t('load.replay_done')
+        : t('load.replay_running', { id: taskId.slice(0, 8) }));
       startFollowing();
       startTicker();
     } catch (error) {
@@ -4098,12 +5087,12 @@
         state.running = false;
         setRunningUi(false);
         setRunPill('notfound');
-        setLiveNote('找不到这个任务。确认「会话」选对了，或者它已经被后端清理。', true);
+        setLiveNote(t('load.not_found'), true);
       } else {
         state.running = false;
         setRunningUi(false);
         setRunPill('failed');
-        setLiveNote('读取任务失败：' + friendlyError(error), true);
+        setLiveNote(t('load.failed', { reason: friendlyError(error) }), true);
       }
     }
   }
@@ -4177,7 +5166,7 @@
       if (!group.temporary && group.path) paths.push(group.path);
     });
     clear(select);
-    const fallback = el('option', '', '临时工作区');
+    const fallback = el('option', '', t('workspace.temporary'));
     fallback.value = '';
     select.appendChild(fallback);
     paths.forEach((path) => {
@@ -4189,16 +5178,16 @@
       const hint = document.createElement('option');
       hint.value = '';
       hint.disabled = true;
-      hint.textContent = '（还没有历史工作区）';
+      hint.textContent = t('workspace.none');
       hint.style.color = 'var(--muted2)';
       select.appendChild(hint);
     }
     if (current && !paths.includes(current)) {
-      const stale = el('option', '', current + '（不在当前会话列表里）');
+      const stale = el('option', '', t('workspace.stale', { path: current }));
       stale.value = current;
       select.appendChild(stale);
     }
-    const browse = el('option', '', '📁 浏览文件夹…');
+    const browse = el('option', '', t('workspace.browse'));
     browse.value = '__browse__';
     select.appendChild(browse);
     select.value = current;
@@ -4219,7 +5208,7 @@
     if (!list) return;
 
     // Loading placeholder
-    list.innerHTML = '<div class="browsers-loading">加载中…</div>';
+    list.innerHTML = '<div class="browsers-loading">' + t('browsers.loading') + '</div>';
 
     let data;
     try {
@@ -4231,7 +5220,8 @@
       // Fallback to cached data if a previous fetch succeeded
       if (_browsersCache) data = _browsersCache;
       else {
-        list.innerHTML = '<div class="browsers-error">加载失败：' + (err && err.message ? err.message : String(err)) + '</div>';
+        list.innerHTML = '<div class="browsers-error">'
+          + t('browsers.load_failed', { reason: err && err.message ? err.message : String(err) }) + '</div>';
         if (count) count.textContent = '—';
         return;
       }
@@ -4263,23 +5253,24 @@
     // ---------- Section 1: Extension 已连接浏览器 ----------
     if (extItems.length > 0) {
       list.appendChild(el('div', 'browser-section-title',
-        'Browser4 Extension 接入 · ' + extItems.length + ' 个' +
-        (ext.connectedCount ? '（已连接 ' + ext.connectedCount : '') +
-        (ext.pendingCount ? '，等待中 ' + ext.pendingCount : '') +
-        (ext.connectedCount || ext.pendingCount ? '）' : '')));
+        (ext.connectedCount || ext.pendingCount)
+          ? t('browsers.ext.title_detail', {
+            total: extItems.length, connected: ext.connectedCount || 0, pending: ext.pendingCount || 0,
+          })
+          : t('browsers.ext.title', { count: extItems.length })));
 
       extItems.forEach((e) => {
         const card = el('div', 'browser-card' + (e.connected ? '' : ' pending'), '');
         const header = el('div', 'browser-card-header', '');
         header.appendChild(el('div', 'browser-icon', iconForFamily(e.family)));
-        const displayName = e.name || (e.family ? (e.family.charAt(0).toUpperCase() + e.family.slice(1)) : '浏览器');
+        const displayName = e.name || (e.family ? (e.family.charAt(0).toUpperCase() + e.family.slice(1)) : t('browsers.browser'));
         header.appendChild(el('div', 'browser-name', displayName));
         const badges = el('div', 'browser-badges', '');
         badges.appendChild(el('span', 'browser-ext-badge', 'Extension'));
         if (e.connected) {
-          badges.appendChild(el('span', 'badge ok', '已连接'));
+          badges.appendChild(el('span', 'badge ok', t('browsers.connected')));
         } else {
-          badges.appendChild(el('span', 'badge busy', '等待中'));
+          badges.appendChild(el('span', 'badge busy', t('browsers.pending')));
         }
         header.appendChild(badges);
         card.appendChild(header);
@@ -4287,36 +5278,32 @@
         const meta = el('div', 'browser-card-meta', '');
         if (e.version || e.family) {
           const verRow = el('div', 'browser-path', '');
-          verRow.appendChild(el('span', 'browser-path-label', '版本:'));
+          verRow.appendChild(el('span', 'browser-path-label', t('browsers.version')));
           verRow.appendChild(el('span', 'browser-path exists',
-            (e.name || e.family || '浏览器') + (e.version ? ' ' + e.version : '')));
+            (e.name || e.family || t('browsers.browser')) + (e.version ? ' ' + e.version : '')));
           meta.appendChild(verRow);
         }
         const sessionRow = el('div', 'browser-path', '');
-        sessionRow.appendChild(el('span', 'browser-path-label', '会话:'));
+        sessionRow.appendChild(el('span', 'browser-path-label', t('browsers.session')));
         sessionRow.appendChild(el('span', 'browser-path unknown',
           e.sessionId.slice(0, 8) + '…'));
         meta.appendChild(sessionRow);
         if (e.attachChannel) {
           const hintRow = el('div', 'browser-path', '');
-          hintRow.appendChild(el('span', 'browser-path-label', '请求通道:'));
+          hintRow.appendChild(el('span', 'browser-path-label', t('browsers.channel')));
           hintRow.appendChild(el('span', 'browser-path unknown', e.attachChannel));
           meta.appendChild(hintRow);
         }
         if (!e.connected) {
-          const tipRow = el('div', 'browser-ext-wait',
-            'Browser4 Extension 尚未连接，在浏览器中打开扩展并点「连接」按钮。');
+          const tipRow = el('div', 'browser-ext-wait', t('browsers.ext.wait'));
           meta.appendChild(tipRow);
         }
         card.appendChild(meta);
         list.appendChild(card);
       });
     } else {
-      // 提示：还没有 Extension 连接
-      list.appendChild(el('div', 'browser-section-title', 'Browser4 Extension 接入'));
-      const hint = el('div', 'browser-ext-wait',
-        '通过 Browser4 Chrome/Edge 扩展连接后，这里会显示它接入的浏览器。' +
-        ' 可用 browser4-cli attach --extension 创建等待连接的会话。');
+      list.appendChild(el('div', 'browser-section-title', t('browsers.ext.section')));
+      const hint = el('div', 'browser-ext-wait', t('browsers.ext.hint'));
       hint.style.border = '1px dashed var(--border-soft)';
       hint.style.borderRadius = '9px';
       hint.style.padding = '10px 12px';
@@ -4326,7 +5313,7 @@
 
     // ---------- Section 2: 已注册二进制通道 ----------
     if (binaryItems.length > 0) {
-      list.appendChild(el('div', 'browser-section-title', '已注册浏览器通道 · ' + binaryItems.length + ' 个'));
+      list.appendChild(el('div', 'browser-section-title', t('browsers.registered', { count: binaryItems.length })));
       binaryItems.forEach((b) => {
         const card = el('div', 'browser-card', '');
         // header row: icon + name + badges
@@ -4336,14 +5323,14 @@
         const badges = el('div', 'browser-badges', '');
         // Stealth badge
         const stealth = el('span', 'badge ' + (b.stealthInjectable ? 'busy' : 'info'),
-          b.stealthInjectable ? 'Stealth' : '指纹');
+          b.stealthInjectable ? 'Stealth' : t('browsers.fingerprint'));
         badges.appendChild(stealth);
         // Source badge
-        const src = el('span', 'badge', b.source === 'config' ? '配置' : '内建');
+        const src = el('span', 'badge', b.source === 'config' ? t('browsers.source.config') : t('browsers.source.builtin'));
         badges.appendChild(src);
         // Binary exists badge
-        if (b.binaryExists === true) badges.appendChild(el('span', 'badge ok', '已安装'));
-        else if (b.binaryExists === false) badges.appendChild(el('span', 'badge err', '未找到'));
+        if (b.binaryExists === true) badges.appendChild(el('span', 'badge ok', t('browsers.installed')));
+        else if (b.binaryExists === false) badges.appendChild(el('span', 'badge err', t('browsers.not_found')));
         header.appendChild(badges);
         card.appendChild(header);
 
@@ -4355,14 +5342,14 @@
         });
         meta.appendChild(aliasesRow);
         const pathRow = el('div', 'browser-path', '');
-        const label = el('span', 'browser-path-label', '二进制:');
+        const label = el('span', 'browser-path-label', t('browsers.binary'));
         pathRow.appendChild(label);
         if (b.binaryPath) {
           pathRow.appendChild(el('span',
             'browser-path ' + (b.binaryExists ? 'exists' : 'missing'),
             b.binaryPath));
         } else {
-          const tip = b.binaryExists === null ? '（由外部库自动查找，未显式配置路径）' : '（二进制不可访问）';
+          const tip = b.binaryExists === null ? t('browsers.binary.auto') : t('browsers.binary.inaccessible');
           pathRow.appendChild(el('span', 'browser-path unknown', tip));
         }
         meta.appendChild(pathRow);
@@ -4371,7 +5358,7 @@
         list.appendChild(card);
       });
     } else if (extItems.length === 0) {
-      list.appendChild(el('div', 'browsers-empty', '还没有注册的浏览器通道'));
+      list.appendChild(el('div', 'browsers-empty', t('browsers.none')));
     }
   }
 
@@ -4416,7 +5403,7 @@
     const box = $('folderList');
     clear(box);
     const pathLabel = $('folderPath');
-    pathLabel.textContent = listing.path || '起始位置';
+    pathLabel.textContent = listing.path || t('folder.start');
     pathLabel.title = listing.path || '';
     folderPicker.path = listing.path || null;
     folderPicker.parent = listing.parent || null;
@@ -4424,11 +5411,11 @@
     // Nothing is "picked" at the roots level: the operator must walk into a folder first.
     $('folderPickBtn').disabled = !listing.path;
     if (listing.error) setFolderHint(listing.error, true);
-    else setFolderHint(listing.path ? '' : '先选一个位置，再逐级进入文件夹', false);
+    else setFolderHint(listing.path ? '' : t('folder.hint.pick'), false);
 
     const entries = listing.entries || [];
     if (entries.length === 0) {
-      const empty = el('div', 'folder-empty', listing.path ? '这个文件夹里没有子文件夹' : '没有可用的位置');
+      const empty = el('div', 'folder-empty', listing.path ? t('folder.empty.sub') : t('folder.empty.roots'));
       box.appendChild(empty);
       return;
     }
@@ -4438,7 +5425,7 @@
       row.title = entry.path;
       row.appendChild(el('span', '', '📁'));
       row.appendChild(el('span', 'folder-row-name', entry.name));
-      row.appendChild(el('span', 'folder-row-go', '进入 ›'));
+      row.appendChild(el('span', 'folder-row-go', t('folder.enter')));
       row.addEventListener('click', () => { void loadFolder(entry.path); });
       box.appendChild(row);
     });
@@ -4448,7 +5435,7 @@
     if (folderPicker.busy) return;
     folderPicker.busy = true;
     const box = $('folderList');
-    setFolderHint('正在读取…', false);
+    setFolderHint(t('folder.loading'), false);
     try {
       const query = path ? '?path=' + enc(path) : '';
       const response = await apiFetch('/api/system/fs/list' + query, {}, 10000);
@@ -4462,7 +5449,7 @@
       }
       renderFolderEntries(body || { entries: [] });
     } catch (error) {
-      setFolderHint('读取失败：' + friendlyError(error), true);
+      setFolderHint(t('folder.load_failed', { reason: friendlyError(error) }), true);
     } finally {
       folderPicker.busy = false;
     }
@@ -4472,7 +5459,7 @@
     const dialog = $('folderDialog');
     if (!dialog) return;
     clear($('folderList'));
-    setFolderHint('正在读取…', false);
+    setFolderHint(t('folder.loading'), false);
     if (typeof dialog.showModal === 'function') dialog.showModal();
     else dialog.setAttribute('open', '');
     // Resume where the current workspace is; fall back to the roots list.
@@ -4499,7 +5486,7 @@
       setWorkspace(folderPicker.path);
       renderWorkspaceOptions();
       closeFolderPicker();
-      toast('工作区设为 ' + folderPicker.path, 'ok');
+      toast(t('workspace.set', { path: folderPicker.path }), 'ok');
     });
     dialog.addEventListener('click', (event) => {
       if (event.target === dialog) closeFolderPicker();
@@ -4509,7 +5496,7 @@
   /** The composer shows which session the next task joins (it is also in the sidebar). */
   function syncComposerSession() {
     const label = $('composerSession');
-    if (label) label.textContent = '会话 ' + sessionDisplayName(state.session);
+    if (label) label.textContent = t('session.label', { name: sessionDisplayName(state.session) });
   }
 
   /**
@@ -4548,18 +5535,18 @@
   /** The label the sidebar shows: the backend's anonymous pool gets a readable name. */
   function sessionDisplayName(sessionId) {
     const id = String(sessionId || '');
-    if (id === 'DEFAULT') return '默认会话';
+    if (id === 'DEFAULT') return t('session.default');
     return shortSessionName(id);
   }
 
   function fmtRelative(ms) {
     const value = Number(ms) || 0;
-    if (!value) return '时间未知';
+    if (!value) return t('session.time_unknown');
     const delta = Math.max(0, Date.now() - value);
-    if (delta < 60000) return '刚刚';
-    if (delta < 3600000) return Math.floor(delta / 60000) + ' 分钟前';
-    if (delta < 86400000) return Math.floor(delta / 3600000) + ' 小时前';
-    return Math.floor(delta / 86400000) + ' 天前';
+    if (delta < 60000) return t('time.just_now');
+    if (delta < 3600000) return t('time.minutes_ago', { count: Math.floor(delta / 60000) });
+    if (delta < 86400000) return t('time.hours_ago', { count: Math.floor(delta / 3600000) });
+    return t('time.days_ago', { count: Math.floor(delta / 86400000) });
   }
 
   /** Task status word the page already knows how to label (`statusText`). */
@@ -4587,7 +5574,7 @@
     if (!groups.length) {
       const empty = $('sidebarEmpty');
       if (empty) {
-        empty.textContent = '还没有会话。提交一个任务，它就会出现在这里；指定了 --workspace 的会话会归到对应的工作区。';
+        empty.textContent = t('sidebar.empty_detail');
         show(empty, true);
       }
       return;
@@ -4600,8 +5587,8 @@
       const head = el('button', 'ws-head');
       head.type = 'button';
       head.title = group.temporary
-        ? '没有指定工作区（agent run --workspace）的会话：每次任务写在自己的临时目录里'
-        : '工作区 ' + (group.path || group.name);
+        ? t('sidebar.ws.temporary_hint')
+        : t('sidebar.ws.title', { path: group.path || group.name });
       head.appendChild(el('span', 'chev', '▾'));
       head.appendChild(el('span', 'ws-name', group.name));
       head.appendChild(el('span', 'ws-badge', String(group.sessions.length)));
@@ -4653,18 +5640,18 @@
     row.setAttribute('role', 'treeitem');
     const label = sessionTaskLabel(session);
     // The session id stays reachable, but the row is named by what the session ran.
-    row.title = label ? label + '\n会话 ' + session.sessionId : session.sessionId;
+    row.title = label ? label + '\n' + t('session.label', { name: session.sessionId }) : session.sessionId;
     const top = el('div', 'sess-top');
     const dotClass = session.running ? ' running' : (session.live ? ' live' : '');
     top.appendChild(el('span', 'sess-dot' + dotClass));
     top.appendChild(el('span', 'sess-name' + (label ? ' friendly' : ''), label || sessionDisplayName(session.sessionId)));
-    if (active) top.appendChild(el('span', 'sess-now', '当前'));
+    if (active) top.appendChild(el('span', 'sess-now', t('session.current')));
     row.appendChild(top);
     const meta = [];
-    if (session.taskCount) meta.push(session.taskCount + ' 个任务');
-    else meta.push('还没有任务');
-    if (session.turnCount) meta.push(session.turnCount + ' 轮上下文');
-    if (session.running) meta.push('运行中');
+    if (session.taskCount) meta.push(t('session.task_count', { count: session.taskCount }));
+    else meta.push(t('run.no_task'));
+    if (session.turnCount) meta.push(t('session.turn_count', { count: session.turnCount }));
+    if (session.running) meta.push(t('status.running'));
     meta.push(fmtRelative(session.lastActivity));
     row.appendChild(el('div', 'sess-meta', meta.join(' · ')));
     row.addEventListener('click', () => switchSession(session.sessionId));
@@ -4696,7 +5683,7 @@
     } catch (error) {
       const empty = $('sidebarEmpty');
       if (empty) {
-        empty.textContent = '会话列表暂时读不到：' + friendlyError(error);
+        empty.textContent = t('sidebar.unavailable', { reason: friendlyError(error) });
         show(empty, true);
       }
     } finally {
@@ -4713,7 +5700,7 @@
   function switchSession(sessionId) {
     if (!sessionId) return;
     if (state.running) {
-      toast('先等当前任务结束，或点「停止任务」再切换会话', 'warn');
+      toast(t('session.busy_switch'), 'warn');
       return;
     }
     const changed = sessionId !== state.session;
@@ -4735,7 +5722,7 @@
   }
 
   async function startNewSession() {
-    if (state.running) { toast('先等任务结束或停止它', 'warn'); return; }
+    if (state.running) { toast(t('session.busy_new'), 'warn'); return; }
     state.session = newSessionId();
     writeStore(STORE_SESSION, state.session);
     // A brand-new session is the one place a workspace can still be chosen.
@@ -4750,7 +5737,7 @@
     void probeBackend(true);
     renderSessionTree();
     void loadSessions(false);
-    toast('已换到新会话 ' + state.session, 'ok');
+    toast(t('session.created', { id: state.session }), 'ok');
   }
 
   /**
@@ -4763,7 +5750,7 @@
   async function loadSessionContext(sessionId) {
     if (!sessionId) return;
     setRunPill('idle');
-    setLiveNote('正在恢复会话 ' + shortSessionName(sessionId) + ' 的上下文…');
+    setLiveNote(t('session.restoring', { name: shortSessionName(sessionId) }));
     try {
       const context = await apiJson('/api/agent/sessions/' + enc(sessionId) + '/context', {}, 10000);
       if (state.session !== sessionId) return;
@@ -4778,9 +5765,9 @@
         // Nothing to restore yet: keep the friendly empty state instead of replacing it with
         // a lone divider, and say which session the next task will join.
         setSessionNew(true);
-        setLiveNote('这个会话还没有可恢复的上下文。在下面写一句话，就会在会话 ' + shortSessionName(sessionId) + ' 里开始。');
+        setLiveNote(t('session.empty_restore', { name: shortSessionName(sessionId) }));
       } else {
-        setLiveNote('恢复会话上下文失败：' + friendlyError(error), true);
+        setLiveNote(t('session.restore_failed', { reason: friendlyError(error) }), true);
       }
     }
   }
@@ -4797,21 +5784,21 @@
 
     const head = el('div', 'restore-head');
     head.appendChild(el('span', 'restore-title', context.workspace
-      ? '工作区 · ' + context.workspace
-      : '临时工作区'));
-    if (context.temporary) head.appendChild(badge('临时', 'info'));
-    head.appendChild(badge((context.taskCount || 0) + ' 个任务'));
-    if (context.turnCount) head.appendChild(badge((context.turnCount || 0) + ' 轮上下文'));
-    if (context.compressed) head.appendChild(badge('含压缩记忆', 'info'));
+      ? t('restore.workspace', { path: context.workspace })
+      : t('workspace.temporary')));
+    if (context.temporary) head.appendChild(badge(t('restore.temporary_badge'), 'info'));
+    head.appendChild(badge(t('session.task_count', { count: context.taskCount || 0 })));
+    if (context.turnCount) head.appendChild(badge(t('session.turn_count', { count: context.turnCount || 0 })));
+    if (context.compressed) head.appendChild(badge(t('restore.compressed'), 'info'));
     const actions = el('div', 'restore-actions');
     const newest = (context.tasks || [])[0];
     if (newest) {
-      const view = el('button', 'btn small', runningTask ? '跟随运行中的任务' : '查看最新任务');
+      const view = el('button', 'btn small', runningTask ? t('restore.follow_running') : t('restore.view_latest'));
       view.type = 'button';
       view.addEventListener('click', () => { void loadExistingTask(newest.id); });
       actions.appendChild(view);
     }
-    const resume = el('button', 'btn small ghost', '在这个会话继续');
+    const resume = el('button', 'btn small ghost', t('restore.continue'));
     resume.type = 'button';
     resume.addEventListener('click', () => { $('taskInput').focus(); });
     actions.appendChild(resume);
@@ -4819,25 +5806,24 @@
     $('steps').appendChild(head);
 
     const turns = context.turns || [];
-    addDivider('会话对话 · ' + (turns.length ? turns.length + ' 轮' : '没有记录')
-      + (context.turnsTruncated ? '（更早的已省略）' : ''));
+    addDivider((turns.length ? t('restore.turns', { count: turns.length }) : t('restore.turns.none'))
+      + (context.turnsTruncated ? t('restore.turns.truncated') : ''));
     turns.forEach((turn) => addTurnRow(turn));
 
     const tasks = context.tasks || [];
     if (tasks.length) {
-      addDivider('这个会话的任务 · ' + tasks.length + (runningTask ? ' · 有任务正在运行' : ''));
+      addDivider(t('restore.tasks', { count: tasks.length }) + (runningTask ? t('restore.tasks.running') : ''));
       tasks.forEach((task) => addTaskRow(task));
     }
     updateStepCount();
-    setLiveNote(context.temporary
-      ? '已恢复会话（临时工作区）。在下面接着写，就会继续这个会话。'
-      : '已恢复会话。在下面接着写，就会继续这个会话。');
+    setLiveNote(context.temporary ? t('restore.note_temporary') : t('restore.note'));
   }
 
   function turnLabel(role) {
     return {
-      task: '任务', model: '模型', tool: '工具', result: '结果', user: '插话', outcome: '结局',
-    }[role] || (role || '记录');
+      task: t('turn.task'), model: t('turn.model'), tool: t('turn.tool'),
+      result: t('turn.result'), user: t('turn.user'), outcome: t('turn.outcome'),
+    }[role] || (role || t('turn.record'));
   }
 
   function turnIcon(role) {
@@ -4870,7 +5856,7 @@
     // The model's title names the row; the instruction it stands for is on hover.
     const open = el('button', 'linkbtn', shorten(task.title || task.instruction || task.id, 120));
     open.type = 'button';
-    open.title = (task.title && task.instruction ? task.instruction + '\n' : '') + '打开这个任务：' + task.id;
+    open.title = (task.title && task.instruction ? task.instruction + '\n' : '') + t('task.open', { id: task.id });
     open.addEventListener('click', () => { void loadExistingTask(task.id); });
     top.appendChild(open);
     const badges = el('span', 'step-badges');
@@ -4878,9 +5864,9 @@
     top.appendChild(badges);
     content.appendChild(top);
     const details = [];
-    if (task.workspace) details.push(task.workspace + (task.workspaceExplicit ? '' : '（临时目录）'));
-    if (task.filesChanged) details.push(task.filesChanged + ' 个文件');
-    if (task.finishedAt) details.push('完成于 ' + fmtRelative(task.finishedAt));
+    if (task.workspace) details.push(task.workspace + (task.workspaceExplicit ? '' : t('task.temp_dir')));
+    if (task.filesChanged) details.push(t('task.file_count', { count: task.filesChanged }));
+    if (task.finishedAt) details.push(t('task.finished_at', { time: fmtRelative(task.finishedAt) }));
     else if (task.lastActivity) details.push(fmtRelative(task.lastActivity));
     content.appendChild(el('div', 'step-detail mono', details.join(' · ')));
     row.appendChild(content);
@@ -4916,11 +5902,22 @@
     $('sessionLabel').textContent = state.session;
     syncComposerSession();
     $('backendInput').value = state.backend;
-    $('taskInput').placeholder = TASK_PLACEHOLDER;
+    $('taskInput').placeholder = t('task.placeholder');
     applyBackendLinks();
     const taskParam = params.get('task');
     if (taskParam) $('taskIdInput').value = taskParam;
-    return { taskParam };
+    // `?prompt=` carries a task text handed over from the showcase page: the composer is
+    // prefilled instead of the reader copying the prompt by hand. Drop it from the address
+    // bar afterwards so a refresh restores the (now editable) draft rather than resetting it.
+    const promptParam = params.get('prompt');
+    if (promptParam) {
+      params.delete('prompt');
+      const query = params.toString();
+      try {
+        history.replaceState(null, '', location.pathname + (query ? '?' + query : ''));
+      } catch (ignored) { /* file:// — the composer is still prefilled */ }
+    }
+    return { taskParam, promptParam };
   }
 
   function bindEvents() {
@@ -5009,7 +6006,7 @@
     function fillModelSelect(select) {
       const previous = select.value || '';
       clear(select);
-      const fallback = el('option', '', '跟随后端默认');
+      const fallback = el('option', '', t('llm.default'));
       fallback.value = '';
       select.appendChild(fallback);
       Object.keys(PROVIDER_MODELS).forEach((key) => {
@@ -5019,7 +6016,7 @@
           const opt = document.createElement('option');
           opt.value = modelPickValue(key, name);
           opt.textContent = idx === 0 ? name + '  ⭐' : name;
-          if (idx === 0) opt.title = '推荐：' + providerLabel(key) + ' 的默认模型';
+          if (idx === 0) opt.title = t('llm.model.recommended', { provider: providerLabel(key) });
           group.appendChild(opt);
         });
         select.appendChild(group);
@@ -5031,8 +6028,8 @@
     function fillEffortSelect(select) {
       const previous = select.value || '';
       clear(select);
-      EFFORT_OPTIONS.forEach(([value, label]) => {
-        const opt = el('option', '', label);
+      EFFORT_OPTIONS.forEach(([value, key]) => {
+        const opt = el('option', '', t(key));
         opt.value = value;
         select.appendChild(opt);
       });
@@ -5143,24 +6140,21 @@
 
       const line = $('apiKeyLine');
       clear(line);
-      line.appendChild(document.createTextNode('已选择 '));
+      line.appendChild(document.createTextNode(t('apikey.line.prefix')));
       line.appendChild(el('b', '', pick.model));
-      line.appendChild(document.createTextNode(
-        '（' + providerLabel(pick.provider) + '），但后端没有检测到该提供商的 API KEY。' +
-        '提交任务后模型调用会直接失败。'
-      ));
+      line.appendChild(document.createTextNode(t('apikey.line.suffix', { provider: providerLabel(pick.provider) })));
 
       const enabledPath = (status.configFile && (status.configFile.enabledPathDisplay ||
         status.configFile.enabledPath)) || '';
       const how = $('apiKeyHow');
       clear(how);
-      how.appendChild(document.createTextNode('设置环境变量 '));
+      how.appendChild(document.createTextNode(t('apikey.how.env')));
       how.appendChild(el('code', '', providerKeyName(status, pick.provider)));
-      how.appendChild(document.createTextNode(' 后重启后端；或在配置文件 '));
-      how.appendChild(el('code', '', enabledPath || '（后端 config 目录）'));
-      how.appendChild(document.createTextNode(' 中写入 '));
+      how.appendChild(document.createTextNode(t('apikey.how.after_env')));
+      how.appendChild(el('code', '', enabledPath || t('apikey.how.config_dir')));
+      how.appendChild(document.createTextNode(t('apikey.how.write')));
       how.appendChild(el('code', '', pick.provider + '.api.key=…'));
-      how.appendChild(document.createTextNode('。'));
+      how.appendChild(document.createTextNode(t('apikey.how.end')));
 
       if (typeof dialog.showModal === 'function') dialog.showModal();
       else dialog.setAttribute('open', '');
@@ -5182,7 +6176,7 @@
       applyModelPick(raw);
       const pick = parseModelPick(raw || '');
       if (pick.model) {
-        toast('模型设为 ' + providerLabel(pick.provider) + ' / ' + pick.model, 'ok');
+        toast(t('llm.toast.model', { provider: providerLabel(pick.provider), model: pick.model }), 'ok');
         void warnIfProviderKeyMissing(pick);
       }
     }
@@ -5190,7 +6184,7 @@
     function changeEffort(raw) {
       const value = raw || '';
       applyEffortPick(value);
-      if (value) toast('推理强度设为 ' + value, 'ok');
+      if (value) toast(t('llm.toast.effort', { value }), 'ok');
     }
 
     $('modelSelect').addEventListener('change', () => changeModel($('modelSelect').value));
@@ -5203,10 +6197,10 @@
       btn.addEventListener('click', () => {
         if (btn.dataset.clear === 'model') {
           applyModelPick('');
-          toast('模型已还原', 'ok');
+          toast(t('llm.toast.model_reset'), 'ok');
         } else if (btn.dataset.clear === 'effort') {
           applyEffortPick('');
-          toast('推理强度已还原', 'ok');
+          toast(t('llm.toast.effort_reset'), 'ok');
         }
       });
     });
@@ -5214,7 +6208,7 @@
     const resetLlmPicks = () => {
       applyModelPick('');
       applyEffortPick('');
-      toast('模型与推理强度已还原为后端默认', 'ok');
+      toast(t('llm.toast.reset_all'), 'ok');
     };
     $('llmResetAll').addEventListener('click', resetLlmPicks);
     $('settingsLlmReset').addEventListener('click', resetLlmPicks);
@@ -5245,33 +6239,33 @@
 
     $('copyResultBtn').addEventListener('click', async () => {
       const raw = $('rawJson').textContent;
-      if (!raw) { toast('还没有结果', 'warn'); return; }
-      toast((await copyText(raw)) ? '结果 JSON 已复制' : '复制失败，请手动选中', 'ok');
+      if (!raw) { toast(t('result.none'), 'warn'); return; }
+      toast((await copyText(raw)) ? t('copy.json_done') : t('copy.failed'), 'ok');
     });
     $('copyTextBtn').addEventListener('click', async () => {
       const text = buildResultPlainText();
-      if (!text) { toast('还没有结果', 'warn'); return; }
-      toast((await copyText(text)) ? '结果文本已复制' : '复制失败，请手动选中', 'ok');
+      if (!text) { toast(t('result.none'), 'warn'); return; }
+      toast((await copyText(text)) ? t('copy.text_done') : t('copy.failed'), 'ok');
     });
     const retryLastTaskBtn = $('retryLastTaskBtn');
     if (retryLastTaskBtn) retryLastTaskBtn.addEventListener('click', () => {
-      if (state.running) { toast('先等当前任务结束', 'warn'); return; }
+      if (state.running) { toast(t('session.busy_wait'), 'warn'); return; }
       const last = state.lastTaskText;
-      if (!last) { toast('没有记住上次的任务文本', 'warn'); return; }
-      toast('重跑：' + shorten(last, 40), 'ok');
+      if (!last) { toast(t('retry.no_text'), 'warn'); return; }
+      toast(t('retry.toast', { text: shorten(last, 40) }), 'ok');
       startTask(last);
     });
     $('downloadMdBtn').addEventListener('click', () => {
       const md = buildResultMarkdown();
-      if (!md) { toast('还没有结果', 'warn'); return; }
+      if (!md) { toast(t('result.none'), 'warn'); return; }
       // Named after the task's title when the model gave one; the id keeps it unique.
       const fname = 'browser4-' + (fileSafeTitle() || 'result-' + (state.taskId || 'result').slice(-8)) + '.md';
       downloadBlob(md, fname, 'text/markdown;charset=utf-8');
-      toast('已下载 ' + fname, 'ok');
+      toast(t('download.done', { name: fname }), 'ok');
     });
 
     $('copySessionBtn').addEventListener('click', async () => {
-      toast((await copyText(state.session)) ? '会话 ID 已复制' : '复制失败，请手动选中', 'ok');
+      toast((await copyText(state.session)) ? t('copy.session_done') : t('copy.failed'), 'ok');
     });
 
     // ---- sidebar: workspace -> session tree ----
@@ -5292,7 +6286,7 @@
       }
       setWorkspace(v);
       renderWorkspaceOptions();
-      toast(state.workspace ? '新任务会写进 ' + state.workspace : '新任务使用临时工作区', 'ok');
+      toast(state.workspace ? t('workspace.toast.set', { path: state.workspace }) : t('workspace.toast.temp'), 'ok');
     });
     $('refreshWorkspacesBtn').addEventListener('click', () => {
       void loadSessions(true);
@@ -5304,7 +6298,7 @@
       const value = $('sessionInput').value.trim();
       if (!value) { $('sessionInput').value = state.session; return; }
       if (state.running) {
-        toast('运行中的任务属于旧会话；结束后再切换', 'warn');
+        toast(t('error.busy_session'), 'warn');
         $('sessionInput').value = state.session;
         return;
       }
@@ -5326,7 +6320,7 @@
     $('saveBackendBtn').addEventListener('click', async () => {
       const value = $('backendInput').value.trim().replace(/\/+$/, '');
       if (!/^https?:\/\/[^\s]+$/i.test(value)) {
-        toast('后端地址要以 http:// 或 https:// 开头', 'err');
+        toast(t('error.address_format'), 'err');
         return;
       }
       state.backend = value;
@@ -5335,12 +6329,14 @@
       applyBackendLinks();
       syncUrl();
       const up = await probeBackend();
-      toast(up ? '已连接到 ' + value : '连不上 ' + value, up ? 'ok' : 'err');
+      toast(up
+        ? t('backend.toast.connected', { url: value })
+        : t('backend.toast.unreachable', { url: value }), up ? 'ok' : 'err');
     });
     $('loadTaskBtn').addEventListener('click', () => {
       const id = $('taskIdInput').value.trim();
       if (!id) {
-        toast('先粘贴 agent run 打印的任务 ID', 'warn');
+        toast(t('error.no_task_id'), 'warn');
         $('taskIdInput').focus();
         return;
       }
@@ -5352,7 +6348,7 @@
 
     $('retryBackendBtn').addEventListener('click', async () => {
       const up = await probeBackend();
-      toast(up ? '后端已连接' : '还是连不上：看看终端里的后端是否启动', up ? 'ok' : 'err');
+      toast(up ? t('backend.connected') : t('backend.toast.still_down'), up ? 'ok' : 'err');
     });
     $('closeBannerBtn').addEventListener('click', () => show($('backendBanner'), false));
 
@@ -5416,6 +6412,15 @@
         });
         target.appendChild(clone);
       });
+      // Last row: open the full case library (showcase page) in a new window.
+      const more = document.createElement('a');
+      more.className = 'ex';
+      more.href = './showcase.html';
+      more.target = '_blank';
+      more.rel = 'noopener';
+      more.dataset.i18n = 'fd.examples.more';
+      more.textContent = t('fd.examples.more');
+      target.appendChild(more);
     }
     populateFdExamples();
 
@@ -5448,8 +6453,15 @@
 
     $('themeSelect').addEventListener('change', (event) => {
       applyThemeChoice(event.target.value);
-      toast(event.target.value === 'light' ? '外观：浅色' :
-        event.target.value === 'dark' ? '外观：深色' : '外观：跟随系统', 'ok');
+      toast(event.target.value === 'light' ? t('ui.theme.light') :
+        event.target.value === 'dark' ? t('ui.theme.dark') : t('ui.theme.auto'), 'ok');
+    });
+
+    // Language toggle
+    $('langToggle')?.addEventListener('click', () => {
+      const next = currentLang() === 'zh' ? 'en' : 'zh';
+      setLanguage(next);
+      updateLangToggle();
     });
 
     document.addEventListener('keydown', (event) => {
@@ -5459,8 +6471,17 @@
     });
   }
 
+  function updateLangToggle() {
+    const btn = $('langToggle');
+    if (!btn) return;
+    btn.textContent = currentLang() === 'zh' ? '中文 / EN' : 'EN / 中文';
+  }
+
   async function init() {
-    const { taskParam } = readInitialState();
+    const { taskParam, promptParam } = readInitialState();
+    // Apply language before anything renders its UI state
+    applyLanguage();
+    updateLangToggle();
     initSidebar();
     // Default: the run panel lives as a slim title bar so the result owns the main area.
     setRunMinimal(state.runMinimal);
@@ -5481,9 +6502,16 @@
     renderWorkspaceOptions();
     resetRunUi();
     // Restore the empty state's text after resetRunUi rebuilt it.
-    setLiveNote('还没有任务。在下面写一句话就开始。');
+    setLiveNote(t('run.live_note.no_task'));
     observeComposer();
     restoreComposerDraft();
+    if (promptParam) {
+      // A prompt handed over from the showcase page wins over the restored draft.
+      $('taskInput').value = promptParam;
+      saveComposerDraft();
+      syncSubmitButton();
+      $('taskInput').focus();
+    }
     autoGrow();
     probeBackend(true);
     void loadSessions(true);
