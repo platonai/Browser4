@@ -3,11 +3,13 @@ package ai.platon.pulsar.protocol.browser.resolver
 import ai.platon.browser4.common.B4Constants
 import ai.platon.pulsar.common.config.ImmutableConfig
 import org.slf4j.LoggerFactory
+import java.util.ServiceConfigurationError
+import java.util.ServiceLoader
 
 /**
  * BrowserBinaryResolver 注册表。
  *
- * 解析策略（两级）：
+ * 解析策略（三级合并，按 [BrowserBinaryResolver.id] 去重）：
  *
  * 1. **配置优先** —— 启动时从全局 [ImmutableConfig] 读取
  *    `browser.channels = chrome, ego-lite, edge, ...`，为每个声明的 channel
@@ -15,11 +17,15 @@ import org.slf4j.LoggerFactory
  *    （aliases / stealth / binary / post-launch）都在
  *    `browser.channel.<name>.*` 配置块里声明。
  *
- * 2. **代码兜底** —— 对于**没有在配置里声明**的 channel，回退到内建的
- *    [DefaultChromiumBinaryResolver] 和 [EgoLiteBinaryResolver]。
+ * 2. **ServiceLoader 发现** —— 扫描 classpath 上实现了 [BrowserBinaryResolver]
+ *    的服务注册（`META-INF/services/ai.platon.pulsar.protocol.browser.resolver.BrowserBinaryResolver`）。
+ *    每个浏览器可以独立成一个 jar（类似 Spring Boot starter），在 pom.xml 里声明依赖即启用，
+ *    无需改源码、无需重新编译核心模块。
  *
- * 这样新增浏览器时只需要：在 application.properties 加 6 行配置，
- * 不需要写 Kotlin 代码、不需要重新编译、不需要改 registry。
+ * 3. **代码兜底** —— 对于配置和 ServiceLoader 都没覆盖到的 channel，回退到内建的
+ *    [DefaultChromiumBinaryResolver] 等。
+ *
+ * 同 [BrowserBinaryResolver.id] 只保留优先级最高的那个：配置 > ServiceLoader > 内建。
  *
  * 调用方：[ai.platon.pulsar.protocol.browser.impl.DefaultBrowserFactory]
  * 以及需要判断浏览器通道属性的场景（如 stealth 是否应注入）。
@@ -29,36 +35,24 @@ object BrowserBinaryResolverRegistry {
     private val logger = LoggerFactory.getLogger(BrowserBinaryResolverRegistry::class.java)
 
     /**
-     * 内建代码注册 resolver —— 作为未配置 channel 的兜底。
+     * 内建代码注册 resolver —— 作为配置和 ServiceLoader 都未覆盖时的兜底。
      *
-     * 保留六个：
-     * - Chrome（默认通道，stealthInjectable=true，二进制由外部库查找）
-     * - Ego Lite（指纹浏览器，stealthInjectable=false + WebRTC policy 硬化）
-     * - Lightpanda（非 Chromium 内核的 Rust 浏览器，stealthInjectable=true）
-     * - Brave（Chromium fork，stealthInjectable=true，跨平台查找）
-     * - Obscura（非 Chromium 内核，内建 stealth）
-     * - CloakBrowser（源码级指纹补丁的 stealth Chromium，stealthInjectable=false，
-     *   二进制由用户自备，从 `~/.cloakbrowser/chromium-*` 解析）
-     *
-     * 其余 Chromium 衍生浏览器（Edge / Vivaldi / 自定义 build …）
-     * 全部走配置驱动 —— 在 application.properties 加 browser.channel.<name>.* 即可。
+     * 所有内建 resolver 都可以被配置或 ServiceLoader 里同 id 的实现覆盖。
+     * 历史上 Brave / Ego Lite / Lightpanda / Moli / Obscura / CloakBrowser 曾
+     * 硬编码在此列表里，2026-11 起全部拆到各自的独立 jar（browser4-browser-*），
+     * 通过 ServiceLoader 发现；新增浏览器不应再往此列表添加条目，应拆成独立
+     * 模块。当前列表只保留 [DefaultChromiumBinaryResolver] 作为 Chrome 通道的兜底。
      */
     private val builtInResolvers: List<BrowserBinaryResolver> = listOf(
         DefaultChromiumBinaryResolver(),
-        EgoLiteBinaryResolver(),
-        LightpandaBinaryResolver(),
-        MoliBinaryResolver(),
-        BraveBinaryResolver(),
-        ObscuraBinaryResolver(),
-        CloakBrowserBinaryResolver(),
     )
 
     private val resolversField = mutableListOf<BrowserBinaryResolver>()
     private val resolversLock = Any()
 
     /**
-     * 最终生效的 resolver 列表：先配置驱动、后代码兜底，按 [BrowserBinaryResolver.id] 去重
-     * （配置驱动的同 id resolver 覆盖代码注册的）。
+     * 最终生效的 resolver 列表：配置 > ServiceLoader > 内建兜底，
+     * 按 [BrowserBinaryResolver.id] 全局去重。
      *
      * 首次访问时用全局 [ImmutableConfig] 加载；也可通过 [reloadFromConfig] 显式刷新
      * （测试和需要动态变更配置的场景）。
@@ -68,7 +62,17 @@ object BrowserBinaryResolverRegistry {
             if (resolversField.isEmpty()) {
                 val globalConf = ImmutableConfig(loadDefaults = true)
                 resolversField += discoverFromConfig(globalConf)
-                resolversField += merge(emptyList(), builtInResolvers).filter { !resolversField.any { r -> r.id == it.id } }
+                resolversField += discoverFromServiceLoader().filter { r -> r.id !in resolversField.map { it.id } }
+                resolversField += builtInResolvers.filter { r -> r.id !in resolversField.map { it.id } }
+                if (logger.isDebugEnabled) {
+                    logger.debug(
+                        "BrowserBinaryResolver registry loaded: {} configured, {} ServiceLoader, {} built-in → {} total",
+                        discoverFromConfig(globalConf).size,
+                        discoverFromServiceLoader().size,
+                        builtInResolvers.size,
+                        resolversField.size
+                    )
+                }
             }
             resolversField.toList()
         }
@@ -76,9 +80,11 @@ object BrowserBinaryResolverRegistry {
     /** 显式用指定 config 刷新 resolver 列表（测试辅助 + 运维热加载）。 */
     fun reloadFromConfig(config: ImmutableConfig) = synchronized(resolversLock) {
         val configured = discoverFromConfig(config)
+        val serviceLoaded = discoverFromServiceLoader()
         resolversField.clear()
         resolversField += configured
-        resolversField += builtInResolvers.filter { it.id !in configured.map { c -> c.id } }
+        resolversField += serviceLoaded.filter { r -> r.id !in resolversField.map { it.id } }
+        resolversField += builtInResolvers.filter { r -> r.id !in resolversField.map { it.id } }
     }
 
     /** 测试辅助：重置为未加载状态，让下次访问走全局默认 config。 */
@@ -90,7 +96,7 @@ object BrowserBinaryResolverRegistry {
             .filter { it.isNotEmpty() }
 
         if (declared.isEmpty()) {
-            logger.debug("browser.channels not configured — falling back to built-in resolvers only")
+            logger.debug("browser.channels not configured — falling back to ServiceLoader + built-in resolvers")
             return emptyList()
         }
 
@@ -101,15 +107,57 @@ object BrowserBinaryResolverRegistry {
             if (config.get(aliasesKey) != null) {
                 result += ConfigDrivenBrowserResolver(channel, config)
             } else {
-                logger.debug("browser.channel.$channel has no aliases configured — skipping (will rely on built-in fallback)")
+                logger.debug("browser.channel.$channel has no aliases configured — skipping (will rely on ServiceLoader/built-in fallback)")
             }
         }
         return result
     }
 
-    private fun merge(configured: List<BrowserBinaryResolver>, builtIn: List<BrowserBinaryResolver>): List<BrowserBinaryResolver> {
-        val seenIds = configured.map { it.id }.toMutableSet()
-        return configured + builtIn.filter { it.id !in seenIds }
+    /**
+     * 扫描 classpath 上通过 ServiceLoader 注册的 [BrowserBinaryResolver] 实现。
+     *
+     * 采用与 [ai.platon.browser4.behavior.BrowserBehavior.loadProviders] 相同的容错策略：
+     * - 遍历过程中 catch [ServiceConfigurationError]（half-installed jar / 类缺失 / 构造器异常），
+     *   降级为「这个 provider 不存在」而不是让整个浏览器启动崩溃
+     * - 同时查询当前线程的 contextClassLoader（覆盖插件目录动态安装的 jar）和本类的 classLoader
+     */
+    internal fun discoverFromServiceLoader(): List<BrowserBinaryResolver> {
+        val loaders = LinkedHashSet<ClassLoader>()
+        BrowserBinaryResolverRegistry::class.java.classLoader?.let { loaders += it }
+        Thread.currentThread().contextClassLoader?.let { loaders += it }
+
+        val found = loaders.flatMap { loader -> loadFromSingleLoader(loader) }
+
+        // 按 id 去重：同 id 的 resolver 可能在多个 classLoader 可见（插件目录 + 父类加载器），
+        // 保留第一个发现的即可
+        return found.distinctBy { it.id }
+    }
+
+    /** 从单个 [loader] 加载，遇到 ServiceConfigurationError 降级跳过。 */
+    private fun loadFromSingleLoader(loader: ClassLoader): List<BrowserBinaryResolver> {
+        val serviceLoader = ServiceLoader.load(BrowserBinaryResolver::class.java, loader)
+        val providers = mutableListOf<BrowserBinaryResolver>()
+        val iterator = serviceLoader.iterator()
+        while (true) {
+            val hasNext = try {
+                iterator.hasNext()
+            } catch (e: ServiceConfigurationError) {
+                logger.warn("Broken BrowserBinaryResolver service registration: {}", e.message)
+                false
+            }
+            if (!hasNext) break
+            val provider = try {
+                iterator.next()
+            } catch (e: ServiceConfigurationError) {
+                logger.warn("Broken BrowserBinaryResolver service registration: {}", e.message)
+                continue
+            } catch (e: Exception) {
+                logger.warn("Could not instantiate a BrowserBinaryResolver: {}", e.message)
+                continue
+            }
+            providers += provider
+        }
+        return providers
     }
 
     /**

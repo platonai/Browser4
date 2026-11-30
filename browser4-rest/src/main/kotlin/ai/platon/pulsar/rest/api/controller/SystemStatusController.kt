@@ -340,8 +340,7 @@ class SystemStatusController(
                 "source" to when (resolver::class.simpleName) {
                     "ConfigDrivenBrowserResolver" -> "config"
                     "DefaultChromiumBinaryResolver" -> "builtin"
-                    "EgoLiteBinaryResolver" -> "builtin"
-                    else -> "builtin"
+                    else -> "service-loader" // 独立 jar，通过 ServiceLoader 发现
                 },
             )
         }
