@@ -244,8 +244,13 @@ class SystemToolExecutor(
         val total = content.codePointCount(0, content.length)
         val start = offset.coerceIn(0, total)
         val startChar = content.offsetByCodePoints(0, start)
-        // Reserve room for the header (and the continuation footer when the slice ends).
-        val headerReserve = 96
+        // Reserve room for the header + separator + optional footer.
+        // The reserve is measured in UTF-16 chars (String.length), so it must cover
+        // the worst-case header (50+ chars for long totalLength values) plus the
+        // footer that trails a non-final page. We then cap the *actual* output at
+        // boundedLimit as a safety net — emoji/CJK in the content make the code-point
+        // budget drift from the UTF-16 char budget (issue #641).
+        val headerReserve = 128
         val remainingCodePoints = total - start
         val maxContentChars = (boundedLimit - headerReserve).coerceAtLeast(1)
         // A code point is at least one UTF-16 char, so a code-point count bounded by
@@ -256,7 +261,10 @@ class SystemToolExecutor(
         val slice = content.substring(startChar, endChar)
         val header = "$docName · offset=$start nextOffset=$end totalLength=$total"
         val footer = if (end < total) "\n… continue with offset=$end …" else ""
-        return header + "\n\n" + slice + footer
+        val raw = header + "\n\n" + slice + footer
+        // Safety net: emoji/CJK can push UTF-16 length over the code-point budget.
+        // take() is UTF-16 char-based, which matches String.length — the test contract.
+        return raw.take(boundedLimit)
     }
 
     /** Extract the YAML frontmatter between the leading `---` markers, if any. */
