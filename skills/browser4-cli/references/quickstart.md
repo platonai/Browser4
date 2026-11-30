@@ -16,21 +16,66 @@ source: ../SKILL.md
 ## Core Loop
 
 ```
-1. OPEN        browser4-cli open --headless <url>   # headless is the AI agent default
+0. DISCOVER    browser4-cli discover                 # → inventory + P7 recommendation (run BEFORE every browser task)
+              # Three read-only probes — launches nothing, returns in seconds:
+              browser4-cli attach --list              # CDP browsers + profile dir + auth tier
+              browser4-cli list                       # existing Browser4 sessions + health
+              browser4-cli status                      # default session details
+1. CHOOSE      Pick the LOWEST effective tier that works — two dimensions:
+              │
+              ├─ NO logins needed (public pages, docs, prices, search results)
+              │   ├─ 🟢 discover shows DEDICATED automation browser → attach --cdp <port>
+              │   ├─ 🟡 healthy Browser4 session already drove this site → -s <name> goto <url>
+              │   ├─ 🟡 nothing reusable → open --headless <url>
+              │   └─ ✗ NEVER attach --extension here — hijacks user's daily browser for nothing
+              │
+              └─ YES logins needed (dashboards, mail, authenticated pages)
+                  ├─ 🟢 dedicated CDP browser already holds login → attach --cdp <port>
+                  ├─ 🟡 named managed session was logged in here before → -s <name> goto <url>
+                  ├─ 🟡 login lives in user's daily browser ONLY → attach --extension [channel]
+                  └─ ✗ no login anywhere → open --headed, let human log in once, persist it
 2. SNAPSHOT    browser4-cli snapshot -v 0           # read the page, get refs (e5/e12...)
 3. INTERACT    browser4-cli click <ref> | fill <ref> "<value>" | press Enter
 4. RE-SNAPSHOT browser4-cli snapshot -v 0 --auto-diff   # verify changes
 5. EXTRACT     browser4-cli htmlsnapshot get text "<css>" | query --sql @f.sql
 ```
 
+**DISCOVER is mandatory (Minimize User Disturbance — top rule).** Skipping it means you may `open` a brand-new anonymous browser in front of a site where someone is already logged in (disturbance + login wall), or launch a fourth session when three are already running. Every connection method below DISCOVER is read-only — it launches no browser and creates no session.
+
+**Connection method effective tiers** (resource creation × authorization → effective = worse of the two):
+
+| Method | Resource | Auth | Effective | Pick when |
+|---|---|---|---|---|
+| `attach --cdp <port>` on dedicated browser | 🟢 | 🟢 | 🟢 | Dedicated automation browser exists |
+| `-s <name> goto <url>` (reuse session) | 🟡 | 🟢 | 🟡 | Browser4 session already drove this site |
+| `open --headless <url>` | 🔴 | 🟢 | 🟡 | No existing browser, no logins needed |
+| `attach --extension [channel]` | 🟢 | 🟡 | 🟡 | **Only** when login lives nowhere but user's daily browser |
+| `open --headed <url>` | 🔴 | 🟢 | 🔴 | User asks for visible, human must act, or anti-bot escalation |
+
+`attach` never launches a browser — if the target isn't running, it fails loudly (no silent start, no lost login state). Chrome refuses debug ports on its default profile, so `attach --cdp` always connects to an isolated profile with no shared logins; `attach --extension` is the **only** path to Chrome's default profile logins.
+
 **Headless default:** unless the user explicitly asks for a visible window ("show me the browser" / "open visibly"), always use `--headless`. `goto` inherits the display mode set by `open`.
 
 **Bot-detection escalation:** if the site blocks the headless browser (CAPTCHA, challenge/interstitial, "unusual traffic", or an empty body where content was expected), `close` then `open --headed` with the same `-s <name>` and retry **once** — and tell the user that anti-bot protection forced the switch. If the headed retry is blocked too, stop: prefer `attach` over more retries. See [browser-modes.md](browser-modes.md#2-axis-2--display-mode).
 
+**Bulk / throughput:** `crawl <url> --depth N` for one-site many-pages; `swarm create → swarm query` for parallel across several contexts. SWARM always launches its own browsers (no attach).
+
 ## Copy-Paste Template
 
 ```bash
-browser4-cli open --headless "https://example.com"
+# Step 0: discover what already exists on this machine (lightweight, launches nothing)
+browser4-cli discover
+
+# Step 1: pick the LOWEST-disturbance connection method based on what you found
+# A) Attach to existing browser — BEST if it holds the right login state
+browser4-cli attach --cdp 9222                      # dedicated automation browser
+browser4-cli attach --extension                     # user's daily Chrome/Edge (only for login-needed tasks!)
+# B) Reuse an existing Browser4 session (already open, cookies/profile are there)
+browser4-cli -s my-session goto "https://example.com/task"
+# C) Fresh launch (last resort — new process; only when A and B are unavailable)
+browser4-cli open --headless "https://example.com"  # headless by default
+
+# Step 2-5: interaction loop (connection method differs, interaction commands are identical)
 browser4-cli snapshot -v 0 --stdout        # read the page; note refs
 browser4-cli fill <ref> "<value>"
 browser4-cli press Enter
