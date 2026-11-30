@@ -69,10 +69,10 @@
   <span id="statusPill" class="pill">…</span>
   <span id="serverTime" class="sub"></span>
   <div class="linkbar">
-    <a href="/showcase.html">📚 Showcase</a>
-    <a href="/agent.html">🤖 Agent</a>
-    <a href="/status.html">📊 Status</a>
-    <a href="/api/pages" target="_blank">Raw JSON</a>
+    <a href="./showcase.html" target="_blank" rel="noopener">📚 Showcase</a>
+    <a href="./agent.html">🤖 Agent</a>
+    <a href="./status.html">📊 Status</a>
+    <a href="./api/pages" target="_blank">Raw JSON</a>
   </div>
 </header>
 <div class="sub" id="refreshNote">Auto-refresh: 5s</div>
@@ -87,8 +87,9 @@
 <footer>
   Screenshots load asynchronously: the backend captures in the background and the panel polls until
   the PNG is ready. Every active tab of a normal session is captured automatically; click a screenshot
-  to re-capture it. Inactive tabs show a placeholder — click it to capture (click again to refresh).
-  Swarm sessions only show placeholders. Backed by <code>GET /api/pages</code> and
+  to re-capture it. Inactive tabs show a placeholder — click it to capture; the capture is kept across
+  auto-refreshes until the tab navigates, and clicking again re-captures. Swarm sessions only show
+  placeholders. Backed by <code>GET /api/pages</code> and
   <code>GET /api/pages/{sessionId}/{guid}/screenshot.png</code> (200 PNG / 202 capturing / 403 swarm / 504 failed).
 </footer>
 
@@ -186,7 +187,8 @@ async function fetchShot(item, force) {
  * Build the image area of a page card.
  * - swarm tabs: placeholder only, click is a no-op (hint via title)
  * - active tabs: screenshot loaded asynchronously; click re-captures
- * - inactive tabs: placeholder; click captures once (becomes live), click again refreshes
+ * - inactive tabs: placeholder until the user clicks; the capture is then cached
+ *   per tab and kept across auto-refresh rebuilds; click again re-captures
  *
  * Captures are cached per tab (`shots`), so the auto-refresh rebuild of the
  * grid reuses the last object URL instead of re-fetching — unless the tab
@@ -216,12 +218,10 @@ function buildShot(item) {
   overlay.textContent = "capturing…";
   box.appendChild(overlay);
 
-  let live = false;
   const img = document.createElement("img");
   img.alt = "screenshot of " + (item.title || item.guid);
 
   function showPlaceholder(ph, title) {
-    live = false;
     box.innerHTML = "";
     const p = document.createElement("div");
     p.className = "ph";
@@ -252,25 +252,22 @@ function buildShot(item) {
     box.classList.remove("loading");
     if (result.blob) {
       adoptBlob(result.blob);
-      live = true;
       box.title = "Click to re-capture";
     } else {
-      live = false;
       showPlaceholder(PH_INACTIVE, "Capture failed — click to retry");
     }
   }
 
   // Reuse the last capture when the tab is still on the same URL — the list
   // auto-refresh rebuilds cards every few seconds and must not re-fetch (or
-  // re-capture) screenshots each time.
+  // re-capture) screenshots each time, nor drop a capture the user just took
+  // on an inactive tab.
   const prev = shots.get(item.guid);
-  if (item.active && prev && prev.url === item.url) {
-    live = true;
+  if (prev && prev.url === item.url) {
     img.src = prev.objectUrl;
     if (!img.parentNode) box.insertBefore(img, overlay);
-    box.title = "Active tab — click to re-capture";
+    box.title = item.active ? "Active tab — click to re-capture" : "Click to re-capture this tab";
   } else if (item.active) {
-    live = true;
     box.title = "Active tab — click to re-capture";
     load(false);
   } else {
@@ -329,7 +326,7 @@ function render(items) {
     hint.className = "hint";
     hint.textContent = it.placeholder
       ? (it.kind === "SWARM" ? "swarm pages never capture screenshots" : "inactive tab — click placeholder to capture")
-      : (it.active ? "active tab — auto-captured, click to refresh" : "click screenshot to refresh");
+      : (it.active ? "active tab — auto-captured, click to refresh" : "inactive tab — click to capture, click again to refresh");
     card.appendChild(hint);
 
     grid.appendChild(card);

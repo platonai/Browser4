@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src http: https:; img-src data:; base-uri 'none'; form-action 'none'">
-<meta name="description" content="Browser4 案例演示：从网页浏览到数据提取，9 大场景覆盖常见自动化需求。">
-<title>Browser4 · 案例演示</title>
+<meta name="description" content="Browser4 案例演示：从网页浏览到数据提取，9 大场景覆盖常见自动化需求。" data-i18n-content="page.description">
+<title data-i18n="page.title">Browser4 · 案例演示</title>
 <script>
   (() => {
     const root = document.documentElement;
@@ -415,6 +415,8 @@
     transition: background .12s ease;
   }
   .theme-toggle:hover { background: var(--panel3); border-color: var(--border-strong); }
+  /* the language button carries a label, so it needs to grow past the icon square */
+  #langToggle { width: auto; padding: 0 10px; font-size: 12px; font-weight: 600; white-space: nowrap; }
 
   /* ---------- responsive ---------- */
   @media (max-width: 640px) {
@@ -433,42 +435,43 @@
 <header class="top">
   <div class="brand">
     <div class="logo">B4</div>
-    <h1>Browser4 · 案例演示</h1>
+    <h1 data-i18n="header.title">Browser4 · 案例演示</h1>
   </div>
   <div class="top-right">
     <div class="linkbar">
-      <a class="btn ghost small" href="/agent.html">🤖 Agent 控制台</a>
-      <a class="btn ghost small" href="/pages.html">📸 页面截图</a>
-      <a class="btn ghost small" href="/status.html">📊 系统状态</a>
+      <a class="btn ghost small" href="./agent.html" target="_blank" rel="noopener" data-i18n="header.agent">🤖 Agent 控制台</a>
+      <a class="btn ghost small" href="./pages.html" target="_blank" rel="noopener" data-i18n="header.pages">📸 页面截图</a>
+      <a class="btn ghost small" href="./status.html" target="_blank" rel="noopener" data-i18n="header.status">📊 系统状态</a>
     </div>
-    <button class="theme-toggle" id="themeBtn" type="button" title="切换主题">🌓</button>
+    <button class="theme-toggle" id="themeBtn" type="button" title="切换主题" data-i18n-title="theme.title">🌓</button>
+    <button class="theme-toggle" id="langToggle" type="button" title="切换语言" data-i18n-title="lang.title">中文 / EN</button>
   </div>
 </header>
 
 <section class="hero">
   <div class="brand-mark">B4</div>
-  <h2>9 大场景 · 实战案例</h2>
-  <p>从一行 prompt 开始,让 Browser4 代理替你操作浏览器。下面的每个案例都可以直接复制到 <code>browser4-cli agent run -i</code> 或 Agent 控制台运行。</p>
+  <h2 data-i18n="hero.title">9 大场景 · 实战案例</h2>
+  <p data-i18n="hero.desc" data-i18n-html="true">从一行 prompt 开始,让 Browser4 代理替你操作浏览器。下面的每个案例都可以直接复制到 <code>browser4-cli agent run -i</code> 或 Agent 控制台运行。</p>
   <div class="hero-actions">
-    <a class="btn primary" href="/agent.html">🚀 打开 Agent 控制台</a>
-    <a class="btn" href="#cat-web">浏览全部案例</a>
+    <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="hero.open">🚀 打开 Agent 控制台</a>
+    <a class="btn" href="#cat-web" data-i18n="hero.browse">浏览全部案例</a>
   </div>
 </section>
 
-<nav class="quick-nav" aria-label="分类导航">
-  <a href="#cat-web" class="cat-web"><span class="cat-dot"></span>网页浏览</a>
-  <a href="#cat-form" class="cat-form"><span class="cat-dot"></span>表单交互</a>
-  <a href="#cat-extract" class="cat-extract"><span class="cat-dot"></span>数据提取</a>
-  <a href="#cat-visual" class="cat-visual"><span class="cat-dot"></span>视觉输出</a>
-  <a href="#cat-compare" class="cat-compare"><span class="cat-dot"></span>多页对比</a>
-  <a href="#cat-file" class="cat-file"><span class="cat-dot"></span>文件操作</a>
-  <a href="#cat-swarm" class="cat-swarm"><span class="cat-dot"></span>Swarm 并行</a>
-  <a href="#cat-agent" class="cat-agent"><span class="cat-dot"></span>Agent 智能体</a>
-  <a href="#cat-advanced" class="cat-advanced"><span class="cat-dot"></span>高级技巧</a>
-  <a href="#cat-sql" class="cat-sql"><span class="cat-dot"></span>X-SQL 查 DOM</a>
-  <a href="#cat-crawl" class="cat-crawl"><span class="cat-dot"></span>爬虫与调度</a>
-  <a href="#cat-cli" class="cat-cli"><span class="cat-dot"></span>CLI 精粒度</a>
-  <a href="#cat-powercss" class="cat-powercss"><span class="cat-dot"></span>PowerCSS :expr()</a>
+<nav class="quick-nav" aria-label="分类导航" data-i18n-aria="nav.aria">
+  <a href="#cat-web" class="cat-web"><span class="cat-dot"></span><span data-i18n="nav.web">网页浏览</span></a>
+  <a href="#cat-form" class="cat-form"><span class="cat-dot"></span><span data-i18n="nav.form">表单交互</span></a>
+  <a href="#cat-extract" class="cat-extract"><span class="cat-dot"></span><span data-i18n="nav.extract">数据提取</span></a>
+  <a href="#cat-visual" class="cat-visual"><span class="cat-dot"></span><span data-i18n="nav.visual">视觉输出</span></a>
+  <a href="#cat-compare" class="cat-compare"><span class="cat-dot"></span><span data-i18n="nav.compare">多页对比</span></a>
+  <a href="#cat-file" class="cat-file"><span class="cat-dot"></span><span data-i18n="nav.file">文件操作</span></a>
+  <a href="#cat-swarm" class="cat-swarm"><span class="cat-dot"></span><span data-i18n="nav.swarm">Swarm 并行</span></a>
+  <a href="#cat-agent" class="cat-agent"><span class="cat-dot"></span><span data-i18n="nav.agent">Agent 智能体</span></a>
+  <a href="#cat-advanced" class="cat-advanced"><span class="cat-dot"></span><span data-i18n="nav.advanced">高级技巧</span></a>
+  <a href="#cat-sql" class="cat-sql"><span class="cat-dot"></span><span data-i18n="nav.sql">X-SQL 查 DOM</span></a>
+  <a href="#cat-crawl" class="cat-crawl"><span class="cat-dot"></span><span data-i18n="nav.crawl">爬虫与调度</span></a>
+  <a href="#cat-cli" class="cat-cli"><span class="cat-dot"></span><span data-i18n="nav.cli">CLI 精粒度</span></a>
+  <a href="#cat-powercss" class="cat-powercss"><span class="cat-dot"></span><span data-i18n="nav.powercss">PowerCSS :expr()</span></a>
 </nav>
 
 <main>
@@ -480,10 +483,10 @@
   <div class="cat-head">
     <div class="cat-icon">🌐</div>
     <div>
-      <h2 class="cat-title">网页浏览与信息获取</h2>
-      <p class="cat-desc">让代理像人一样打开网页、阅读内容、提炼要点。</p>
+      <h2 class="cat-title" data-i18n="cat.web.title">网页浏览与信息获取</h2>
+      <p class="cat-desc" data-i18n="cat.web.desc">让代理像人一样打开网页、阅读内容、提炼要点。</p>
     </div>
-    <span class="cat-badge">7 个案例</span>
+    <span class="cat-badge" data-i18n="cat.web.badge">7 个案例</span>
   </div>
   <div class="examples">
 
@@ -491,19 +494,19 @@
       <div class="example-head">
         <span class="example-emoji">📰</span>
         <div>
-          <h3 class="example-title">新闻首页快速摘要</h3>
-          <p class="example-desc">打开新闻站首页,自动提炼前 N 条标题和要点。</p>
+          <h3 class="example-title" data-i18n="ex.web.1.title">新闻首页快速摘要</h3>
+          <p class="example-desc" data-i18n="ex.web.1.desc">打开新闻站首页,自动提炼前 N 条标题和要点。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://news.ycombinator.com,把首页前 5 条新闻的标题、
 作者和分数列出来,用 Markdown 表格展示。</pre>
       <div class="example-meta">
-        <span class="diff easy">入门</span>
-        <span>goto + 读 DOM</span>
+        <span class="diff easy" data-i18n="diff.easy">入门</span>
+        <span data-i18n="ex.web.1.tech">goto + 读 DOM</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -511,19 +514,19 @@
       <div class="example-head">
         <span class="example-emoji">🔍</span>
         <div>
-          <h3 class="example-title">搜索引擎查询</h3>
-          <p class="example-desc">向搜索引擎提交查询,抓取前几条结果的标题和链接。</p>
+          <h3 class="example-title" data-i18n="ex.web.2.title">搜索引擎查询</h3>
+          <p class="example-desc" data-i18n="ex.web.2.desc">向搜索引擎提交查询,抓取前几条结果的标题和链接。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://www.bing.com,搜索 "Browser4 自动化",
 把前 3 条结果的标题、摘要和链接告诉我。</pre>
       <div class="example-meta">
-        <span class="diff easy">入门</span>
-        <span>fill + type + read</span>
+        <span class="diff easy" data-i18n="diff.easy">入门</span>
+        <span data-i18n="ex.web.2.tech">fill + type + read</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -531,19 +534,19 @@
       <div class="example-head">
         <span class="example-emoji">🦆</span>
         <div>
-          <h3 class="example-title">多源交叉搜索</h3>
-          <p class="example-desc">在多个搜索引擎同时查询,汇总去重,看同一话题在不同来源上的分布。</p>
+          <h3 class="example-title" data-i18n="ex.web.3.title">多源交叉搜索</h3>
+          <p class="example-desc" data-i18n="ex.web.3.desc">在多个搜索引擎同时查询,汇总去重,看同一话题在不同来源上的分布。</p>
         </div>
       </div>
       <pre class="prompt-box">分别打开 DuckDuckGo 和 Bing,搜索 "AI agent browser automation",
 把两站各前 5 条结果的域名列出来,看看哪些网站两边都有。</pre>
       <div class="example-meta">
-        <span class="diff medium">进阶</span>
-        <span>多标签 + 数据比对</span>
+        <span class="diff medium" data-i18n="diff.medium">进阶</span>
+        <span data-i18n="ex.web.3.tech">多标签 + 数据比对</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -551,20 +554,20 @@
       <div class="example-head">
         <span class="example-emoji">🧩</span>
         <div>
-          <h3 class="example-title">交互细节观察</h3>
-          <p class="example-desc">等页面完整渲染,检查 placeholder、悬停文字、隐藏属性等常规爬虫看不到的细节。</p>
+          <h3 class="example-title" data-i18n="ex.web.4.title">交互细节观察</h3>
+          <p class="example-desc" data-i18n="ex.web.4.desc">等页面完整渲染,检查 placeholder、悬停文字、隐藏属性等常规爬虫看不到的细节。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://www.google.com 搜索页,等页面完全加载后,
 把搜索框的 placeholder 文字、logo 的 alt 属性、以及搜索按钮的 aria-label
 原样告诉我。</pre>
       <div class="example-meta">
-        <span class="diff easy">入门</span>
-        <span>等待 + 精确属性读取</span>
+        <span class="diff easy" data-i18n="diff.easy">入门</span>
+        <span data-i18n="ex.web.4.tech">等待 + 精确属性读取</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -572,19 +575,19 @@
       <div class="example-head">
         <span class="example-emoji">📚</span>
         <div>
-          <h3 class="example-title">长文深度阅读</h3>
-          <p class="example-desc">打开长文页面,自动滚动到底部,提取各章节小标题和关键段落。</p>
+          <h3 class="example-title" data-i18n="ex.web.5.title">长文深度阅读</h3>
+          <p class="example-desc" data-i18n="ex.web.5.desc">打开长文页面,自动滚动到底部,提取各章节小标题和关键段落。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://example.com,滚到页面底部,然后把页面里所有 
 h1、h2、h3 标题列出来,并为每个 h2 标题写一句话摘要。</pre>
       <div class="example-meta">
-        <span class="diff medium">进阶</span>
-        <span>scroll + 结构化阅读</span>
+        <span class="diff medium" data-i18n="diff.medium">进阶</span>
+        <span data-i18n="ex.web.5.tech">scroll + 结构化阅读</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -592,8 +595,8 @@ h1、h2、h3 标题列出来,并为每个 h2 标题写一句话摘要。</pre>
       <div class="example-head">
         <span class="example-emoji">📑</span>
         <div>
-          <h3 class="example-title">标签页批量管理</h3>
-          <p class="example-desc">list 所有 tab、select 切到指定 tab、关闭指定 tab,不影响其他 tab。</p>
+          <h3 class="example-title" data-i18n="ex.web.6.title">标签页批量管理</h3>
+          <p class="example-desc" data-i18n="ex.web.6.desc">list 所有 tab、select 切到指定 tab、关闭指定 tab,不影响其他 tab。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://example.com,然后用 goto --new-tab 分别打开
@@ -602,12 +605,12 @@ https://news.ycombinator.com 和 https://github.com,
 select 到第二个 tab,用 page-info 确认当前 URL 是 HN,
 最后 tab-close 关掉它,再 list 确认只剩 2 个。</pre>
       <div class="example-meta">
-        <span class="diff easy">入门</span>
-        <span>tab-list / tab-select / tab-close</span>
+        <span class="diff easy" data-i18n="diff.easy">入门</span>
+        <span data-i18n="ex.web.6.tech">tab-list / tab-select / tab-close</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -615,8 +618,8 @@ select 到第二个 tab,用 page-info 确认当前 URL 是 HN,
       <div class="example-head">
         <span class="example-emoji">🔄</span>
         <div>
-          <h3 class="example-title">历史回退与前进</h3>
-          <p class="example-desc">用 go-back / go-forward 走浏览器历史,reload 强制刷新,配合 wait 等页面稳定。</p>
+          <h3 class="example-title" data-i18n="ex.web.7.title">历史回退与前进</h3>
+          <p class="example-desc" data-i18n="ex.web.7.desc">用 go-back / go-forward 走浏览器历史,reload 强制刷新,配合 wait 等页面稳定。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://example.com,再 goto https://news.ycombinator.com,
@@ -625,12 +628,12 @@ select 到第二个 tab,用 page-info 确认当前 URL 是 HN,
 再 go-forward 一次,告诉我现在在哪个页面,
 最后 reload 当前页,确认它还是 github.com。</pre>
       <div class="example-meta">
-        <span class="diff easy">入门</span>
-        <span>go-back / go-forward / reload</span>
+        <span class="diff easy" data-i18n="diff.easy">入门</span>
+        <span data-i18n="ex.web.7.tech">go-back / go-forward / reload</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -644,10 +647,10 @@ select 到第二个 tab,用 page-info 确认当前 URL 是 HN,
   <div class="cat-head">
     <div class="cat-icon">✍️</div>
     <div>
-      <h2 class="cat-title">表单填写与交互操作</h2>
-      <p class="cat-desc">点击、输入、下拉选择、拖拽——所有能在浏览器里手动做的动作,代理都能替你做。</p>
+      <h2 class="cat-title" data-i18n="cat.form.title">表单填写与交互操作</h2>
+      <p class="cat-desc" data-i18n="cat.form.desc">点击、输入、下拉选择、拖拽——所有能在浏览器里手动做的动作,代理都能替你做。</p>
     </div>
-    <span class="cat-badge">6 个案例</span>
+    <span class="cat-badge" data-i18n="cat.form.badge">6 个案例</span>
   </div>
   <div class="examples">
 
@@ -655,19 +658,19 @@ select 到第二个 tab,用 page-info 确认当前 URL 是 HN,
       <div class="example-head">
         <span class="example-emoji">📝</span>
         <div>
-          <h3 class="example-title">搜索框填写与提交</h3>
-          <p class="example-desc">在表单里输入关键词,回车或点按钮提交,等结果加载。</p>
+          <h3 class="example-title" data-i18n="ex.form.1.title">搜索框填写与提交</h3>
+          <p class="example-desc" data-i18n="ex.form.1.desc">在表单里输入关键词,回车或点按钮提交,等结果加载。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://www.wikipedia.org,在搜索框输入 "Browser4",
 回车后告诉我第一页共有多少条结果。</pre>
       <div class="example-meta">
-        <span class="diff easy">入门</span>
-        <span>fill + keyboard + wait</span>
+        <span class="diff easy" data-i18n="diff.easy">入门</span>
+        <span data-i18n="ex.form.1.tech">fill + keyboard + wait</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -675,20 +678,20 @@ select 到第二个 tab,用 page-info 确认当前 URL 是 HN,
       <div class="example-head">
         <span class="example-emoji">📮</span>
         <div>
-          <h3 class="example-title">测试表单完整提交流程</h3>
-          <p class="example-desc">填写多字段表单,提交后验证服务端返回。</p>
+          <h3 class="example-title" data-i18n="ex.form.2.title">测试表单完整提交流程</h3>
+          <p class="example-desc" data-i18n="ex.form.2.desc">填写多字段表单,提交后验证服务端返回。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://httpbin.org/forms/post,
 name 填 "Browser4 测试", comment 填 "agent 自动填写",
 email 填 test@browser4.io,点提交,然后把返回的 JSON 告诉我。</pre>
       <div class="example-meta">
-        <span class="diff easy">入门</span>
-        <span>多字段 fill + click</span>
+        <span class="diff easy" data-i18n="diff.easy">入门</span>
+        <span data-i18n="ex.form.2.tech">多字段 fill + click</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -696,20 +699,20 @@ email 填 test@browser4.io,点提交,然后把返回的 JSON 告诉我。</pre>
       <div class="example-head">
         <span class="example-emoji">☕</span>
         <div>
-          <h3 class="example-title">电商网站模拟选购</h3>
-          <p class="example-desc">浏览商品 → 筛选 → 加入购物车 → 查看购物车状态。</p>
+          <h3 class="example-title" data-i18n="ex.form.3.title">电商网站模拟选购</h3>
+          <p class="example-desc" data-i18n="ex.form.3.desc">浏览商品 → 筛选 → 加入购物车 → 查看购物车状态。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://demo.opencart.com,在搜索框搜 "phone",
 选第一个商品点进去,选颜色(如果有选项的话)加入购物车,
 然后点购物车图标,告诉我购物车里有什么。</pre>
       <div class="example-meta">
-        <span class="diff medium">进阶</span>
-        <span>多步交互 + 条件判断</span>
+        <span class="diff medium" data-i18n="diff.medium">进阶</span>
+        <span data-i18n="ex.form.3.tech">多步交互 + 条件判断</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -717,20 +720,20 @@ email 填 test@browser4.io,点提交,然后把返回的 JSON 告诉我。</pre>
       <div class="example-head">
         <span class="example-emoji">⌨️</span>
         <div>
-          <h3 class="example-title">键盘快捷键演练</h3>
-          <p class="example-desc">直接发送键盘事件,处理特殊控件和富文本编辑器。</p>
+          <h3 class="example-title" data-i18n="ex.form.4.title">键盘快捷键演练</h3>
+          <p class="example-desc" data-i18n="ex.form.4.desc">直接发送键盘事件,处理特殊控件和富文本编辑器。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://example.com,把焦点放到页面正文,
 模拟按 Ctrl+A 全选、Ctrl+C 复制,
 然后把 document.getSelection() 的内容告诉我。</pre>
       <div class="example-meta">
-        <span class="diff medium">进阶</span>
-        <span>press + key combo</span>
+        <span class="diff medium" data-i18n="diff.medium">进阶</span>
+        <span data-i18n="ex.form.4.tech">press + key combo</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -738,8 +741,8 @@ email 填 test@browser4.io,点提交,然后把返回的 JSON 告诉我。</pre>
       <div class="example-head">
         <span class="example-emoji">🛝</span>
         <div>
-          <h3 class="example-title">拖拽 Slider 控件</h3>
-          <p class="example-desc">找到 range input,算好位置,drag 从左端点滑到右端点。</p>
+          <h3 class="example-title" data-i18n="ex.form.5.title">拖拽 Slider 控件</h3>
+          <p class="example-desc" data-i18n="ex.form.5.desc">找到 range input,算好位置,drag 从左端点滑到右端点。</p>
         </div>
       </div>
       <pre class="prompt-box">打开一个有 range slider 的测试页面(找不到就执行
@@ -747,12 +750,12 @@ document.body.innerHTML = '&lt;input type=range id=s min=0 max=100&gt;'),
 用 drag 把 #s 从 (0, mid) 拖到 (300, mid),
 然后告诉我 #s 的 value 现在是多少。</pre>
       <div class="example-meta">
-        <span class="diff hard">高级</span>
-        <span>drag + mousedown/mousemove/mouseup</span>
+        <span class="diff hard" data-i18n="diff.hard">高级</span>
+        <span data-i18n="ex.form.5.tech">drag + mousedown/mousemove/mouseup</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -760,8 +763,8 @@ document.body.innerHTML = '&lt;input type=range id=s min=0 max=100&gt;'),
       <div class="example-head">
         <span class="example-emoji">👁️</span>
         <div>
-          <h3 class="example-title">Hover 悬停触发 Tooltip</h3>
-          <p class="example-desc">把鼠标移到指定元素上,等 tooltip 出现,读出它的 textContent。</p>
+          <h3 class="example-title" data-i18n="ex.form.6.title">Hover 悬停触发 Tooltip</h3>
+          <p class="example-desc" data-i18n="ex.form.6.desc">把鼠标移到指定元素上,等 tooltip 出现,读出它的 textContent。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://example.com,
@@ -769,12 +772,12 @@ document.body.innerHTML = '&lt;input type=range id=s min=0 max=100&gt;'),
 用 hover 悬停上去,等 500ms,
 告诉我 tooltip 的文字和元素原来的 title 属性是不是一致。</pre>
       <div class="example-meta">
-        <span class="diff medium">进阶</span>
-        <span>hover + wait + 元素属性</span>
+        <span class="diff medium" data-i18n="diff.medium">进阶</span>
+        <span data-i18n="ex.form.6.tech">hover + wait + 元素属性</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -788,10 +791,10 @@ document.body.innerHTML = '&lt;input type=range id=s min=0 max=100&gt;'),
   <div class="cat-head">
     <div class="cat-icon">📊</div>
     <div>
-      <h2 class="cat-title">结构化数据提取</h2>
-      <p class="cat-desc">用 SQL / XPath / CSS 选择器从 DOM 里精准抽数据,直接导出 JSON / CSV。</p>
+      <h2 class="cat-title" data-i18n="cat.extract.title">结构化数据提取</h2>
+      <p class="cat-desc" data-i18n="cat.extract.desc">用 SQL / XPath / CSS 选择器从 DOM 里精准抽数据,直接导出 JSON / CSV。</p>
     </div>
-    <span class="cat-badge">7 个案例</span>
+    <span class="cat-badge" data-i18n="cat.extract.badge">7 个案例</span>
   </div>
   <div class="examples">
 
@@ -799,19 +802,19 @@ document.body.innerHTML = '&lt;input type=range id=s min=0 max=100&gt;'),
       <div class="example-head">
         <span class="example-emoji">🔗</span>
         <div>
-          <h3 class="example-title">全站链接 JSON 导出</h3>
-          <p class="example-desc">把页面上所有 a 标签的 href 和文字一次性导出为 JSON。</p>
+          <h3 class="example-title" data-i18n="ex.extract.1.title">全站链接 JSON 导出</h3>
+          <p class="example-desc" data-i18n="ex.extract.1.desc">把页面上所有 a 标签的 href 和文字一次性导出为 JSON。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://example.com,把所有 a 标签的 href 和文字
 用 JSON 数组格式导出,每个元素包含 "href" 和 "text" 两个字段。</pre>
       <div class="example-meta">
-        <span class="diff easy">入门</span>
-        <span>HTMLSnapshot + SQL</span>
+        <span class="diff easy" data-i18n="diff.easy">入门</span>
+        <span data-i18n="ex.extract.1.tech">HTMLSnapshot + SQL</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -819,20 +822,20 @@ document.body.innerHTML = '&lt;input type=range id=s min=0 max=100&gt;'),
       <div class="example-head">
         <span class="example-emoji">🧮</span>
         <div>
-          <h3 class="example-title">Hacker News 抓成 CSV</h3>
-          <p class="example-desc">用 XPath 定位标题和作者,写成 CSV 存到本地。</p>
+          <h3 class="example-title" data-i18n="ex.extract.2.title">Hacker News 抓成 CSV</h3>
+          <p class="example-desc" data-i18n="ex.extract.2.desc">用 XPath 定位标题和作者,写成 CSV 存到本地。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://news.ycombinator.com,
 用 XPath 抓出所有标题的文字、作者、分数,
 写成 CSV 文件保存到本地 hn_top.csv,第一行是表头。</pre>
       <div class="example-meta">
-        <span class="diff medium">进阶</span>
-        <span>XPath + 文件写入</span>
+        <span class="diff medium" data-i18n="diff.medium">进阶</span>
+        <span data-i18n="ex.extract.2.tech">XPath + 文件写入</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -840,20 +843,20 @@ document.body.innerHTML = '&lt;input type=range id=s min=0 max=100&gt;'),
       <div class="example-head">
         <span class="example-emoji">📋</span>
         <div>
-          <h3 class="example-title">GitHub Releases 表格化</h3>
-          <p class="example-desc">从仓库 Releases 页提取版本号、发布时间、downloads 数。</p>
+          <h3 class="example-title" data-i18n="ex.extract.3.title">GitHub Releases 表格化</h3>
+          <p class="example-desc" data-i18n="ex.extract.3.desc">从仓库 Releases 页提取版本号、发布时间、downloads 数。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://github.com/platonai/Browser4/releases,
 提取最近 5 个 release 的版本号、发布日期、以及每个 release 资产里
 总共有多少下载量,用 Markdown 表格展示。</pre>
       <div class="example-meta">
-        <span class="diff medium">进阶</span>
-        <span>多层 DOM 遍历 + 聚合</span>
+        <span class="diff medium" data-i18n="diff.medium">进阶</span>
+        <span data-i18n="ex.extract.3.tech">多层 DOM 遍历 + 聚合</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -861,20 +864,20 @@ document.body.innerHTML = '&lt;input type=range id=s min=0 max=100&gt;'),
       <div class="example-head">
         <span class="example-emoji">🔎</span>
         <div>
-          <h3 class="example-title">CSS 选择器快速定位</h3>
-          <p class="example-desc">不知道用什么选择器?让 Browser4 帮你 inspect 出可复用的 CSS 路径。</p>
+          <h3 class="example-title" data-i18n="ex.extract.4.title">CSS 选择器快速定位</h3>
+          <p class="example-desc" data-i18n="ex.extract.4.desc">不知道用什么选择器?让 Browser4 帮你 inspect 出可复用的 CSS 路径。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://news.ycombinator.com,
 帮我找出 "有多个子元素的列表项" 对应的 CSS 选择器,
 给出可直接用于 CSS query 的 selector。</pre>
       <div class="example-meta">
-        <span class="diff easy">入门</span>
-        <span>inspect + selector 发现</span>
+        <span class="diff easy" data-i18n="diff.easy">入门</span>
+        <span data-i18n="ex.extract.4.tech">inspect + selector 发现</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -882,20 +885,20 @@ document.body.innerHTML = '&lt;input type=range id=s min=0 max=100&gt;'),
       <div class="example-head">
         <span class="example-emoji">🏗️</span>
         <div>
-          <h3 class="example-title">复杂表格解析</h3>
-          <p class="example-desc">跨 th/td 的复杂 table,自动处理 colspan/rowspan,导出为规整 CSV。</p>
+          <h3 class="example-title" data-i18n="ex.extract.5.title">复杂表格解析</h3>
+          <p class="example-desc" data-i18n="ex.extract.5.desc">跨 th/td 的复杂 table,自动处理 colspan/rowspan,导出为规整 CSV。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://example.com,找到页面里的第一个 table,
 把表头和所有行的数据写成 CSV,处理好 colspan 和 rowspan,
 避免数据错位。</pre>
       <div class="example-meta">
-        <span class="diff hard">高级</span>
-        <span>table 语义理解</span>
+        <span class="diff hard" data-i18n="diff.hard">高级</span>
+        <span data-i18n="ex.extract.5.tech">table 语义理解</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -903,20 +906,20 @@ document.body.innerHTML = '&lt;input type=range id=s min=0 max=100&gt;'),
       <div class="example-head">
         <span class="example-emoji">♿</span>
         <div>
-          <h3 class="example-title">a11y 快照结构提取</h3>
-          <p class="example-desc">snapshot --boxes 抓 role / aria-label,不依赖 HTML 标签。</p>
+          <h3 class="example-title" data-i18n="ex.extract.6.title">a11y 快照结构提取</h3>
+          <p class="example-desc" data-i18n="ex.extract.6.desc">snapshot --boxes 抓 role / aria-label,不依赖 HTML 标签。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://example.com,做一次带 --boxes 的 a11y snapshot,
 告诉我页面里有多少个 role="heading" 的元素、它们的 aria-level 分布,
 以及前 5 个 role="link" 的 accessible name。</pre>
       <div class="example-meta">
-        <span class="diff easy">入门</span>
-        <span>snapshot + boxes + a11y</span>
+        <span class="diff easy" data-i18n="diff.easy">入门</span>
+        <span data-i18n="ex.extract.6.tech">snapshot + boxes + a11y</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -924,8 +927,8 @@ document.body.innerHTML = '&lt;input type=range id=s min=0 max=100&gt;'),
       <div class="example-head">
         <span class="example-emoji">🎯</span>
         <div>
-          <h3 class="example-title">frames / shadow DOM 内 selector</h3>
-          <p class="example-desc">切到 iframe 或 shadow root 里再精准定位元素。</p>
+          <h3 class="example-title" data-i18n="ex.extract.7.title">frames / shadow DOM 内 selector</h3>
+          <p class="example-desc" data-i18n="ex.extract.7.desc">切到 iframe 或 shadow root 里再精准定位元素。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://example.com(如果没有 iframe 就用 eval 注入一个),
@@ -933,12 +936,12 @@ document.body.innerHTML = '&lt;input type=range id=s min=0 max=100&gt;'),
 切到第一个 iframe,读里面 a 标签数量,
 切回主文档,告诉我两边链接数量对比。</pre>
       <div class="example-meta">
-        <span class="diff hard">高级</span>
-        <span>frames / frame + selector</span>
+        <span class="diff hard" data-i18n="diff.hard">高级</span>
+        <span data-i18n="ex.extract.7.tech">frames / frame + selector</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -952,10 +955,10 @@ document.body.innerHTML = '&lt;input type=range id=s min=0 max=100&gt;'),
   <div class="cat-head">
     <div class="cat-icon">📸</div>
     <div>
-      <h2 class="cat-title">视觉输出与截图</h2>
-      <p class="cat-desc">整页截图、长图裁剪、特定元素高亮、PDF 导出——让结果看得见。</p>
+      <h2 class="cat-title" data-i18n="cat.visual.title">视觉输出与截图</h2>
+      <p class="cat-desc" data-i18n="cat.visual.desc">整页截图、长图裁剪、特定元素高亮、PDF 导出——让结果看得见。</p>
     </div>
-    <span class="cat-badge">6 个案例</span>
+    <span class="cat-badge" data-i18n="cat.visual.badge">6 个案例</span>
   </div>
   <div class="examples">
 
@@ -963,19 +966,19 @@ document.body.innerHTML = '&lt;input type=range id=s min=0 max=100&gt;'),
       <div class="example-head">
         <span class="example-emoji">🖼️</span>
         <div>
-          <h3 class="example-title">整页长截图</h3>
-          <p class="example-desc">把滚动条拉到底,截一张完整的长图。</p>
+          <h3 class="example-title" data-i18n="ex.visual.1.title">整页长截图</h3>
+          <p class="example-desc" data-i18n="ex.visual.1.desc">把滚动条拉到底,截一张完整的长图。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://news.ycombinator.com,
 对首页截一张完整长图,保存到 hn_home.png。</pre>
       <div class="example-meta">
-        <span class="diff easy">入门</span>
-        <span>fullPage screenshot</span>
+        <span class="diff easy" data-i18n="diff.easy">入门</span>
+        <span data-i18n="ex.visual.1.tech">fullPage screenshot</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -983,19 +986,19 @@ document.body.innerHTML = '&lt;input type=range id=s min=0 max=100&gt;'),
       <div class="example-head">
         <span class="example-emoji">🎯</span>
         <div>
-          <h3 class="example-title">特定元素截图</h3>
-          <p class="example-desc">只截某个元素(div、canvas、图表),不截整个页面。</p>
+          <h3 class="example-title" data-i18n="ex.visual.2.title">特定元素截图</h3>
+          <p class="example-desc" data-i18n="ex.visual.2.desc">只截某个元素(div、canvas、图表),不截整个页面。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://example.com,
 找到页面里的第一个 img 元素,只截它本身的图片,保存到 hero.png。</pre>
       <div class="example-meta">
-        <span class="diff easy">入门</span>
-        <span>element screenshot</span>
+        <span class="diff easy" data-i18n="diff.easy">入门</span>
+        <span data-i18n="ex.visual.2.tech">element screenshot</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1003,20 +1006,20 @@ document.body.innerHTML = '&lt;input type=range id=s min=0 max=100&gt;'),
       <div class="example-head">
         <span class="example-emoji">📄</span>
         <div>
-          <h3 class="example-title">PDF 导出</h3>
-          <p class="example-desc">打印成 PDF,保留排版和分页。</p>
+          <h3 class="example-title" data-i18n="ex.visual.3.title">PDF 导出</h3>
+          <p class="example-desc" data-i18n="ex.visual.3.desc">打印成 PDF,保留排版和分页。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://example.com,
 把页面导出成 PDF,保存到 example.pdf,
 A4 页面,边距适中。</pre>
       <div class="example-meta">
-        <span class="diff easy">入门</span>
-        <span>page.pdf</span>
+        <span class="diff easy" data-i18n="diff.easy">入门</span>
+        <span data-i18n="ex.visual.3.tech">page.pdf</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1024,20 +1027,20 @@ A4 页面,边距适中。</pre>
       <div class="example-head">
         <span class="example-emoji">🔍</span>
         <div>
-          <h3 class="example-title">高亮 + 截图</h3>
-          <p class="example-desc">先给匹配的元素加高亮边框,再截图——标注出数据位置。</p>
+          <h3 class="example-title" data-i18n="ex.visual.4.title">高亮 + 截图</h3>
+          <p class="example-desc" data-i18n="ex.visual.4.desc">先给匹配的元素加高亮边框,再截图——标注出数据位置。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://news.ycombinator.com,
 给页面里所有 class 包含 "titleline" 的元素加一个黄色边框,
 然后截整页长图保存到 hn_highlighted.png。</pre>
       <div class="example-meta">
-        <span class="diff medium">进阶</span>
-        <span>eval + screenshot</span>
+        <span class="diff medium" data-i18n="diff.medium">进阶</span>
+        <span data-i18n="ex.visual.4.tech">eval + screenshot</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1045,8 +1048,8 @@ A4 页面,边距适中。</pre>
       <div class="example-head">
         <span class="example-emoji">🌈</span>
         <div>
-          <h3 class="example-title">颜色采样调色板</h3>
-          <p class="example-desc">eval 读 computed style,生成页面的主要配色。</p>
+          <h3 class="example-title" data-i18n="ex.visual.5.title">颜色采样调色板</h3>
+          <p class="example-desc" data-i18n="ex.visual.5.desc">eval 读 computed style,生成页面的主要配色。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://example.com,
@@ -1054,12 +1057,12 @@ A4 页面,边距适中。</pre>
 把它们转成十六进制,生成一个 4-6 色的调色板,
 告诉我页面的主色调是什么。</pre>
       <div class="example-meta">
-        <span class="diff medium">进阶</span>
-        <span>eval + computedStyle</span>
+        <span class="diff medium" data-i18n="diff.medium">进阶</span>
+        <span data-i18n="ex.visual.5.tech">eval + computedStyle</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1067,8 +1070,8 @@ A4 页面,边距适中。</pre>
       <div class="example-head">
         <span class="example-emoji">🔎</span>
         <div>
-          <h3 class="example-title">highlight 元素框标 + 截图</h3>
-          <p class="example-desc">用 highlight 命令给匹配的元素画红色实线框,再截图保留标注。</p>
+          <h3 class="example-title" data-i18n="ex.visual.6.title">highlight 元素框标 + 截图</h3>
+          <p class="example-desc" data-i18n="ex.visual.6.desc">用 highlight 命令给匹配的元素画红色实线框,再截图保留标注。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://news.ycombinator.com,
@@ -1076,12 +1079,12 @@ A4 页面,边距适中。</pre>
 用 highlight 给它们加 2px 红色实线边框,
 再截整页保存到 hn_comment_links.png。</pre>
       <div class="example-meta">
-        <span class="diff easy">入门</span>
-        <span>highlight + screenshot</span>
+        <span class="diff easy" data-i18n="diff.easy">入门</span>
+        <span data-i18n="ex.visual.6.tech">highlight + screenshot</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1095,10 +1098,10 @@ A4 页面,边距适中。</pre>
   <div class="cat-head">
     <div class="cat-icon">⚖️</div>
     <div>
-      <h2 class="cat-title">多页面对比分析</h2>
-      <p class="cat-desc">同时打开多个页面,并排比较信息,输出差异报告。</p>
+      <h2 class="cat-title" data-i18n="cat.compare.title">多页面对比分析</h2>
+      <p class="cat-desc" data-i18n="cat.compare.desc">同时打开多个页面,并排比较信息,输出差异报告。</p>
     </div>
-    <span class="cat-badge">6 个案例</span>
+    <span class="cat-badge" data-i18n="cat.compare.badge">6 个案例</span>
   </div>
   <div class="examples">
 
@@ -1106,8 +1109,8 @@ A4 页面,边距适中。</pre>
       <div class="example-head">
         <span class="example-emoji">🌟</span>
         <div>
-          <h3 class="example-title">GitHub 仓库 Star / Release 对比</h3>
-          <p class="example-desc">比较两个相关仓库的最新版本和热度。</p>
+          <h3 class="example-title" data-i18n="ex.compare.1.title">GitHub 仓库 Star / Release 对比</h3>
+          <p class="example-desc" data-i18n="ex.compare.1.desc">比较两个相关仓库的最新版本和热度。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://github.com/platonai/Browser4 和 
@@ -1115,12 +1118,12 @@ https://github.com/browser-use/browser-use,
 比较两个仓库的最新 release 版本号、发布时间、star 数,
 用表格展示。</pre>
       <div class="example-meta">
-        <span class="diff medium">进阶</span>
-        <span>双 tab + 数据比对</span>
+        <span class="diff medium" data-i18n="diff.medium">进阶</span>
+        <span data-i18n="ex.compare.1.tech">双 tab + 数据比对</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1128,20 +1131,20 @@ https://github.com/browser-use/browser-use,
       <div class="example-head">
         <span class="example-emoji">🔤</span>
         <div>
-          <h3 class="example-title">搜索结果并排对比</h3>
-          <p class="example-desc">同一个关键词,不同搜索站看结果差异。</p>
+          <h3 class="example-title" data-i18n="ex.compare.2.title">搜索结果并排对比</h3>
+          <p class="example-desc" data-i18n="ex.compare.2.desc">同一个关键词,不同搜索站看结果差异。</p>
         </div>
       </div>
       <pre class="prompt-box">在 GitHub 分别搜索 "Browser4" 和 "Playwright",
 比较两个搜索结果列表各前 3 条的 star 数和语言分布,
 用表格列出。</pre>
       <div class="example-meta">
-        <span class="diff medium">进阶</span>
-        <span>两次搜索 + 交叉比对</span>
+        <span class="diff medium" data-i18n="diff.medium">进阶</span>
+        <span data-i18n="ex.compare.2.tech">两次搜索 + 交叉比对</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1149,20 +1152,20 @@ https://github.com/browser-use/browser-use,
       <div class="example-head">
         <span class="example-emoji">📊</span>
         <div>
-          <h3 class="example-title">页面加载速度对比</h3>
-          <p class="example-desc">测量不同网站的 LCP、DOM ready、完整加载时间。</p>
+          <h3 class="example-title" data-i18n="ex.compare.3.title">页面加载速度对比</h3>
+          <p class="example-desc" data-i18n="ex.compare.3.desc">测量不同网站的 LCP、DOM ready、完整加载时间。</p>
         </div>
       </div>
       <pre class="prompt-box">分别打开 https://example.com 和 https://news.ycombinator.com,
 用 performance API 测每个页面的 domContentLoaded、loadEventEnd、
 和资源请求总数,然后对比两站的加载性能。</pre>
       <div class="example-meta">
-        <span class="diff medium">进阶</span>
-        <span>eval + performance API</span>
+        <span class="diff medium" data-i18n="diff.medium">进阶</span>
+        <span data-i18n="ex.compare.3.tech">eval + performance API</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1170,20 +1173,20 @@ https://github.com/browser-use/browser-use,
       <div class="example-head">
         <span class="example-emoji">🌍</span>
         <div>
-          <h3 class="example-title">多语言页面本地化检测</h3>
-          <p class="example-desc">看同一页面在不同语言/地区版本的差异(需要能切 locale 的网站)。</p>
+          <h3 class="example-title" data-i18n="ex.compare.4.title">多语言页面本地化检测</h3>
+          <p class="example-desc" data-i18n="ex.compare.4.desc">看同一页面在不同语言/地区版本的差异(需要能切 locale 的网站)。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://www.wikipedia.org,看首页有哪些语言版本可选,
 挑英语、日语、中文三个版本,分别告诉我每个版本首页显示的
 "Featured article" 或等价栏目是什么。</pre>
       <div class="example-meta">
-        <span class="diff hard">高级</span>
-        <span>站点切换 + 跨语言比对</span>
+        <span class="diff hard" data-i18n="diff.hard">高级</span>
+        <span data-i18n="ex.compare.4.tech">站点切换 + 跨语言比对</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1191,8 +1194,8 @@ https://github.com/browser-use/browser-use,
       <div class="example-head">
         <span class="example-emoji">📝</span>
         <div>
-          <h3 class="example-title">diff-snapshot 两次快照差异</h3>
-          <p class="example-desc">同一页面前后两次快照对比,自动标记新增/删除/变化。</p>
+          <h3 class="example-title" data-i18n="ex.compare.5.title">diff-snapshot 两次快照差异</h3>
+          <p class="example-desc" data-i18n="ex.compare.5.desc">同一页面前后两次快照对比,自动标记新增/删除/变化。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://news.ycombinator.com,做第一次 HTMLSnapshot 存为 s1,
@@ -1200,12 +1203,12 @@ reload 页面后再做一次存为 s2,
 用 diff-snapshot s1 s2,
 告诉我有哪些链接发生了变化(新增 / 删除 / 文字改了)。</pre>
       <div class="example-meta">
-        <span class="diff medium">进阶</span>
-        <span>htmlsnapshot + diff-snapshot</span>
+        <span class="diff medium" data-i18n="diff.medium">进阶</span>
+        <span data-i18n="ex.compare.5.tech">htmlsnapshot + diff-snapshot</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1213,20 +1216,20 @@ reload 页面后再做一次存为 s2,
       <div class="example-head">
         <span class="example-emoji">🌐</span>
         <div>
-          <h3 class="example-title">跨浏览器 channel 对比</h3>
-          <p class="example-desc">同一个 URL 分别用 Chrome 和 Brave channel 打开,比页面差异。</p>
+          <h3 class="example-title" data-i18n="ex.compare.6.title">跨浏览器 channel 对比</h3>
+          <p class="example-desc" data-i18n="ex.compare.6.desc">同一个 URL 分别用 Chrome 和 Brave channel 打开,比页面差异。</p>
         </div>
       </div>
       <pre class="prompt-box">分别用 channel=chrome 和 channel=brave 打开 https://example.com,
 两次都读 document.title、userAgent、以及第一个 h1 的文字,
 最后告诉我两者在 UA 字符串和页面首屏渲染上有没有差异。</pre>
       <div class="example-meta">
-        <span class="diff hard">高级</span>
-        <span>open --channel + 双会话</span>
+        <span class="diff hard" data-i18n="diff.hard">高级</span>
+        <span data-i18n="ex.compare.6.tech">open --channel + 双会话</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1240,10 +1243,10 @@ reload 页面后再做一次存为 s2,
   <div class="cat-head">
     <div class="cat-icon">💾</div>
     <div>
-      <h2 class="cat-title">文件操作与浏览器存储</h2>
-      <p class="cat-desc">把结果写成 JSON / CSV / Markdown / HTML,或保存 localStorage / cookies 用于下次续跑。</p>
+      <h2 class="cat-title" data-i18n="cat.file.title">文件操作与浏览器存储</h2>
+      <p class="cat-desc" data-i18n="cat.file.desc">把结果写成 JSON / CSV / Markdown / HTML,或保存 localStorage / cookies 用于下次续跑。</p>
     </div>
-    <span class="cat-badge">7 个案例</span>
+    <span class="cat-badge" data-i18n="cat.file.badge">7 个案例</span>
   </div>
   <div class="examples">
 
@@ -1251,20 +1254,20 @@ reload 页面后再做一次存为 s2,
       <div class="example-head">
         <span class="example-emoji">📝</span>
         <div>
-          <h3 class="example-title">页面正文存为 Markdown</h3>
-          <p class="example-desc">自动把阅读友好的正文转成 Markdown 文件落地。</p>
+          <h3 class="example-title" data-i18n="ex.file.1.title">页面正文存为 Markdown</h3>
+          <p class="example-desc" data-i18n="ex.file.1.desc">自动把阅读友好的正文转成 Markdown 文件落地。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://example.com,
 把页面正文(去掉导航、广告、页脚)保存为 markdown,
 写到本地文件 example.md。</pre>
       <div class="example-meta">
-        <span class="diff easy">入门</span>
-        <span>read + file write</span>
+        <span class="diff easy" data-i18n="diff.easy">入门</span>
+        <span data-i18n="ex.file.1.tech">read + file write</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1272,20 +1275,20 @@ reload 页面后再做一次存为 s2,
       <div class="example-head">
         <span class="example-emoji">📥</span>
         <div>
-          <h3 class="example-title">原始 HTML 源码下载</h3>
-          <p class="example-desc">一字不差地把服务端返回的 HTML 存下来,用于离线分析。</p>
+          <h3 class="example-title" data-i18n="ex.file.2.title">原始 HTML 源码下载</h3>
+          <p class="example-desc" data-i18n="ex.file.2.desc">一字不差地把服务端返回的 HTML 存下来,用于离线分析。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://example.com,
 把当前页面的 document.documentElement.outerHTML
 写到本地 example.html 文件。</pre>
       <div class="example-meta">
-        <span class="diff easy">入门</span>
-        <span>eval + file write</span>
+        <span class="diff easy" data-i18n="diff.easy">入门</span>
+        <span data-i18n="ex.file.2.tech">eval + file write</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1293,8 +1296,8 @@ reload 页面后再做一次存为 s2,
       <div class="example-head">
         <span class="example-emoji">🧾</span>
         <div>
-          <h3 class="example-title">环境快照写成 JSON</h3>
-          <p class="example-desc">记录 title、UA、viewport、user preference 等运行时信息。</p>
+          <h3 class="example-title" data-i18n="ex.file.3.title">环境快照写成 JSON</h3>
+          <p class="example-desc" data-i18n="ex.file.3.desc">记录 title、UA、viewport、user preference 等运行时信息。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://example.com,
@@ -1303,12 +1306,12 @@ navigator.userAgent、viewport 尺寸、localStorage 全部条目、
 以及页面上所有 meta 标签的 name/content
 写成 JSON 文件 info.json。</pre>
       <div class="example-meta">
-        <span class="diff medium">进阶</span>
-        <span>eval 多字段聚合</span>
+        <span class="diff medium" data-i18n="diff.medium">进阶</span>
+        <span data-i18n="ex.file.3.tech">eval 多字段聚合</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1316,8 +1319,8 @@ navigator.userAgent、viewport 尺寸、localStorage 全部条目、
       <div class="example-head">
         <span class="example-emoji">🍪</span>
         <div>
-          <h3 class="example-title">Cookies / Storage 导入导出</h3>
-          <p class="example-desc">把浏览器状态存成 JSON 文件,下次运行直接加载避免重新登录。</p>
+          <h3 class="example-title" data-i18n="ex.file.4.title">Cookies / Storage 导入导出</h3>
+          <p class="example-desc" data-i18n="ex.file.4.desc">把浏览器状态存成 JSON 文件,下次运行直接加载避免重新登录。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://github.com,
@@ -1325,12 +1328,12 @@ navigator.userAgent、viewport 尺寸、localStorage 全部条目、
 导出为一个 JSON 文件 github_session.json 保存到本地。
 (下次运行时可以加载这个文件恢复登录状态。)</pre>
       <div class="example-meta">
-        <span class="diff medium">进阶</span>
-        <span>storage.export / import</span>
+        <span class="diff medium" data-i18n="diff.medium">进阶</span>
+        <span data-i18n="ex.file.4.tech">storage.export / import</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1338,20 +1341,20 @@ navigator.userAgent、viewport 尺寸、localStorage 全部条目、
       <div class="example-head">
         <span class="example-emoji">📤</span>
         <div>
-          <h3 class="example-title">批量下载资源文件</h3>
-          <p class="example-desc">把页面里所有 img / href 指向的资源下载到指定目录。</p>
+          <h3 class="example-title" data-i18n="ex.file.5.title">批量下载资源文件</h3>
+          <p class="example-desc" data-i18n="ex.file.5.desc">把页面里所有 img / href 指向的资源下载到指定目录。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://example.com,
 找出页面里所有 img 标签的 src,下载其中前 5 张到本地
 downloads/example_imgs/ 目录,保持原始文件名。</pre>
       <div class="example-meta">
-        <span class="diff medium">进阶</span>
-        <span>eval + HTTP download</span>
+        <span class="diff medium" data-i18n="diff.medium">进阶</span>
+        <span data-i18n="ex.file.5.tech">eval + HTTP download</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1359,8 +1362,8 @@ downloads/example_imgs/ 目录,保持原始文件名。</pre>
       <div class="example-head">
         <span class="example-emoji">🗃️</span>
         <div>
-          <h3 class="example-title">localstorage / sessionstorage 读写</h3>
-          <p class="example-desc">像 cookie 一样精细地操作 Web Storage,持久化页面内部状态。</p>
+          <h3 class="example-title" data-i18n="ex.file.6.title">localstorage / sessionstorage 读写</h3>
+          <p class="example-desc" data-i18n="ex.file.6.desc">像 cookie 一样精细地操作 Web Storage,持久化页面内部状态。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://example.com,
@@ -1369,12 +1372,12 @@ downloads/example_imgs/ 目录,保持原始文件名。</pre>
 刷新页面后再读一遍 localstorage,
 确认 b4_demo 这个 key 还在不在(应该还在,因为是 localstorage)。</pre>
       <div class="example-meta">
-        <span class="diff medium">进阶</span>
-        <span>storage-set / storage-get</span>
+        <span class="diff medium" data-i18n="diff.medium">进阶</span>
+        <span data-i18n="ex.file.6.tech">storage-set / storage-get</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1382,8 +1385,8 @@ downloads/example_imgs/ 目录,保持原始文件名。</pre>
       <div class="example-head">
         <span class="example-emoji">📤</span>
         <div>
-          <h3 class="example-title">download 批量资源下载到目录</h3>
-          <p class="example-desc">找到 img/src/href,批量下载到指定目录,保持原始文件名。</p>
+          <h3 class="example-title" data-i18n="ex.file.7.title">download 批量资源下载到目录</h3>
+          <p class="example-desc" data-i18n="ex.file.7.desc">找到 img/src/href,批量下载到指定目录,保持原始文件名。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://example.com,
@@ -1391,12 +1394,12 @@ downloads/example_imgs/ 目录,保持原始文件名。</pre>
 download 其中前 3 张到 downloads/example_imgs/,
 保持原始文件名,最后告诉我下载了哪些文件。</pre>
       <div class="example-meta">
-        <span class="diff medium">进阶</span>
-        <span>download + eval</span>
+        <span class="diff medium" data-i18n="diff.medium">进阶</span>
+        <span data-i18n="ex.file.7.tech">download + eval</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1410,10 +1413,10 @@ download 其中前 3 张到 downloads/example_imgs/,
   <div class="cat-head">
     <div class="cat-icon">🐝</div>
     <div>
-      <h2 class="cat-title">Swarm 多浏览器并行</h2>
-      <p class="cat-desc">同时启动多个浏览器,各自独立执行任务,结果汇总在一起。常配合代理池轮换 IP 使用。</p>
+      <h2 class="cat-title" data-i18n="cat.swarm.title">Swarm 多浏览器并行</h2>
+      <p class="cat-desc" data-i18n="cat.swarm.desc">同时启动多个浏览器,各自独立执行任务,结果汇总在一起。常配合代理池轮换 IP 使用。</p>
     </div>
-    <span class="cat-badge">7 个案例</span>
+    <span class="cat-badge" data-i18n="cat.swarm.badge">7 个案例</span>
   </div>
   <div class="examples">
 
@@ -1421,8 +1424,8 @@ download 其中前 3 张到 downloads/example_imgs/,
       <div class="example-head">
         <span class="example-emoji">🕷️</span>
         <div>
-          <h3 class="example-title">多页面并发抓取</h3>
-          <p class="example-desc">给 Swarm 一个 URL 列表,每个 worker 负责一个页面,全部跑完后集中汇总。</p>
+          <h3 class="example-title" data-i18n="ex.swarm.1.title">多页面并发抓取</h3>
+          <p class="example-desc" data-i18n="ex.swarm.1.desc">给 Swarm 一个 URL 列表,每个 worker 负责一个页面,全部跑完后集中汇总。</p>
         </div>
       </div>
       <pre class="prompt-box">用 Swarm 并发抓取以下 4 个页面,每个 worker 完成后返回
@@ -1433,12 +1436,12 @@ download 其中前 3 张到 downloads/example_imgs/,
   - https://www.bing.com
 全部完成后用表格汇总。</pre>
       <div class="example-meta">
-        <span class="diff hard">高级</span>
-        <span>swarm submit + 汇总</span>
+        <span class="diff hard" data-i18n="diff.hard">高级</span>
+        <span data-i18n="ex.swarm.1.tech">swarm submit + 汇总</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1446,22 +1449,22 @@ download 其中前 3 张到 downloads/example_imgs/,
       <div class="example-head">
         <span class="example-emoji">🌍</span>
         <div>
-          <h3 class="example-title">多地域价格对比</h3>
-          <p class="example-desc">不同 IP / locale 下看同一商品的展示差异(需要目标站支持 geo)。</p>
+          <h3 class="example-title" data-i18n="ex.swarm.2.title">多地域价格对比</h3>
+          <p class="example-desc" data-i18n="ex.swarm.2.desc">不同 IP / locale 下看同一商品的展示差异(需要目标站支持 geo)。</p>
         </div>
       </div>
       <pre class="prompt-box">用 3 个 worker 并行打开 https://example.com,
 各自 viewport 大小分别模拟手机(375x667)、平板(768x1024)、
-桌面(1440x900),每个 worker 告诉我页面的 <title>、
+桌面(1440x900),每个 worker 告诉我页面的 &lt;title&gt;、
 主要导航栏里有多少个链接、以及 body 的第一个子元素是什么。
 最后汇总对比三种设备上的布局差异。</pre>
       <div class="example-meta">
-        <span class="diff hard">高级</span>
-        <span>swarm + viewport 参数</span>
+        <span class="diff hard" data-i18n="diff.hard">高级</span>
+        <span data-i18n="ex.swarm.2.tech">swarm + viewport 参数</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1469,8 +1472,8 @@ download 其中前 3 张到 downloads/example_imgs/,
       <div class="example-head">
         <span class="example-emoji">📰</span>
         <div>
-          <h3 class="example-title">多站点首页同时截图</h3>
-          <p class="example-desc">一个命令让 Swarm 同时为一组网站截首页图。</p>
+          <h3 class="example-title" data-i18n="ex.swarm.3.title">多站点首页同时截图</h3>
+          <p class="example-desc" data-i18n="ex.swarm.3.desc">一个命令让 Swarm 同时为一组网站截首页图。</p>
         </div>
       </div>
       <pre class="prompt-box">启动 Swarm 同时打开以下页面并各自截首页图保存到 screenshots/:
@@ -1479,12 +1482,12 @@ download 其中前 3 张到 downloads/example_imgs/,
   - https://github.com            → github.png
 每个 worker 完成后返回截图路径。</pre>
       <div class="example-meta">
-        <span class="diff hard">高级</span>
-        <span>swarm + 截图</span>
+        <span class="diff hard" data-i18n="diff.hard">高级</span>
+        <span data-i18n="ex.swarm.3.tech">swarm + 截图</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1492,8 +1495,8 @@ download 其中前 3 张到 downloads/example_imgs/,
       <div class="example-head">
         <span class="example-emoji">🧪</span>
         <div>
-          <h3 class="example-title">多尺寸矩阵测试</h3>
-          <p class="example-desc">Swarm 每个 worker 用不同 viewport,同一个 URL 比布局差异。</p>
+          <h3 class="example-title" data-i18n="ex.swarm.4.title">多尺寸矩阵测试</h3>
+          <p class="example-desc" data-i18n="ex.swarm.4.desc">Swarm 每个 worker 用不同 viewport,同一个 URL 比布局差异。</p>
         </div>
       </div>
       <pre class="prompt-box">提交一个 Swarm 任务:
@@ -1502,12 +1505,12 @@ download 其中前 3 张到 downloads/example_imgs/,
   worker 3: viewport 1440x900 → 同上
 跑完后汇总三版布局差异,告诉我哪个布局开始变化。</pre>
       <div class="example-meta">
-        <span class="diff hard">高级</span>
-        <span>swarm + viewport</span>
+        <span class="diff hard" data-i18n="diff.hard">高级</span>
+        <span data-i18n="ex.swarm.4.tech">swarm + viewport</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1515,8 +1518,8 @@ download 其中前 3 张到 downloads/example_imgs/,
       <div class="example-head">
         <span class="example-emoji">📊</span>
         <div>
-          <h3 class="example-title">swarm 任务状态轮询</h3>
-          <p class="example-desc">提交后立刻查状态,等它 all-done 取结果。</p>
+          <h3 class="example-title" data-i18n="ex.swarm.5.title">swarm 任务状态轮询</h3>
+          <p class="example-desc" data-i18n="ex.swarm.5.desc">提交后立刻查状态,等它 all-done 取结果。</p>
         </div>
       </div>
       <pre class="prompt-box">提交一个有 3 个 worker 的 Swarm 任务(各自打开 example.com,读 title),
@@ -1524,12 +1527,12 @@ download 其中前 3 张到 downloads/example_imgs/,
 等 5 秒再查一次,直到所有 worker 都 done,
 最后汇总 3 个结果给我。</pre>
       <div class="example-meta">
-        <span class="diff hard">高级</span>
-        <span>swarm submit + 轮询状态</span>
+        <span class="diff hard" data-i18n="diff.hard">高级</span>
+        <span data-i18n="ex.swarm.5.tech">swarm submit + 轮询状态</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1537,8 +1540,8 @@ download 其中前 3 张到 downloads/example_imgs/,
       <div class="example-head">
         <span class="example-emoji">🔀</span>
         <div>
-          <h3 class="example-title">Swarm + 代理池:批量轮换 IP</h3>
-          <p class="example-desc">设 <code>proxy.rotation.url</code> 指向代理池轮换端点,用 <code>--profile-mode TEMPORARY</code> 每个 context 自动换 IP。</p>
+          <h3 class="example-title" data-i18n="ex.swarm.6.title">Swarm + 代理池:批量轮换 IP</h3>
+          <p class="example-desc" data-i18n="ex.swarm.6.desc" data-i18n-html="true">设 <code>proxy.rotation.url</code> 指向代理池轮换端点,用 <code>--profile-mode TEMPORARY</code> 每个 context 自动换 IP。</p>
         </div>
       </div>
       <pre class="prompt-box">在 application-private.properties 里配置:
@@ -1551,12 +1554,12 @@ download 其中前 3 张到 downloads/example_imgs/,
 验证 10 个 worker 是否拿到不同的出口 IP,
 如果有重复,把 max-browser-contexts 调高到 10 再试。</pre>
       <div class="example-meta">
-        <span class="diff hard">高级</span>
-        <span>代理池 + TEMPORARY + context 轮换</span>
+        <span class="diff hard" data-i18n="diff.hard">高级</span>
+        <span data-i18n="ex.swarm.6.tech">代理池 + TEMPORARY + context 轮换</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1564,8 +1567,8 @@ download 其中前 3 张到 downloads/example_imgs/,
       <div class="example-head">
         <span class="example-emoji">🗂️</span>
         <div>
-          <h3 class="example-title">Swarm + SEQUENTIAL:粘性 IP 场景</h3>
-          <p class="example-desc">有些任务反而要求一个 worker 在同一 IP 下跑完整个子任务——用 <code>SEQUENTIAL</code> 模式,一个 profile 池多 worker 共享。</p>
+          <h3 class="example-title" data-i18n="ex.swarm.7.title">Swarm + SEQUENTIAL:粘性 IP 场景</h3>
+          <p class="example-desc" data-i18n="ex.swarm.7.desc" data-i18n-html="true">有些任务反而要求一个 worker 在同一 IP 下跑完整个子任务——用 <code>SEQUENTIAL</code> 模式,一个 profile 池多 worker 共享。</p>
         </div>
       </div>
       <pre class="prompt-box">设好 proxy.rotation.url 代理池,
@@ -1577,12 +1580,12 @@ download 其中前 3 张到 downloads/example_imgs/,
   - 不同 worker 之间可能共享同一个 context 所以可能同 IP
 对比 TEMPORARY 模式跑同样任务时的 IP 分布差异。</pre>
       <div class="example-meta">
-        <span class="diff hard">高级</span>
-        <span>SEQUENTIAL vs TEMPORARY + context 粘性</span>
+        <span class="diff hard" data-i18n="diff.hard">高级</span>
+        <span data-i18n="ex.swarm.7.tech">SEQUENTIAL vs TEMPORARY + context 粘性</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1596,10 +1599,10 @@ download 其中前 3 张到 downloads/example_imgs/,
   <div class="cat-head">
     <div class="cat-icon">🤖</div>
     <div>
-      <h2 class="cat-title">Agent 智能体 · 多步骤任务</h2>
-      <p class="cat-desc">自然语言驱动的复杂任务,代理会自己决定要点哪些按钮、填什么表单。</p>
+      <h2 class="cat-title" data-i18n="cat.agent.title">Agent 智能体 · 多步骤任务</h2>
+      <p class="cat-desc" data-i18n="cat.agent.desc">自然语言驱动的复杂任务,代理会自己决定要点哪些按钮、填什么表单。</p>
     </div>
-    <span class="cat-badge">6 个案例</span>
+    <span class="cat-badge" data-i18n="cat.agent.badge">6 个案例</span>
   </div>
   <div class="examples">
 
@@ -1607,20 +1610,20 @@ download 其中前 3 张到 downloads/example_imgs/,
       <div class="example-head">
         <span class="example-emoji">🎓</span>
         <div>
-          <h3 class="example-title">网页调研</h3>
-          <p class="example-desc">给一个主题,让代理自己开多个标签搜信息、整合、给出结论。</p>
+          <h3 class="example-title" data-i18n="ex.agent.1.title">网页调研</h3>
+          <p class="example-desc" data-i18n="ex.agent.1.desc">给一个主题,让代理自己开多个标签搜信息、整合、给出结论。</p>
         </div>
       </div>
       <pre class="prompt-box">帮我调研一下 "AI 浏览器自动化" 这个方向,
 打开 DuckDuckGo 和 Bing 各搜一次,汇总两个搜索结果前 10 条里都出现了哪些公司/项目,
 选出你觉得最值得关注的 5 个,分别用一句话介绍,并附上链接。</pre>
       <div class="example-meta">
-        <span class="diff hard">高级</span>
-        <span>多步 + 多源 + 汇总</span>
+        <span class="diff hard" data-i18n="diff.hard">高级</span>
+        <span data-i18n="ex.agent.1.tech">多步 + 多源 + 汇总</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1628,8 +1631,8 @@ download 其中前 3 张到 downloads/example_imgs/,
       <div class="example-head">
         <span class="example-emoji">📈</span>
         <div>
-          <h3 class="example-title">竞品对比报告</h3>
-          <p class="example-desc">把两个/多个竞品站爬一遍,自动生成结构化对比表。</p>
+          <h3 class="example-title" data-i18n="ex.agent.2.title">竞品对比报告</h3>
+          <p class="example-desc" data-i18n="ex.agent.2.desc">把两个/多个竞品站爬一遍,自动生成结构化对比表。</p>
         </div>
       </div>
       <pre class="prompt-box">帮我对比 Browser4 和 Playwright 两个项目,
@@ -1638,12 +1641,12 @@ download 其中前 3 张到 downloads/example_imgs/,
 提取一句话定位描述、支持哪些编程语言、以及最近一次 commit 时间,
 最后生成一个结构化对比表。</pre>
       <div class="example-meta">
-        <span class="diff hard">高级</span>
-        <span>多站点 + 多维度 + 生成</span>
+        <span class="diff hard" data-i18n="diff.hard">高级</span>
+        <span data-i18n="ex.agent.2.tech">多站点 + 多维度 + 生成</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1651,8 +1654,8 @@ download 其中前 3 张到 downloads/example_imgs/,
       <div class="example-head">
         <span class="example-emoji">🧠</span>
         <div>
-          <h3 class="example-title">网页巡检</h3>
-          <p class="example-desc">定期打开一组页面,检查关键元素是否存在、加载是否成功。</p>
+          <h3 class="example-title" data-i18n="ex.agent.3.title">网页巡检</h3>
+          <p class="example-desc" data-i18n="ex.agent.3.desc">定期打开一组页面,检查关键元素是否存在、加载是否成功。</p>
         </div>
       </div>
       <pre class="prompt-box">巡检以下页面,每个页面记录:HTTP 状态、最终 URL、
@@ -1663,12 +1666,12 @@ download 其中前 3 张到 downloads/example_imgs/,
   3. https://github.com
 最后生成一份巡检报告,标明哪些页面有问题。</pre>
       <div class="example-meta">
-        <span class="diff medium">进阶</span>
-        <span>多页 + 健康检查</span>
+        <span class="diff medium" data-i18n="diff.medium">进阶</span>
+        <span data-i18n="ex.agent.3.tech">多页 + 健康检查</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1676,8 +1679,8 @@ download 其中前 3 张到 downloads/example_imgs/,
       <div class="example-head">
         <span class="example-emoji">🔁</span>
         <div>
-          <h3 class="example-title">登录 + 数据获取流水线</h3>
-          <p class="example-desc">先登录(用户给 cookies 或手动登录),再在登录后页面取数据,最后登出。</p>
+          <h3 class="example-title" data-i18n="ex.agent.4.title">登录 + 数据获取流水线</h3>
+          <p class="example-desc" data-i18n="ex.agent.4.desc">先登录(用户给 cookies 或手动登录),再在登录后页面取数据,最后登出。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://github.com,检查是否已登录,
@@ -1686,12 +1689,12 @@ download 其中前 3 张到 downloads/example_imgs/,
 提取我自己的 issue 列表里最近 5 条,然后把 cookies 存到
 本地 github_session.json 供下次使用。</pre>
       <div class="example-meta">
-        <span class="diff hard">高级</span>
-        <span>登录 + 数据 + 持久化</span>
+        <span class="diff hard" data-i18n="diff.hard">高级</span>
+        <span data-i18n="ex.agent.4.tech">登录 + 数据 + 持久化</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1699,8 +1702,8 @@ download 其中前 3 张到 downloads/example_imgs/,
       <div class="example-head">
         <span class="example-emoji">💬</span>
         <div>
-          <h3 class="example-title">agent-supervise 插话干预</h3>
-          <p class="example-desc">agent 跑到一半卡住?supervise 模式手动接管一次,再让它继续。</p>
+          <h3 class="example-title" data-i18n="ex.agent.5.title">agent-supervise 插话干预</h3>
+          <p class="example-desc" data-i18n="ex.agent.5.desc">agent 跑到一半卡住?supervise 模式手动接管一次,再让它继续。</p>
         </div>
       </div>
       <pre class="prompt-box">启动 agent-supervise 模式:让 agent 打开 https://github.com,
@@ -1708,12 +1711,12 @@ download 其中前 3 张到 downloads/example_imgs/,
 当 agent 提示让我手动登录时,我登录完按回车,
 agent 继续执行:打开 Browser4 仓库,读 README 第一屏。</pre>
       <div class="example-meta">
-        <span class="diff hard">高级</span>
-        <span>agent-supervise + 手动接管</span>
+        <span class="diff hard" data-i18n="diff.hard">高级</span>
+        <span data-i18n="ex.agent.5.tech">agent-supervise + 手动接管</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1721,8 +1724,8 @@ agent 继续执行:打开 Browser4 仓库,读 README 第一屏。</pre>
       <div class="example-head">
         <span class="example-emoji">🧠</span>
         <div>
-          <h3 class="example-title">agent interrupt / resume</h3>
-          <p class="example-desc">用 supervise 的 interrupt 打断正在跑的任务,换个 prompt 再 resume。</p>
+          <h3 class="example-title" data-i18n="ex.agent.6.title">agent interrupt / resume</h3>
+          <p class="example-desc" data-i18n="ex.agent.6.desc">用 supervise 的 interrupt 打断正在跑的任务,换个 prompt 再 resume。</p>
         </div>
       </div>
       <pre class="prompt-box">启动 agent 任务:打开 example.com,
@@ -1730,12 +1733,12 @@ agent 继续执行:打开 Browser4 仓库,读 README 第一屏。</pre>
 然后改任务为:打开 news.ycombinator.com,读前 5 条标题,
 resume 让它继续,等它最终完成后告诉我结果。</pre>
       <div class="example-meta">
-        <span class="diff hard">高级</span>
-        <span>agent interrupt / resume</span>
+        <span class="diff hard" data-i18n="diff.hard">高级</span>
+        <span data-i18n="ex.agent.6.tech">agent interrupt / resume</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1749,10 +1752,10 @@ resume 让它继续,等它最终完成后告诉我结果。</pre>
   <div class="cat-head">
     <div class="cat-icon">🔧</div>
     <div>
-      <h2 class="cat-title">高级技巧 · 开发与调试</h2>
-      <p class="cat-desc">eval 注入 JS、对话框处理、iframe 穿透、网络拦截——深入到浏览器底层。</p>
+      <h2 class="cat-title" data-i18n="cat.advanced.title">高级技巧 · 开发与调试</h2>
+      <p class="cat-desc" data-i18n="cat.advanced.desc">eval 注入 JS、对话框处理、iframe 穿透、网络拦截——深入到浏览器底层。</p>
     </div>
-    <span class="cat-badge">7 个案例</span>
+    <span class="cat-badge" data-i18n="cat.advanced.badge">7 个案例</span>
   </div>
   <div class="examples">
 
@@ -1760,8 +1763,8 @@ resume 让它继续,等它最终完成后告诉我结果。</pre>
       <div class="example-head">
         <span class="example-emoji">⚡</span>
         <div>
-          <h3 class="example-title">运行自定义 JS</h3>
-          <p class="example-desc">在页面上下文里执行任意 JS,读取或修改 DOM。</p>
+          <h3 class="example-title" data-i18n="ex.advanced.1.title">运行自定义 JS</h3>
+          <p class="example-desc" data-i18n="ex.advanced.1.desc">在页面上下文里执行任意 JS,读取或修改 DOM。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://example.com,
@@ -1772,12 +1775,12 @@ resume 让它继续,等它最终完成后告诉我结果。</pre>
   });
 然后截一张图保存到 links_highlighted.png。</pre>
       <div class="example-meta">
-        <span class="diff medium">进阶</span>
-        <span>eval DOM + screenshot</span>
+        <span class="diff medium" data-i18n="diff.medium">进阶</span>
+        <span data-i18n="ex.advanced.1.tech">eval DOM + screenshot</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1785,8 +1788,8 @@ resume 让它继续,等它最终完成后告诉我结果。</pre>
       <div class="example-head">
         <span class="example-emoji">💬</span>
         <div>
-          <h3 class="example-title">对话框处理</h3>
-          <p class="example-desc">accept / dismiss alert / confirm / prompt 三种弹窗。</p>
+          <h3 class="example-title" data-i18n="ex.advanced.2.title">对话框处理</h3>
+          <p class="example-desc" data-i18n="ex.advanced.2.desc">accept / dismiss alert / confirm / prompt 三种弹窗。</p>
         </div>
       </div>
       <pre class="prompt-box">打开一个有 alert 的测试页面
@@ -1794,12 +1797,12 @@ resume 让它继续,等它最终完成后告诉我结果。</pre>
 然后在页面里执行: alert('hello from Browser4');
 截住这个 alert,接受它,然后告诉我对话框的文字。</pre>
       <div class="example-meta">
-        <span class="diff medium">进阶</span>
-        <span>dialog.handle</span>
+        <span class="diff medium" data-i18n="diff.medium">进阶</span>
+        <span data-i18n="ex.advanced.2.tech">dialog.handle</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1807,8 +1810,8 @@ resume 让它继续,等它最终完成后告诉我结果。</pre>
       <div class="example-head">
         <span class="example-emoji">🖼️</span>
         <div>
-          <h3 class="example-title">iframe / shadow DOM 穿透</h3>
-          <p class="example-desc">常规选择器看不到的元素,进到正确的 frame 或 shadow root 里再读。</p>
+          <h3 class="example-title" data-i18n="ex.advanced.3.title">iframe / shadow DOM 穿透</h3>
+          <p class="example-desc" data-i18n="ex.advanced.3.desc">常规选择器看不到的元素,进到正确的 frame 或 shadow root 里再读。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://example.com,
@@ -1817,12 +1820,12 @@ resume 让它继续,等它最终完成后告诉我结果。</pre>
 如果没有就直接在主文档里找一个带 data-* 属性的元素,
 把它的 tag 名和所有 attribute 列出来。</pre>
       <div class="example-meta">
-        <span class="diff hard">高级</span>
-        <span>frame switching / shadow</span>
+        <span class="diff hard" data-i18n="diff.hard">高级</span>
+        <span data-i18n="ex.advanced.3.tech">frame switching / shadow</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1830,8 +1833,8 @@ resume 让它继续,等它最终完成后告诉我结果。</pre>
       <div class="example-head">
         <span class="example-emoji">🎯</span>
         <div>
-          <h3 class="example-title">文件上传</h3>
-          <p class="example-desc">找到 input[type=file],把本地文件塞进去,再提交。</p>
+          <h3 class="example-title" data-i18n="ex.advanced.4.title">文件上传</h3>
+          <p class="example-desc" data-i18n="ex.advanced.4.desc">找到 input[type=file],把本地文件塞进去,再提交。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://example.com,
@@ -1840,12 +1843,12 @@ document.body.innerHTML = '&lt;input type=file id=f/&gt;'),
 然后把项目里任意一个 .md 文件上传到这个 input,
 最后告诉我 input.files 里有几个文件、文件名是什么。</pre>
       <div class="example-meta">
-        <span class="diff hard">高级</span>
-        <span>upload + eval + file path</span>
+        <span class="diff hard" data-i18n="diff.hard">高级</span>
+        <span data-i18n="ex.advanced.4.tech">upload + eval + file path</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1853,8 +1856,8 @@ document.body.innerHTML = '&lt;input type=file id=f/&gt;'),
       <div class="example-head">
         <span class="example-emoji">🛡️</span>
         <div>
-          <h3 class="example-title">网络请求拦截 / HAR</h3>
-          <p class="example-desc">抓网络请求列表、block 指定 URL、导出 HAR 用于离线复盘。</p>
+          <h3 class="example-title" data-i18n="ex.advanced.5.title">网络请求拦截 / HAR</h3>
+          <p class="example-desc" data-i18n="ex.advanced.5.desc">抓网络请求列表、block 指定 URL、导出 HAR 用于离线复盘。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://news.ycombinator.com,
@@ -1862,12 +1865,12 @@ document.body.innerHTML = '&lt;input type=file id=f/&gt;'),
 列出来(method、URL、status、timing),按 size 排序前 5 个,
 并把完整的 HAR 导出保存到 hn.har。</pre>
       <div class="example-meta">
-        <span class="diff hard">高级</span>
-        <span>network interception</span>
+        <span class="diff hard" data-i18n="diff.hard">高级</span>
+        <span data-i18n="ex.advanced.5.tech">network interception</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1875,8 +1878,8 @@ document.body.innerHTML = '&lt;input type=file id=f/&gt;'),
       <div class="example-head">
         <span class="example-emoji">🛡️</span>
         <div>
-          <h3 class="example-title">network-route / unroute URL 拦截</h3>
-          <p class="example-desc">拦截指定 URL,返回 mock 响应或禁止请求,测试页面在断网状态下的表现。</p>
+          <h3 class="example-title" data-i18n="ex.advanced.6.title">network-route / unroute URL 拦截</h3>
+          <p class="example-desc" data-i18n="ex.advanced.6.desc">拦截指定 URL,返回 mock 响应或禁止请求,测试页面在断网状态下的表现。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://example.com,
@@ -1885,12 +1888,12 @@ document.body.innerHTML = '&lt;input type=file id=f/&gt;'),
 刷新页面后列出 network-requests,
 确认有图片请求被 route 掉,最后 unroute 恢复。</pre>
       <div class="example-meta">
-        <span class="diff medium">进阶</span>
-        <span>network-route / network-requests</span>
+        <span class="diff medium" data-i18n="diff.medium">进阶</span>
+        <span data-i18n="ex.advanced.6.tech">network-route / network-requests</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1898,8 +1901,8 @@ document.body.innerHTML = '&lt;input type=file id=f/&gt;'),
       <div class="example-head">
         <span class="example-emoji">⚙️</span>
         <div>
-          <h3 class="example-title">profiler-start / stop CPU profile</h3>
-          <p class="example-desc">让浏览器跑一次完整的 Performance Profiler,把 CPU profile 导出。</p>
+          <h3 class="example-title" data-i18n="ex.advanced.7.title">profiler-start / stop CPU profile</h3>
+          <p class="example-desc" data-i18n="ex.advanced.7.desc">让浏览器跑一次完整的 Performance Profiler,把 CPU profile 导出。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://news.ycombinator.com,
@@ -1908,12 +1911,12 @@ profiler-start 开始 CPU profile,
 把这次 profile 的结果文件路径告诉我,
 再把 profiler 输出里 top 3 耗时函数列出来。</pre>
       <div class="example-meta">
-        <span class="diff hard">高级</span>
-        <span>profiler-start / profiler-stop</span>
+        <span class="diff hard" data-i18n="diff.hard">高级</span>
+        <span data-i18n="ex.advanced.7.tech">profiler-start / profiler-stop</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1927,10 +1930,10 @@ profiler-start 开始 CPU profile,
   <div class="cat-head">
     <div class="cat-icon">🗄️</div>
     <div>
-      <h2 class="cat-title">HTMLSnapshot + X-SQL</h2>
-      <p class="cat-desc">把 DOM 当成表,用 SQL 查——Browser4 独有的查询引擎。选器像列名,页面像一行数据。</p>
+      <h2 class="cat-title" data-i18n="cat.sql.title">HTMLSnapshot + X-SQL</h2>
+      <p class="cat-desc" data-i18n="cat.sql.desc">把 DOM 当成表,用 SQL 查——Browser4 独有的查询引擎。选器像列名,页面像一行数据。</p>
     </div>
-    <span class="cat-badge">5 个案例</span>
+    <span class="cat-badge" data-i18n="cat.sql.badge">5 个案例</span>
   </div>
   <div class="examples">
 
@@ -1938,8 +1941,8 @@ profiler-start 开始 CPU profile,
       <div class="example-head">
         <span class="example-emoji">📋</span>
         <div>
-          <h3 class="example-title">全站链接 SELECT</h3>
-          <p class="example-desc">把页面上所有 a 标签的 href 和文字当成一个 SQL 表,用 SELECT 一把抓。</p>
+          <h3 class="example-title" data-i18n="ex.sql.1.title">全站链接 SELECT</h3>
+          <p class="example-desc" data-i18n="ex.sql.1.desc">把页面上所有 a 标签的 href 和文字当成一个 SQL 表,用 SELECT 一把抓。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://news.ycombinator.com,对首页做 HTMLSnapshot,
@@ -1948,12 +1951,12 @@ profiler-start 开始 CPU profile,
   WHERE a.text IS NOT NULL AND a.text != ''
 取前 10 条。</pre>
       <div class="example-meta">
-        <span class="diff easy">入门</span>
-        <span>htmlsnapshot query + SQL</span>
+        <span class="diff easy" data-i18n="diff.easy">入门</span>
+        <span data-i18n="ex.sql.1.tech">htmlsnapshot query + SQL</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1961,8 +1964,8 @@ profiler-start 开始 CPU profile,
       <div class="example-head">
         <span class="example-emoji">🎯</span>
         <div>
-          <h3 class="example-title">WHERE 条件过滤</h3>
-          <p class="example-desc">用 LIKE / REGEXP / IN 精准筛选链接。</p>
+          <h3 class="example-title" data-i18n="ex.sql.2.title">WHERE 条件过滤</h3>
+          <p class="example-desc" data-i18n="ex.sql.2.desc">用 LIKE / REGEXP / IN 精准筛选链接。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://news.ycombinator.com,
@@ -1972,12 +1975,12 @@ profiler-start 开始 CPU profile,
 ORDER BY a.text
 把结果列出来。</pre>
       <div class="example-meta">
-        <span class="diff easy">入门</span>
-        <span>WHERE + LIKE</span>
+        <span class="diff easy" data-i18n="diff.easy">入门</span>
+        <span data-i18n="ex.sql.2.tech">WHERE + LIKE</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -1985,8 +1988,8 @@ ORDER BY a.text
       <div class="example-head">
         <span class="example-emoji">📊</span>
         <div>
-          <h3 class="example-title">GROUP BY 域名聚合</h3>
-          <p class="example-desc">把 href 里的域名部分截出来,统计各域名在页面出现多少次。</p>
+          <h3 class="example-title" data-i18n="ex.sql.3.title">GROUP BY 域名聚合</h3>
+          <p class="example-desc" data-i18n="ex.sql.3.desc">把 href 里的域名部分截出来,统计各域名在页面出现多少次。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://news.ycombinator.com,
@@ -1999,12 +2002,12 @@ ORDER BY a.text
   ORDER BY cnt DESC
 取前 10 行。</pre>
       <div class="example-meta">
-        <span class="diff medium">进阶</span>
-        <span>substring + GROUP BY</span>
+        <span class="diff medium" data-i18n="diff.medium">进阶</span>
+        <span data-i18n="ex.sql.3.tech">substring + GROUP BY</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -2012,8 +2015,8 @@ ORDER BY a.text
       <div class="example-head">
         <span class="example-emoji">🔗</span>
         <div>
-          <h3 class="example-title">多选择器 UNION</h3>
-          <p class="example-desc">把不同标签的查询 UNION 到一起,拼出一个统一视图。</p>
+          <h3 class="example-title" data-i18n="ex.sql.4.title">多选择器 UNION</h3>
+          <p class="example-desc" data-i18n="ex.sql.4.desc">把不同标签的查询 UNION 到一起,拼出一个统一视图。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://example.com,
@@ -2026,12 +2029,12 @@ ORDER BY a.text
 ORDER BY tag, content
 前 15 条。</pre>
       <div class="example-meta">
-        <span class="diff medium">进阶</span>
-        <span>UNION ALL 跨选择器</span>
+        <span class="diff medium" data-i18n="diff.medium">进阶</span>
+        <span data-i18n="ex.sql.4.tech">UNION ALL 跨选择器</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -2039,8 +2042,8 @@ ORDER BY tag, content
       <div class="example-head">
         <span class="example-emoji">🔍</span>
         <div>
-          <h3 class="example-title">htmlsnapshot grep 正则搜索</h3>
-          <p class="example-desc">不写 SQL,直接用正则在快照里 grep 关键信息。</p>
+          <h3 class="example-title" data-i18n="ex.sql.5.title">htmlsnapshot grep 正则搜索</h3>
+          <p class="example-desc" data-i18n="ex.sql.5.desc">不写 SQL,直接用正则在快照里 grep 关键信息。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://news.ycombinator.com,
@@ -2048,12 +2051,12 @@ ORDER BY tag, content
 再用 -w (whole word) 搜索 "Comment" 这个词,
 把两处结果分别告诉我。</pre>
       <div class="example-meta">
-        <span class="diff easy">入门</span>
-        <span>snapshot-grep -w -F -v</span>
+        <span class="diff easy" data-i18n="diff.easy">入门</span>
+        <span data-i18n="ex.sql.5.tech">snapshot-grep -w -F -v</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -2067,10 +2070,10 @@ ORDER BY tag, content
   <div class="cat-head">
     <div class="cat-icon">🕷️</div>
     <div>
-      <h2 class="cat-title">爬虫 · Loop 定时 · Batch 脚本化</h2>
-      <p class="cat-desc">单个会话太简单?用 Loop 定时巡检出报告,Batch 串成工作流,WebMiner 带 checkpoint 批量跑。</p>
+      <h2 class="cat-title" data-i18n="cat.crawl.title">爬虫 · Loop 定时 · Batch 脚本化</h2>
+      <p class="cat-desc" data-i18n="cat.crawl.desc">单个会话太简单?用 Loop 定时巡检出报告,Batch 串成工作流,WebMiner 带 checkpoint 批量跑。</p>
     </div>
-    <span class="cat-badge">5 个案例</span>
+    <span class="cat-badge" data-i18n="cat.crawl.badge">5 个案例</span>
   </div>
   <div class="examples">
 
@@ -2078,8 +2081,8 @@ ORDER BY tag, content
       <div class="example-head">
         <span class="example-emoji">⏰</span>
         <div>
-          <h3 class="example-title">Loop 定时巡检 + 差异报告</h3>
-          <p class="example-desc">每隔 15 分钟检查 Hacker News 首页有没有新内容,有变化就把差异列出来。</p>
+          <h3 class="example-title" data-i18n="ex.crawl.1.title">Loop 定时巡检 + 差异报告</h3>
+          <p class="example-desc" data-i18n="ex.crawl.1.desc">每隔 15 分钟检查 Hacker News 首页有没有新内容,有变化就把差异列出来。</p>
         </div>
       </div>
       <pre class="prompt-box">启动一个 loop 任务,每 15 分钟运行一次:
@@ -2089,12 +2092,12 @@ ORDER BY tag, content
   4) 如果有变化,把新增/删除的标题列出来
 跑 4 次后停止,把 4 次巡检的汇总报告给我。</pre>
       <div class="example-meta">
-        <span class="diff hard">高级</span>
-        <span>loop + diff-snapshot</span>
+        <span class="diff hard" data-i18n="diff.hard">高级</span>
+        <span data-i18n="ex.crawl.1.tech">loop + diff-snapshot</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -2102,8 +2105,8 @@ ORDER BY tag, content
       <div class="example-head">
         <span class="example-emoji">📜</span>
         <div>
-          <h3 class="example-title">Batch 连续操作脚本</h3>
-          <p class="example-desc">不用一个 session 做太多事,用 batch 把一串命令串成一个工作流。</p>
+          <h3 class="example-title" data-i18n="ex.crawl.2.title">Batch 连续操作脚本</h3>
+          <p class="example-desc" data-i18n="ex.crawl.2.desc">不用一个 session 做太多事,用 batch 把一串命令串成一个工作流。</p>
         </div>
       </div>
       <pre class="prompt-box">用 batch 顺序执行:
@@ -2114,12 +2117,12 @@ ORDER BY tag, content
   close
 把每一步的结果告诉我,任何一步失败就停(--bail)。</pre>
       <div class="example-meta">
-        <span class="diff medium">进阶</span>
-        <span>batch --bail</span>
+        <span class="diff medium" data-i18n="diff.medium">进阶</span>
+        <span data-i18n="ex.crawl.2.tech">batch --bail</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -2127,8 +2130,8 @@ ORDER BY tag, content
       <div class="example-head">
         <span class="example-emoji">⛏️</span>
         <div>
-          <h3 class="example-title">WebMiner 批量挖站</h3>
-          <p class="example-desc">给一个种子 URL,让 WebMiner 自动爬 N 层深度,结果落地到目录。</p>
+          <h3 class="example-title" data-i18n="ex.crawl.3.title">WebMiner 批量挖站</h3>
+          <p class="example-desc" data-i18n="ex.crawl.3.desc">给一个种子 URL,让 WebMiner 自动爬 N 层深度,结果落地到目录。</p>
         </div>
       </div>
       <pre class="prompt-box">对 https://example.com 跑一次 WebMiner:
@@ -2137,12 +2140,12 @@ ORDER BY tag, content
   - output-dir = ./webdb/example
 完成后把抓到的页面数量、每个页面的 title 和主文本摘要列出来。</pre>
       <div class="example-meta">
-        <span class="diff hard">高级</span>
-        <span>webminer / webdb-export</span>
+        <span class="diff hard" data-i18n="diff.hard">高级</span>
+        <span data-i18n="ex.crawl.3.tech">webminer / webdb-export</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -2150,8 +2153,8 @@ ORDER BY tag, content
       <div class="example-head">
         <span class="example-emoji">🔁</span>
         <div>
-          <h3 class="example-title">Loop 任务管理(暂停/续跑/停)</h3>
-          <p class="example-desc">一个 loop 任务可以中途 pause 再 resume,历史会被保留,重启不丢。</p>
+          <h3 class="example-title" data-i18n="ex.crawl.4.title">Loop 任务管理(暂停/续跑/停)</h3>
+          <p class="example-desc" data-i18n="ex.crawl.4.desc">一个 loop 任务可以中途 pause 再 resume,历史会被保留,重启不丢。</p>
         </div>
       </div>
       <pre class="prompt-box">启动一个 loop 任务:每 10 分钟打开 https://example.com
@@ -2160,12 +2163,12 @@ ORDER BY tag, content
 最后用 loop history 把 6 次的结果列出来,
 并把 loop status 的 JSON 也给我。</pre>
       <div class="example-meta">
-        <span class="diff hard">高级</span>
-        <span>loop pause/resume/history</span>
+        <span class="diff hard" data-i18n="diff.hard">高级</span>
+        <span data-i18n="ex.crawl.4.tech">loop pause/resume/history</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -2173,8 +2176,8 @@ ORDER BY tag, content
       <div class="example-head">
         <span class="example-emoji">🔌</span>
         <div>
-          <h3 class="example-title">scrape + summarize 组合</h3>
-          <p class="example-desc">scrape 提取主文本,summarize 生成摘要,两个 CLI 命令串起来。</p>
+          <h3 class="example-title" data-i18n="ex.crawl.5.title">scrape + summarize 组合</h3>
+          <p class="example-desc" data-i18n="ex.crawl.5.desc">scrape 提取主文本,summarize 生成摘要,两个 CLI 命令串起来。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://news.ycombinator.com,
@@ -2182,12 +2185,12 @@ ORDER BY tag, content
 再用 summarize 生成一句话摘要,
 最后把 scrape 的字符数和 summarize 的摘要一起给我。</pre>
       <div class="example-meta">
-        <span class="diff medium">进阶</span>
-        <span>scrape + summarize</span>
+        <span class="diff medium" data-i18n="diff.medium">进阶</span>
+        <span data-i18n="ex.crawl.5.tech">scrape + summarize</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -2201,10 +2204,10 @@ ORDER BY tag, content
   <div class="cat-head">
     <div class="cat-icon">🖥️</div>
     <div>
-      <h2 class="cat-title">CLI 精粒度 · 开发与调试</h2>
-      <p class="cat-desc">不想启动浏览器?attach 到已有的 Chrome。需要 state 续跑?cookie/localstorage 精确读写。</p>
+      <h2 class="cat-title" data-i18n="cat.cli.title">CLI 精粒度 · 开发与调试</h2>
+      <p class="cat-desc" data-i18n="cat.cli.desc">不想启动浏览器?attach 到已有的 Chrome。需要 state 续跑?cookie/localstorage 精确读写。</p>
     </div>
-    <span class="cat-badge">5 个案例</span>
+    <span class="cat-badge" data-i18n="cat.cli.badge">5 个案例</span>
   </div>
   <div class="examples">
 
@@ -2212,20 +2215,20 @@ ORDER BY tag, content
       <div class="example-head">
         <span class="example-emoji">🔗</span>
         <div>
-          <h3 class="example-title">Attach 到现有 Chrome</h3>
-          <p class="example-desc">不想让 Browser4 启动新浏览器?用 CDP endpoint、Chrome 扩展,或本地 remote-debugging 端口直接 attach。</p>
+          <h3 class="example-title" data-i18n="ex.cli.1.title">Attach 到现有 Chrome</h3>
+          <p class="example-desc" data-i18n="ex.cli.1.desc">不想让 Browser4 启动新浏览器?用 CDP endpoint、Chrome 扩展,或本地 remote-debugging 端口直接 attach。</p>
         </div>
       </div>
       <pre class="prompt-box">列出当前能 attach 的浏览器通道。
 然后 attach 到列表里的第一个(CDP endpoint),
 告诉我它的版本、有多少个 tab、当前活跃的 URL。</pre>
       <div class="example-meta">
-        <span class="diff medium">进阶</span>
-        <span>attach list → attach --cdp</span>
+        <span class="diff medium" data-i18n="diff.medium">进阶</span>
+        <span data-i18n="ex.cli.1.tech">attach list → attach --cdp</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -2233,8 +2236,8 @@ ORDER BY tag, content
       <div class="example-head">
         <span class="example-emoji">🍪</span>
         <div>
-          <h3 class="example-title">Cookie 精确读写</h3>
-          <p class="example-desc">列出、读取、设置、删除特定域名的 cookie,用于自动登录态维护。</p>
+          <h3 class="example-title" data-i18n="ex.cli.2.title">Cookie 精确读写</h3>
+          <p class="example-desc" data-i18n="ex.cli.2.desc">列出、读取、设置、删除特定域名的 cookie,用于自动登录态维护。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://example.com,
@@ -2243,12 +2246,12 @@ ORDER BY tag, content
 读出它的 value、domain、expires,
 再设一个新 cookie(b4test=hello),验证它真的被 set 了。</pre>
       <div class="example-meta">
-        <span class="diff medium">进阶</span>
-        <span>cookie-list / cookie-get / cookie-set</span>
+        <span class="diff medium" data-i18n="diff.medium">进阶</span>
+        <span data-i18n="ex.cli.2.tech">cookie-list / cookie-get / cookie-set</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -2256,8 +2259,8 @@ ORDER BY tag, content
       <div class="example-head">
         <span class="example-emoji">💾</span>
         <div>
-          <h3 class="example-title">state-save / state-load</h3>
-          <p class="example-desc">一次会话跑完,把完整浏览器状态存到磁盘,下次直接 load 回来续跑。</p>
+          <h3 class="example-title" data-i18n="ex.cli.3.title">state-save / state-load</h3>
+          <p class="example-desc" data-i18n="ex.cli.3.desc">一次会话跑完,把完整浏览器状态存到磁盘,下次直接 load 回来续跑。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://github.com,检查当前是否有登录态。
@@ -2267,12 +2270,12 @@ ORDER BY tag, content
 新的会话里用 state-load github_state.json,
 再打开 https://github.com,应该还是登录态。验证一下。</pre>
       <div class="example-meta">
-        <span class="diff hard">高级</span>
-        <span>state-save / state-load</span>
+        <span class="diff hard" data-i18n="diff.hard">高级</span>
+        <span data-i18n="ex.cli.3.tech">state-save / state-load</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -2280,8 +2283,8 @@ ORDER BY tag, content
       <div class="example-head">
         <span class="example-emoji">📐</span>
         <div>
-          <h3 class="example-title">Resize + 可见性验证</h3>
-          <p class="example-desc">把窗口调到不同尺寸,用 is-visible / is-enabled / wait 验证关键元素状态。</p>
+          <h3 class="example-title" data-i18n="ex.cli.4.title">Resize + 可见性验证</h3>
+          <p class="example-desc" data-i18n="ex.cli.4.desc">把窗口调到不同尺寸,用 is-visible / is-enabled / wait 验证关键元素状态。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://example.com,
@@ -2290,12 +2293,12 @@ ORDER BY tag, content
 再 resize 到桌面尺寸 1440x900,
 同样指标再读一遍,对比两版差异。</pre>
       <div class="example-meta">
-        <span class="diff easy">入门</span>
-        <span>resize + is-visible + is-enabled</span>
+        <span class="diff easy" data-i18n="diff.easy">入门</span>
+        <span data-i18n="ex.cli.4.tech">resize + is-visible + is-enabled</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -2303,8 +2306,8 @@ ORDER BY tag, content
       <div class="example-head">
         <span class="example-emoji">📈</span>
         <div>
-          <h3 class="example-title">Web Vitals 性能采集</h3>
-          <p class="example-desc">LCP / FID / CLS / INP——直接在浏览器里跑 performance API。</p>
+          <h3 class="example-title" data-i18n="ex.cli.5.title">Web Vitals 性能采集</h3>
+          <p class="example-desc" data-i18n="ex.cli.5.desc">LCP / FID / CLS / INP——直接在浏览器里跑 performance API。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://news.ycombinator.com,
@@ -2313,12 +2316,12 @@ ORDER BY tag, content
 告诉我 LCP、FID(如果有)、CLS,
 以及 performance.now() 从导航开始到现在过了多少毫秒。</pre>
       <div class="example-meta">
-        <span class="diff medium">进阶</span>
-        <span>vitals / web-vitals / eval</span>
+        <span class="diff medium" data-i18n="diff.medium">进阶</span>
+        <span data-i18n="ex.cli.5.tech">vitals / web-vitals / eval</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -2332,10 +2335,10 @@ ORDER BY tag, content
   <div class="cat-head">
     <div class="cat-icon">🎛️</div>
     <div>
-      <h2 class="cat-title">PowerCSS <code>:expr()</code> — 视觉特征选择器</h2>
-      <p class="cat-desc">Browser4 独有的扩展:用 width / height / top / left / char / img / a / sibling / dep 等 13 个数值特征在 CSS 里过滤 DOM。页面结构会变,视觉布局不会变。</p>
+      <h2 class="cat-title" data-i18n="cat.powercss.title" data-i18n-html="true">PowerCSS <code>:expr()</code> — 视觉特征选择器</h2>
+      <p class="cat-desc" data-i18n="cat.powercss.desc">Browser4 独有的扩展:用 width / height / top / left / char / img / a / sibling / dep 等 13 个数值特征在 CSS 里过滤 DOM。页面结构会变,视觉布局不会变。</p>
     </div>
-    <span class="cat-badge">7 个案例</span>
+    <span class="cat-badge" data-i18n="cat.powercss.badge">7 个案例</span>
   </div>
   <div class="examples">
 
@@ -2343,8 +2346,8 @@ ORDER BY tag, content
       <div class="example-head">
         <span class="example-emoji">🛒</span>
         <div>
-          <h3 class="example-title">电商主图自动识别</h3>
-          <p class="example-desc">用 <code>:expr(width > 400)</code> 直接捞主图,不用猜它的 CSS class。</p>
+          <h3 class="example-title" data-i18n="ex.powercss.1.title">电商主图自动识别</h3>
+          <p class="example-desc" data-i18n="ex.powercss.1.desc" data-i18n-html="true">用 <code>:expr(width > 400)</code> 直接捞主图,不用猜它的 CSS class。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://www.amazon.com,
@@ -2353,12 +2356,12 @@ ORDER BY tag, content
   FROM DOM_LOAD_AND_SELECT(CURRENT_URL, ':root')
 把主图的 src 和 width/height 告诉我。</pre>
       <div class="example-meta">
-        <span class="diff medium">进阶</span>
-        <span>:expr + DOM_FIRST_IMG</span>
+        <span class="diff medium" data-i18n="diff.medium">进阶</span>
+        <span data-i18n="ex.powercss.1.tech">:expr + DOM_FIRST_IMG</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -2366,8 +2369,8 @@ ORDER BY tag, content
       <div class="example-head">
         <span class="example-emoji">📐</span>
         <div>
-          <h3 class="example-title">正文主栏定位(width + left + char)</h3>
-          <p class="example-desc">主栏通常宽、靠左、文本多,用三个特征交叉命中。</p>
+          <h3 class="example-title" data-i18n="ex.powercss.2.title">正文主栏定位(width + left + char)</h3>
+          <p class="example-desc" data-i18n="ex.powercss.2.desc">主栏通常宽、靠左、文本多,用三个特征交叉命中。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://news.ycombinator.com,
@@ -2376,12 +2379,12 @@ ORDER BY tag, content
   FROM DOM_LOAD_AND_SELECT(CURRENT_URL, ':root')
 把匹配到的 div 的 width、left、char、DOM_CSS_SELECTOR 列出来。</pre>
       <div class="example-meta">
-        <span class="diff medium">进阶</span>
-        <span>多特征 && 组合</span>
+        <span class="diff medium" data-i18n="diff.medium">进阶</span>
+        <span data-i18n="ex.powercss.2.tech">多特征 && 组合</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -2389,8 +2392,8 @@ ORDER BY tag, content
       <div class="example-head">
         <span class="example-emoji">🔗</span>
         <div>
-          <h3 class="example-title">导航链接 vs 正文链接区分</h3>
-          <p class="example-desc">导航栏的链接一般 left 小、sibling 多、width 小——正文的相反。</p>
+          <h3 class="example-title" data-i18n="ex.powercss.3.title">导航链接 vs 正文链接区分</h3>
+          <p class="example-desc" data-i18n="ex.powercss.3.desc">导航栏的链接一般 left 小、sibling 多、width 小——正文的相反。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://example.com,
@@ -2399,12 +2402,12 @@ ORDER BY tag, content
   b) 正文链接: a:expr(left > 100 && sibling < 5) 的数量和文字长度分布
 把两类链接分别列前 5 条。</pre>
       <div class="example-meta">
-        <span class="diff medium">进阶</span>
-        <span>位置 + sibling 特征</span>
+        <span class="diff medium" data-i18n="diff.medium">进阶</span>
+        <span data-i18n="ex.powercss.3.tech">位置 + sibling 特征</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -2412,8 +2415,8 @@ ORDER BY tag, content
       <div class="example-head">
         <span class="example-emoji">🧹</span>
         <div>
-          <h3 class="example-title">噪音块过滤(正文提取增强)</h3>
-          <p class="example-desc">排除 img/a 多但 text 少的 div,只留真正有内容的块。</p>
+          <h3 class="example-title" data-i18n="ex.powercss.4.title">噪音块过滤(正文提取增强)</h3>
+          <p class="example-desc" data-i18n="ex.powercss.4.desc">排除 img/a 多但 text 少的 div,只留真正有内容的块。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://news.ycombinator.com,
@@ -2424,12 +2427,12 @@ ORDER BY tag, content
 ORDER BY DOM_CHAR(DOM) DESC
 取前 5 行。</pre>
       <div class="example-meta">
-        <span class="diff medium">进阶</span>
-        <span>img/a 特征 + 噪音过滤</span>
+        <span class="diff medium" data-i18n="diff.medium">进阶</span>
+        <span data-i18n="ex.powercss.4.tech">img/a 特征 + 噪音过滤</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -2437,8 +2440,8 @@ ORDER BY DOM_CHAR(DOM) DESC
       <div class="example-head">
         <span class="example-emoji">📱</span>
         <div>
-          <h3 class="example-title">响应式列数检测</h3>
-          <p class="example-desc">看 <code>:expr(width / height)</code> 的分位数分布,自动推断当前 viewport 下有几列。</p>
+          <h3 class="example-title" data-i18n="ex.powercss.5.title">响应式列数检测</h3>
+          <p class="example-desc" data-i18n="ex.powercss.5.desc" data-i18n-html="true">看 <code>:expr(width / height)</code> 的分位数分布,自动推断当前 viewport 下有几列。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://example.com,
@@ -2449,12 +2452,12 @@ ORDER BY DOM_CHAR(DOM) DESC
   - 中间 50% 分位数的 width 是多少
   - 如果把页面里所有匹配的 div 按 left 分组,能分成几列</pre>
       <div class="example-meta">
-        <span class="diff hard">高级</span>
-        <span>width 分布 + left 分组</span>
+        <span class="diff hard" data-i18n="diff.hard">高级</span>
+        <span data-i18n="ex.powercss.5.tech">width 分布 + left 分组</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -2462,8 +2465,8 @@ ORDER BY DOM_CHAR(DOM) DESC
       <div class="example-head">
         <span class="example-emoji">🎁</span>
         <div>
-          <h3 class="example-title">商品卡批量识别</h3>
-          <p class="example-desc">商品卡通常:一张图 + 适中文字 + 固定尺寸区间。用组合特征一把抓。</p>
+          <h3 class="example-title" data-i18n="ex.powercss.6.title">商品卡批量识别</h3>
+          <p class="example-desc" data-i18n="ex.powercss.6.desc">商品卡通常:一张图 + 适中文字 + 固定尺寸区间。用组合特征一把抓。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://www.amazon.com 搜索页(随便搜个东西),
@@ -2476,12 +2479,12 @@ ORDER BY DOM_CHAR(DOM) DESC
   - 前 3 张的 width、height、char、img、a 各是多少
   - 如果匹配不到,说明可能 viewport 太小,resize 到 1440x900 再试一次</pre>
       <div class="example-meta">
-        <span class="diff hard">高级</span>
-        <span>img==1 + 多特征组合 + DOM_ALL_*</span>
+        <span class="diff hard" data-i18n="diff.hard">高级</span>
+        <span data-i18n="ex.powercss.6.tech">img==1 + 多特征组合 + DOM_ALL_*</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -2489,8 +2492,8 @@ ORDER BY DOM_CHAR(DOM) DESC
       <div class="example-head">
         <span class="example-emoji">🔄</span>
         <div>
-          <h3 class="example-title">Fallback 链:多选择器依次尝试</h3>
-          <p class="example-desc">先试稳定的 CSS class,失败再退化到 :expr() 视觉特征兜底。</p>
+          <h3 class="example-title" data-i18n="ex.powercss.7.title">Fallback 链:多选择器依次尝试</h3>
+          <p class="example-desc" data-i18n="ex.powercss.7.desc">先试稳定的 CSS class,失败再退化到 :expr() 视觉特征兜底。</p>
         </div>
       </div>
       <pre class="prompt-box">打开 https://www.amazon.com 商品页,
@@ -2502,12 +2505,12 @@ ORDER BY DOM_CHAR(DOM) DESC
 把真正命中的那一行告诉我,
 并说明前几行为什么没命中(如果有的话)。</pre>
       <div class="example-meta">
-        <span class="diff hard">高级</span>
-        <span>Fallback 链 + area 特征</span>
+        <span class="diff hard" data-i18n="diff.hard">高级</span>
+        <span data-i18n="ex.powercss.7.tech">Fallback 链 + area 特征</span>
       </div>
       <div class="example-actions">
-        <button class="btn" data-copy>📋 复制</button>
-        <a class="btn primary" href="/agent.html">🚀 去运行</a>
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
       </div>
     </article>
 
@@ -2517,13 +2520,13 @@ ORDER BY DOM_CHAR(DOM) DESC
 </main>
 
 <footer class="page-foot">
-  <p>Browser4 — 在浏览器里跑 agent。<br>
+  <p data-i18n="footer.line1" data-i18n-html="true">Browser4 — 在浏览器里跑 agent。<br>
   每个案例都可以直接复制到 <code>browser4-cli agent run -i</code> 或
-  <a href="/agent.html">Agent 控制台</a>运行。</p>
-  <p style="margin-top:8px;font-size:11px;">
+  <a href="./agent.html" target="_blank" rel="noopener">Agent 控制台</a>运行。</p>
+  <p style="margin-top:8px;font-size:11px;" data-i18n="footer.line2" data-i18n-html="true">
     还想看 CLI 级别的命令?试试
-    <code><a href="/status.html">status.html</a></code> 系统监控面板、
-    <code><a href="/pages.html">pages.html</a></code> 页面截图面板。
+    <code><a href="./status.html" target="_blank" rel="noopener">status.html</a></code> 系统监控面板、
+    <code><a href="./pages.html" target="_blank" rel="noopener">pages.html</a></code> 页面截图面板。
   </p>
 </footer>
 
@@ -2531,6 +2534,759 @@ ORDER BY DOM_CHAR(DOM) DESC
 
 <script>
 "use strict";
+
+// ---------------------------------------------------------------------------
+// i18n — Chinese (default) and English dictionaries, plus application logic
+// ---------------------------------------------------------------------------
+const STORE_LANG = 'b4.showcase.lang';
+/** The Agent console stores the same preference; honour it on a first visit here. */
+const STORE_LANG_FALLBACK = 'b4.agent.web.lang';
+
+const I18N = {
+  zh: {
+    'page.title': 'Browser4 · 案例演示',
+    'page.description': 'Browser4 案例演示：从网页浏览到数据提取，9 大场景覆盖常见自动化需求。',
+    'header.title': 'Browser4 · 案例演示',
+    'header.agent': '🤖 Agent 控制台',
+    'header.pages': '📸 页面截图',
+    'header.status': '📊 系统状态',
+    'theme.title': '切换主题',
+    'lang.title': '切换语言',
+    'hero.title': '9 大场景 · 实战案例',
+    'hero.desc': '从一行 prompt 开始,让 Browser4 代理替你操作浏览器。下面的每个案例都可以直接复制到 <code>browser4-cli agent run -i</code> 或 Agent 控制台运行。',
+    'hero.open': '🚀 打开 Agent 控制台',
+    'hero.browse': '浏览全部案例',
+    'nav.aria': '分类导航',
+    'nav.web': '网页浏览',
+    'nav.form': '表单交互',
+    'nav.extract': '数据提取',
+    'nav.visual': '视觉输出',
+    'nav.compare': '多页对比',
+    'nav.file': '文件操作',
+    'nav.swarm': 'Swarm 并行',
+    'nav.agent': 'Agent 智能体',
+    'nav.advanced': '高级技巧',
+    'nav.sql': 'X-SQL 查 DOM',
+    'nav.crawl': '爬虫与调度',
+    'nav.cli': 'CLI 精粒度',
+    'nav.powercss': 'PowerCSS :expr()',
+    'diff.easy': '入门',
+    'diff.medium': '进阶',
+    'diff.hard': '高级',
+    'btn.copy': '📋 复制',
+    'btn.run': '🚀 去运行',
+
+    'cat.web.title': '网页浏览与信息获取',
+    'cat.web.desc': '让代理像人一样打开网页、阅读内容、提炼要点。',
+    'cat.web.badge': '7 个案例',
+    'cat.form.title': '表单填写与交互操作',
+    'cat.form.desc': '点击、输入、下拉选择、拖拽——所有能在浏览器里手动做的动作,代理都能替你做。',
+    'cat.form.badge': '6 个案例',
+    'cat.extract.title': '结构化数据提取',
+    'cat.extract.desc': '用 SQL / XPath / CSS 选择器从 DOM 里精准抽数据,直接导出 JSON / CSV。',
+    'cat.extract.badge': '7 个案例',
+    'cat.visual.title': '视觉输出与截图',
+    'cat.visual.desc': '整页截图、长图裁剪、特定元素高亮、PDF 导出——让结果看得见。',
+    'cat.visual.badge': '6 个案例',
+    'cat.compare.title': '多页面对比分析',
+    'cat.compare.desc': '同时打开多个页面,并排比较信息,输出差异报告。',
+    'cat.compare.badge': '6 个案例',
+    'cat.file.title': '文件操作与浏览器存储',
+    'cat.file.desc': '把结果写成 JSON / CSV / Markdown / HTML,或保存 localStorage / cookies 用于下次续跑。',
+    'cat.file.badge': '7 个案例',
+    'cat.swarm.title': 'Swarm 多浏览器并行',
+    'cat.swarm.desc': '同时启动多个浏览器,各自独立执行任务,结果汇总在一起。常配合代理池轮换 IP 使用。',
+    'cat.swarm.badge': '7 个案例',
+    'cat.agent.title': 'Agent 智能体 · 多步骤任务',
+    'cat.agent.desc': '自然语言驱动的复杂任务,代理会自己决定要点哪些按钮、填什么表单。',
+    'cat.agent.badge': '6 个案例',
+    'cat.advanced.title': '高级技巧 · 开发与调试',
+    'cat.advanced.desc': 'eval 注入 JS、对话框处理、iframe 穿透、网络拦截——深入到浏览器底层。',
+    'cat.advanced.badge': '7 个案例',
+    'cat.sql.title': 'HTMLSnapshot + X-SQL',
+    'cat.sql.desc': '把 DOM 当成表,用 SQL 查——Browser4 独有的查询引擎。选器像列名,页面像一行数据。',
+    'cat.sql.badge': '5 个案例',
+    'cat.crawl.title': '爬虫 · Loop 定时 · Batch 脚本化',
+    'cat.crawl.desc': '单个会话太简单?用 Loop 定时巡检出报告,Batch 串成工作流,WebMiner 带 checkpoint 批量跑。',
+    'cat.crawl.badge': '5 个案例',
+    'cat.cli.title': 'CLI 精粒度 · 开发与调试',
+    'cat.cli.desc': '不想启动浏览器?attach 到已有的 Chrome。需要 state 续跑?cookie/localstorage 精确读写。',
+    'cat.cli.badge': '5 个案例',
+    'cat.powercss.title': 'PowerCSS <code>:expr()</code> — 视觉特征选择器',
+    'cat.powercss.desc': 'Browser4 独有的扩展:用 width / height / top / left / char / img / a / sibling / dep 等 13 个数值特征在 CSS 里过滤 DOM。页面结构会变,视觉布局不会变。',
+    'cat.powercss.badge': '7 个案例',
+
+    'ex.web.1.title': '新闻首页快速摘要',
+    'ex.web.1.desc': '打开新闻站首页,自动提炼前 N 条标题和要点。',
+    'ex.web.1.tech': 'goto + 读 DOM',
+    'ex.web.2.title': '搜索引擎查询',
+    'ex.web.2.desc': '向搜索引擎提交查询,抓取前几条结果的标题和链接。',
+    'ex.web.2.tech': 'fill + type + read',
+    'ex.web.3.title': '多源交叉搜索',
+    'ex.web.3.desc': '在多个搜索引擎同时查询,汇总去重,看同一话题在不同来源上的分布。',
+    'ex.web.3.tech': '多标签 + 数据比对',
+    'ex.web.4.title': '交互细节观察',
+    'ex.web.4.desc': '等页面完整渲染,检查 placeholder、悬停文字、隐藏属性等常规爬虫看不到的细节。',
+    'ex.web.4.tech': '等待 + 精确属性读取',
+    'ex.web.5.title': '长文深度阅读',
+    'ex.web.5.desc': '打开长文页面,自动滚动到底部,提取各章节小标题和关键段落。',
+    'ex.web.5.tech': 'scroll + 结构化阅读',
+    'ex.web.6.title': '标签页批量管理',
+    'ex.web.6.desc': 'list 所有 tab、select 切到指定 tab、关闭指定 tab,不影响其他 tab。',
+    'ex.web.6.tech': 'tab-list / tab-select / tab-close',
+    'ex.web.7.title': '历史回退与前进',
+    'ex.web.7.desc': '用 go-back / go-forward 走浏览器历史,reload 强制刷新,配合 wait 等页面稳定。',
+    'ex.web.7.tech': 'go-back / go-forward / reload',
+
+    'ex.form.1.title': '搜索框填写与提交',
+    'ex.form.1.desc': '在表单里输入关键词,回车或点按钮提交,等结果加载。',
+    'ex.form.1.tech': 'fill + keyboard + wait',
+    'ex.form.2.title': '测试表单完整提交流程',
+    'ex.form.2.desc': '填写多字段表单,提交后验证服务端返回。',
+    'ex.form.2.tech': '多字段 fill + click',
+    'ex.form.3.title': '电商网站模拟选购',
+    'ex.form.3.desc': '浏览商品 → 筛选 → 加入购物车 → 查看购物车状态。',
+    'ex.form.3.tech': '多步交互 + 条件判断',
+    'ex.form.4.title': '键盘快捷键演练',
+    'ex.form.4.desc': '直接发送键盘事件,处理特殊控件和富文本编辑器。',
+    'ex.form.4.tech': 'press + key combo',
+    'ex.form.5.title': '拖拽 Slider 控件',
+    'ex.form.5.desc': '找到 range input,算好位置,drag 从左端点滑到右端点。',
+    'ex.form.5.tech': 'drag + mousedown/mousemove/mouseup',
+    'ex.form.6.title': 'Hover 悬停触发 Tooltip',
+    'ex.form.6.desc': '把鼠标移到指定元素上,等 tooltip 出现,读出它的 textContent。',
+    'ex.form.6.tech': 'hover + wait + 元素属性',
+
+    'ex.extract.1.title': '全站链接 JSON 导出',
+    'ex.extract.1.desc': '把页面上所有 a 标签的 href 和文字一次性导出为 JSON。',
+    'ex.extract.1.tech': 'HTMLSnapshot + SQL',
+    'ex.extract.2.title': 'Hacker News 抓成 CSV',
+    'ex.extract.2.desc': '用 XPath 定位标题和作者,写成 CSV 存到本地。',
+    'ex.extract.2.tech': 'XPath + 文件写入',
+    'ex.extract.3.title': 'GitHub Releases 表格化',
+    'ex.extract.3.desc': '从仓库 Releases 页提取版本号、发布时间、downloads 数。',
+    'ex.extract.3.tech': '多层 DOM 遍历 + 聚合',
+    'ex.extract.4.title': 'CSS 选择器快速定位',
+    'ex.extract.4.desc': '不知道用什么选择器?让 Browser4 帮你 inspect 出可复用的 CSS 路径。',
+    'ex.extract.4.tech': 'inspect + selector 发现',
+    'ex.extract.5.title': '复杂表格解析',
+    'ex.extract.5.desc': '跨 th/td 的复杂 table,自动处理 colspan/rowspan,导出为规整 CSV。',
+    'ex.extract.5.tech': 'table 语义理解',
+    'ex.extract.6.title': 'a11y 快照结构提取',
+    'ex.extract.6.desc': 'snapshot --boxes 抓 role / aria-label,不依赖 HTML 标签。',
+    'ex.extract.6.tech': 'snapshot + boxes + a11y',
+    'ex.extract.7.title': 'frames / shadow DOM 内 selector',
+    'ex.extract.7.desc': '切到 iframe 或 shadow root 里再精准定位元素。',
+    'ex.extract.7.tech': 'frames / frame + selector',
+
+    'ex.visual.1.title': '整页长截图',
+    'ex.visual.1.desc': '把滚动条拉到底,截一张完整的长图。',
+    'ex.visual.1.tech': 'fullPage screenshot',
+    'ex.visual.2.title': '特定元素截图',
+    'ex.visual.2.desc': '只截某个元素(div、canvas、图表),不截整个页面。',
+    'ex.visual.2.tech': 'element screenshot',
+    'ex.visual.3.title': 'PDF 导出',
+    'ex.visual.3.desc': '打印成 PDF,保留排版和分页。',
+    'ex.visual.3.tech': 'page.pdf',
+    'ex.visual.4.title': '高亮 + 截图',
+    'ex.visual.4.desc': '先给匹配的元素加高亮边框,再截图——标注出数据位置。',
+    'ex.visual.4.tech': 'eval + screenshot',
+    'ex.visual.5.title': '颜色采样调色板',
+    'ex.visual.5.desc': 'eval 读 computed style,生成页面的主要配色。',
+    'ex.visual.5.tech': 'eval + computedStyle',
+    'ex.visual.6.title': 'highlight 元素框标 + 截图',
+    'ex.visual.6.desc': '用 highlight 命令给匹配的元素画红色实线框,再截图保留标注。',
+    'ex.visual.6.tech': 'highlight + screenshot',
+
+    'ex.compare.1.title': 'GitHub 仓库 Star / Release 对比',
+    'ex.compare.1.desc': '比较两个相关仓库的最新版本和热度。',
+    'ex.compare.1.tech': '双 tab + 数据比对',
+    'ex.compare.2.title': '搜索结果并排对比',
+    'ex.compare.2.desc': '同一个关键词,不同搜索站看结果差异。',
+    'ex.compare.2.tech': '两次搜索 + 交叉比对',
+    'ex.compare.3.title': '页面加载速度对比',
+    'ex.compare.3.desc': '测量不同网站的 LCP、DOM ready、完整加载时间。',
+    'ex.compare.3.tech': 'eval + performance API',
+    'ex.compare.4.title': '多语言页面本地化检测',
+    'ex.compare.4.desc': '看同一页面在不同语言/地区版本的差异(需要能切 locale 的网站)。',
+    'ex.compare.4.tech': '站点切换 + 跨语言比对',
+    'ex.compare.5.title': 'diff-snapshot 两次快照差异',
+    'ex.compare.5.desc': '同一页面前后两次快照对比,自动标记新增/删除/变化。',
+    'ex.compare.5.tech': 'htmlsnapshot + diff-snapshot',
+    'ex.compare.6.title': '跨浏览器 channel 对比',
+    'ex.compare.6.desc': '同一个 URL 分别用 Chrome 和 Brave channel 打开,比页面差异。',
+    'ex.compare.6.tech': 'open --channel + 双会话',
+
+    'ex.file.1.title': '页面正文存为 Markdown',
+    'ex.file.1.desc': '自动把阅读友好的正文转成 Markdown 文件落地。',
+    'ex.file.1.tech': 'read + file write',
+    'ex.file.2.title': '原始 HTML 源码下载',
+    'ex.file.2.desc': '一字不差地把服务端返回的 HTML 存下来,用于离线分析。',
+    'ex.file.2.tech': 'eval + file write',
+    'ex.file.3.title': '环境快照写成 JSON',
+    'ex.file.3.desc': '记录 title、UA、viewport、user preference 等运行时信息。',
+    'ex.file.3.tech': 'eval 多字段聚合',
+    'ex.file.4.title': 'Cookies / Storage 导入导出',
+    'ex.file.4.desc': '把浏览器状态存成 JSON 文件,下次运行直接加载避免重新登录。',
+    'ex.file.4.tech': 'storage.export / import',
+    'ex.file.5.title': '批量下载资源文件',
+    'ex.file.5.desc': '把页面里所有 img / href 指向的资源下载到指定目录。',
+    'ex.file.5.tech': 'eval + HTTP download',
+    'ex.file.6.title': 'localstorage / sessionstorage 读写',
+    'ex.file.6.desc': '像 cookie 一样精细地操作 Web Storage,持久化页面内部状态。',
+    'ex.file.6.tech': 'storage-set / storage-get',
+    'ex.file.7.title': 'download 批量资源下载到目录',
+    'ex.file.7.desc': '找到 img/src/href,批量下载到指定目录,保持原始文件名。',
+    'ex.file.7.tech': 'download + eval',
+
+    'ex.swarm.1.title': '多页面并发抓取',
+    'ex.swarm.1.desc': '给 Swarm 一个 URL 列表,每个 worker 负责一个页面,全部跑完后集中汇总。',
+    'ex.swarm.1.tech': 'swarm submit + 汇总',
+    'ex.swarm.2.title': '多地域价格对比',
+    'ex.swarm.2.desc': '不同 IP / locale 下看同一商品的展示差异(需要目标站支持 geo)。',
+    'ex.swarm.2.tech': 'swarm + viewport 参数',
+    'ex.swarm.3.title': '多站点首页同时截图',
+    'ex.swarm.3.desc': '一个命令让 Swarm 同时为一组网站截首页图。',
+    'ex.swarm.3.tech': 'swarm + 截图',
+    'ex.swarm.4.title': '多尺寸矩阵测试',
+    'ex.swarm.4.desc': 'Swarm 每个 worker 用不同 viewport,同一个 URL 比布局差异。',
+    'ex.swarm.4.tech': 'swarm + viewport',
+    'ex.swarm.5.title': 'swarm 任务状态轮询',
+    'ex.swarm.5.desc': '提交后立刻查状态,等它 all-done 取结果。',
+    'ex.swarm.5.tech': 'swarm submit + 轮询状态',
+    'ex.swarm.6.title': 'Swarm + 代理池:批量轮换 IP',
+    'ex.swarm.6.desc': '设 <code>proxy.rotation.url</code> 指向代理池轮换端点,用 <code>--profile-mode TEMPORARY</code> 每个 context 自动换 IP。',
+    'ex.swarm.6.tech': '代理池 + TEMPORARY + context 轮换',
+    'ex.swarm.7.title': 'Swarm + SEQUENTIAL:粘性 IP 场景',
+    'ex.swarm.7.desc': '有些任务反而要求一个 worker 在同一 IP 下跑完整个子任务——用 <code>SEQUENTIAL</code> 模式,一个 profile 池多 worker 共享。',
+    'ex.swarm.7.tech': 'SEQUENTIAL vs TEMPORARY + context 粘性',
+
+    'ex.agent.1.title': '网页调研',
+    'ex.agent.1.desc': '给一个主题,让代理自己开多个标签搜信息、整合、给出结论。',
+    'ex.agent.1.tech': '多步 + 多源 + 汇总',
+    'ex.agent.2.title': '竞品对比报告',
+    'ex.agent.2.desc': '把两个/多个竞品站爬一遍,自动生成结构化对比表。',
+    'ex.agent.2.tech': '多站点 + 多维度 + 生成',
+    'ex.agent.3.title': '网页巡检',
+    'ex.agent.3.desc': '定期打开一组页面,检查关键元素是否存在、加载是否成功。',
+    'ex.agent.3.tech': '多页 + 健康检查',
+    'ex.agent.4.title': '登录 + 数据获取流水线',
+    'ex.agent.4.desc': '先登录(用户给 cookies 或手动登录),再在登录后页面取数据,最后登出。',
+    'ex.agent.4.tech': '登录 + 数据 + 持久化',
+    'ex.agent.5.title': 'agent-supervise 插话干预',
+    'ex.agent.5.desc': 'agent 跑到一半卡住?supervise 模式手动接管一次,再让它继续。',
+    'ex.agent.5.tech': 'agent-supervise + 手动接管',
+    'ex.agent.6.title': 'agent interrupt / resume',
+    'ex.agent.6.desc': '用 supervise 的 interrupt 打断正在跑的任务,换个 prompt 再 resume。',
+    'ex.agent.6.tech': 'agent interrupt / resume',
+
+    'ex.advanced.1.title': '运行自定义 JS',
+    'ex.advanced.1.desc': '在页面上下文里执行任意 JS,读取或修改 DOM。',
+    'ex.advanced.1.tech': 'eval DOM + screenshot',
+    'ex.advanced.2.title': '对话框处理',
+    'ex.advanced.2.desc': 'accept / dismiss alert / confirm / prompt 三种弹窗。',
+    'ex.advanced.2.tech': 'dialog.handle',
+    'ex.advanced.3.title': 'iframe / shadow DOM 穿透',
+    'ex.advanced.3.desc': '常规选择器看不到的元素,进到正确的 frame 或 shadow root 里再读。',
+    'ex.advanced.3.tech': 'frame switching / shadow',
+    'ex.advanced.4.title': '文件上传',
+    'ex.advanced.4.desc': '找到 input[type=file],把本地文件塞进去,再提交。',
+    'ex.advanced.4.tech': 'upload + eval + file path',
+    'ex.advanced.5.title': '网络请求拦截 / HAR',
+    'ex.advanced.5.desc': '抓网络请求列表、block 指定 URL、导出 HAR 用于离线复盘。',
+    'ex.advanced.5.tech': 'network interception',
+    'ex.advanced.6.title': 'network-route / unroute URL 拦截',
+    'ex.advanced.6.desc': '拦截指定 URL,返回 mock 响应或禁止请求,测试页面在断网状态下的表现。',
+    'ex.advanced.6.tech': 'network-route / network-requests',
+    'ex.advanced.7.title': 'profiler-start / stop CPU profile',
+    'ex.advanced.7.desc': '让浏览器跑一次完整的 Performance Profiler,把 CPU profile 导出。',
+    'ex.advanced.7.tech': 'profiler-start / profiler-stop',
+
+    'ex.sql.1.title': '全站链接 SELECT',
+    'ex.sql.1.desc': '把页面上所有 a 标签的 href 和文字当成一个 SQL 表,用 SELECT 一把抓。',
+    'ex.sql.1.tech': 'htmlsnapshot query + SQL',
+    'ex.sql.2.title': 'WHERE 条件过滤',
+    'ex.sql.2.desc': '用 LIKE / REGEXP / IN 精准筛选链接。',
+    'ex.sql.2.tech': 'WHERE + LIKE',
+    'ex.sql.3.title': 'GROUP BY 域名聚合',
+    'ex.sql.3.desc': '把 href 里的域名部分截出来,统计各域名在页面出现多少次。',
+    'ex.sql.3.tech': 'substring + GROUP BY',
+    'ex.sql.4.title': '多选择器 UNION',
+    'ex.sql.4.desc': '把不同标签的查询 UNION 到一起,拼出一个统一视图。',
+    'ex.sql.4.tech': 'UNION ALL 跨选择器',
+    'ex.sql.5.title': 'htmlsnapshot grep 正则搜索',
+    'ex.sql.5.desc': '不写 SQL,直接用正则在快照里 grep 关键信息。',
+    'ex.sql.5.tech': 'snapshot-grep -w -F -v',
+
+    'ex.crawl.1.title': 'Loop 定时巡检 + 差异报告',
+    'ex.crawl.1.desc': '每隔 15 分钟检查 Hacker News 首页有没有新内容,有变化就把差异列出来。',
+    'ex.crawl.1.tech': 'loop + diff-snapshot',
+    'ex.crawl.2.title': 'Batch 连续操作脚本',
+    'ex.crawl.2.desc': '不用一个 session 做太多事,用 batch 把一串命令串成一个工作流。',
+    'ex.crawl.2.tech': 'batch --bail',
+    'ex.crawl.3.title': 'WebMiner 批量挖站',
+    'ex.crawl.3.desc': '给一个种子 URL,让 WebMiner 自动爬 N 层深度,结果落地到目录。',
+    'ex.crawl.3.tech': 'webminer / webdb-export',
+    'ex.crawl.4.title': 'Loop 任务管理(暂停/续跑/停)',
+    'ex.crawl.4.desc': '一个 loop 任务可以中途 pause 再 resume,历史会被保留,重启不丢。',
+    'ex.crawl.4.tech': 'loop pause/resume/history',
+    'ex.crawl.5.title': 'scrape + summarize 组合',
+    'ex.crawl.5.desc': 'scrape 提取主文本,summarize 生成摘要,两个 CLI 命令串起来。',
+    'ex.crawl.5.tech': 'scrape + summarize',
+
+    'ex.cli.1.title': 'Attach 到现有 Chrome',
+    'ex.cli.1.desc': '不想让 Browser4 启动新浏览器?用 CDP endpoint、Chrome 扩展,或本地 remote-debugging 端口直接 attach。',
+    'ex.cli.1.tech': 'attach list → attach --cdp',
+    'ex.cli.2.title': 'Cookie 精确读写',
+    'ex.cli.2.desc': '列出、读取、设置、删除特定域名的 cookie,用于自动登录态维护。',
+    'ex.cli.2.tech': 'cookie-list / cookie-get / cookie-set',
+    'ex.cli.3.title': 'state-save / state-load',
+    'ex.cli.3.desc': '一次会话跑完,把完整浏览器状态存到磁盘,下次直接 load 回来续跑。',
+    'ex.cli.3.tech': 'state-save / state-load',
+    'ex.cli.4.title': 'Resize + 可见性验证',
+    'ex.cli.4.desc': '把窗口调到不同尺寸,用 is-visible / is-enabled / wait 验证关键元素状态。',
+    'ex.cli.4.tech': 'resize + is-visible + is-enabled',
+    'ex.cli.5.title': 'Web Vitals 性能采集',
+    'ex.cli.5.desc': 'LCP / FID / CLS / INP——直接在浏览器里跑 performance API。',
+    'ex.cli.5.tech': 'vitals / web-vitals / eval',
+
+    'ex.powercss.1.title': '电商主图自动识别',
+    'ex.powercss.1.desc': '用 <code>:expr(width > 400)</code> 直接捞主图,不用猜它的 CSS class。',
+    'ex.powercss.1.tech': ':expr + DOM_FIRST_IMG',
+    'ex.powercss.2.title': '正文主栏定位(width + left + char)',
+    'ex.powercss.2.desc': '主栏通常宽、靠左、文本多,用三个特征交叉命中。',
+    'ex.powercss.2.tech': '多特征 && 组合',
+    'ex.powercss.3.title': '导航链接 vs 正文链接区分',
+    'ex.powercss.3.desc': '导航栏的链接一般 left 小、sibling 多、width 小——正文的相反。',
+    'ex.powercss.3.tech': '位置 + sibling 特征',
+    'ex.powercss.4.title': '噪音块过滤(正文提取增强)',
+    'ex.powercss.4.desc': '排除 img/a 多但 text 少的 div,只留真正有内容的块。',
+    'ex.powercss.4.tech': 'img/a 特征 + 噪音过滤',
+    'ex.powercss.5.title': '响应式列数检测',
+    'ex.powercss.5.desc': '看 <code>:expr(width / height)</code> 的分位数分布,自动推断当前 viewport 下有几列。',
+    'ex.powercss.5.tech': 'width 分布 + left 分组',
+    'ex.powercss.6.title': '商品卡批量识别',
+    'ex.powercss.6.desc': '商品卡通常:一张图 + 适中文字 + 固定尺寸区间。用组合特征一把抓。',
+    'ex.powercss.6.tech': 'img==1 + 多特征组合 + DOM_ALL_*',
+    'ex.powercss.7.title': 'Fallback 链:多选择器依次尝试',
+    'ex.powercss.7.desc': '先试稳定的 CSS class,失败再退化到 :expr() 视觉特征兜底。',
+    'ex.powercss.7.tech': 'Fallback 链 + area 特征',
+
+    'footer.line1': 'Browser4 — 在浏览器里跑 agent。<br>\n  每个案例都可以直接复制到 <code>browser4-cli agent run -i</code> 或\n  <a href="./agent.html" target="_blank" rel="noopener">Agent 控制台</a>运行。',
+    'footer.line2': '\n    还想看 CLI 级别的命令?试试\n    <code><a href="./status.html" target="_blank" rel="noopener">status.html</a></code> 系统监控面板、\n    <code><a href="./pages.html" target="_blank" rel="noopener">pages.html</a></code> 页面截图面板。\n  ',
+    'toast.copied.clipboard': '已复制到剪贴板',
+    'toast.copied': '已复制',
+    'toast.copy_failed': '复制失败: ',
+  },
+  en: {
+    'page.title': 'Browser4 · Showcase',
+    'page.description': 'Browser4 showcase: from web browsing to data extraction, 9 scenarios covering common automation needs.',
+    'header.title': 'Browser4 · Showcase',
+    'header.agent': '🤖 Agent Console',
+    'header.pages': '📸 Page Snapshots',
+    'header.status': '📊 System Status',
+    'theme.title': 'Toggle theme',
+    'lang.title': 'Switch language',
+    'hero.title': '9 scenarios · real-world cases',
+    'hero.desc': 'Start with one prompt and let the Browser4 agent drive the browser for you. Every case below can be copied straight into <code>browser4-cli agent run -i</code> or run from the Agent Console.',
+    'hero.open': '🚀 Open Agent Console',
+    'hero.browse': 'Browse all cases',
+    'nav.aria': 'Category navigation',
+    'nav.web': 'Web browsing',
+    'nav.form': 'Forms',
+    'nav.extract': 'Data extraction',
+    'nav.visual': 'Visual output',
+    'nav.compare': 'Page comparison',
+    'nav.file': 'Files',
+    'nav.swarm': 'Swarm parallel',
+    'nav.agent': 'Agent',
+    'nav.advanced': 'Advanced',
+    'nav.sql': 'X-SQL over DOM',
+    'nav.crawl': 'Crawling & scheduling',
+    'nav.cli': 'Fine-grained CLI',
+    'nav.powercss': 'PowerCSS :expr()',
+    'diff.easy': 'Easy',
+    'diff.medium': 'Advanced',
+    'diff.hard': 'Expert',
+    'btn.copy': '📋 Copy',
+    'btn.run': '🚀 Run',
+
+    'cat.web.title': 'Web browsing & information retrieval',
+    'cat.web.desc': 'Let the agent open pages, read content, and extract key points like a human.',
+    'cat.web.badge': '7 cases',
+    'cat.form.title': 'Forms & interactions',
+    'cat.form.desc': 'Click, type, select, drag — anything you can do by hand in a browser, the agent can do for you.',
+    'cat.form.badge': '6 cases',
+    'cat.extract.title': 'Structured data extraction',
+    'cat.extract.desc': 'Pull precise data out of the DOM with SQL / XPath / CSS selectors and export JSON / CSV directly.',
+    'cat.extract.badge': '7 cases',
+    'cat.visual.title': 'Visual output & screenshots',
+    'cat.visual.desc': 'Full-page shots, cropped long images, highlighted elements, PDF export — make results visible.',
+    'cat.visual.badge': '6 cases',
+    'cat.compare.title': 'Page comparison',
+    'cat.compare.desc': 'Open several pages at once, compare information side by side, and produce a diff report.',
+    'cat.compare.badge': '6 cases',
+    'cat.file.title': 'Files & browser storage',
+    'cat.file.desc': 'Write results as JSON / CSV / Markdown / HTML, or persist localStorage / cookies to resume next time.',
+    'cat.file.badge': '7 cases',
+    'cat.swarm.title': 'Swarm parallel browsers',
+    'cat.swarm.desc': 'Launch several browsers at once, each running its own task, with results merged. Often paired with a proxy pool for IP rotation.',
+    'cat.swarm.badge': '7 cases',
+    'cat.agent.title': 'Agent · multi-step tasks',
+    'cat.agent.desc': 'Complex tasks driven by natural language — the agent decides which buttons to click and what to fill in.',
+    'cat.agent.badge': '6 cases',
+    'cat.advanced.title': 'Advanced techniques · dev & debug',
+    'cat.advanced.desc': 'Inject JS with eval, handle dialogs, pierce iframes, intercept network traffic — down into the browser internals.',
+    'cat.advanced.badge': '7 cases',
+    'cat.sql.title': 'HTMLSnapshot + X-SQL',
+    'cat.sql.desc': 'Treat the DOM as a table and query it with SQL — a query engine unique to Browser4. Selectors act as columns, the page as a row.',
+    'cat.sql.badge': '5 cases',
+    'cat.crawl.title': 'Crawling · Loop scheduling · Batch scripting',
+    'cat.crawl.desc': 'One session too simple? Use Loop for scheduled checks, Batch to chain commands into workflows, WebMiner for checkpointed bulk runs.',
+    'cat.crawl.badge': '5 cases',
+    'cat.cli.title': 'Fine-grained CLI · dev & debug',
+    "cat.cli.desc": "Don't want to launch a browser? Attach to an existing Chrome. Need to resume state? Read and write cookies/localstorage precisely.",
+    'cat.cli.badge': '5 cases',
+    'cat.powercss.title': 'PowerCSS <code>:expr()</code> — visual feature selectors',
+    'cat.powercss.desc': 'A Browser4-only extension: filter the DOM in CSS with 13 numeric features such as width / height / top / left / char / img / a / sibling / dep. Page structure changes; the visual layout does not.',
+    'cat.powercss.badge': '7 cases',
+
+    'ex.web.1.title': 'Quick news homepage summary',
+    'ex.web.1.desc': 'Open a news homepage and pull out the top N headlines and key points.',
+    'ex.web.1.tech': 'goto + read DOM',
+    'ex.web.2.title': 'Search engine query',
+    'ex.web.2.desc': 'Submit a query to a search engine and capture the titles and links of the top results.',
+    'ex.web.2.tech': 'fill + type + read',
+    'ex.web.3.title': 'Multi-source cross search',
+    'ex.web.3.desc': 'Query several search engines at once, merge and dedupe, and see how one topic is covered across sources.',
+    'ex.web.3.tech': 'multiple tabs + data comparison',
+    'ex.web.4.title': 'Inspect interaction details',
+    'ex.web.4.desc': 'Wait for a full render, then check placeholders, hover text, and hidden attributes that plain crawlers miss.',
+    'ex.web.4.tech': 'wait + precise attribute reads',
+    'ex.web.5.title': 'Deep read of long articles',
+    'ex.web.5.desc': 'Open a long page, scroll to the bottom automatically, and extract section headings plus key paragraphs.',
+    'ex.web.5.tech': 'scroll + structured reading',
+    'ex.web.6.title': 'Bulk tab management',
+    'ex.web.6.desc': 'List all tabs, select a given tab, and close a given tab without touching the others.',
+    'ex.web.6.tech': 'tab-list / tab-select / tab-close',
+    'ex.web.7.title': 'History back and forward',
+    'ex.web.7.desc': 'Walk browser history with go-back / go-forward, force a reload, and wait for the page to settle.',
+    'ex.web.7.tech': 'go-back / go-forward / reload',
+
+    'ex.form.1.title': 'Fill and submit a search box',
+    'ex.form.1.desc': 'Type a keyword into the form, submit with Enter or the button, then wait for the results.',
+    'ex.form.1.tech': 'fill + keyboard + wait',
+    'ex.form.2.title': 'Full test-form submission',
+    'ex.form.2.desc': 'Fill a multi-field form and verify the server response after submitting.',
+    'ex.form.2.tech': 'multi-field fill + click',
+    'ex.form.3.title': 'Simulated shopping flow',
+    'ex.form.3.desc': 'Browse products → filter → add to cart → check the cart contents.',
+    'ex.form.3.tech': 'multi-step interaction + conditionals',
+    'ex.form.4.title': 'Keyboard shortcut drills',
+    'ex.form.4.desc': 'Send raw keyboard events to drive special controls and rich-text editors.',
+    'ex.form.4.tech': 'press + key combo',
+    'ex.form.5.title': 'Drag a slider control',
+    'ex.form.5.desc': 'Find the range input, compute the coordinates, and drag from the left end to the right end.',
+    'ex.form.5.tech': 'drag + mousedown/mousemove/mouseup',
+    'ex.form.6.title': 'Hover to trigger a tooltip',
+    'ex.form.6.desc': 'Move the pointer onto a target element, wait for the tooltip, then read its textContent.',
+    'ex.form.6.tech': 'hover + wait + element attributes',
+
+    'ex.extract.1.title': 'Export all links as JSON',
+    'ex.extract.1.desc': 'Export the href and text of every anchor on the page as JSON in one pass.',
+    'ex.extract.1.tech': 'HTMLSnapshot + SQL',
+    'ex.extract.2.title': 'Scrape Hacker News into CSV',
+    'ex.extract.2.desc': 'Locate titles and authors with XPath, then write them to a local CSV.',
+    'ex.extract.2.tech': 'XPath + file write',
+    'ex.extract.3.title': 'Tabulate GitHub releases',
+    'ex.extract.3.desc': 'Extract version numbers, publish dates, and download counts from a repo Releases page.',
+    'ex.extract.3.tech': 'multi-level DOM traversal + aggregation',
+    'ex.extract.4.title': 'Fast CSS selector discovery',
+    'ex.extract.4.desc': 'Not sure which selector to use? Let Browser4 inspect the page and hand you a reusable CSS path.',
+    'ex.extract.4.tech': 'inspect + selector discovery',
+    'ex.extract.5.title': 'Parse complex tables',
+    'ex.extract.5.desc': 'Handle th/td tables with colspan/rowspan and export them as a clean CSV.',
+    'ex.extract.5.tech': 'table semantics',
+    'ex.extract.6.title': 'Extract structure from a11y snapshots',
+    'ex.extract.6.desc': 'Use snapshot --boxes to read roles and aria-labels without relying on HTML tags.',
+    'ex.extract.6.tech': 'snapshot + boxes + a11y',
+    'ex.extract.7.title': 'Selectors inside frames / shadow DOM',
+    'ex.extract.7.desc': 'Switch into an iframe or shadow root before targeting elements precisely.',
+    'ex.extract.7.tech': 'frames / frame + selector',
+
+    'ex.visual.1.title': 'Full-page long screenshot',
+    'ex.visual.1.desc': 'Scroll to the bottom and capture one complete long screenshot.',
+    'ex.visual.1.tech': 'fullPage screenshot',
+    'ex.visual.2.title': 'Screenshot a single element',
+    'ex.visual.2.desc': 'Capture just one element (a div, canvas, or chart) instead of the whole page.',
+    'ex.visual.2.tech': 'element screenshot',
+    'ex.visual.3.title': 'PDF export',
+    'ex.visual.3.desc': 'Print to PDF while keeping the layout and pagination.',
+    'ex.visual.3.tech': 'page.pdf',
+    'ex.visual.4.title': 'Highlight + screenshot',
+    'ex.visual.4.desc': 'Outline the matching elements first, then screenshot — marking where the data lives.',
+    'ex.visual.4.tech': 'eval + screenshot',
+    'ex.visual.5.title': 'Color sampling palette',
+    'ex.visual.5.desc': 'Read computed styles via eval and derive the main palette of the page.',
+    'ex.visual.5.tech': 'eval + computedStyle',
+    'ex.visual.6.title': 'Mark elements with highlight + screenshot',
+    'ex.visual.6.desc': 'Use the highlight command to draw red solid boxes around matches, then screenshot to keep the marks.',
+    'ex.visual.6.tech': 'highlight + screenshot',
+
+    'ex.compare.1.title': 'Compare GitHub stars / releases',
+    'ex.compare.1.desc': 'Compare the latest release and popularity of two related repositories.',
+    'ex.compare.1.tech': 'two tabs + data comparison',
+    'ex.compare.2.title': 'Side-by-side search results',
+    'ex.compare.2.desc': 'Use the same keyword on different search sites and compare the results.',
+    'ex.compare.2.tech': 'two searches + cross comparison',
+    'ex.compare.3.title': 'Compare page load speed',
+    'ex.compare.3.desc': 'Measure LCP, DOM ready, and full load time across different sites.',
+    'ex.compare.3.tech': 'eval + performance API',
+    'ex.compare.4.title': 'Localization check across languages',
+    'ex.compare.4.desc': 'See how one page differs across language/region versions (needs a site that can switch locale).',
+    'ex.compare.4.tech': 'site switching + cross-language comparison',
+    'ex.compare.5.title': 'diff-snapshot between two captures',
+    'ex.compare.5.desc': 'Compare two snapshots of the same page and flag additions, removals, and changes.',
+    'ex.compare.5.tech': 'htmlsnapshot + diff-snapshot',
+    'ex.compare.6.title': 'Cross-browser channel comparison',
+    'ex.compare.6.desc': 'Open the same URL with the Chrome and Brave channels and compare the pages.',
+    'ex.compare.6.tech': 'open --channel + two sessions',
+
+    'ex.file.1.title': 'Save page text as Markdown',
+    'ex.file.1.desc': 'Turn reader-friendly body text into a Markdown file on disk.',
+    'ex.file.1.tech': 'read + file write',
+    'ex.file.2.title': 'Download raw HTML source',
+    'ex.file.2.desc': 'Store the server-returned HTML verbatim for offline analysis.',
+    'ex.file.2.tech': 'eval + file write',
+    'ex.file.3.title': 'Environment snapshot as JSON',
+    'ex.file.3.desc': 'Record runtime details: title, UA, viewport, user preferences.',
+    'ex.file.3.tech': 'eval multi-field aggregation',
+    'ex.file.4.title': 'Import / export cookies & storage',
+    'ex.file.4.desc': 'Save browser state to a JSON file and load it next run to skip logging in again.',
+    'ex.file.4.tech': 'storage.export / import',
+    'ex.file.5.title': 'Batch download resource files',
+    'ex.file.5.desc': 'Download every resource the img / href targets point at into a chosen directory.',
+    'ex.file.5.tech': 'eval + HTTP download',
+    'ex.file.6.title': 'Read/write localstorage & sessionstorage',
+    'ex.file.6.desc': 'Operate Web Storage as finely as cookies to persist in-page state.',
+    'ex.file.6.tech': 'storage-set / storage-get',
+    'ex.file.7.title': 'Download resources into a directory',
+    'ex.file.7.desc': 'Find img/src/href targets, download them in bulk into a directory, keeping original filenames.',
+    'ex.file.7.tech': 'download + eval',
+
+    'ex.swarm.1.title': 'Concurrent multi-page scraping',
+    'ex.swarm.1.desc': 'Give Swarm a URL list, one page per worker, and aggregate everything once they finish.',
+    'ex.swarm.1.tech': 'swarm submit + aggregation',
+    'ex.swarm.2.title': 'Multi-region price comparison',
+    'ex.swarm.2.desc': 'See how one product is shown under different IPs / locales (the site must support geo).',
+    'ex.swarm.2.tech': 'swarm + viewport parameters',
+    'ex.swarm.3.title': 'Homepage screenshots for many sites',
+    'ex.swarm.3.desc': 'One command has Swarm screenshot the homepages of a whole set of sites.',
+    'ex.swarm.3.tech': 'swarm + screenshots',
+    'ex.swarm.4.title': 'Multi-size viewport matrix',
+    'ex.swarm.4.desc': 'Each Swarm worker uses a different viewport to compare layout differences on one URL.',
+    'ex.swarm.4.tech': 'swarm + viewport',
+    'ex.swarm.5.title': 'swarm task status polling',
+    'ex.swarm.5.desc': 'Check status right after submitting, then fetch the results once all-done.',
+    'ex.swarm.5.tech': 'swarm submit + status polling',
+    'ex.swarm.6.title': 'Swarm + proxy pool: rotate IPs at scale',
+    'ex.swarm.6.desc': 'Point <code>proxy.rotation.url</code> at your pool rotation endpoint and use <code>--profile-mode TEMPORARY</code> so each context rotates its IP.',
+    'ex.swarm.6.tech': 'proxy pool + TEMPORARY + context rotation',
+    'ex.swarm.7.title': 'Swarm + SEQUENTIAL: sticky IP',
+    'ex.swarm.7.desc': 'Some tasks need one worker to finish a whole subtask on the same IP — use <code>SEQUENTIAL</code> mode with one profile pool shared by many workers.',
+    'ex.swarm.7.tech': 'SEQUENTIAL vs TEMPORARY + context stickiness',
+
+    'ex.agent.1.title': 'Web research',
+    'ex.agent.1.desc': 'Give it a topic; the agent opens multiple tabs, gathers information, and delivers a conclusion.',
+    'ex.agent.1.tech': 'multi-step + multi-source + synthesis',
+    'ex.agent.2.title': 'Competitor comparison report',
+    'ex.agent.2.desc': 'Crawl two or more competitor sites and generate a structured comparison table.',
+    'ex.agent.2.tech': 'multi-site + multi-dimension + generation',
+    'ex.agent.3.title': 'Page health inspection',
+    'ex.agent.3.desc': 'Open a set of pages periodically and check key elements exist and pages load.',
+    'ex.agent.3.tech': 'multi-page + health checks',
+    'ex.agent.4.title': 'Login + data retrieval pipeline',
+    'ex.agent.4.desc': 'Log in (supplied cookies or manual login), pull data from authenticated pages, then log out.',
+    'ex.agent.4.tech': 'login + data + persistence',
+    'ex.agent.5.title': 'agent-supervise interjection',
+    'ex.agent.5.desc': 'Stuck halfway? Take over manually in supervise mode, then let the agent continue.',
+    'ex.agent.5.tech': 'agent-supervise + manual takeover',
+    'ex.agent.6.title': 'agent interrupt / resume',
+    'ex.agent.6.desc': "Use supervise's interrupt to break into a running task, change the prompt, then resume.",
+    'ex.agent.6.tech': 'agent interrupt / resume',
+
+    'ex.advanced.1.title': 'Run custom JS',
+    'ex.advanced.1.desc': 'Execute arbitrary JS in the page context to read or modify the DOM.',
+    'ex.advanced.1.tech': 'eval DOM + screenshot',
+    'ex.advanced.2.title': 'Dialog handling',
+    'ex.advanced.2.desc': 'Accept or dismiss alert, confirm, and prompt dialogs.',
+    'ex.advanced.2.tech': 'dialog.handle',
+    'ex.advanced.3.title': 'Pierce iframe / shadow DOM',
+    'ex.advanced.3.desc': 'For elements normal selectors cannot see: enter the right frame or shadow root, then read.',
+    'ex.advanced.3.tech': 'frame switching / shadow',
+    'ex.advanced.4.title': 'File upload',
+    'ex.advanced.4.desc': 'Find input[type=file], push a local file into it, then submit.',
+    'ex.advanced.4.tech': 'upload + eval + file path',
+    'ex.advanced.5.title': 'Network interception / HAR',
+    'ex.advanced.5.desc': 'Capture the request list, block specific URLs, and export HAR for offline analysis.',
+    'ex.advanced.5.tech': 'network interception',
+    'ex.advanced.6.title': 'network-route / unroute URL interception',
+    'ex.advanced.6.desc': 'Intercept chosen URLs, return mock responses or abort them, and see how the page behaves offline.',
+    'ex.advanced.6.tech': 'network-route / network-requests',
+    'ex.advanced.7.title': 'profiler-start / stop CPU profile',
+    'ex.advanced.7.desc': 'Run one full Performance Profiler pass and export the CPU profile.',
+    'ex.advanced.7.tech': 'profiler-start / profiler-stop',
+
+    'ex.sql.1.title': 'SELECT all links',
+    'ex.sql.1.desc': 'Treat the href and text of every anchor as a SQL table and grab them with SELECT.',
+    'ex.sql.1.tech': 'htmlsnapshot query + SQL',
+    'ex.sql.2.title': 'WHERE filtering',
+    'ex.sql.2.desc': 'Filter links precisely with LIKE / REGEXP / IN.',
+    'ex.sql.2.tech': 'WHERE + LIKE',
+    'ex.sql.3.title': 'GROUP BY domain aggregation',
+    'ex.sql.3.desc': 'Extract the domain from each href and count how often each domain appears on the page.',
+    'ex.sql.3.tech': 'substring + GROUP BY',
+    'ex.sql.4.title': 'UNION across selectors',
+    'ex.sql.4.desc': 'UNION queries from different tags into one unified view.',
+    'ex.sql.4.tech': 'UNION ALL across selectors',
+    'ex.sql.5.title': 'htmlsnapshot grep regex search',
+    'ex.sql.5.desc': 'Skip SQL and grep the snapshot with a regex for the key details.',
+    'ex.sql.5.tech': 'snapshot-grep -w -F -v',
+
+    'ex.crawl.1.title': 'Scheduled Loop check + diff report',
+    'ex.crawl.1.desc': 'Check the Hacker News homepage every 15 minutes and list the differences when something changes.',
+    'ex.crawl.1.tech': 'loop + diff-snapshot',
+    'ex.crawl.2.title': 'Batch script of chained steps',
+    'ex.crawl.2.desc': 'Do not overload one session; chain a list of commands into a workflow with batch.',
+    'ex.crawl.2.tech': 'batch --bail',
+    'ex.crawl.3.title': 'Bulk site mining with WebMiner',
+    'ex.crawl.3.desc': 'Give one seed URL and let WebMiner crawl N levels deep, writing results to a directory.',
+    'ex.crawl.3.tech': 'webminer / webdb-export',
+    'ex.crawl.4.title': 'Loop task management (pause/resume/stop)',
+    'ex.crawl.4.desc': 'A loop task can pause and resume mid-run; history is kept across restarts.',
+    'ex.crawl.4.tech': 'loop pause/resume/history',
+    'ex.crawl.5.title': 'scrape + summarize combo',
+    'ex.crawl.5.desc': 'scrape extracts the main text and summarize condenses it — two CLI commands chained.',
+    'ex.crawl.5.tech': 'scrape + summarize',
+
+    'ex.cli.1.title': 'Attach to an existing Chrome',
+    'ex.cli.1.desc': 'Do not want Browser4 to launch a browser? Attach via a CDP endpoint, the Chrome extension, or a local remote-debugging port.',
+    'ex.cli.1.tech': 'attach list → attach --cdp',
+    'ex.cli.2.title': 'Precise cookie read/write',
+    'ex.cli.2.desc': 'List, read, set, and delete cookies for a given domain to maintain login state automatically.',
+    'ex.cli.2.tech': 'cookie-list / cookie-get / cookie-set',
+    'ex.cli.3.title': 'state-save / state-load',
+    'ex.cli.3.desc': 'After a session, save the full browser state to disk and load it back next time to continue.',
+    'ex.cli.3.tech': 'state-save / state-load',
+    'ex.cli.4.title': 'Resize + visibility checks',
+    'ex.cli.4.desc': 'Resize the window and verify key element states with is-visible / is-enabled / wait.',
+    'ex.cli.4.tech': 'resize + is-visible + is-enabled',
+    'ex.cli.5.title': 'Web Vitals collection',
+    'ex.cli.5.desc': 'LCP / FID / CLS / INP — run the performance API right inside the browser.',
+    'ex.cli.5.tech': 'vitals / web-vitals / eval',
+
+    'ex.powercss.1.title': 'Auto-detect the main product image',
+    'ex.powercss.1.desc': 'Use <code>:expr(width > 400)</code> to grab the hero image without guessing its CSS class.',
+    'ex.powercss.1.tech': ':expr + DOM_FIRST_IMG',
+    'ex.powercss.2.title': 'Locate the main column (width + left + char)',
+    'ex.powercss.2.desc': 'The main column is usually wide, left-aligned, and text-heavy — intersect all three features.',
+    'ex.powercss.2.tech': 'multi-feature && combination',
+    'ex.powercss.3.title': 'Tell nav links from body links',
+    'ex.powercss.3.desc': 'Nav links usually have a small left, many siblings, and a small width — body links are the opposite.',
+    'ex.powercss.3.tech': 'position + sibling features',
+    'ex.powercss.4.title': 'Filter noise blocks (better content extraction)',
+    'ex.powercss.4.desc': 'Drop divs with many img/a but little text, keeping only blocks with real content.',
+    'ex.powercss.4.tech': 'img/a features + noise filtering',
+    'ex.powercss.5.title': 'Detect responsive column count',
+    'ex.powercss.5.desc': 'Look at the quantiles of <code>:expr(width / height)</code> to infer how many columns the current viewport has.',
+    'ex.powercss.5.tech': 'width distribution + left grouping',
+    'ex.powercss.6.title': 'Bulk product card detection',
+    'ex.powercss.6.desc': 'Product cards usually have one image, moderate text, and a fixed size range — catch them with combined features.',
+    'ex.powercss.6.tech': 'img==1 + combined features + DOM_ALL_*',
+    'ex.powercss.7.title': 'Fallback chain: try selectors in order',
+    'ex.powercss.7.desc': 'Try stable CSS classes first, then fall back to :expr() visual features.',
+    'ex.powercss.7.tech': 'fallback chain + area features',
+
+    'footer.line1': 'Browser4 — run agents in the browser.<br>\n  Every case can be copied straight into <code>browser4-cli agent run -i</code> or run from the\n  <a href="./agent.html" target="_blank" rel="noopener">Agent Console</a>.',
+    'footer.line2': '\n    Want CLI-level commands too? Try the\n    <code><a href="./status.html" target="_blank" rel="noopener">status.html</a></code> system monitor and the\n    <code><a href="./pages.html" target="_blank" rel="noopener">pages.html</a></code> page snapshot panel.\n  ',
+    'toast.copied.clipboard': 'Copied to clipboard',
+    'toast.copied': 'Copied',
+    'toast.copy_failed': 'Copy failed: ',
+  },
+};
+
+function readStore(key) {
+  try { return localStorage.getItem(key); } catch (ignored) { return null; }
+}
+function writeStore(key, value) {
+  try { localStorage.setItem(key, value); } catch (ignored) { /* memory-only session */ }
+}
+
+/** Current language: an explicit choice ('zh' | 'en'), else the browser's, else English. */
+function currentLang() {
+  const stored = readStore(STORE_LANG) || readStore(STORE_LANG_FALLBACK);
+  if (stored === 'en' || stored === 'zh') return stored;
+  // First visit: follow the browser. A Chinese browser gets Chinese, everything else English.
+  const preferred = navigator.language || navigator.userLanguage || '';
+  return /^zh/i.test(preferred) ? 'zh' : 'en';
+}
+
+/** Translate a key into the current language, with optional {placeholder} substitution. */
+function t(key, params) {
+  const dict = I18N[currentLang()] || I18N.zh;
+  let str = dict[key] ?? I18N.zh[key] ?? key;
+  if (params) {
+    for (const [k, v] of Object.entries(params)) {
+      str = str.replace(new RegExp('\\{' + k + '\\}', 'g'), String(v));
+    }
+  }
+  return str;
+}
+
+/** Apply the current language to every element carrying a data-i18n* hook. */
+function applyLanguage() {
+  const lang = currentLang();
+  document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
+
+  document.querySelectorAll('[data-i18n]').forEach((el) => {
+    if (el.dataset.i18nHtml) el.innerHTML = t(el.dataset.i18n);
+    else el.textContent = t(el.dataset.i18n);
+  });
+  document.querySelectorAll('[data-i18n-title]').forEach((el) => {
+    el.title = t(el.dataset.i18nTitle);
+  });
+  document.querySelectorAll('[data-i18n-aria]').forEach((el) => {
+    el.setAttribute('aria-label', t(el.dataset.i18nAria));
+  });
+  document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
+    el.placeholder = t(el.dataset.i18nPlaceholder);
+  });
+  document.querySelectorAll('[data-i18n-content]').forEach((el) => {
+    el.setAttribute('content', t(el.dataset.i18nContent));
+  });
+
+  if (document.title) document.title = t('page.title');
+  const metaDesc = document.querySelector('meta[name="description"]');
+  if (metaDesc) metaDesc.content = t('page.description');
+}
+
+/** Set the language and persist it (shared key: this page wins from now on). */
+function setLanguage(lang) {
+  writeStore(STORE_LANG, lang);
+  applyLanguage();
+}
+
+/** The toggle shows the *other* language so its action is obvious. */
+function updateLangToggle() {
+  const btn = document.getElementById('langToggle');
+  if (!btn) return;
+  btn.textContent = currentLang() === 'zh' ? '中文 / EN' : 'EN / 中文';
+}
+
+document.getElementById('langToggle').addEventListener('click', () => {
+  setLanguage(currentLang() === 'zh' ? 'en' : 'zh');
+  updateLangToggle();
+});
 
 // ---------- theme toggle ----------
 (() => {
@@ -2544,6 +3300,10 @@ ORDER BY DOM_CHAR(DOM) DESC
     try { localStorage.setItem(THEME_KEY, next); } catch (ignored) {}
   });
 })();
+
+// First paint in the stored language, right after the theme bootstrap above.
+applyLanguage();
+updateLangToggle();
 
 // ---------- copy prompt ----------
 const toast = document.getElementById('toast');
@@ -2563,7 +3323,7 @@ document.addEventListener('click', (e) => {
   if (!box) return;
   const text = box.textContent.trim();
   navigator.clipboard.writeText(text).then(() => {
-    showToast('已复制到剪贴板', true);
+    showToast(t('toast.copied.clipboard'), true);
   }, () => {
     // Fallback: temp textarea
     const ta = document.createElement('textarea');
@@ -2572,10 +3332,20 @@ document.addEventListener('click', (e) => {
     ta.style.opacity = '0';
     document.body.appendChild(ta);
     ta.select();
-    try { document.execCommand('copy'); showToast('已复制', true); }
-    catch (err) { showToast('复制失败: ' + err.message, false); }
+    try { document.execCommand('copy'); showToast(t('toast.copied'), true); }
+    catch (err) { showToast(t('toast.copy_failed') + err.message, false); }
     document.body.removeChild(ta);
   });
+});
+
+// ---------- run in agent: hand the prompt over in the URL ----------
+// Every "去运行" link opens agent.html with `?prompt=`, so the task text lands in the
+// composer directly instead of the user having to copy it by hand. The href is rewritten
+// up front (not on click) so middle-click / open-in-new-tab keep the same behaviour.
+document.querySelectorAll('a[data-i18n="btn.run"]').forEach(a => {
+  const box = a.closest('.example')?.querySelector('.prompt-box');
+  const text = box ? box.textContent.trim() : '';
+  if (text) a.href = './agent.html?prompt=' + encodeURIComponent(text);
 });
 
 // ---------- smooth scroll for hash nav ----------
