@@ -8,19 +8,20 @@
     BrowserBinaryResolverRegistry 发现，因此新增浏览器不需要改核心模块、不需要重新编译。
 
     脚本自动完成机械步骤：
-      1. 新建 browser4-core/<ArtifactId> 模块骨架
-      2. 生成 pom.xml（自动检测源码是否需要 jackson-databind）
+      1. 新建 browser4-plugins/<ArtifactId> 模块骨架
+      2. 生成 pom.xml（parent 为 browser4-pdk，宿主依赖降为 provided，
+         自动检测源码是否需要 jackson-databind）
       3. 移动 resolver 源码（package 保持不变，调用方无需改 import）
       4. 写 META-INF/services 注册文件
-      5. 从 BrowserBinaryResolverRegistry.builtInResolvers 删除该条目
-      6. 在 browser4-core/pom.xml 注册 <module>
-      7. 把新模块加入 browser4-apps/browser4-bundle 的依赖，保持产品默认仍支持该浏览器
-      8. 迁移指定的测试类（复制原文件 import 头 + 括号配平的类块）
-      9. 扫描残留引用，打印必须人工处理的清单
+      5. 写 META-INF/browser4-plugin.json 插件描述
+      6. 从 BrowserBinaryResolverRegistry.builtInResolvers 删除该条目
+      7. 在 browser4-plugins/pom.xml 注册 <module>
+      8. 把新模块加入 browser4-bundle / browser4-standalone 的依赖，保持产品默认仍支持该浏览器
+      9. 迁移指定的测试类（复制原文件 import 头 + 括号配平的类块）
+     10. 扫描残留引用，打印必须人工处理的清单
 
-    脚本不替你决定的事（只在第 9 步报告）：
+    脚本不替你决定的事（只在第 10 步报告）：
       - 跨浏览器测试（如 NonChromiumBrowserSmokeTest 同时引用三款浏览器）搬到哪个模块
-      - SystemStatusController 里按类名判断 source 的 when 分支
       - Registry 的 <id>Resolver 便捷属性是否还需要保留
 
 .PARAMETER Id
@@ -76,8 +77,9 @@ $ServiceFile = "META-INF/services/$Package.BrowserBinaryResolver"
 
 $CoreDir = Join-Path $RepoRoot 'browser4-core'
 $ProtocolDir = Join-Path $CoreDir 'browser4-protocol'
-$ModuleDir = Join-Path $CoreDir $ArtifactId
-$CorePom = Join-Path $CoreDir 'pom.xml'
+$PluginsDir = Join-Path $RepoRoot 'browser4-plugins'
+$ModuleDir = Join-Path $PluginsDir $ArtifactId
+$PluginsPom = Join-Path $PluginsDir 'pom.xml'
 $BundlePom = Join-Path $RepoRoot 'browser4-apps/browser4-bundle/pom.xml'
 $RegistryFile = Join-Path $ProtocolDir "src/main/kotlin/$PackagePath/BrowserBinaryResolverRegistry.kt"
 $SourceFile = Join-Path $ProtocolDir "src/main/kotlin/$PackagePath/$ClassName.kt"
@@ -166,10 +168,11 @@ Write-Step "生成 pom.xml"
 
 $jacksonBlock = if ($needsJackson) {
     @'
-        <!-- postLaunchHook 写 Profile Preferences（JSON）需要 -->
+        <!-- postLaunchHook 写 Profile Preferences（JSON）需要；宿主已提供，插件不打包 -->
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>
             <artifactId>jackson-databind</artifactId>
+            <scope>provided</scope>
         </dependency>
 
 '@
@@ -193,12 +196,15 @@ $pom = @"
 
     <parent>
         <groupId>ai.platon.pulsar</groupId>
-        <artifactId>browser4</artifactId>
+        <artifactId>browser4-pdk</artifactId>
         <version>$Version</version>
-        <relativePath>../../pom.xml</relativePath>
+        <relativePath>../../browser4-pdk/pom.xml</relativePath>
     </parent>
 
     <artifactId>$ArtifactId</artifactId>
+
+    <!-- Locked plugin version; does not follow repo version bumps. -->
+    <version>$Version</version>
 
     <name>Browser4 Browser $Title</name>
     <description>
@@ -210,6 +216,7 @@ $pom = @"
         <dependency>
             <groupId>ai.platon.pulsar</groupId>
             <artifactId>browser4-protocol</artifactId>
+            <scope>provided</scope>
         </dependency>
 
 $jacksonBlock        <!-- Test dependencies: JUnit 5 -->
@@ -254,6 +261,21 @@ Write-Step "写 META-INF/services 注册文件"
 Invoke-Write (Join-Path $ModuleDir "src/main/resources/$ServiceFile") "$Package.$ClassName`n" 'service registration'
 
 # ---------------------------------------------------------------------------
+# 4b. 插件描述文件（browser4-plugins 下的模块都需要）
+# ---------------------------------------------------------------------------
+Write-Step "写 META-INF/browser4-plugin.json"
+$manifest = @"
+{
+  "name": "$ArtifactId",
+  "version": "1.0.0",
+  "sdkVersion": "`${parent.version}",
+  "description": "$ClassName - a ServiceLoader-registered BrowserBinaryResolver; enables the $Id channel.",
+  "dependsOn": ["browser4-protocol"]
+}
+"@
+Invoke-Write (Join-Path $ModuleDir 'src/main/resources/META-INF/browser4-plugin.json') $manifest 'plugin manifest'
+
+# ---------------------------------------------------------------------------
 # 5. 从 Registry 的 builtInResolvers 删除
 # ---------------------------------------------------------------------------
 Write-Step "更新 BrowserBinaryResolverRegistry.builtInResolvers"
@@ -267,30 +289,27 @@ if ($DryRun) {
 $changed.Add("edit: $RegistryFile")
 
 # ---------------------------------------------------------------------------
-# 6. 在 browser4-core/pom.xml 注册 module
+# 6. 在 browser4-plugins/pom.xml 注册 module
 # ---------------------------------------------------------------------------
-Write-Step "在 browser4-core/pom.xml 注册 module"
-$corePomText = Get-Content $CorePom -Raw
+Write-Step "在 browser4-plugins/pom.xml 注册 module"
+$pluginsPomText = Get-Content $PluginsPom -Raw
 $moduleLine = "        <module>$ArtifactId</module>"
-if ($corePomText -match [regex]::Escape("<module>$ArtifactId</module>")) {
+if ($pluginsPomText -match [regex]::Escape("<module>$ArtifactId</module>")) {
     Write-Skip "module 已注册"
 } else {
-    $anchor = '        <module>browser4-browser-brave</module>'
-    if ($corePomText.Contains($anchor)) {
-        $corePomText = $corePomText.Replace($anchor, $anchor + "`r`n" + $moduleLine)
-    } elseif ($corePomText.Contains('        <module>browser4-behavior-ghostcursor</module>')) {
-        $a = '        <module>browser4-behavior-ghostcursor</module>'
-        $corePomText = $corePomText.Replace($a, $a + "`r`n" + $moduleLine)
+    $anchor = '        <module>browser4-browser-obscura</module>'
+    if ($pluginsPomText.Contains($anchor)) {
+        $pluginsPomText = $pluginsPomText.Replace($anchor, $anchor + "`r`n" + $moduleLine)
     } else {
-        throw "找不到可插入 <module> 的锚点，请手工在 browser4-core/pom.xml 添加"
+        throw "找不到可插入 <module> 的锚点，请手工在 browser4-plugins/pom.xml 添加"
     }
     if ($DryRun) {
         Write-Skip "would add <module>$ArtifactId</module>"
     } else {
-        Set-Content -Path $CorePom -Value $corePomText -NoNewline -Encoding utf8
+        Set-Content -Path $PluginsPom -Value $pluginsPomText -NoNewline -Encoding utf8
         Write-Done "registered module $ArtifactId"
     }
-    $changed.Add("edit: $CorePom")
+    $changed.Add("edit: $PluginsPom")
 }
 
 # ---------------------------------------------------------------------------
@@ -525,7 +544,7 @@ if ($references.Count -eq 0) {
 
 # Registry 的便捷属性在生产代码里已无引用时提示清理
 $todo.Add("清理：检查 BrowserBinaryResolverRegistry.$accessor 便捷属性是否还需要（拆分后它依赖模块在 classpath）")
-$todo.Add("展示：SystemStatusController.browsers() 的 source 分支把该 resolver 报成 'builtin'，拆分后应改为 'service-loader'")
+$todo.Add("展示：SystemStatusController.browsers() 已默认把非内置 resolver 标为 'service-loader'，无需修改")
 
 # ---------------------------------------------------------------------------
 # 汇总
@@ -541,5 +560,6 @@ $todo | Sort-Object -Unique | ForEach-Object { Write-Host "  [ ] $_" }
 
 Write-Host ''
 Write-Host '验证命令：' -ForegroundColor Cyan
-Write-Host "  .\mvnw.cmd -U -pl :$ArtifactId -am test"
-Write-Host "  .\mvnw.cmd -U -pl browser4-core/browser4-protocol test"
+Write-Host "  .\mvnw.cmd -pl browser4-plugins/$ArtifactId -am test"
+Write-Host "  .\mvnw.cmd -pl browser4-core/browser4-protocol test"
+Write-Host "  cd browser4-apps/browser4-standalone; ..\..\mvnw.cmd -DskipTests package"
