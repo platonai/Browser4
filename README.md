@@ -93,17 +93,17 @@ Browser4 ships with **two first-class ways to talk to the agent**, backed by the
 
 ### Option 1: Web Agent Console (`agent.html`)
 
-A single self-contained static page, **served free by the backend** at `http://127.0.0.1:18182/agent.html` (adjust the port if you changed it). No install, no login, no build step — the runtime bundle always includes it.
+A single self-contained static page, **served free by the backend** at `http://127.0.0.1:18182/` (the root redirects to `agent.html` — adjust the port if you changed it). No install, no login, no build step — the runtime bundle always includes it.
 
 ```bash
 # Just make sure the backend is running (install + first auto-start is enough):
 browser4-cli status
 # → Server browser4-rest is running at http://127.0.0.1:18182
 
-# Then open the page in any browser:
-start "" "http://127.0.0.1:18182/agent.html"   # Windows
-xdg-open "http://127.0.0.1:18182/agent.html"   # Linux
-open "http://127.0.0.1:18182/agent.html"       # macOS
+# Then open the server root (or /agent, or /agent.html — all three land here):
+start "" "http://127.0.0.1:18182/"   # Windows
+xdg-open "http://127.0.0.1:18182/"   # Linux
+open "http://127.0.0.1:18182/"       # macOS
 ```
 
 What you get on that page:

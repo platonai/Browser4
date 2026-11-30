@@ -92,17 +92,17 @@ Browser4 提供**两种一等的 Agent 交互方式**，共用同一套后端引
 
 ### 方式一：网页 Agent 控制台（`agent.html`）
 
-后端自带的单个静态页面，**免费服务**在 `http://127.0.0.1:18182/agent.html`（端口改了的话替换一下）。无需安装、无需登录、无需构建步骤——运行时包总是包含它。
+后端自带的单个静态页面，**免费服务**在 `http://127.0.0.1:18182/`（根路径 302 到 `agent.html`，端口改了的话替换一下）。无需安装、无需登录、无需构建步骤——运行时包总是包含它。
 
 ```bash
 # 先确认后端在跑（执行过 install 后首次启动会自动拉起）：
 browser4-cli status
 # → Server browser4-rest is running at http://127.0.0.1:18182
 
-# 然后用浏览器打开这个地址：
-start "" "http://127.0.0.1:18182/agent.html"   # Windows
-xdg-open "http://127.0.0.1:18182/agent.html"   # Linux
-open "http://127.0.0.1:18182/agent.html"       # macOS
+# 然后用浏览器打开（根路径、/agent、/agent.html 三个入口都指向它）：
+start "" "http://127.0.0.1:18182/"   # Windows
+xdg-open "http://127.0.0.1:18182/"   # Linux
+open "http://127.0.0.1:18182/"       # macOS
 ```
 
 页面上有这些区域：

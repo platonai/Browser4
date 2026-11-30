@@ -1,6 +1,7 @@
 package ai.platon.pulsar.rest.api.controller
 
 import ai.platon.pulsar.skeleton.session.PulsarSession
+import jakarta.servlet.http.HttpServletRequest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.DisplayName
@@ -10,17 +11,37 @@ import org.springframework.http.HttpStatus
 
 class DefaultControllerTest {
 
+    private fun mockRequest(queryString: String? = null): HttpServletRequest {
+        return Mockito.mock(HttpServletRequest::class.java).apply {
+            Mockito.`when`(this.queryString).thenReturn(queryString)
+        }
+    }
+
     @Test
     @DisplayName("root returns a real HTTP 302 redirect to the agent.html page")
     fun rootRedirectsToAgentHtmlPage() {
         val session = Mockito.mock(PulsarSession::class.java)
         val controller = DefaultController(session)
 
-        val response = controller.root()
+        val response = controller.root(mockRequest())
 
         assertEquals(HttpStatus.FOUND, response.statusCode)
         assertEquals("/agent.html", response.headers.location?.path)
+        assertNull(response.headers.location?.query)
         assertNull(response.body)
+    }
+
+    @Test
+    @DisplayName("root forwards query string to the agent.html redirect target")
+    fun rootPreservesQueryString() {
+        val session = Mockito.mock(PulsarSession::class.java)
+        val controller = DefaultController(session)
+
+        val response = controller.root(mockRequest("session=abc&task=xyz"))
+
+        assertEquals(HttpStatus.FOUND, response.statusCode)
+        assertEquals("/agent.html", response.headers.location?.path)
+        assertEquals("session=abc&task=xyz", response.headers.location?.query)
     }
 
     @Test
@@ -44,10 +65,23 @@ class DefaultControllerTest {
         val session = Mockito.mock(PulsarSession::class.java)
         val controller = DefaultController(session)
 
-        val response = controller.agentConsole()
+        val response = controller.agentConsole(mockRequest())
 
         assertEquals(HttpStatus.FOUND, response.statusCode)
         assertEquals("/agent.html", response.headers.location?.path)
         assertNull(response.body)
+    }
+
+    @Test
+    @DisplayName("agentConsole forwards query string to the agent.html redirect target")
+    fun agentConsolePreservesQueryString() {
+        val session = Mockito.mock(PulsarSession::class.java)
+        val controller = DefaultController(session)
+
+        val response = controller.agentConsole(mockRequest("session=abc"))
+
+        assertEquals(HttpStatus.FOUND, response.statusCode)
+        assertEquals("/agent.html", response.headers.location?.path)
+        assertEquals("session=abc", response.headers.location?.query)
     }
 }
