@@ -584,6 +584,29 @@ class UserCommandExecutor(
     }
 
     /**
+     * The directories task [id]'s deliverables can live in, or an empty list when this backend
+     * cannot describe the task.
+     *
+     * The console's result panel names "写出的文件" and "工作区" as paths; opening either one
+     * means reading the backend's disk, and the only safe boundary for that is the task itself:
+     * its own workspace, plus the checkout and the isolated worktree a coding task may have used
+     * ([AgentTaskStatus.workspace] / [AgentTaskStatus.sourceRepo] /
+     * [AgentTaskStatus.isolatedWorkspace]). Nothing here widens that boundary — the reads that
+     * follow are confined to these roots by [ai.platon.pulsar.rest.api.support.TaskFileBrowser].
+     *
+     * An empty result is what the endpoints turn into `404`: the id is unknown, not "the task
+     * has no files".
+     *
+     * @param id task id (`agent run` prints this)
+     */
+    fun taskWorkspaceRoots(id: String): List<Path> {
+        val status = agentTaskStatuses().firstOrNull { it.id == id } ?: return emptyList()
+        return listOfNotNull(status.workspace, status.sourceRepo, status.isolatedWorkspace)
+            .mapNotNull { raw -> runCatching { Path.of(raw).toAbsolutePath().normalize() }.getOrNull() }
+            .distinct()
+    }
+
+    /**
      * True when [path] is a trace artifact the API serves.
      *
      * Two shapes: the line-oriented audit streams at the top level (`*.jsonl`) and the per-round

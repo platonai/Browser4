@@ -21,6 +21,7 @@ import ai.platon.pulsar.rest.api.entities.CommandTraceFileResponse
 import ai.platon.pulsar.rest.api.entities.CommandTraceResponse
 import ai.platon.pulsar.rest.api.entities.statusWord
 import ai.platon.pulsar.rest.api.support.SessionResolution
+import ai.platon.pulsar.rest.api.support.TaskFileBrowser
 import ai.platon.pulsar.rest.api.support.toServerSentEvents
 import ai.platon.pulsar.rest.api.support.toServerSentEventsOf
 import ai.platon.pulsar.skeleton.event.impl.PageEventHandlersFactory
@@ -743,6 +744,59 @@ class CommandController(
         val page = commandExecutor.traceFile(id, name, offset, limit)
             ?: return ResponseEntity.notFound().build()
         return ResponseEntity.ok(page)
+    }
+
+    /**
+     * One directory of a finished task's workspace: `GET /api/commands/{id}/files?path=`.
+     *
+     * The console's result panel shows the files a task wrote and the workspace it wrote them
+     * into; both are paths on the backend's disk, so clicking one has to come back here. The
+     * boundary is the **task**, not the machine: the roots come from the task's own record
+     * ([UserCommandExecutor.taskWorkspaceRoots]) and a request is refused once it resolves
+     * outside them — see [ai.platon.pulsar.rest.api.support.TaskFileBrowser].
+     *
+     * @param id task id
+     * @param path an absolute path, a workspace-relative one (the shape `filesChanged` uses), or
+     *   absent for the workspace root itself
+     * @return `200` + a [ai.platon.pulsar.rest.api.entities.CommandFileListing]; `404` when this
+     *   backend cannot describe the task; `400` + the listing carrying `error` when the path is
+     *   outside the workspace, missing, or not a directory
+     * */
+    @GetMapping("/{id}/files")
+    fun getTaskFileListing(
+        @PathVariable id: String,
+        @RequestParam(name = "path", required = false) path: String? = null,
+    ): ResponseEntity<Any> {
+        val roots = commandExecutor.taskWorkspaceRoots(id)
+        if (roots.isEmpty()) return ResponseEntity.notFound().build()
+        val listing = TaskFileBrowser.listing(id, roots, path)
+        return if (listing.error != null) ResponseEntity.badRequest().body(listing) else ResponseEntity.ok(listing)
+    }
+
+    /**
+     * The head of one file of a finished task's workspace: `GET /api/commands/{id}/file?path=`.
+     *
+     * Paged by bytes, not lines: a deliverable is usually a small CSV/JSON/Markdown, and a
+     * preview of a big log only needs its head ([TaskFileBrowser.MAX_CONTENT_BYTES]). A binary
+     * file is reported as `binary` instead of being streamed as mojibake.
+     *
+     * @param id task id
+     * @param path absolute, or relative to the task's workspace
+     * @param maxBytes optional preview size, clamped by the browser
+     * @return `200` + a [ai.platon.pulsar.rest.api.entities.CommandFileContent]; `404` when the
+     *   task is unknown; `400` + the content carrying `error` when the path escapes the
+     *   workspace or is not a regular file
+     * */
+    @GetMapping("/{id}/file")
+    fun getTaskFileContent(
+        @PathVariable id: String,
+        @RequestParam(name = "path") path: String,
+        @RequestParam(name = "maxBytes", required = false) maxBytes: Int? = null,
+    ): ResponseEntity<Any> {
+        val roots = commandExecutor.taskWorkspaceRoots(id)
+        if (roots.isEmpty()) return ResponseEntity.notFound().build()
+        val content = TaskFileBrowser.content(id, roots, path, maxBytes ?: TaskFileBrowser.MAX_CONTENT_BYTES)
+        return if (content.error != null) ResponseEntity.badRequest().body(content) else ResponseEntity.ok(content)
     }
 
     @GetMapping(value = ["/{id}/stream"], produces = [MediaType.TEXT_EVENT_STREAM_VALUE])

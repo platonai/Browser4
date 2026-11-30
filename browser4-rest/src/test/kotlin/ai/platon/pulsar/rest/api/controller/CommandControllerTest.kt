@@ -13,6 +13,8 @@ import ai.platon.browser4.common.B4Constants.DEFAULT_SESSION_ID
 import ai.platon.pulsar.common.ResourceStatus
 import ai.platon.pulsar.common.serialize.json.pulsarObjectMapper
 import ai.platon.pulsar.rest.api.entities.CommandGoalRequest
+import ai.platon.pulsar.rest.api.entities.CommandFileContent
+import ai.platon.pulsar.rest.api.entities.CommandFileListing
 import ai.platon.pulsar.rest.api.entities.CommandInputRequest
 import ai.platon.pulsar.rest.api.entities.CommandResult
 import ai.platon.pulsar.rest.api.entities.CommandStatus
@@ -27,6 +29,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
 import org.mockito.Mockito
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
@@ -37,6 +40,8 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
+import java.nio.file.Files
+import java.nio.file.Path
 import java.time.Duration
 import java.time.Instant
 import kotlin.test.assertEquals
@@ -859,6 +864,37 @@ class CommandControllerTest {
             "the trace id is not a file browser",
         )
     }
+    @Test
+    @DisplayName("the file endpoints serve the task's workspace, 404 an unknown task and 400 an escape")
+    fun taskFilesAreServedInsideTheWorkspace(@TempDir workspace: Path) {
+        Files.createDirectories(workspace.resolve("data"))
+        Files.writeString(workspace.resolve("data/prices.csv"), "sku,price")
+        whenever(executor.taskWorkspaceRoots("agent-9")).thenReturn(listOf(workspace))
+        whenever(executor.taskWorkspaceRoots("ghost")).thenReturn(emptyList())
+
+        val listingResponse = controller.getTaskFileListing("agent-9", null)
+        assertEquals(HttpStatus.OK, listingResponse.statusCode)
+        val listing = assertNotNull(listingResponse.body) as CommandFileListing
+        assertEquals(listOf("data"), listing.entries.map { it.name })
+
+        val contentResponse = controller.getTaskFileContent("agent-9", "data/prices.csv", null)
+        assertEquals(HttpStatus.OK, contentResponse.statusCode)
+        val content = assertNotNull(contentResponse.body) as CommandFileContent
+        assertEquals("sku,price", content.text)
+        assertEquals(workspace.resolve("data/prices.csv").toString(), content.path)
+
+        assertEquals(HttpStatus.NOT_FOUND, controller.getTaskFileListing("ghost", null).statusCode)
+        assertEquals(
+            HttpStatus.NOT_FOUND,
+            controller.getTaskFileContent("ghost", "prices.csv", null).statusCode,
+            "an unknown task is not an empty workspace",
+        )
+
+        val escape = controller.getTaskFileContent("agent-9", "../outside.txt", null)
+        assertEquals(HttpStatus.BAD_REQUEST, escape.statusCode)
+        assertNotNull((escape.body as CommandFileContent).error)
+    }
+
     @Test
     @DisplayName("the status conversion passes the failure detail and the gauges through")
     fun toCommandStatusCarriesFailureDetailAndGauges() {

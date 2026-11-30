@@ -895,6 +895,19 @@
   .result-section th, .result-section td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--border-soft); vertical-align: top; }
   .result-section th { color: var(--muted); font-weight: 600; width: 30%; overflow-wrap: anywhere; }
   .path { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  /* "写出的文件" and "工作区" are paths on the backend's disk; clicking one opens the read-only
+     preview dialog, so both have to look clickable. */
+  .result-section li.files button.file-link {
+    appearance: none; margin: 0; padding: 0; border: none; background: none; font: inherit;
+    color: var(--blue); text-align: left; cursor: pointer;
+    text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere;
+  }
+  .result-section li.files button.file-link:hover { color: var(--link-hover); }
+  .path code.path-link {
+    cursor: pointer; color: var(--blue);
+    text-decoration: underline; text-underline-offset: 2px;
+  }
+  .path code.path-link:hover { color: var(--link-hover); }
   .next-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 8px; }
   .next {
     appearance: none; text-align: left; cursor: pointer; font: inherit; font-size: 12.5px;
@@ -1225,6 +1238,17 @@
   .folder-foot { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
   .folder-foot .hint { color: var(--muted2); font-size: 11.5px; min-width: 0; }
   .folder-foot .btn { margin-left: auto; }
+  /* ---------- deliverable preview: one task's files and workspace ---------- */
+  dialog.file-preview { width: min(880px, calc(100vw - 32px)); max-height: 86vh; overflow: auto; }
+  .file-body {
+    height: min(52vh, 520px); overflow: auto; padding: 6px; border-radius: 10px;
+    border: 1px solid var(--border); background: var(--surface-input);
+  }
+  .file-list { display: grid; align-content: start; gap: 2px; }
+  pre.file-text {
+    margin: 0; padding: 8px 10px; font-family: var(--mono); font-size: 12px; line-height: 1.6;
+    white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text);
+  }
   .adv-grid { display: grid; gap: 14px; }
   .adv-grid label { font-size: 12px; color: var(--muted); display: block; }
   .adv-grid label > .mono { color: var(--text); }
@@ -1616,6 +1640,26 @@
   </div>
 </dialog>
 
+<!-- Read-only preview of a finished task's deliverables. "写出的文件" and "工作区" are paths on
+     the backend's disk, which this page cannot open; `api/commands/{id}/files` lists a directory
+     of that task's workspace and `.../file` returns the head of one file. Both are confined to
+     the task (the backend resolves them only inside its workspace roots). -->
+<dialog id="fileDialog" class="settings file-preview" aria-labelledby="fileTitle">
+  <div class="settings-head">
+    <h2 id="fileTitle">—</h2>
+    <button id="fileCloseBtn" type="button" class="btn small ghost" data-i18n="file.close">关闭</button>
+  </div>
+  <div class="folder-bar">
+    <button id="fileUpBtn" type="button" class="btn tiny ghost" data-i18n-title="folder.up.title" data-i18n="folder.up">↑ 上级</button>
+    <code id="filePath" class="folder-path">—</code>
+    <button id="fileCopyBtn" type="button" class="btn tiny ghost" data-i18n="file.copy_path">复制路径</button>
+  </div>
+  <div id="fileBody" class="file-body"></div>
+  <div class="folder-foot">
+    <span id="fileHint" class="hint"></span>
+  </div>
+</dialog>
+
 <!-- All available browser channels registered in BrowserBinaryResolverRegistry -->
 <dialog id="browsersDialog" class="settings browsers" aria-labelledby="browsersTitle">
   <div class="settings-head">
@@ -1962,6 +2006,17 @@
       'result.engine_summary': '引擎记录的摘要（{chars}）',
       'result.copy_path': '复制路径',
       'result.path_copied': '路径已复制',
+      'result.file.open': '查看文件：{path}',
+      'result.workspace.open': '浏览目录：{path}',
+      'file.title.dir': '工作区目录',
+      'file.close': '关闭',
+      'file.copy_path': '复制路径',
+      'file.open': '查看',
+      'file.loading': '读取中…',
+      'file.empty': '（这个目录是空的）',
+      'file.binary': '二进制文件，无法以文本预览',
+      'file.truncated': '只显示了开头一部分（文件共 {size}）',
+      'file.failed': '读取失败：{reason}',
       'result.none': '还没有结果',
       'result.next.title': '点击直接执行：{text}',
       'result.next.go': '执行 →',
@@ -2413,6 +2468,17 @@
       'result.engine_summary': 'Summary recorded by the engine ({chars})',
       'result.copy_path': 'Copy path',
       'result.path_copied': 'Path copied',
+      'result.file.open': 'Open file: {path}',
+      'result.workspace.open': 'Browse folder: {path}',
+      'file.title.dir': 'Workspace folder',
+      'file.close': 'Close',
+      'file.copy_path': 'Copy path',
+      'file.open': 'Open',
+      'file.loading': 'Reading…',
+      'file.empty': '(this folder is empty)',
+      'file.binary': 'Binary file — no text preview',
+      'file.truncated': 'Only the beginning is shown (file is {size})',
+      'file.failed': 'Could not read: {reason}',
       'result.none': 'No result yet',
       'result.next.title': 'Click to run: {text}',
       'result.next.go': 'Run →',
@@ -2808,6 +2874,9 @@
     finalModelText: null,
     /** When the task in view ended (the terminal step's time), so its elapsed time is the run's own length. */
     finishedAt: null,
+    /** True while the view only replays a task that had already ended when it was opened:
+        finishing it must not announce "任务完成" as if the run had just ended. */
+    replayingFinished: false,
     /** The instruction of the task in view, as the user wrote it (names the tooltip and the result's task line). */
     taskText: '',
     /** The model-written title of the task in view (`task.titled`), or `''` until it arrives. */
@@ -3366,7 +3435,7 @@
         const task = findKnownTask(taskId);
         const status = task ? { statusCode: 200, isDone: true } : null;
         state.failure = null;
-        renderResult(result, status);
+        renderResult(result, status, taskId);
         void renderTaskNav();
         scrollTo({ top: 0, behavior: 'smooth' });
       } else {
@@ -4407,7 +4476,7 @@
 
       const result = await fetchResultWithRetry();
       if (state.taskId !== taskId) return;
-      renderResult(result, status);
+      renderResult(result, status, taskId);
       const stats = await fetchStats();
       if (state.taskId !== taskId) return;
       renderStats(stats);
@@ -4416,7 +4485,7 @@
         : finalWord === 'cancelled'
           ? t('finish.note.cancelled')
           : t('finish.note.done'));
-      if (finalWord === 'done') toast(t('finish.toast.done'), 'ok');
+      if (finalWord === 'done' && !state.replayingFinished) toast(t('finish.toast.done'), 'ok');
       else if (finalWord === 'failed') toast(t('finish.toast.failed'), 'err');
     } finally {
       if (state.taskId === taskId) {
@@ -4567,7 +4636,15 @@
     return alert;
   }
 
-  function renderResult(result, status) {
+  /**
+   * Render one task's result.
+   *
+   * [taskId] is the task whose workspace the paths in the result point into ("写出的文件",
+   * "工作区"): clicking one asks the backend to list/preview it. The live-run path passes
+   * `state.taskId`, the history path the task it jumped to; the fallback covers both.
+   */
+  function renderResult(result, status, taskId) {
+    const ownerTaskId = taskId || state.viewingTaskId || state.taskId;
     const card = $('resultCard');
     const body = $('resultBody');
     clear(body);
@@ -4659,7 +4736,17 @@
     }
     if (Array.isArray(result.filesChanged) && result.filesChanged.length) {
       const list = el('ul');
-      result.filesChanged.forEach((file) => list.appendChild(el('li', 'files', file)));
+      result.filesChanged.forEach((file) => {
+        const item = el('li', 'files');
+        // Each entry is a clickable path: the backend reads it inside this task's workspace
+        // (`filesChanged` is usually relative, which the backend resolves for us).
+        const link = el('button', 'file-link', file);
+        link.type = 'button';
+        link.title = t('result.file.open', { path: file });
+        link.addEventListener('click', () => { void openTaskFile(ownerTaskId, file); });
+        item.appendChild(link);
+        list.appendChild(item);
+      });
       grid.appendChild(section(t('section.files'), list, { cls: 'sec-files', collapsed: true }));
     }
     if (Array.isArray(result.problems) && result.problems.length) {
@@ -4686,7 +4773,17 @@
     }
     if (result.workspace) {
       const path = el('div', 'path');
-      path.appendChild(el('code', '', result.workspace));
+      // The workspace is a directory on the backend: clicking it opens the folder listing.
+      const dirPath = el('code', 'path-link', result.workspace);
+      dirPath.title = t('result.workspace.open', { path: result.workspace });
+      dirPath.setAttribute('role', 'button');
+      dirPath.tabIndex = 0;
+      const browse = () => { void openTaskDir(ownerTaskId, result.workspace); };
+      dirPath.addEventListener('click', browse);
+      dirPath.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); browse(); }
+      });
+      path.appendChild(dirPath);
       const copy = el('button', 'btn small ghost', t('result.copy_path'));
       copy.type = 'button';
       copy.addEventListener('click', async () => {
@@ -5015,6 +5112,7 @@
     state.resultRevealed = false;
     state.finalModelText = null;
     state.finishedAt = null;
+    state.replayingFinished = false;
     state.currentGroup = null;
     setRunCollapsed(false);
     clear($('steps'));
@@ -5074,6 +5172,9 @@
       const status = await apiJson(statusPath(), {}, 10000);
       if (status && status.startedTime) state.startedAt = Date.parse(status.startedTime) || Date.now();
       if (status && status.title) setTaskTitle(status.title);
+      // An already-finished task is a replay, not a run that ends while we watch it: the
+      // outcome is reported quietly (no "任务完成" toast) when the replayed log completes.
+      if (status && status.isDone) state.replayingFinished = true;
       // Replay the retained step log even for a finished task: the steps are what
       // makes the result readable, and an empty log simply means the backend no
       // longer has them (the terminal event then arrives from the polling fallback).
@@ -5493,6 +5594,183 @@
     });
   }
 
+  // ---------------------------------------------------------------------------
+  // Deliverable preview: the result names paths, the backend reads them
+  // ---------------------------------------------------------------------------
+  // "写出的文件" and "工作区" are paths on the backend's disk, which a page cannot open. The
+  // console asks instead: `GET api/commands/{id}/files` lists a directory of that task's
+  // workspace and `.../file` returns a file's head — both confined to the task by the backend.
+  const filePreview = { taskId: null, path: null, parent: null };
+
+  function openFileDialog(title, pathText) {
+    const dialog = $('fileDialog');
+    if (!dialog) return;
+    $('fileTitle').textContent = title;
+    setFilePathLabel(pathText);
+    setFileHint('', false);
+    if (typeof dialog.showModal === 'function') {
+      if (!dialog.open) dialog.showModal();
+    } else {
+      dialog.setAttribute('open', '');
+    }
+  }
+
+  function closeFileDialog() {
+    const dialog = $('fileDialog');
+    if (!dialog) return;
+    if (typeof dialog.close === 'function') dialog.close();
+    else dialog.removeAttribute('open');
+  }
+
+  function setFilePathLabel(path) {
+    const label = $('filePath');
+    if (!label) return;
+    label.textContent = path || '—';
+    label.title = path || '';
+  }
+
+  function setFileHint(text, isError) {
+    const hint = $('fileHint');
+    if (!hint) return;
+    hint.textContent = text || '';
+    hint.style.color = isError ? 'var(--err-fg-soft)' : '';
+  }
+
+  /** A short size for the hint line (`2.1 KB`), so a big file says so before it is opened. */
+  function formatBytes(bytes) {
+    const value = Number(bytes) || 0;
+    if (value < 1024) return value + ' B';
+    if (value < 1024 * 1024) return (value / 1024).toFixed(1) + ' KB';
+    return (value / (1024 * 1024)).toFixed(1) + ' MB';
+  }
+
+  /** The leaf name of a path, for a dialog title when the backend has not answered yet. */
+  function pathLeafName(path) {
+    const parts = String(path || '').split(/[\\/]/).filter(Boolean);
+    return parts.length ? parts[parts.length - 1] : String(path || '');
+  }
+
+  /** Open the preview at a directory of [taskId]'s workspace (a blank path = the workspace). */
+  async function openTaskDir(taskId, path) {
+    filePreview.taskId = taskId || state.viewingTaskId || state.taskId;
+    openFileDialog(t('file.title.dir'), path || '');
+    await loadTaskDir(path || '');
+  }
+
+  /** Open the preview on one file of [taskId]'s workspace. */
+  async function openTaskFile(taskId, path) {
+    filePreview.taskId = taskId || state.viewingTaskId || state.taskId;
+    openFileDialog(pathLeafName(path), path);
+    await loadTaskFile(path);
+  }
+
+  async function loadTaskDir(path) {
+    const body = $('fileBody');
+    clear(body);
+    body.appendChild(el('div', 'folder-empty', t('file.loading')));
+    setFileHint('', false);
+    const query = path ? '?path=' + enc(path) : '';
+    try {
+      const listing = await apiJson('/api/commands/' + enc(filePreview.taskId) + '/files' + query, {}, 15000);
+      renderTaskDir(listing || {}, path);
+    } catch (error) {
+      const reason = (error instanceof ApiError && error.message) || friendlyError(error);
+      clear(body);
+      body.appendChild(el('div', 'folder-empty', t('file.failed', { reason })));
+      setFileHint(reason, true);
+    }
+  }
+
+  async function loadTaskFile(path) {
+    const body = $('fileBody');
+    clear(body);
+    body.appendChild(el('div', 'folder-empty', t('file.loading')));
+    setFileHint('', false);
+    try {
+      const content = await apiJson(
+        '/api/commands/' + enc(filePreview.taskId) + '/file?path=' + enc(path), {}, 20000) || {};
+      renderTaskFile(content, path);
+    } catch (error) {
+      const reason = (error instanceof ApiError && error.message) || friendlyError(error);
+      clear(body);
+      body.appendChild(el('div', 'folder-empty', t('file.failed', { reason })));
+      setFileHint(reason, true);
+    }
+  }
+
+  function renderTaskDir(listing, requested) {
+    const body = $('fileBody');
+    clear(body);
+    const dirPath = listing.path || requested || '';
+    filePreview.mode = 'dir';
+    filePreview.path = dirPath;
+    filePreview.parent = listing.parent || null;
+    $('fileTitle').textContent = t('file.title.dir');
+    setFilePathLabel(dirPath);
+    $('fileUpBtn').disabled = !listing.parent;
+
+    const entries = listing.entries || [];
+    if (!entries.length) {
+      body.appendChild(el('div', 'folder-empty', t('file.empty')));
+      return;
+    }
+    const list = el('div', 'file-list');
+    entries.forEach((entry) => {
+      const row = el('button', 'folder-row');
+      row.type = 'button';
+      row.title = entry.path;
+      row.appendChild(el('span', '', entry.dir ? '📁' : '📄'));
+      row.appendChild(el('span', 'folder-row-name', entry.name));
+      row.appendChild(el('span', 'folder-row-go', entry.dir ? t('folder.enter') : t('file.open')));
+      row.addEventListener('click', () => {
+        if (entry.dir) void loadTaskDir(entry.path);
+        else void openTaskFile(filePreview.taskId, entry.path);
+      });
+      list.appendChild(row);
+    });
+    body.appendChild(list);
+  }
+
+  function renderTaskFile(content, requested) {
+    const body = $('fileBody');
+    clear(body);
+    filePreview.mode = 'file';
+    filePreview.path = content.path || requested || '';
+    filePreview.parent = content.parent || null;
+    $('fileTitle').textContent = content.name || pathLeafName(requested);
+    setFilePathLabel(filePreview.path);
+    $('fileUpBtn').disabled = !content.parent;
+
+    if (content.binary) {
+      body.appendChild(el('div', 'folder-empty', t('file.binary')));
+      setFileHint(formatBytes(content.bytes), false);
+      return;
+    }
+    const pre = el('pre', 'file-text');
+    pre.textContent = content.text || '';
+    body.appendChild(pre);
+    setFileHint(content.truncated
+      ? t('file.truncated', { size: formatBytes(content.bytes) })
+      : formatBytes(content.bytes), false);
+  }
+
+  function bindFilePreview() {
+    const dialog = $('fileDialog');
+    if (!dialog) return;
+    $('fileCloseBtn').addEventListener('click', closeFileDialog);
+    $('fileUpBtn').addEventListener('click', () => {
+      if (filePreview.parent) void loadTaskDir(filePreview.parent);
+    });
+    $('fileCopyBtn').addEventListener('click', async () => {
+      const path = filePreview.path || '';
+      if (!path) return;
+      toast((await copyText(path)) ? t('result.path_copied') : t('copy.failed'), 'ok');
+    });
+    dialog.addEventListener('click', (event) => {
+      if (event.target === dialog) closeFileDialog();
+    });
+  }
+
   /** The composer shows which session the next task joins (it is also in the sidebar). */
   function syncComposerSession() {
     const label = $('composerSession');
@@ -5718,7 +5996,9 @@
     syncUrl();
     renderSessionTree();
     if (changed) void probeBackend(true);
-    void loadSessionContext(sessionId);
+    // Clicking a session in the sidebar means "continue where this session stopped": the
+    // run panel opens that session's newest task instead of an empty transcript view.
+    void loadSessionContext(sessionId, { openLatest: true });
   }
 
   async function startNewSession() {
@@ -5746,20 +6026,36 @@
    * What is restored is what the session actually remembers: the conversation turns the
    * next task would inherit, plus the task rows (id, status, workspace, files) so a
    * finished task's result is still reachable and a running one can be followed.
+   *
+   * @param sessionId the session to restore
+   * @param options.openLatest when true, the session's newest task is opened in the run
+   *   panel instead of leaving the transcript on screen (a sidebar click means "show me
+   *   where this session got to", not "show me its history list")
+   * @return the session context, or `null` when it is unknown/unreadable
    */
-  async function loadSessionContext(sessionId) {
-    if (!sessionId) return;
+  async function loadSessionContext(sessionId, options) {
+    if (!sessionId) return null;
     setRunPill('idle');
     setLiveNote(t('session.restoring', { name: shortSessionName(sessionId) }));
     try {
       const context = await apiJson('/api/agent/sessions/' + enc(sessionId) + '/context', {}, 10000);
-      if (state.session !== sessionId) return;
+      if (state.session !== sessionId) return null;
       // The session exists, so its workspace is settled: no picker in the composer.
       setSessionNew(false);
       // Where this session writes is where its next task should write: the dialog select and
       // the composer chip follow the session the operator just opened.
       adoptSessionWorkspace(context);
-      renderSessionContext(context);
+      const latest = (options && options.openLatest) ? (context.tasks || [])[0] : null;
+      if (latest) {
+        // The task list is newest-first, so this is the run the session ended on. Loading it
+        // also puts its id in the URL, which is what a refresh restores. The transcript view
+        // is skipped rather than built and immediately replaced (a 400-turn session would
+        // otherwise render every turn row for nothing).
+        await loadExistingTask(latest.id);
+      } else {
+        renderSessionContext(context);
+      }
+      return context;
     } catch (error) {
       if (error instanceof ApiError && error.status === 404) {
         // Nothing to restore yet: keep the friendly empty state instead of replacing it with
@@ -5769,6 +6065,7 @@
       } else {
         setLiveNote(t('session.restore_failed', { reason: friendlyError(error) }), true);
       }
+      return null;
     }
   }
 
@@ -6499,6 +6796,7 @@
       else if (preference.addListener) preference.addListener(follow);
     }
     bindFolderPicker();
+    bindFilePreview();
     renderWorkspaceOptions();
     resetRunUi();
     // Restore the empty state's text after resetRunUi rebuilt it.
