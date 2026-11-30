@@ -1,6 +1,7 @@
 package ai.platon.pulsar.boot.plugin
 
 import ai.platon.browser4.behavior.BrowserBehavior
+import ai.platon.pulsar.protocol.browser.resolver.BrowserBinaryResolverRegistry
 import ai.platon.pulsar.skeleton.plugin.Browser4Version
 import ai.platon.pulsar.skeleton.plugin.PluginManifest
 import org.slf4j.LoggerFactory
@@ -24,9 +25,11 @@ import java.util.jar.JarFile
  *
  * Hosts that install jars after startup use [enhance] to wrap the classpath. Besides Spring
  * auto-configuration, plugins may contribute behavior SPI providers
- * (`InteractionHumanizer`, `BrowserStealthProvider`); [enhance] therefore registers the loader
- * with [BrowserBehavior] so discovery does not depend on which thread resolves the first driver,
- * and [close] unregisters it so the providers disappear with the jars.
+ * (`InteractionHumanizer`, `BrowserStealthProvider`) and browser binary resolvers
+ * (`BrowserBinaryResolver`); [enhance] therefore registers the loader with both
+ * [BrowserBehavior] and [BrowserBinaryResolverRegistry] so discovery does not depend on which
+ * thread resolves the first driver, and [close] unregisters it so the providers disappear with
+ * the jars.
  *
  * Usage:
  * ```
@@ -87,6 +90,7 @@ object PluginClasspathEnhancer {
         enhancedLoader = loader
         Thread.currentThread().contextClassLoader = loader
         BrowserBehavior.registerProviderClassLoader(loader)
+        BrowserBinaryResolverRegistry.registerProviderClassLoader(loader)
 
         logger.info("Plugin classpath enhanced ({} JARs)", jarUrls.size)
     }
@@ -162,6 +166,7 @@ object PluginClasspathEnhancer {
         val loader = enhancedLoader
         if (loader != null) {
             BrowserBehavior.unregisterProviderClassLoader(loader)
+            BrowserBinaryResolverRegistry.unregisterProviderClassLoader(loader)
             try {
                 loader.close()
                 logger.info("Plugin classloader closed; file handles released")

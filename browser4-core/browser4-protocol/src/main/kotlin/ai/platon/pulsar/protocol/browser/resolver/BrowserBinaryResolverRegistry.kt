@@ -5,6 +5,7 @@ import ai.platon.pulsar.common.config.ImmutableConfig
 import org.slf4j.LoggerFactory
 import java.util.ServiceConfigurationError
 import java.util.ServiceLoader
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * BrowserBinaryResolver 注册表。
@@ -51,6 +52,37 @@ object BrowserBinaryResolverRegistry {
     private val resolversLock = Any()
 
     /**
+     * 宿主显式注册的加载器（插件目录动态安装的 jar）。
+     *
+     * 只靠线程 contextClassLoader 不足以覆盖插件场景：宿主通常在启动线程上包装
+     * classpath，而首次 resolver 查找可能发生在别的线程（早于包装创建的线程池
+     * worker、后台调度线程），那些线程的 contextClassLoader 是父加载器，看不到插件。
+     * 显式注册让发现结果与调用线程无关。
+     */
+    private val extraClassLoaders: MutableSet<ClassLoader> = ConcurrentHashMap.newKeySet()
+
+    /**
+     * 注册一个额外的 provider 加载器，并丢弃已缓存的 resolver 列表。
+     *
+     * 宿主安装新 jar 后调用（`browser4-boot` 的 `plugins/` 目录就是这么做的），
+     * 使发现结果不依赖哪个线程先解析出第一个 driver。
+     */
+    fun registerProviderClassLoader(loader: ClassLoader) {
+        if (extraClassLoaders.add(loader)) {
+            logger.info("Registered browser resolver class loader: {}", loader)
+            invalidate()
+        }
+    }
+
+    /** 注销一个加载器并丢弃缓存；插件目录卸载时调用，它贡献的 resolver 随之消失。 */
+    fun unregisterProviderClassLoader(loader: ClassLoader) {
+        if (extraClassLoaders.remove(loader)) {
+            logger.info("Unregistered browser resolver class loader: {}", loader)
+            invalidate()
+        }
+    }
+
+    /**
      * 最终生效的 resolver 列表：配置 > ServiceLoader > 内建兜底，
      * 按 [BrowserBinaryResolver.id] 全局去重。
      *
@@ -87,8 +119,11 @@ object BrowserBinaryResolverRegistry {
         resolversField += builtInResolvers.filter { r -> r.id !in resolversField.map { it.id } }
     }
 
+    /** 丢弃缓存的 resolver 列表，让下次访问重新合并。 */
+    private fun invalidate() = synchronized(resolversLock) { resolversField.clear() }
+
     /** 测试辅助：重置为未加载状态，让下次访问走全局默认 config。 */
-    internal fun resetForTest() = synchronized(resolversLock) { resolversField.clear() }
+    internal fun resetForTest() = invalidate()
 
     internal fun discoverFromConfig(config: ImmutableConfig): List<BrowserBinaryResolver> {
         val declared = PlaceholderExpander.expandList(config.get("browser.channels"), config)
@@ -120,11 +155,14 @@ object BrowserBinaryResolverRegistry {
      * - 遍历过程中 catch [ServiceConfigurationError]（half-installed jar / 类缺失 / 构造器异常），
      *   降级为「这个 provider 不存在」而不是让整个浏览器启动崩溃
      * - 同时查询当前线程的 contextClassLoader（覆盖插件目录动态安装的 jar）和本类的 classLoader
+     * - 以及通过 [registerProviderClassLoader] 显式注册的加载器（覆盖 worker 线程
+     *   contextClassLoader 未继承插件 loader 的情况）
      */
     internal fun discoverFromServiceLoader(): List<BrowserBinaryResolver> {
         val loaders = LinkedHashSet<ClassLoader>()
         BrowserBinaryResolverRegistry::class.java.classLoader?.let { loaders += it }
         Thread.currentThread().contextClassLoader?.let { loaders += it }
+        loaders += extraClassLoaders
 
         val found = loaders.flatMap { loader -> loadFromSingleLoader(loader) }
 
