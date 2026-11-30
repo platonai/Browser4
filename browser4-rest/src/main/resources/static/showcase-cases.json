@@ -216,13 +216,34 @@
           },
           "descHtml": false,
           "prompt": {
-            "zh": "打开 https://www.saucedemo.com,\n用户名填 standard_user,密码填 secret_sauce,登录。\n进入商品列表页后,把前两件商品加入购物车(点 Add to cart),\n然后点右上角购物车图标,确认两件商品都在里面,\n最后告诉我购物车总共有几件商品、每件的名称和价格。\n(不需要真的结账到付款页面)",
-            "en": "Open https://www.saucedemo.com, log in with username standard_user and password secret_sauce. Once on the product listing page, add the first two items to the cart (click Add to cart), then click the shopping-cart icon in the top right and confirm both items are there. Finally tell me how many items are in the cart, and the name and price of each. (No need to actually proceed to the payment page.)"
+            "zh": "登录 SauceDemo 测试商城(账号 standard_user / 密码 secret_sauce),选两件商品加入购物车,查看购物车。\n\n告诉我购物车里有几件商品、每件的名称和价格。不需要真的结账到付款页面。",
+            "en": "Log into the SauceDemo demo store (username standard_user / password secret_sauce), pick two items and add them to the cart, then view the cart.\n\nReport how many items are in the cart and the name and price of each. No need to proceed to the payment page."
           },
           "difficulty": "medium",
           "tech": {
             "zh": "登录 + 多步交互 + 购物车验证",
             "en": "login + multi-step + cart verification"
+          }
+        },
+        {
+          "emoji": "🔐",
+          "title": {
+            "zh": "Quotes to Scrape: 带 CSRF 的登录 + 会话保持 + 登出",
+            "en": "Quotes to Scrape: CSRF login + session keep + logout"
+          },
+          "desc": {
+            "zh": "L3 测试站:登录页有 CSRF token,test/test 可登录;登录成功后导航栏从 Login 变 Logout,且出现 Top Ten tags 侧边栏,证明 session cookie 生效。全程用同一个 session 保持状态。",
+            "en": "L3 test site: the login page carries a CSRF token, test/test works. After login the nav switches from Login to Logout and the Top Ten tags sidebar appears — proof the session cookie is active. Use the same session throughout."
+          },
+          "descHtml": false,
+          "prompt": {
+            "zh": "目标站点: https://quotes.toscrape.com/login (L3 爬虫测试站, 带 CSRF token)。\n\n打开登录页，读取 CSRF token，填写 test/test 提交登录。\n验证登录成功（导航栏 Login → Logout，侧边栏出现 Top Ten tags）。\n\n登录态下访问 JS 渲染页 https://quotes.toscrape.com/js/，\n采集前 5 条 quote 的 text、author、tags，返回 JSON。\n最后点击 Logout 登出，确认会话清理干净。\n\n全程用同一个 session，不要切换 session。",
+            "en": "Target: https://quotes.toscrape.com/login (L3 scraping test site with CSRF token).\n\nOpen the login page, read the CSRF token, fill in test/test, and submit.\nVerify login succeeded (nav switches from Login to Logout, Top Ten tags sidebar appears).\n\nWhile logged in, visit the JS-rendered page https://quotes.toscrape.com/js/ and scrape the first 5 quotes' text, author, and tags as JSON.\nFinally click Logout and confirm the session is cleaned up.\n\nUse the same session throughout — no session switching."
+          },
+          "difficulty": "medium",
+          "tech": {
+            "zh": "CSRF token + fill + submit + wait + 会话保持",
+            "en": "CSRF token + fill + submit + wait + session keep"
           }
         },
         {
@@ -345,113 +366,134 @@
       },
       "titleHtml": false,
       "desc": {
-        "zh": "用 SQL / XPath / CSS 选择器从 DOM 里精准抽数据,直接导出 JSON / CSV。",
-        "en": "Pull precise data out of the DOM with SQL / XPath / CSS selectors and export JSON / CSV directly."
+        "zh": "Browser4 独有的 HTMLSnapshot + X-SQL 引擎——把 DOM 当成表,用 SQL 查。\n配合 PowerCSS :expr() 视觉特征过滤,页面改了 DOM class 也不怕断。\n以下所有案例都在无反爬测试电商站点(Books to Scrape / ScrapeMe Live)上跑,开箱即用。",
+        "en": "Browser4's unique HTMLSnapshot + X-SQL engine — treat the DOM as a table and query it with SQL.\nPair it with PowerCSS :expr() visual filtering so markup class churn never breaks your scraper.\nEvery example below runs on bot-free test e-commerce sites (Books to Scrape / ScrapeMe Live), ready to copy-paste."
       },
       "examples": [
         {
-          "emoji": "🔗",
+          "emoji": "📘",
           "title": {
-            "zh": "Hacker News 全站链接 JSON 导出",
-            "en": "Export HN links as JSON"
+            "zh": "Books to Scrape: X-SQL SELECT 商品列表字段抽取",
+            "en": "Books to Scrape: X-SQL SELECT — list product fields"
           },
           "desc": {
-            "zh": "把 HN 首页上所有 a 标签的 href 和文字一次性导出为 JSON。",
-            "en": "Export the href and text of every anchor on the HN homepage as JSON in one pass."
+            "zh": "L1 纯静态电商站。做一次 HTMLSnapshot,一条 SQL 把标题、价格、评分、封面一次性捞出来。对比手写 CSS selector,X-SQL 代码更短、更易复用。",
+            "en": "L1 static e-commerce site. One HTMLSnapshot, one SQL query pulls titles, prices, ratings, and cover images — shorter and more reusable than hand-written CSS selectors."
           },
           "descHtml": false,
           "prompt": {
-            "zh": "打开 https://news.ycombinator.com,把所有 a 标签的 href 和文字\n用 JSON 数组格式导出,每个元素包含 \"href\" 和 \"text\" 两个字段,\n注意只导出有实际文字内容的链接,去掉导航栏的重复项。",
-            "en": "Open https://news.ycombinator.com and export the href and text of every <a> tag as a JSON array where each element has \"href\" and \"text\" fields. Only export links that have actual text content, and deduplicate the navigation-bar repeats."
+            "zh": "打开 https://books.toscrape.com/catalogue/page-1.html 做 HTMLSnapshot。\nBooks to Scrape 的列表页 DOM 结构:\n  每行是 <article class=\"product_pod\">\n  标题在 h3 > a,价格在 p.price_color,评分在 div.star-rating(class 后缀 = One/Two/.../Five),封面在 img.thumbnail src。\n\n用一条 X-SQL 抽前 20 本书:\n\n  SELECT\n    h3.a.text                                    AS title,\n    h3.a.href                                    AS detail_url,\n    p.price_color.text                           AS price,\n    REPLACE(div.star-rating.class,\n            'star-rating ', '')                  AS rating_stars,\n    img.thumbnail.src                            AS cover\n  FROM article.product_pod\n  WHERE h3.a.text IS NOT NULL\n  LIMIT 20\n\n把结果写成 books_page1.json,告诉我价格最高的 3 本书和它们的评分。",
+            "en": "Open https://books.toscrape.com/catalogue/page-1.html and take an HTMLSnapshot.\nBooks to Scrape list-page DOM:\n  Each row is <article class=\"product_pod\">\n  Title in h3 > a, price in p.price_color, rating in div.star-rating (class suffix = One/Two/.../Five), cover in img.thumbnail src.\n\nOne X-SQL query for the top 20:\n\n  SELECT\n    h3.a.text                                    AS title,\n    h3.a.href                                    AS detail_url,\n    p.price_color.text                           AS price,\n    REPLACE(div.star-rating.class,\n            'star-rating ', '')                  AS rating_stars,\n    img.thumbnail.src                            AS cover\n  FROM article.product_pod\n  WHERE h3.a.text IS NOT NULL\n  LIMIT 20\n\nWrite results to books_page1.json. Tell me the 3 priciest books and their star ratings."
           },
           "difficulty": "easy",
           "tech": {
-            "zh": "HTMLSnapshot + SQL",
-            "en": "HTMLSnapshot + SQL"
+            "zh": "HTMLSnapshot + X-SQL SELECT + DOM 映射",
+            "en": "HTMLSnapshot + X-SQL SELECT + DOM mapping"
           }
         },
         {
-          "emoji": "🧮",
+          "emoji": "📗",
           "title": {
-            "zh": "Hacker News 抓成 CSV",
-            "en": "Scrape Hacker News into CSV"
+            "zh": "Books to Scrape: X-SQL WHERE + CAST + ORDER BY 价格筛选",
+            "en": "Books to Scrape: X-SQL WHERE + CAST + ORDER BY"
           },
           "desc": {
-            "zh": "用 XPath 定位标题和作者,写成 CSV 存到本地。",
-            "en": "Locate titles and authors with XPath, then write them to a local CSV."
+            "zh": "价格文本是 \"£51.77\" 这种字符串。用 CAST + REPLACE 去掉英镑符号再做数值比较,ORDER BY 排序,完全就是真 SQL。",
+            "en": "Prices come as \"£51.77\" strings. CAST + REPLACE strips the £ sign for numeric comparison, ORDER BY sorts it — real SQL over DOM rows."
           },
           "descHtml": false,
           "prompt": {
-            "zh": "打开 https://news.ycombinator.com,\n用 XPath 抓出所有标题的文字、作者、分数,\n写成 CSV 文件保存到本地 hn_top.csv,第一行是表头。",
-            "en": "Open https://news.ycombinator.com, use XPath to scrape all story titles, authors, and scores, and write them as a CSV file to hn_top.csv with a header row on the first line."
+            "zh": "在 Books to Scrape page-1 上,用 X-SQL 做价格分析:\n\n**1) 查所有书的原始价格文本 + 类型转换后的值**\n\n  SELECT h3.a.text AS title,\n         p.price_color.text AS raw_price,\n         CAST(REPLACE(p.price_color.text, '£', '') AS DECIMAL(10,2)) AS price_num\n  FROM article.product_pod\n\n**2) 筛选 £40~£60 之间的书,按价格降序**\n\n  SELECT h3.a.text AS title,\n         CAST(REPLACE(p.price_color.text, '£', '') AS DECIMAL(10,2)) AS price\n  FROM article.product_pod\n  WHERE CAST(REPLACE(p.price_color.text, '£', '') AS DECIMAL(10,2)) BETWEEN 40 AND 60\n  ORDER BY price DESC\n\n**3) 全页最贵的 3 本 + 最便宜的 3 本(两个查询 UNION)**\n\n  SELECT 'priciest' AS bucket, title, price FROM (\n    SELECT h3.a.text AS title,\n           CAST(REPLACE(p.price_color.text, '£', '') AS DECIMAL(10,2)) AS price\n    FROM article.product_pod\n    ORDER BY price DESC LIMIT 3\n  )\n  UNION ALL\n  SELECT 'cheapest' AS bucket, title, price FROM (\n    SELECT h3.a.text AS title,\n           CAST(REPLACE(p.price_color.text, '£', '') AS DECIMAL(10,2)) AS price\n    FROM article.product_pod\n    ORDER BY price ASC LIMIT 3\n  )\n\n把三个查询结果都跑一遍,告诉我 £40~£60 区间有多少本书。",
+            "en": "On Books to Scrape page-1, run these X-SQL price analyses:\n\n**1) List all books with raw price text and numeric cast**\n\n  SELECT h3.a.text AS title,\n         p.price_color.text AS raw_price,\n         CAST(REPLACE(p.price_color.text, '£', '') AS DECIMAL(10,2)) AS price_num\n  FROM article.product_pod\n\n**2) Filter books £40~£60, sort descending**\n\n  SELECT h3.a.text AS title,\n         CAST(REPLACE(p.price_color.text, '£', '') AS DECIMAL(10,2)) AS price\n  FROM article.product_pod\n  WHERE CAST(REPLACE(p.price_color.text, '£', '') AS DECIMAL(10,2)) BETWEEN 40 AND 60\n  ORDER BY price DESC\n\n**3) Priciest 3 ∪ cheapest 3 (two subqueries UNION ALL)**\n\n  SELECT 'priciest' AS bucket, title, price FROM (\n    SELECT h3.a.text AS title,\n           CAST(REPLACE(p.price_color.text, '£', '') AS DECIMAL(10,2)) AS price\n    FROM article.product_pod\n    ORDER BY price DESC LIMIT 3\n  )\n  UNION ALL\n  SELECT 'cheapest' AS bucket, title, price FROM (\n    SELECT h3.a.text AS title,\n           CAST(REPLACE(p.price_color.text, '£', '') AS DECIMAL(10,2)) AS price\n    FROM article.product_pod\n    ORDER BY price ASC LIMIT 3\n  )\n\nRun all three queries. Tell me how many books fall in the £40–£60 band."
           },
           "difficulty": "medium",
           "tech": {
-            "zh": "XPath + 文件写入",
-            "en": "XPath + file write"
+            "zh": "X-SQL WHERE + CAST + REPLACE + ORDER BY + UNION ALL",
+            "en": "X-SQL WHERE + CAST + REPLACE + ORDER BY + UNION ALL"
+          }
+        },
+        {
+          "emoji": "🏷️",
+          "title": {
+            "zh": "ScrapeMe Live: X-SQL GROUP BY 品类聚合 + 价格分布",
+            "en": "ScrapeMe Live: X-SQL GROUP BY — category counts + price bands"
+          },
+          "desc": {
+            "zh": "L2 WooCommerce 虚拟商店。侧边栏品类有商品数,商品列表有价格。用 GROUP BY + COUNT 统计品类分布,用 CASE WHEN 做价格带分桶,一查出报告。",
+            "en": "L2 mock WooCommerce store. Sidebar categories carry item counts; product cards carry prices. GROUP BY + COUNT for category distribution, CASE WHEN for price buckets — one query, full report."
+          },
+          "descHtml": false,
+          "prompt": {
+            "zh": "打开 https://scrapeme.live/shop/ 做 HTMLSnapshot。\nScrapeMe Live DOM:\n  商品卡片 <li.product>: 标题 a.woocommerce-loop-product__title,价格 span.woocommerce-Price-amount\n  侧边栏品类 <li.cat-item > a>: 文字形如 \"Cricket (15)\"\n\n**1) 品类聚合:每个品类有多少个链接条目**\n\n  SELECT\n    a.text                                         AS category_label,\n    COUNT(*)                                       AS link_rows\n  FROM li.cat-item\n  WHERE a.text IS NOT NULL AND a.text != ''\n  GROUP BY a.text\n  ORDER BY link_rows DESC\n\n**2) 商品价格带分布(CASE WHEN 分桶)**\n\n  SELECT\n    CASE\n      WHEN CAST(REPLACE(span.woocommerce-Price-amount.amount.text,\n                        '£', '') AS DECIMAL(10,2)) < 20 THEN 'under 20'\n      WHEN CAST(REPLACE(span.woocommerce-Price-amount.amount.text,\n                        '£', '') AS DECIMAL(10,2)) BETWEEN 20 AND 40 THEN '20–40'\n      WHEN CAST(REPLACE(span.woocommerce-Price-amount.amount.text,\n                        '£', '') AS DECIMAL(10,2)) BETWEEN 40 AND 60 THEN '40–60'\n      ELSE '60+'\n    END                                            AS price_band,\n    COUNT(*)                                       AS product_count\n  FROM li.product\n  GROUP BY price_band\n  ORDER BY product_count DESC\n\n跑两个查询,告诉我哪个品类的商品链接最多、哪个价格带最密集。",
+            "en": "Open https://scrapeme.live/shop/ and take an HTMLSnapshot.\nScrapeMe Live DOM:\n  Product cards <li.product>: title in a.woocommerce-loop-product__title, price in span.woocommerce-Price-amount\n  Sidebar categories <li.cat-item > a>: text like \"Cricket (15)\"\n\n**1) Category aggregation: how many link rows per category**\n\n  SELECT\n    a.text                                         AS category_label,\n    COUNT(*)                                       AS link_rows\n  FROM li.cat-item\n  WHERE a.text IS NOT NULL AND a.text != ''\n  GROUP BY a.text\n  ORDER BY link_rows DESC\n\n**2) Product price-band distribution (CASE WHEN bucketing)**\n\n  SELECT\n    CASE\n      WHEN CAST(REPLACE(span.woocommerce-Price-amount.amount.text,\n                        '£', '') AS DECIMAL(10,2)) < 20 THEN 'under 20'\n      WHEN CAST(REPLACE(span.woocommerce-Price-amount.amount.text,\n                        '£', '') AS DECIMAL(10,2)) BETWEEN 20 AND 40 THEN '20–40'\n      WHEN CAST(REPLACE(span.woocommerce-Price-amount.amount.text,\n                        '£', '') AS DECIMAL(10,2)) BETWEEN 40 AND 60 THEN '40–60'\n      ELSE '60+'\n    END                                            AS price_band,\n    COUNT(*)                                       AS product_count\n  FROM li.product\n  GROUP BY price_band\n  ORDER BY product_count DESC\n\nRun both queries. Tell me which category has the most product links and which price band is densest."
+          },
+          "difficulty": "medium",
+          "tech": {
+            "zh": "X-SQL GROUP BY + COUNT + CASE WHEN 分桶",
+            "en": "X-SQL GROUP BY + COUNT + CASE WHEN bucketing"
+          }
+        },
+        {
+          "emoji": "🎯",
+          "title": {
+            "zh": "PowerCSS :expr() + X-SQL:视觉特征 vs DOM class 对比",
+            "en": "PowerCSS :expr() + X-SQL — visual features vs DOM classes"
+          },
+          "desc": {
+            "zh": "DOM class 会随改版变化,但视觉特征不会。在 ScrapeMe Live 上用 :expr(width>180 && char>10) 过滤有效商品卡片,对比标准 CSS 选择器,看哪个更抗改版。",
+            "en": "DOM classes churn with redesigns; visual layout does not. On ScrapeMe Live, filter valid product cards with :expr(width>180 && char>10) and compare against plain CSS selectors — which survives markup churn."
+          },
+          "descHtml": false,
+          "prompt": {
+            "zh": "打开 https://scrapeme.live/shop/ 做 HTMLSnapshot。\n\n对比两版查询:\n\n**A) 标准 CSS 选择器(依赖 DOM class)**\n\n  SELECT\n    a.woocommerce-LoopProduct-link.href             AS url,\n    a.woocommerce-loop-product__title.text          AS title,\n    span.woocommerce-Price-amount.amount.text       AS price\n  FROM li.product\n\n**B) PowerCSS :expr() 视觉特征过滤(不依赖 class 名)**\n\n  SELECT\n    a.href                                          AS url,\n    a.woocommerce-loop-product__title.text          AS title,\n    span.woocommerce-Price-amount.amount.text       AS price,\n    img.width                                       AS thumb_w\n  FROM li.product:expr(width > 180 && img >= 1 && char > 10)\n  ORDER BY img.width DESC\n\n两版各取前 16 条,对比:\n  - 行数是否一致\n  - 有没有卡片被 :expr() 过滤掉(通常是占位卡片或布局干扰元素)\n  - 如果 ScrapeMe Live 将来改 DOM class 名,哪一版先挂掉",
+            "en": "Open https://scrapeme.live/shop/ and take an HTMLSnapshot.\n\nCompare two queries:\n\n**A) Plain CSS selectors (DOM class dependent)**\n\n  SELECT\n    a.woocommerce-LoopProduct-link.href             AS url,\n    a.woocommerce-loop-product__title.text          AS title,\n    span.woocommerce-Price-amount.amount.text       AS price\n  FROM li.product\n\n**B) PowerCSS :expr() visual filtering (class-name independent)**\n\n  SELECT\n    a.href                                          AS url,\n    a.woocommerce-loop-product__title.text          AS title,\n    span.woocommerce-Price-amount.amount.text       AS price,\n    img.width                                       AS thumb_w\n  FROM li.product:expr(width > 180 && img >= 1 && char > 10)\n  ORDER BY img.width DESC\n\nTake the top 16 from each, compare:\n  - Do the row counts match?\n  - Did :expr() filter anything out (usually placeholders or layout noise)?\n  - If ScrapeMe Live ever renames CSS classes, which query breaks first?"
+          },
+          "difficulty": "medium",
+          "tech": {
+            "zh": "X-SQL + PowerCSS :expr() 视觉特征过滤",
+            "en": "X-SQL + PowerCSS :expr() visual filtering"
           }
         },
         {
           "emoji": "📋",
           "title": {
-            "zh": "GitHub Releases 表格化",
-            "en": "Tabulate GitHub releases"
+            "zh": "GitHub Releases:多层 DOM 遍历 + 版本下载量聚合",
+            "en": "GitHub Releases: multi-level DOM traversal + download aggregation"
           },
           "desc": {
-            "zh": "从仓库 Releases 页提取版本号、发布时间、downloads 数。",
-            "en": "Extract version numbers, publish dates, and download counts from a repo Releases page."
+            "zh": "从仓库 Releases 页提取版本号、发布时间、以及每个 release 的所有资产下载量聚合。演示 X-SQL 在多层嵌套 DOM 上逐层下钻。",
+            "en": "Traverse a repo Releases page to extract version numbers, publish dates, and aggregate total downloads across each release's assets — drilling through nested DOM layers."
           },
           "descHtml": false,
           "prompt": {
-            "zh": "打开 https://gitee.com/platon.AI/Browser4/releases,\n提取最近 5 个 release 的版本号、发布日期、以及每个 release 资产里\n总共有多少下载量,用 Markdown 表格展示。",
-            "en": "Open https://gitee.com/platon.AI/Browser4/releases. Extract the last 5 releases — version number, publish date, and total downloads across each release's assets — and present them as a Markdown table."
+            "zh": "打开 https://gitee.com/platon.AI/Browser4/releases,做 HTMLSnapshot。\n\n用 X-SQL 分层提取:\n\n**1) 顶层:每个 release 的版本号和发布时间**\n\n  SELECT\n    a.Link--primary.text                             AS version,\n    relative-time.datetime                           AS published_at\n  FROM div.release\n\n**2) 每个 release 资产的下载数(嵌套层级)**\n\n  SELECT\n    a.Link--primary.text                             AS version,\n    COUNT(*)                                         AS asset_count,\n    SUM(CAST(REPLACE(span.css-truncate.text, ',', '') AS INT)) AS total_downloads\n  FROM div.release\n  GROUP BY a.Link--primary.text\n\n取最近 5 个 release,按 total_downloads 降序排列,告诉我哪个版本下载量最大。",
+            "en": "Open https://gitee.com/platon.AI/Browser4/releases and take an HTMLSnapshot.\n\nLayered X-SQL extraction:\n\n**1) Top layer: version number and publish date per release**\n\n  SELECT\n    a.Link--primary.text                             AS version,\n    relative-time.datetime                           AS published_at\n  FROM div.release\n\n**2) Aggregate asset downloads per release (nested layer)**\n\n  SELECT\n    a.Link--primary.text                             AS version,\n    COUNT(*)                                         AS asset_count,\n    SUM(CAST(REPLACE(span.css-truncate.text, ',', '') AS INT)) AS total_downloads\n  FROM div.release\n  GROUP BY a.Link--primary.text\n\nTake the last 5 releases, sort by total_downloads DESC, and tell me which version has the most downloads."
           },
           "difficulty": "medium",
           "tech": {
-            "zh": "多层 DOM 遍历 + 聚合",
-            "en": "multi-level DOM traversal + aggregation"
-          }
-        },
-        {
-          "emoji": "🔎",
-          "title": {
-            "zh": "CSS 选择器快速定位",
-            "en": "Fast CSS selector discovery"
-          },
-          "desc": {
-            "zh": "不知道用什么选择器?让 Browser4 帮你 inspect 出可复用的 CSS 路径。",
-            "en": "Not sure which selector to use? Let Browser4 inspect the page and hand you a reusable CSS path."
-          },
-          "descHtml": false,
-          "prompt": {
-            "zh": "打开 https://news.ycombinator.com,\n帮我找出 \"有多个子元素的列表项\" 对应的 CSS 选择器,\n给出可直接用于 CSS query 的 selector。",
-            "en": "Open https://news.ycombinator.com, help me find the CSS selector that corresponds to \"list items that have multiple children elements\", and give me a selector I can use directly in a CSS query."
-          },
-          "difficulty": "easy",
-          "tech": {
-            "zh": "inspect + selector 发现",
-            "en": "inspect + selector discovery"
+            "zh": "X-SQL 多层嵌套遍历 + SUM/COUNT 聚合",
+            "en": "X-SQL multi-level traversal + SUM/COUNT aggregation"
           }
         },
         {
           "emoji": "🏗️",
           "title": {
-            "zh": "Wikipedia 复杂表格解析",
-            "en": "Parse Wikipedia complex tables"
+            "zh": "Wikipedia 复杂表格 colspan/rowspan 自动展开",
+            "en": "Parse Wikipedia complex tables with colspan/rowspan"
           },
           "desc": {
-            "zh": "解析跨 th/td 的 Wikipedia 复杂统计表,自动处理 colspan/rowspan,导出为规整 CSV。",
-            "en": "Parse a Wikipedia stats table with th/td and colspan/rowspan, exporting it as clean CSV."
+            "zh": "Wikipedia 统计表格常有跨行列。X-SQL 自动展开 colspan/rowspan,输出规整 CSV,不会错位。",
+            "en": "Wikipedia stats tables use colspan/rowspan heavily. X-SQL expands them automatically and outputs clean CSV with no misalignment."
           },
           "descHtml": false,
           "prompt": {
-            "zh": "打开 https://baike.baidu.com/item/财富世界500强,\n找到页面里前两个表格(应该是 Fortune Global 500 的统计表),\n把每个表格的表头和所有行的数据写成 CSV,\n处理好 colspan 和 rowspan 避免数据错位,\n最后告诉我总共输出了多少行数据。",
-            "en": "Open https://baike.baidu.com/item/财富世界500强. Find the first two tables on the page (they should be the Fortune Global 500 stats tables), write each table's header and all row data as CSV, handling colspan and rowspan correctly so data does not shift. Finally tell me how many rows of data you output in total."
+            "zh": "打开 https://baike.baidu.com/item/财富世界500强,做 HTMLSnapshot。\n找到页面里前两个 <table>,每个表:\n  - 自动识别 <thead> 的表头(含 colspan/rowspan 展开)\n  - 遍历 <tbody> 所有行,处理 rowspan 导致的空单元格\n  - 按列位置对齐输出 CSV\n\n生成 fortune500_1.csv 和 fortune500_2.csv,告诉我每个表各输出了多少行数据。",
+            "en": "Open https://baike.baidu.com/item/财富世界500强 and take an HTMLSnapshot. Find the first two <table> elements on the page. For each:\n  - Detect <thead> headers (expand colspan/rowspan automatically)\n  - Walk <tbody> rows and handle empty cells caused by rowspan\n  - Output CSV with column positions properly aligned\n\nProduce fortune500_1.csv and fortune500_2.csv. Tell me how many data rows each table yielded."
           },
           "difficulty": "hard",
           "tech": {
-            "zh": "table 语义理解 + colspan/rowspan",
-            "en": "table semantics + colspan/rowspan"
+            "zh": "X-SQL table 语义理解 + colspan/rowspan 展开",
+            "en": "X-SQL table semantics + colspan/rowspan expansion"
           }
         },
         {
@@ -527,8 +569,8 @@
           },
           "descHtml": false,
           "prompt": {
-            "zh": "打开 https://www.amazon.com,\n在搜索框填 \"wireless headphones\" 并回车,\n等搜索结果页完全加载(可能要滚几下让懒加载图片出来),\n对页面做一次 HTMLSnapshot,然后用 XPath 抓每个搜索结果卡片:\n  - 标题(h2 / h3)\n  - 当前价(带 $ 的 span)\n  - 原价(划线的 list price)\n  - 评分(星级数字)\n  - 评论数\n  - 是否显示 Prime 标记\n  - 卡片第一个 img 的 alt(有时比 h2 更完整)\n  - Sponsored 标记: 卡片里是否包含 \"Sponsored\" 文字, 是的话标记 sponsored=true\n取前 20 条, 写成 CSV 文件 amazon_serp_headphones.csv, 首行表头:\ntitle,current_price,list_price,rating,reviews,prime,sponsored,image_alt\n最后告诉我前 5 条和后 5 条的数据样例。",
-            "en": "Open https://www.amazon.com, type \"wireless headphones\" into the search box and press Enter. Wait for the results page to fully load (you may need to scroll a bit to trigger lazy images). Take an HTMLSnapshot and scrape each result card with XPath:\n  - Title (h2 / h3)\n  - Current price (span containing $)\n  - List price (struck-through original)\n  - Star rating (numeric)\n  - Review count\n  - Whether the Prime badge shows\n  - alt of the first <img> inside the card (sometimes more complete than h2)\n  - Sponsored flag: whether the card contains the text \"Sponsored\"\nTake the first 20 and write a CSV amazon_serp_headphones.csv with header\ntitle,current_price,list_price,rating,reviews,prime,sponsored,image_alt\nFinally show me a sample of the first 5 and last 5 rows."
+            "zh": "打开 https://www.amazon.com,搜索「wireless headphones」,等搜索结果页完全加载(可能需要滚动触发懒加载),抓取前 20 个商品的以下信息:\n\n  - 标题\n  - 当前价和原价(划线价)\n  - 星级和评论数\n  - 是否有 Prime 标记\n  - 商品图 alt 文本\n  - 是否 Sponsored(广告)\n\n输出 CSV 文件 amazon_serp_headphones.csv,表头:\ntitle,current_price,list_price,rating,reviews,prime,sponsored,image_alt\n\n最后告诉我前 5 条和后 5 条的数据样例。",
+            "en": "Open https://www.amazon.com, search for \"wireless headphones\", wait for the results page to fully load (you may need to scroll to trigger lazy loading), then scrape the first 20 products:\n\n  - Title\n  - Current price and list (struck-through) price\n  - Star rating and review count\n  - Prime badge flag\n  - Product image alt text\n  - Sponsored (ad) flag\n\nExport as CSV to amazon_serp_headphones.csv with header:\ntitle,current_price,list_price,rating,reviews,prime,sponsored,image_alt\n\nFinally show me a sample of the first 5 and last 5 rows."
           },
           "difficulty": "medium",
           "tech": {
@@ -543,13 +585,13 @@
             "en": "Deep Amazon product-detail scraping"
           },
           "desc": {
-            "zh": "从搜索结果进入任意一个商品详情页,完整抓取:品牌、型号、规格表(Bullet Points)、产品描述、主图 URL、特色图片 URL、评论区第一条 Review 的标题和作者。",
-            "en": "Dive from SERP into any detail page and pull: brand, model, feature bullets, product description, main image URL, gallery image URLs, title and author of the top review."
+            "zh": "从搜索结果进入任意一个商品详情页,完整抓取:品牌、型号、规格表(Bullet Points)、产品描述、主图 URL、特色图片 URL、评论区第一条 Review 的标题和作者。抽取结果对齐 ChatGPT Benchmark 统一商品 Schema。",
+            "en": "Dive from SERP into any detail page and pull: brand, model, feature bullets, product description, main image URL, gallery image URLs, title and author of the top review. Output mapped to the ChatGPT Benchmark unified product schema."
           },
           "descHtml": false,
           "prompt": {
-            "zh": "打开 https://www.amazon.com/s?k=wireless+headphones,\n点进前 5 个 Sponsored=0 的自然排名结果(跳过广告),\n对每个详情页采集:\n  - product_title(页面 h1)\n  - brand(通常在 \"Brand\" / \"Visit the\" 位置)\n  - current_price\n  - feature_bullets(\"About this item\" 下面的 <li> 文字, 每条一行)\n  - product_description(\"Product Description\" / \"From the manufacturer\" 区域的纯文字)\n  - spec_table(\"Product information\" 或 \"Technical details\" 的键值对, 如 \"Item Weight\": \"1.2 lbs\")\n  - main_image_url(桌面端通常 id=\"landingImage\" 的 src)\n  - gallery_urls(产品图片缩略图区域所有 <img> 的 srcset 最高分辨率)\n  - top_review_title + top_review_author(\"Top reviews from the United States\" 下第一条)\n把 5 个商品的数据合并成一个 JSON 文件 products_headphones_deep.json,\n每条包含以上所有字段, 同时记录 detail_url。\n最后告诉我哪一个品牌的 spec_table 字段最多。",
-            "en": "Open https://www.amazon.com/s?k=wireless+headphones, click into the first 5 organic results (Sponsored=0). For each detail page collect:\n  - product_title (page h1)\n  - brand (usually at \"Brand\" or \"Visit the <Brand> store\")\n  - current_price\n  - feature_bullets (<li> text under \"About this item\")\n  - product_description (plain text from \"Product Description\" / \"From the manufacturer\")\n  - spec_table (key-value pairs from \"Product information\" or \"Technical details\", e.g. \"Item Weight\": \"1.2 lbs\")\n  - main_image_url (desktop usually id=\"landingImage\" src)\n  - gallery_urls (highest-res srcset from gallery thumbnails)\n  - top_review_title + top_review_author (first under \"Top reviews from the United States\")\nMerge all 5 products into products_headphones_deep.json with a detail_url for each. Finally tell me which brand has the most spec_table entries."
+            "zh": "打开 https://www.amazon.com/s?k=wireless+headphones，\n点进前 5 个自然排名结果（跳过 Sponsored）。\n\n对每个详情页按 **统一商品 Schema** 采集：\n  product_id（ASIN）、title、brand、price、currency、rating、\n  review_count、availability、category（面包屑）、images（主图 + 缩略图）、\n  attributes（产品规格键值对）、product_url、source。\n\n合并成 products_headphones_deep.json，最后告诉我哪一个品牌的 attributes 字段最多。",
+            "en": "Open https://www.amazon.com/s?k=wireless+headphones and click into the first 5 organic results (skip Sponsored).\n\nFor each detail page collect fields aligned with a **unified product schema**:\n  product_id (ASIN), title, brand, price, currency, rating,\n  review_count, availability, category (breadcrumbs), images (hero + gallery thumbs),\n  attributes (key-value product specs), product_url, source.\n\nMerge into products_headphones_deep.json. Finally tell me which brand has the most attributes entries."
           },
           "difficulty": "hard",
           "tech": {
@@ -569,8 +611,8 @@
           },
           "descHtml": false,
           "prompt": {
-            "zh": "打开 https://www.amazon.com/Best-Sellers/zgbs/,\n在左侧或主区域找到 \"Headphones\" 子品类入口(URL 里带 \"Best-Sellers\" + 路径参数),\n进入后:\n  1) 滚到底部触发所有懒加载, 翻到第 2 页(如果有分页)\n  2) 对商品卡片区做 HTMLSnapshot\n  3) 每个卡片采集: rank(左侧数字), title, price, rating, reviews, href\n  4) 连续翻页直到凑够 50 条, 合并去重\n写成 best_sellers_headphones.json, 格式:\n  [{rank, title, price, rating, reviews, url}, ...]\n最后告诉我前 10 名里有没有出现 Bose / Sony / Apple 的产品。",
-            "en": "Open https://www.amazon.com/Best-Sellers/zgbs/. Find the \"Headphones\" subcategory entry (URL containing \"Best-Sellers\" + path params). After entering:\n  1) Scroll to the bottom to trigger all lazy loads, then flip to page 2 if paginated\n  2) Take an HTMLSnapshot of the product-card area\n  3) For each card collect: rank (left-side number), title, price, rating, reviews, href\n  4) Keep paginating until you have 50 unique items\nWrite best_sellers_headphones.json with shape\n  [{rank, title, price, rating, reviews, url}, ...]\nFinally tell me whether Bose / Sony / Apple products appear in the top 10."
+            "zh": "打开 https://www.amazon.com/Best-Sellers/zgbs/,进入 Headphones 子品类。\n\n连续翻页,抓取商品卡片的排名、标题、价格、评分、评论数、商品链接,凑够 50 条后合并去重。\n\n输出 JSON 文件 best_sellers_headphones.json(格式 [{rank, title, price, rating, reviews, url}]),并告诉我前 10 名里有没有 Bose / Sony / Apple 的产品。",
+            "en": "Open https://www.amazon.com/Best-Sellers/zgbs/ and navigate into the Headphones subcategory.\n\nPaginate through results, scraping rank, title, price, rating, review count, and product URL from each card. Collect and deduplicate until you have 50 items.\n\nExport as best_sellers_headphones.json (shape [{rank, title, price, rating, reviews, url}]), and tell me whether Bose / Sony / Apple products appear in the top 10."
           },
           "difficulty": "hard",
           "tech": {
@@ -590,8 +632,8 @@
           },
           "descHtml": false,
           "prompt": {
-            "zh": "目标 ASIN: B0D1XNGKWE(AirPods Pro 第 2 代, USB-C 版)\n\n对以下 4 个站点分别:\n  amazon.com  → 搜索框填 \"B0D1XNGKWE\" 并回车\n  amazon.co.uk → 同上\n  amazon.de    → 同上\n  amazon.co.jp → 同上\n\n每个站:\n  1) 找到 SERP 里 ASIN 匹配的卡片(可能在第一个位置, 也可能需要看一下卡片链接里的 /dp/B0D1XNGKWE)\n  2) 抓: 当前价(注意不同币种的符号)、原价(划线)、是否 Prime、评论数、评分\n  3) 如果 SERP 页找不到, 直接打开 https://www.<domain>/dp/B0D1XNGKWE 详情页\n\n最后汇总成 Markdown 表格:\n| 站点 | 价格 | 原价 | Prime | 评论数 | 评分 |\n|------|------|------|-------|--------|------|\n| US   |      |      |       |        |      |\n| UK   |      |      |       |        |      |\n| DE   |      |      |       |        |      |\n| JP   |      |      |       |        |      |\n并说明哪个站最便宜, 以及价差有多大。",
-            "en": "Target ASIN: B0D1XNGKWE (AirPods Pro 2nd gen, USB‑C)\n\nFor each of the 4 marketplaces below, type the ASIN into the search box and submit:\n  amazon.com, amazon.co.uk, amazon.de, amazon.co.jp\n\nOn each site:\n  1) Find the card whose href contains /dp/B0D1XNGKWE (may be the first result)\n  2) Scrape: current price (observe local currency symbol), list price (struck-through), Prime flag, review count, rating\n  3) If the SERP does not contain it, open https://www.<domain>/dp/B0D1XNGKWE directly\n\nAggregate into a Markdown table:\n| Marketplace | Price | List | Prime | Reviews | Rating |\n|-------------|-------|------|-------|---------|--------|\n| US          |       |      |       |         |        |\n| UK          |       |      |       |         |        |\n| DE          |       |      |       |         |        |\n| JP          |       |      |       |         |        |\nState which marketplace is cheapest and the price spread."
+            "zh": "目标 ASIN: B0D1XNGKWE (AirPods Pro 第 2 代 USB-C 版)。\n\n在 amazon.com、amazon.co.uk、amazon.de、amazon.co.jp 四个站点搜索该 ASIN，\n每个站采集：当前价（注意不同币种符号）、原价、Prime 状态、评论数、评分。\n如果搜索结果页找不到，直接打开对应域名的 /dp/B0D1XNGKWE 详情页。\n\n汇总成对比表，并说明哪个站最便宜以及价差有多大。",
+            "en": "Target ASIN: B0D1XNGKWE (AirPods Pro 2nd gen, USB-C).\n\nSearch for this ASIN on amazon.com, amazon.co.uk, amazon.de, and amazon.co.jp.\nOn each site collect: current price (observe local currency symbol), list price, Prime flag, review count, rating.\nIf not found in SERP, open https://www.<domain>/dp/B0D1XNGKWE directly.\n\nSummarize in a comparison table. State which marketplace is cheapest and the price spread."
           },
           "difficulty": "hard",
           "tech": {
@@ -611,13 +653,13 @@
           },
           "descHtml": false,
           "prompt": {
-            "zh": "打开 https://www.amazon.com,\n搜索 \"running shoes men\",\n用 Swarm 提交 3 个 worker 分别翻第 1、2、3 页(每页 20 条),\n每个 worker 采集: title, brand(如果在标题里能识别), current_price, rating, reviews, sponsored,\n把 60 条数据合并到 running_shoes_market.json。\n\n然后用 eval + 简单统计:\n  - 价格带分布: <$50, $50–$100, $100–$150, $150–$200, >$200\n  - 评论量分布: <100, 100–1k, 1k–10k, >10k\n  - 评分分布: <4.0, 4.0–4.3, 4.3–4.6, 4.6–4.8, 4.8–5.0\n  - Top 5 品牌(按出现次数)\n\n最终输出一份 Markdown 竞品简报, 包含以上 4 张表格, 以及两段观察:\n  1) 哪个价格带商品最密集? 有没有某个价格段商品很少(机会点)?\n  2) 评论数和评分有没有正相关? 头部品牌的评分普遍在哪个区间?",
-            "en": "Open https://www.amazon.com and search for \"running shoes men\". Submit 3 Swarm workers for pages 1 / 2 / 3 (20 items each). Each worker scrapes: title, brand (extract if visible in title), current_price, rating, reviews, sponsored. Merge 60 items into running_shoes_market.json.\n\nThen compute simple aggregates:\n  - Price buckets: <$50, $50–$100, $100–$150, $150–$200, >$200\n  - Review-count buckets: <100, 100–1k, 1k–10k, >10k\n  - Rating buckets: <4.0, 4.0–4.3, 4.3–4.6, 4.6–4.8, 4.8–5.0\n  - Top 5 brands by frequency\n\nDeliver a Markdown competitive brief with the 4 tables and two observations:\n  1) Which price band is most crowded? Is there a band with few products (opportunity)?\n  2) Are reviews positively correlated with rating? Where do top-brand ratings cluster?"
+            "zh": "在 amazon.com 搜索 \"running shoes men\"，翻到第 3 页，并发采集这 3 页的商品数据（title / brand / current_price / rating / reviews / sponsored）。\n\n合并后输出聚合统计：\n  - 价格带分布: <$50, $50–$100, $100–$150, $150–$200, >$200\n  - 评论量分布: <100, 100–1k, 1k–10k, >10k\n  - 评分分布: <4.0, 4.0–4.3, 4.3–4.6, 4.6–4.8, 4.8–5.0\n  - Top 5 品牌（按出现次数）\n\n输出竞品简报，并回答：哪个价格带最密集？评论数和评分正相关吗？",
+            "en": "Search amazon.com for \"running shoes men\", paginate to page 3, and concurrently collect product data from all 3 pages (title / brand / current_price / rating / reviews / sponsored).\n\nAggregate and report:\n  - Price buckets: <$50, $50–$100, $100–$150, $150–$200, >$200\n  - Review-count buckets: <100, 100–1k, 1k–10k, >10k\n  - Rating buckets: <4.0, 4.0–4.3, 4.3–4.6, 4.6–4.8, 4.8–5.0\n  - Top 5 brands by frequency\n\nDeliver a competitive briefing and answer: which price band is most crowded? Are reviews positively correlated with rating?"
           },
           "difficulty": "hard",
           "tech": {
-            "zh": "swarm + 翻页 + eval 聚合统计",
-            "en": "swarm + pagination + eval aggregation"
+            "zh": "agent 翻页 + swarm query + seed file + eval 聚合",
+            "en": "agent pagination + swarm query + seed file + eval aggregation"
           }
         },
         {
@@ -632,8 +674,8 @@
           },
           "descHtml": false,
           "prompt": {
-            "zh": "打开 https://www.amazon.com,\n搜索 \"portable bluetooth speaker\",\n点进第三个自然排名的结果(跳过 Sponsored),\n在详情页:\n  - 如果有颜色选项, 选第一个(通常是默认)\n  - 如果有尺寸选项, 选最小的\n  - 点 \"Add to Cart\" 按钮\n  - 如果弹出 \"No thanks\" 之类的追加推荐弹窗, 选 No thanks / Dismiss\n\n然后点击右上角购物车图标:\n  - 告诉我购物车里有几件商品\n  - 每件商品的 title 和 quantity\n  - Subtotal(不含运费和税的小计)金额是多少\n\n整个过程不要去 Sign in, 不要点 Proceed to checkout 之后的任何按钮,\n也不要真的购买任何东西。最后关闭 session。",
-            "en": "Open https://www.amazon.com and search for \"portable bluetooth speaker\". Click into the 3rd organic result (skip Sponsored). On the detail page:\n  - If colour options exist, pick the first one (usually default)\n  - If size options exist, pick the smallest\n  - Click \"Add to Cart\"\n  - If an upsell popup appears (\"No thanks\", etc.), dismiss it\n\nThen click the top-right cart icon and report:\n  - How many items are in the cart\n  - title + quantity of each\n  - Subtotal amount (before shipping and tax)\n\nDo not Sign in, do not click anything after \"Proceed to checkout\", and do not actually buy anything. Close the session when done."
+            "zh": "在 amazon.com 完整模拟一次无账号购物流程:搜索「portable bluetooth speaker」→ 点进第三个自然排名结果(跳过 Sponsored)→ 选规格(如有)→ 加入购物车 → 查看购物车。\n\n最后告诉我购物车里有几件商品、每件的名称和数量、小计金额。\n\n全程不要 Sign in,不要真的下单,完成后关闭 session。",
+            "en": "Run a full guest shopping simulation on amazon.com: search for \"portable bluetooth speaker\" → open the 3rd organic result (skip Sponsored) → pick options if any → add to cart → view cart.\n\nReport how many items are in the cart, the name and quantity of each, and the subtotal amount.\n\nDo not sign in and do not actually place an order. Close the session when done."
           },
           "difficulty": "medium",
           "tech": {
@@ -653,8 +695,8 @@
           },
           "descHtml": false,
           "prompt": {
-            "zh": "目标 ASIN: B0D1XNGKWE(AirPods Pro 2)\n\n步骤:\n1) 打开 https://www.amazon.com/product-reviews/B0D1XNGKWE/\n2) 从下拉框 \"Sort by\" 选 \"Most recent\"(或 \"Most helpful\", 看你想按什么排序)\n3) 对每页做 HTMLSnapshot, 抓每条 review:\n   - 星级(页面左侧的 star 图形转数字)\n   - review title\n   - reviewer name\n   - review date(格式如 \"Reviewed on June 12, 2025\")\n   - review body(完整正文, 注意有时有 \"Read more\" 需要点击展开)\n   - verified_purchase(评论卡上是否有 \"Verified Purchase\")\n   - vine_review(评论卡上是否有 \"Amazon Vine\" 或 \"Vine Customer Review\")\n   - helpful_count(如果有的话 \"X people found this helpful\")\n4) 连续翻页, 直到累计满 50 条或翻到没有 \"Next\" 按钮\n5) 合并去重(同一条可能在翻页时重复出现), 写 reviews_AirPodsPro2.json\n\n最后:\n  - 告诉我 Vine 评论占比\n  - Verified Purchase 占比\n  - 评分分布(4–5 星 vs 3 星及以下)\n  - 把评分 4 星以下的评论标题列出来(帮助识别短板)",
-            "en": "Target ASIN: B0D1XNGKWE (AirPods Pro 2)\n\nSteps:\n1) Open https://www.amazon.com/product-reviews/B0D1XNGKWE/\n2) In the \"Sort by\" dropdown pick \"Most recent\" (or \"Most helpful\", your choice)\n3) HTMLSnapshot each page and scrape every review:\n   - Star rating (convert graphical stars on the left side to a number)\n   - review title\n   - reviewer name\n   - review date (format like \"Reviewed on June 12, 2025\")\n   - review body (full text — sometimes there is a \"Read more\" you must click to expand)\n   - verified_purchase (card contains \"Verified Purchase\")\n   - vine_review (card contains \"Amazon Vine\" or \"Vine Customer Review\")\n   - helpful_count (if present: \"X people found this helpful\")\n4) Keep paginating until you have 50 unique reviews or no \"Next\" button\n5) Merge and dedupe (same review may appear across pages), write reviews_AirPodsPro2.json\n\nFinally report:\n  - Vine review share\n  - Verified Purchase share\n  - Rating distribution (4–5 stars vs 3 and below)\n  - List titles of reviews below 4 stars — helps flag weak points."
+            "zh": "目标 ASIN: B0D1XNGKWE (AirPods Pro 2)。\n\n从 https://www.amazon.com/product-reviews/B0D1XNGKWE/ 开始，\n按 \"Most recent\" 排序，连续翻页抓取前 50 条评论（去重后），\n每条采集：评分、标题、评论者昵称、日期、正文、Verified Purchase 标记、Vine 标记、helpful_count。\n合并写入 reviews_AirPodsPro2.json。\n\n最后输出：Vine 评论占比、Verified Purchase 占比、评分分布（4–5 星 vs 3 星及以下）、评分 4 星以下的评论标题列表。",
+            "en": "Target ASIN: B0D1XNGKWE (AirPods Pro 2).\n\nStart from https://www.amazon.com/product-reviews/B0D1XNGKWE/, sort by \"Most recent\", paginate, and scrape the first 50 unique reviews.\nEach review: rating, title, reviewer nickname, date, body, Verified Purchase flag, Vine flag, helpful_count.\nMerge and dedupe, write reviews_AirPodsPro2.json.\n\nFinally report: Vine review share, Verified Purchase share, rating distribution (4–5 stars vs 3 and below), and list titles of reviews below 4 stars."
           },
           "difficulty": "hard",
           "tech": {
@@ -674,13 +716,34 @@
           },
           "descHtml": false,
           "prompt": {
-            "zh": "我要监控这 5 个 ASIN 在 amazon.com 的价格:\n  B0D1XNGKWE  — AirPods Pro 2\n  B0CHWRXH8B  — Apple AirPods 3\n  B0CQKQ5374  — Sony WH-1000XM5\n  B09YHN9LG   — Bose QuietComfort Ultra\n  B08N5WRWNW  — AirPods Max\n\n启动 Loop:\n  loop start --interval 60m --max-runs 24 --name \"amazon-price-watch\"\n\n每次 loop run:\n  1) 用 Swarm 5 个 worker 分别打开 https://www.amazon.com/dp/<ASIN>\n  2) 每个 worker 抓: current_price, list_price, prime_flag\n  3) 写入 ./price_log.jsonl(每行一个 JSON, 包含 timestamp + 5 个 ASIN 的值)\n  4) 如果发现某个 ASIN 的 current_price 和上一次 run 不同, 打印一条 alert 到控制台:\n     [ALERT] <ASIN> price changed: old=$X → new=$Y\n\n24 小时后 loop stop, 然后:\n  - 读 ./price_log.jsonl, 给我一张 5 个 ASIN 的价格变化折线图描述(每小时一个点)\n  - 列出哪些 ASIN 在这 24 小时内发生过价格变动, 以及变动幅度",
-            "en": "Monitor these 5 ASINs on amazon.com:\n  B0D1XNGKWE  — AirPods Pro 2\n  B0CHWRXH8B  — Apple AirPods 3\n  B0CQKQ5374  — Sony WH-1000XM5\n  B09YHN9LG   — Bose QuietComfort Ultra\n  B08N5WRWNW  — AirPods Max\n\nStart Loop:\n  loop start --interval 60m --max-runs 24 --name \"amazon-price-watch\"\n\nEach run:\n  1) Spawn 5 Swarm workers, each opening https://www.amazon.com/dp/<ASIN>\n  2) Each worker scrapes: current_price, list_price, prime_flag\n  3) Append one JSON line to ./price_log.jsonl (timestamp + values for all 5 ASINs)\n  4) If any current_price differs from last run, print an alert to the console:\n     [ALERT] <ASIN> price changed: old=$X → new=$Y\n\nAfter 24 runs:\n  - Read ./price_log.jsonl and describe a price-change line chart (hourly point) for each of the 5 ASINs\n  - List which ASINs changed price and by how much."
+            "zh": "每小时巡检以下 5 个 ASIN 在 amazon.com 的价格，巡检 24 次：\n  B0D1XNGKWE — AirPods Pro 2\n  B0CHWRXH8B — Apple AirPods 3\n  B0CQKQ5374 — Sony WH-1000XM5\n  B09YHN9LG  — Bose QuietComfort Ultra\n  B08N5WRWNW — AirPods Max\n\n每次巡检记录 current_price、list_price、Prime 状态，追加写入 price_log.jsonl。\n若某 ASIN 价格变动，打印告警：[ALERT] <ASIN> price changed: old=$X → new=$Y。\n24 次后汇总：描述价格变化趋势、列出哪些 ASIN 发生过变动及幅度。",
+            "en": "Poll the following 5 ASINs on amazon.com hourly, 24 runs in total:\n  B0D1XNGKWE — AirPods Pro 2\n  B0CHWRXH8B — Apple AirPods 3\n  B0CQKQ5374 — Sony WH-1000XM5\n  B09YHN9LG  — Bose QuietComfort Ultra\n  B08N5WRWNW — AirPods Max\n\nEach run record current_price, list_price, and Prime status, appending to price_log.jsonl.\nAlert on any price change: [ALERT] <ASIN> price changed: old=$X → new=$Y.\nAfter 24 runs, describe the price-change trend and list which ASINs moved and by how much."
           },
           "difficulty": "hard",
           "tech": {
-            "zh": "loop + swarm + JSONL 追加 + diff 告警",
-            "en": "loop + swarm + JSONL append + diff alert"
+            "zh": "loop + swarm query + seed file + JSONL diff 告警",
+            "en": "loop + swarm query + seed file + JSONL diff alert"
+          }
+        },
+        {
+          "emoji": "🛍️",
+          "title": {
+            "zh": "Shopware 6 后台商品上架",
+            "en": "Shopware 6 admin: add a new product"
+          },
+          "desc": {
+            "zh": "登录 Shopware 6 demo 后台,进入 Catalogues → Products,填写名称和价格,保存上架,验证商品列表里已经出现了新条目。",
+            "en": "Log into the Shopware 6 demo admin, navigate to Catalogues → Products, fill in name and price, save, and verify the new entry shows up in the product listing."
+          },
+          "descHtml": false,
+          "prompt": {
+            "zh": "目标站点: https://shopware6-demo.orbitvu.com (Shopware 6.7.16.2 公开 demo, 可稳定登录后台)。\n\n1. 打开 https://shopware6-demo.orbitvu.com/admin, 用账号 admin / 密码 shopware 登录后台。\n2. 左侧导航找到 Catalogues → Products, 点击进入商品列表页。\n3. 点击 Add product 进入新增表单。\n4. 填写必填字段: Name = \"Browser4 测试商品\", Price (gross) = 19.99, Tax rate 保持 Standard rate。\n5. 点击 Save, 等页面保存完毕。\n6. 回到产品列表, 验证新商品出现(总数 +1, 产品编号 SWXXXXX)。\n\n告诉我新商品的产品编号、净价(系统自动算出)、以及列表当前的商品总数。",
+            "en": "Target: https://shopware6-demo.orbitvu.com (public Shopware 6.7.16.2 demo with stable admin access).\n\n1. Open https://shopware6-demo.orbitvu.com/admin and log in with username admin / password shopware.\n2. Find Catalogues → Products in the left sidebar and open the product listing.\n3. Click Add product to enter the create form.\n4. Fill in the required fields: Name = \"Browser4 Test Product\", Price (gross) = 19.99, Tax rate stays Standard rate.\n5. Click Save and wait for the page to persist.\n6. Return to the product listing and verify the new item is there (total count +1, product number SWXXXXX).\n\nReport the new product's product number, the automatically-calculated net price, and the total product count in the listing."
+          },
+          "difficulty": "medium",
+          "tech": {
+            "zh": "后台登录 + 多步表单 + 商品持久化验证",
+            "en": "admin login + multi-step form + persistence verification"
           }
         }
       ]
@@ -859,8 +922,8 @@
           },
           "descHtml": false,
           "prompt": {
-            "zh": "打开 https://gitee.com/platon.AI/Browser4 和 \nhttps://gitee.com/platon.AI/Browser4,\n比较两个仓库的最新 release 版本号、发布时间、star 数,\n用表格展示。",
-            "en": "Open https://gitee.com/platon.AI/Browser4 and compare the two repos' latest release version, publish date, and star count. Present the results as a table."
+            "zh": "打开 https://gitee.com/platon.AI/Browser4 和\nhttps://gitee.com/mirrors/Puppeteer,\n比较两个仓库的最新 release 版本号、发布时间、star 数,\n用表格展示。",
+            "en": "Open https://gitee.com/platon.AI/Browser4 and https://gitee.com/mirrors/Puppeteer.\nCompare the two repos' latest release version, publish date, and star count.\nPresent the results as a table."
           },
           "difficulty": "medium",
           "tech": {
@@ -1154,113 +1217,71 @@
       },
       "titleHtml": false,
       "desc": {
-        "zh": "同时启动多个浏览器,各自独立执行任务,结果汇总在一起。常配合代理池轮换 IP 使用。",
-        "en": "Launch several browsers at once, each running its own task, with results merged. Often paired with a proxy pool for IP rotation."
+        "zh": "创建 N 个独立 browser context,把 URL 列表 + X‑SQL 排队,后端自动调度并发执行。常配合代理池轮换 IP 使用。",
+        "en": "Spin up N isolated browser contexts, hand them a URL list + X‑SQL query, and the backend schedules everything automatically. Often paired with a proxy pool for IP rotation."
       },
       "examples": [
         {
-          "emoji": "🕷️",
+          "emoji": "🛒",
           "title": {
-            "zh": "多页面并发抓取",
-            "en": "Concurrent multi-page scraping"
+            "zh": "ScrapeMe Live 电商站并发采集 100 页商品",
+            "en": "ScrapeMe Live — scrape 100 product pages in parallel"
           },
           "desc": {
-            "zh": "给 Swarm 一个 URL 列表,每个 worker 负责一个页面,全部跑完后集中汇总。",
-            "en": "Give Swarm a URL list, one page per worker, and aggregate everything once they finish."
+            "zh": "ScrapeMe Live 是一个专为爬虫练习设计的 WooCommerce 虚拟商店(scrapeme.live/shop),约 755 个商品、无反爬、结构规整。准备 seed file 放 100 个商品详情页 URL,swarm create 设并行度,一条 X‑SQL 全部跑完。",
+            "en": "ScrapeMe Live (scrapeme.live/shop) is a mock WooCommerce store built for scraping practice — ~755 products, no bot protection, clean structure. Prepare a seed file of 100 detail‑page URLs, set parallelism with swarm create, and one X‑SQL query pulls them all."
           },
           "descHtml": false,
           "prompt": {
-            "zh": "用 Swarm 并发抓取以下 4 个页面,每个 worker 完成后返回\n页面标题、第一段文字、以及页面上 href 的数量:\n  - https://news.ycombinator.com\n  - https://gitee.com/platon.AI/Browser4\n  - https://baike.baidu.com/item/网页爬虫\n  - https://developer.mozilla.org/en-US/docs/Web/API/Document\n全部完成后用表格汇总。",
-            "en": "Use Swarm to scrape the following 4 pages concurrently. Each worker should return the page title, the first paragraph of text, and the total number of hrefs on the page: https://news.ycombinator.com, https://gitee.com/platon.AI/Browser4, https://baike.baidu.com/item/网页爬虫, https://developer.mozilla.org/en-US/docs/Web/API/Document. Aggregate everything into a table when they are all done."
+            "zh": "目标站点: https://scrapeme.live/shop (WooCommerce 虚拟商店，约 755 个商品)。\n\n先遍历列表页收集 100 个商品详情页 URL，然后并发采集每个详情页的：\n  url、title、price、sku、image、categories。\n\n输出 scrapeme_100.json 或 CSV。最后告诉我：\n  100 个商品的价格分布（最低 / 最高 / 平均）、哪些 category 最频繁、有没有失败的 URL。",
+            "en": "Target: https://scrapeme.live/shop (mock WooCommerce store, ~755 products).\n\nCollect 100 detail-page URLs from listing pages, then concurrently scrape each detail page for:\n  url, title, price, sku, image, categories.\n\nExport as scrapeme_100.json or CSV. Finally tell me:\n  Price distribution across 100 products (min / max / mean), most frequent categories, and whether any URLs failed."
           },
-          "difficulty": "hard",
+          "difficulty": "medium",
           "tech": {
-            "zh": "swarm submit + 汇总",
-            "en": "swarm submit + aggregation"
-          }
-        },
-        {
-          "emoji": "🌍",
-          "title": {
-            "zh": "多尺寸响应式布局对比",
-            "en": "Responsive layout comparison across viewports"
-          },
-          "desc": {
-            "zh": "用 Swarm 每个 worker 用不同 viewport 打开同一页面,比布局差异。",
-            "en": "Use Swarm workers with different viewports on the same page to compare responsive layout differences."
-          },
-          "descHtml": false,
-          "prompt": {
-            "zh": "用 3 个 worker 并行打开 https://news.ycombinator.com,\n各自 viewport 大小分别模拟手机(375x667)、平板(768x1024)、\n桌面(1440x900),每个 worker 告诉我页面的 <title>、\n主导航栏里有多少个链接、页面前 5 条新闻的标题是否都还能看到、\n以及 body 的第一个可见 div 是什么。\n最后汇总对比三种设备上的布局差异。",
-            "en": "Open https://news.ycombinator.com with 3 workers in parallel. Each simulates a different viewport: phone (375x667), tablet (768x1024), desktop (1440x900). Each worker should report the page's <title>, how many links are in the main nav bar, whether the top 5 story titles are still visible, and what the first visible div in the body is. Finally summarize and compare the layout differences across the three device sizes."
-          },
-          "difficulty": "hard",
-          "tech": {
-            "zh": "swarm + viewport 参数",
-            "en": "swarm + viewport parameters"
-          }
-        },
-        {
-          "emoji": "📰",
-          "title": {
-            "zh": "多站点首页同时截图",
-            "en": "Homepage screenshots for many sites"
-          },
-          "desc": {
-            "zh": "一个命令让 Swarm 同时为一组网站截首页图。",
-            "en": "One command has Swarm screenshot the homepages of a whole set of sites."
-          },
-          "descHtml": false,
-          "prompt": {
-            "zh": "启动 Swarm 同时打开以下页面并各自截首页图保存到 screenshots/:\n  - https://news.ycombinator.com  → hn.png\n  - https://gitee.com            → gitee.png\n  - https://baike.baidu.com     → baike.png\n每个 worker 完成后返回截图路径。",
-            "en": "Start a Swarm job that simultaneously opens the following pages and takes a homepage screenshot for each, saving into screenshots/: https://news.ycombinator.com → hn.png, https://gitee.com → gitee.png, https://baike.baidu.com → baike.png. Each worker should return the screenshot path when done."
-          },
-          "difficulty": "hard",
-          "tech": {
-            "zh": "swarm + 截图",
-            "en": "swarm + screenshots"
-          }
-        },
-        {
-          "emoji": "🧪",
-          "title": {
-            "zh": "多尺寸矩阵测试",
-            "en": "Multi-size viewport matrix"
-          },
-          "desc": {
-            "zh": "Swarm 每个 worker 用不同 viewport,同一个 URL 比布局差异。",
-            "en": "Each Swarm worker uses a different viewport to compare layout differences on one URL."
-          },
-          "descHtml": false,
-          "prompt": {
-            "zh": "提交一个 Swarm 任务:\n  worker 1: viewport 375x667  → 打开 https://news.ycombinator.com 读 width/h1/links\n  worker 2: viewport 768x1024 → 同上\n  worker 3: viewport 1440x900 → 同上\n跑完后汇总三版布局差异,告诉我在哪个 viewport 下 HN 的导航栏开始变化、新闻标题是否都还可见。",
-            "en": "Submit a Swarm job:\n  worker 1: viewport 375x667  → open https://news.ycombinator.com and read width / h1 / links\n  worker 2: viewport 768x1024 → same as above\n  worker 3: viewport 1440x900 → same as above\nWhen they finish, aggregate the three layout variants and tell me at which viewport HN's nav bar starts to change and whether story titles remain visible."
-          },
-          "difficulty": "hard",
-          "tech": {
-            "zh": "swarm + viewport",
-            "en": "swarm + viewport"
+            "zh": "agent 遍历 + swarm create + swarm query + seed file + X‑SQL",
+            "en": "agent traversal + swarm create + swarm query + seed file + X‑SQL"
           }
         },
         {
           "emoji": "📊",
           "title": {
-            "zh": "swarm 任务状态轮询",
-            "en": "swarm task status polling"
+            "zh": "swarm status 轮询 batch 状态",
+            "en": "swarm status polling for batch progress"
           },
           "desc": {
-            "zh": "提交后立刻查状态,等它 all-done 取结果。",
-            "en": "Check status right after submitting, then fetch the results once all-done."
+            "zh": "短任务用 --wait 阻塞等完,长任务拿到 batch-id 后用 swarm status <batch-id> 反复查进度,不要盲目轮询单 task。",
+            "en": "Short jobs use --wait to block; long jobs save the batch-id and poll swarm status <batch-id> repeatedly instead of querying each task individually."
           },
           "descHtml": false,
           "prompt": {
-            "zh": "提交一个有 3 个 worker 的 Swarm 任务(各自打开 news.ycombinator.com,读 title),\n不等它跑完,立刻查询 swarm task 状态,\n等 5 秒再查一次,直到所有 worker 都 done,\n最后汇总 3 个结果给我。",
-            "en": "Submit a Swarm job with 3 workers (each opens news.ycombinator.com and reads the title). Don't wait for it — immediately query the swarm task status, wait 5 seconds and query again, repeat until all workers are done. Then give me the 3 results combined."
+            "zh": "创建 swarm 会话，seed file 放 50 个 URL，提交任务后拿到 Batch ID。\n每隔 5 秒轮询一次 batch 状态，直到 completed=50 failed=0 pending=0。\n如果出现失败，列出失败的 URL，修正后重试。",
+            "en": "Create a swarm session with 50 URLs in a seed file, submit the job and take the Batch ID.\nPoll batch status every 5 seconds until completed=50 failed=0 pending=0.\nIf any jobs fail, list the failing URLs, fix them, and retry."
+          },
+          "difficulty": "medium",
+          "tech": {
+            "zh": "swarm status + batch-id + 失败重试",
+            "en": "swarm status + batch-id + retry on failure"
+          }
+        },
+        {
+          "emoji": "🧠",
+          "title": {
+            "zh": "多浏览器自动派活:一个队列谁空谁领",
+            "en": "Auto‑dispatch: one queue, whoever is idle takes the next job"
+          },
+          "desc": {
+            "zh": "多个 seed file 可以分多次 swarm query 提交,每次独立产出 batch-id。调度器按 browser context 空闲情况自动派单,不需要手动绑定。",
+            "en": "Submit multiple seed files via several swarm query calls — each produces its own batch-id. The scheduler assigns each URL to whichever browser context is free, no manual binding needed."
+          },
+          "descHtml": false,
+          "prompt": {
+            "zh": "一个队列三类任务自动派活：\n  - HN 首页前 5 条标题 + 分数（4 个 URL）\n  - Wikipedia Featured article（4 个 URL）\n  - httpbin.org/ip 返回的 origin（4 个 URL）\n\n创建 2 个 browser context 并发提交三类任务，调度器自动在 context 间派单。\n全部跑完后汇总三份结果，检查负载是否均衡。",
+            "en": "One queue, three job types, auto-dispatched:\n  - HN top-5 titles + scores (4 URLs)\n  - Wikipedia Featured article (4 URLs)\n  - httpbin.org/ip origin (4 URLs)\n\nCreate 2 browser contexts and submit all three batches concurrently — the scheduler auto-routes jobs across contexts.\nWhen finished, merge the three result sets and check load balance."
           },
           "difficulty": "hard",
           "tech": {
-            "zh": "swarm submit + 轮询状态",
-            "en": "swarm submit + status polling"
+            "zh": "多次 swarm query + batch-id + 自动派单",
+            "en": "multiple swarm query + batch-id + auto‑dispatch"
           }
         },
         {
@@ -1270,60 +1291,81 @@
             "en": "Swarm + proxy pool: rotate IPs at scale"
           },
           "desc": {
-            "zh": "设 <code>proxy.rotation.url</code> 指向代理池轮换端点,用 <code>--profile-mode TEMPORARY</code> 每个 context 自动换 IP。",
-            "en": "Point <code>proxy.rotation.url</code> at your pool rotation endpoint and use <code>--profile-mode TEMPORARY</code> so each context rotates its IP."
+            "zh": "设 <code>proxy.rotation.url</code> 指向代理池轮换端点,<code>swarm create --profile-mode TEMPORARY</code> 让每个 context 换一次新出口 IP。",
+            "en": "Point <code>proxy.rotation.url</code> at your pool endpoint, then <code>swarm create --profile-mode TEMPORARY</code> rotates a fresh egress IP for each context.",
+            "descHtml": true
           },
-          "descHtml": true,
           "prompt": {
-            "zh": "在 application-private.properties 里配置:\n  proxy.rotation.url=https://your-proxy-provider.com/rotation-endpoint\n  proxy.pool.size=50\n然后启动 Swarm:\n  swarm create --profile-mode TEMPORARY --max-browser-contexts 5\n  swarm submit --workers 10\n每个 worker 打开 https://httpbin.org/ip 并返回 origin,\n验证 10 个 worker 是否拿到不同的出口 IP,\n如果有重复,把 max-browser-contexts 调高到 10 再试。",
-            "en": "Configure proxy.rotation.url=https://your-proxy-provider.com/rotation-endpoint and proxy.pool.size=50 in application-private.properties. Then start Swarm:\n  swarm create --profile-mode TEMPORARY --max-browser-contexts 5\n  swarm submit --workers 10\nEach worker opens https://httpbin.org/ip and returns origin. Verify whether all 10 workers get different egress IPs. If there are duplicates, raise max-browser-contexts to 10 and retry."
+            "zh": "配置代理池轮换端点，创建 5 个使用临时 profile 的 browser context。\n让每个 context 分别访问 httpbin.org/ip（共 10 次请求），\n验证每个 context 是否拿到了不同的出口 IP。有重复就加大 context 数量重试。",
+            "en": "Configure a proxy-pool rotation endpoint. Create 5 browser contexts using temporary profiles.\nEach context visits httpbin.org/ip (10 requests total) — verify that every context got a different egress IP. Retry with more contexts if duplicates appear."
           },
           "difficulty": "hard",
           "tech": {
-            "zh": "代理池 + TEMPORARY + context 轮换",
-            "en": "proxy pool + TEMPORARY + context rotation"
+            "zh": "代理池 + TEMPORARY + seed file",
+            "en": "proxy pool + TEMPORARY + seed file"
           }
         },
         {
           "emoji": "🗂️",
           "title": {
             "zh": "Swarm + SEQUENTIAL:粘性 IP 场景",
-            "en": "Swarm + SEQUENTIAL: sticky IP"
+            "en": "Swarm + SEQUENTIAL: sticky IP for warm sessions"
           },
           "desc": {
-            "zh": "有些任务反而要求一个 worker 在同一 IP 下跑完整个子任务——用 <code>SEQUENTIAL</code> 模式,一个 profile 池多 worker 共享。",
-            "en": "Some tasks need one worker to finish a whole subtask on the same IP — use <code>SEQUENTIAL</code> mode with one profile pool shared by many workers."
+            "zh": "<code>--profile-mode SEQUENTIAL</code> 让同一个 browser context 的多个任务共享同一份 cookie/profile,适用于需要\"先登录、再多次访问保持登录态\"的场景。",
+            "en": "<code>--profile-mode SEQUENTIAL</code> shares one cookie/profile across tasks on the same browser context — useful when you need \"log in once, stay logged in across many requests\".",
+            "descHtml": true
           },
-          "descHtml": true,
           "prompt": {
-            "zh": "设好 proxy.rotation.url 代理池,\n启动 Swarm 用 SEQUENTIAL 模式:\n  swarm create --profile-mode SEQUENTIAL --max-browser-contexts 3\n提交 3 个 worker,每个 worker 连续访问 3 个 httpbin.org/ip,\n汇总每个 worker 3 次访问的出口 IP:\n  - SEQUENTIAL 模式下,同一个 worker 应该始终同一个 IP\n  - 不同 worker 之间可能共享同一个 context 所以可能同 IP\n对比 TEMPORARY 模式跑同样任务时的 IP 分布差异。",
-            "en": "Set up the proxy.rotation.url proxy pool, start Swarm in SEQUENTIAL mode:\n  swarm create --profile-mode SEQUENTIAL --max-browser-contexts 3\nSubmit 3 workers, each visiting httpbin.org/ip three times in a row. Aggregate the egress IPs from each worker's three visits:\n  - Under SEQUENTIAL, the same worker should keep the same IP throughout.\n  - Different workers may share the same context and therefore may share an IP.\nCompare the IP distribution against the same task run in TEMPORARY mode."
+            "zh": "配置好代理池后，分别用两种 profile 模式跑相同的 httpbin.org/ip 任务：\n\n  - SEQUENTIAL: 同一个 context 连续访问 9 次，应该返回 **同一个 IP**（粘性会话）\n  - TEMPORARY: 每个 URL 一个新 profile，每次返回不同 IP\n\n对比两种模式的结果，说明各自适用场景。",
+            "en": "With a proxy pool configured, run the same httpbin.org/ip task twice with two profile modes:\n\n  - SEQUENTIAL: one context visits 9 times — should return the **same IP** each time (sticky session)\n  - TEMPORARY: each URL gets a fresh profile — a different IP every time\n\nCompare the two result sets and explain when each mode is appropriate."
           },
           "difficulty": "hard",
           "tech": {
-            "zh": "SEQUENTIAL vs TEMPORARY + context 粘性",
-            "en": "SEQUENTIAL vs TEMPORARY + context stickiness"
+            "zh": "SEQUENTIAL vs TEMPORARY + 粘性 profile",
+            "en": "SEQUENTIAL vs TEMPORARY + sticky profile"
           }
         },
         {
-          "emoji": "🧠",
+          "emoji": "📡",
           "title": {
-            "zh": "多浏览器分工调度:一个队列自动派活",
-            "en": "Multi-browser work distribution: one queue, auto-dispatch"
+            "zh": "多新闻站点并行采集 + 跨源头条汇总",
+            "en": "Multi‑news parallel scraping + cross‑source headline digest"
           },
           "desc": {
-            "zh": "把不同类型的任务混在一个队列里提交,调度器按各浏览器的空闲情况自动派单,谁先空出来谁领下一个;内存紧张时还会自动暂停、恢复。",
-            "en": "Mix different job types in one queue and let the scheduler hand each job to whichever browser is free — first to finish takes the next one. It also pauses and resumes automatically under memory pressure."
+            "zh": "swarm query **一次只接受一条 X‑SQL**,所以对不同 DOM 结构的站点要分多次 submit。先 warm-up 一轮统一 query(比如只抓 title + href),再对每个站点跑各自定制的 query。",
+            "en": "One swarm query call accepts **one X‑SQL**, so sites with different DOMs need separate submissions. First run a generic title+href query across all URLs, then a site‑specific refinement pass per homepage."
           },
           "descHtml": false,
           "prompt": {
-            "zh": "启动 Swarm:2 个浏览器上下文,每个最多开 4 个标签页,\n把下面 12 个目标混在同一个队列里提交(不要按类型分组):\n  - HN 首页 × 4        → 抓前 5 条标题和分数\n  - Wikipedia 不同语言首页 × 4 → 各返回 Featured article 标题\n  - httpbin.org/ip × 4 → 记录每次拿到的出口 IP\n让调度器\"谁先空出来谁领下一个\",不要自己指定谁跑哪个;\n全部跑完后按\"任务类型 × 处理它的浏览器上下文\"汇总成一张表,\n并说明每个上下文各接了几个任务、总耗时多久、负载是否均衡。",
-            "en": "Start Swarm: 2 browser contexts, each with up to 4 tabs. Submit the following 12 targets into one mixed queue (do not group by type):\n  - HN homepage × 4          → scrape top 5 titles and scores\n  - Wikipedia homepages in different languages × 4 → return each Featured article title\n  - httpbin.org/ip × 4      → record each egress IP\nLet the scheduler decide — \"whoever is idle next takes the next job\"; do not assign workers yourself. When everything is done, summarize by task type × browser context into a table, and explain how many tasks each context handled, how long it took, and whether load was balanced."
+            "zh": "5 个新闻首页（HN、Reddit r/tech、TechCrunch、The Verge、Ars Technica）\n分三组并发采集（列表结构一组、卡片结构一组、独立结构一组），\n跑完后合并所有结果，按标题文本去重，\n统计每条新闻被几个源同时引用，输出热度分级简报（高 ≥3 站 / 中 2 站 / 单站）。",
+            "en": "5 news homepages (HN, Reddit r/tech, TechCrunch, The Verge, Ars Technica)\nare split into 3 concurrent groups (list-like / card-like / standalone).\nAfter scraping, merge all results, dedupe by normalized title text,\ncount how many sources reference each headline, and produce a heat-graded digest (hot ≥3 / medium 2 / single-source)."
           },
           "difficulty": "hard",
           "tech": {
-            "zh": "swarm 队列自动派单 + 负载均衡",
-            "en": "swarm auto-dispatch + load balancing"
+            "zh": "多次 swarm query + site‑specific X‑SQL + eval 后处理",
+            "en": "multiple swarm query + site‑specific X‑SQL + eval post‑processing"
+          }
+        },
+        {
+          "emoji": "🏗️",
+          "title": {
+            "zh": "L4 Benchmark:跨测试站规模化抽取 + 统一商品 Schema",
+            "en": "L4 Benchmark: cross‑site extraction + unified product schema"
+          },
+          "desc": {
+            "zh": "ChatGPT Benchmark 方案的核心:用统一商品 Schema 对多站点做同构抽取。Swarm 同时跑 L1/L2/L3 测试站,对比各站字段抽取的 Precision / Recall / Coverage / Resilience。",
+            "en": "Core of the ChatGPT Benchmark plan: extract across sites with a unified product schema. Swarm runs L1/L2/L3 test sites side‑by‑side, compare Precision / Recall / Coverage / Resilience per site."
+          },
+          "descHtml": false,
+          "prompt": {
+            "zh": "用 **统一商品 Schema** 跨 L1 / L2 / L3 测试站做同构抽取：\n  - L1: books.toscrape.com\n  - L2: scrapeme.live/shop\n  - L3: quotes.toscrape.com/js\n\n并发抽取后按 Schema 字段评估各站效果：\n  Precision（值看起来对吗？）、Recall（哪些字段全站都抽到了？）、\n  Coverage（每页抽了多少行 vs 页面总数）、\n  Resilience（多套 fallback selector 哪套在各站上生效了？）\n输出 \"站点 × Schema 字段 × 抽取效果\" 表格。",
+            "en": "Extract across L1 / L2 / L3 test sites using a **unified product schema**:\n  - L1: books.toscrape.com\n  - L2: scrapeme.live/shop\n  - L3: quotes.toscrape.com/js\n\nAfter concurrent extraction, score each site per schema field:\n  Precision (does the value look correct?), Recall (which fields succeeded on all sites?),\n  Coverage (rows per page vs actual count),\n  Resilience (which of the fallback selector sets won per site).\nOutput a \"site × schema field × extraction quality\" table."
+          },
+          "difficulty": "hard",
+          "tech": {
+            "zh": "L1/L2/L3 混跑 + 统一 Schema + 指标评估",
+            "en": "L1/L2/L3 mixed run + unified schema + metric scoring"
           }
         }
       ]
@@ -1647,118 +1689,139 @@
         "en": "X-SQL over DOM"
       },
       "title": {
-        "zh": "HTMLSnapshot + X-SQL",
-        "en": "HTMLSnapshot + X-SQL"
+        "zh": "HTMLSnapshot + X-SQL + PowerCSS",
+        "en": "HTMLSnapshot + X-SQL + PowerCSS"
       },
       "titleHtml": false,
       "desc": {
-        "zh": "把 DOM 当成表,用 SQL 查——Browser4 独有的查询引擎。选器像列名,页面像一行数据。",
-        "en": "Treat the DOM as a table and query it with SQL — a query engine unique to Browser4. Selectors act as columns, the page as a row."
+        "zh": "把 DOM 当成表,用 SQL 查——Browser4 独有的查询引擎。选器像列名,页面像一行数据。\n加上 PowerCSS :expr() 伪选择器,按 width/height/left/char 等计算视觉特征过滤元素,再也不怕页面改了 DOM class。",
+        "en": "Treat the DOM as a table and query it with SQL — a Browser4‑unique engine. Selectors are columns, the page is a row.\nAdd PowerCSS :expr() pseudo‑selector to filter by computed visual features (width, height, left, char…), so markup class churn never breaks your scraper again."
       },
       "examples": [
         {
           "emoji": "📋",
           "title": {
-            "zh": "全站链接 SELECT",
-            "en": "SELECT all links"
+            "zh": "ScrapeMe Live 商品列表 SELECT(标准 CSS vs PowerCSS)",
+            "en": "SELECT products from ScrapeMe Live — CSS vs PowerCSS"
           },
           "desc": {
-            "zh": "把页面上所有 a 标签的 href 和文字当成一个 SQL 表,用 SELECT 一把抓。",
-            "en": "Treat the href and text of every anchor as a SQL table and grab them with SELECT."
+            "zh": "打开 L2 电商测试站 ScrapeMe Live 首页,先按 DOM class 查一遍,再用 PowerCSS :expr() 按视觉特征查一遍,对比结果。",
+            "en": "Open L2 e-commerce test site ScrapeMe Live. Query once by DOM class, then again with PowerCSS :expr() by visual features — compare the two."
           },
           "descHtml": false,
           "prompt": {
-            "zh": "打开 https://news.ycombinator.com,对首页做 HTMLSnapshot,\n然后用 SQL 查询:\n  SELECT a.href, a.text FROM a\n  WHERE a.text IS NOT NULL AND a.text != ''\n取前 10 条。",
-            "en": "Open https://news.ycombinator.com. Take an HTMLSnapshot of the homepage, then query it with:\n  SELECT a.href, a.text FROM a\n  WHERE a.text IS NOT NULL AND a.text != ''\nTake the top 10 rows."
+            "zh": "打开 https://scrapeme.live/shop/ 做 HTMLSnapshot，\n用两版 SQL 对比：标准 CSS vs PowerCSS :expr() 视觉特征过滤。\n\n**标准 CSS 选择器**\n\n  SELECT\n    a.woocommerce-LoopProduct-link.href             AS product_url,\n    a.woocommerce-loop-product__title.text          AS title,\n    span.woocommerce-Price-amount.amount.text       AS price\n  FROM li.product\n  WHERE a.woocommerce-loop-product__title.text IS NOT NULL\n\n**PowerCSS :expr() 视觉特征过滤**（跳过过窄 / 没图 / 文字太少的占位卡片）\n\n  SELECT\n    a.href                                          AS product_url,\n    a.woocommerce-loop-product__title.text          AS title,\n    span.woocommerce-Price-amount.amount.text       AS price,\n    img.width                                       AS thumb_width\n  FROM li.product:expr(width > 180 && img >= 1 && char > 10)\n  WHERE a.woocommerce-loop-product__title.text IS NOT NULL\n  ORDER BY img.width DESC\n\n两边各取前 16 条，比较数量和字段差异。",
+            "en": "Open https://scrapeme.live/shop/, take an HTMLSnapshot, and compare two SQL approaches: plain CSS selectors vs PowerCSS :expr() visual filtering.\n\n**Plain CSS selectors**\n\n  SELECT\n    a.woocommerce-LoopProduct-link.href             AS product_url,\n    a.woocommerce-loop-product__title.text          AS title,\n    span.woocommerce-Price-amount.amount.text       AS price\n  FROM li.product\n  WHERE a.woocommerce-loop-product__title.text IS NOT NULL\n\n**PowerCSS :expr() visual filtering** (skip too-narrow placeholders / cards with no images / too little text)\n\n  SELECT\n    a.href                                          AS product_url,\n    a.woocommerce-loop-product__title.text          AS title,\n    span.woocommerce-Price-amount.amount.text       AS price,\n    img.width                                       AS thumb_width\n  FROM li.product:expr(width > 180 && img >= 1 && char > 10)\n  WHERE a.woocommerce-loop-product__title.text IS NOT NULL\n  ORDER BY img.width DESC\n\nTake top 16 from each and compare count & field differences."
           },
           "difficulty": "easy",
           "tech": {
-            "zh": "htmlsnapshot query + SQL",
-            "en": "htmlsnapshot query + SQL"
+            "zh": "htmlsnapshot query + SQL + PowerCSS :expr()",
+            "en": "htmlsnapshot query + SQL + PowerCSS :expr()"
           }
         },
         {
           "emoji": "🎯",
           "title": {
-            "zh": "WHERE 条件过滤",
-            "en": "WHERE filtering"
+            "zh": "Books to Scrape 按价格区间 WHERE 筛选",
+            "en": "WHERE filter by price range on Books to Scrape"
           },
           "desc": {
-            "zh": "用 LIKE / REGEXP / IN 精准筛选链接。",
-            "en": "Filter links precisely with LIKE / REGEXP / IN."
+            "zh": "在 L1 静态电商 Books to Scrape 上,用 WHERE + CAST + 比较运算符筛选出价格在 50~60 英镑之间的书。",
+            "en": "On L1 static e-commerce Books to Scrape, use WHERE + CAST + comparison operators to filter books priced between £50 and £60."
           },
           "descHtml": false,
           "prompt": {
-            "zh": "打开 https://news.ycombinator.com,\n用 X-SQL 查询所有指向 gitee.com 的链接:\n  SELECT a.href, a.text FROM a\n  WHERE a.href LIKE '%gitee.com%'\nORDER BY a.text\n把结果列出来。",
-            "en": "Open https://news.ycombinator.com. Use X-SQL to query all links pointing to gitee.com:\n  SELECT a.href, a.text FROM a\n  WHERE a.href LIKE '%gitee.com%'\nORDER BY a.text\nList the results."
+            "zh": "打开 https://books.toscrape.com/catalogue/page-1.html 做 HTMLSnapshot，\n先查所有书的标题和原始价格：\n\n  SELECT h3.a.text AS title,\n         p.price_color.text AS raw_price\n  FROM article.product_pod\n  WHERE h3.a.text IS NOT NULL\n\n再用 CAST + WHERE 筛选价格 £50~£60 之间的：\n\n  SELECT h3.a.text AS title,\n         CAST(REPLACE(p.price_color.text, '£', '') AS DECIMAL(10,2)) AS price\n  FROM article.product_pod\n  WHERE CAST(REPLACE(p.price_color.text, '£', '') AS DECIMAL(10,2)) > 50\n    AND CAST(REPLACE(p.price_color.text, '£', '') AS DECIMAL(10,2)) < 60\n  ORDER BY price DESC\n\n列出筛选结果。",
+            "en": "Open https://books.toscrape.com/catalogue/page-1.html, take an HTMLSnapshot.\nFirst query all titles and raw price text:\n\n  SELECT h3.a.text AS title,\n         p.price_color.text AS raw_price\n  FROM article.product_pod\n  WHERE h3.a.text IS NOT NULL\n\nThen use CAST + WHERE to filter books between £50 and £60:\n\n  SELECT h3.a.text AS title,\n         CAST(REPLACE(p.price_color.text, '£', '') AS DECIMAL(10,2)) AS price\n  FROM article.product_pod\n  WHERE CAST(REPLACE(p.price_color.text, '£', '') AS DECIMAL(10,2)) > 50\n    AND CAST(REPLACE(p.price_color.text, '£', '') AS DECIMAL(10,2)) < 60\n  ORDER BY price DESC\n\nList the matching titles and prices."
           },
-          "difficulty": "easy",
+          "difficulty": "medium",
           "tech": {
-            "zh": "WHERE + LIKE",
-            "en": "WHERE + LIKE"
+            "zh": "WHERE + CAST + REPLACE + 数值比较",
+            "en": "WHERE + CAST + REPLACE + numeric comparison"
           }
         },
         {
           "emoji": "📊",
           "title": {
-            "zh": "GROUP BY 域名聚合",
-            "en": "GROUP BY domain aggregation"
+            "zh": "ScrapeMe Live GROUP BY 品类聚合",
+            "en": "GROUP BY category aggregation on ScrapeMe Live"
           },
           "desc": {
-            "zh": "把 href 里的域名部分截出来,统计各域名在页面出现多少次。",
-            "en": "Extract the domain from each href and count how often each domain appears on the page."
+            "zh": "ScrapeMe Live 侧边栏有商品品类,用 GROUP BY + COUNT 统计每个品类有多少件商品,找出最大品类。",
+            "en": "ScrapeMe Live has product categories in its sidebar. Use GROUP BY + COUNT to tally how many products each category holds and find the largest category."
           },
           "descHtml": false,
           "prompt": {
-            "zh": "打开 https://news.ycombinator.com,\n用 SQL 把 a.href 按域名聚合:\n  SELECT substring_index(substring_index(a.href, '/', 3), '//', -1) AS domain,\n         COUNT(*) AS cnt\n  FROM a\n  WHERE a.href LIKE 'http%'\n  GROUP BY domain\n  ORDER BY cnt DESC\n取前 10 行。",
-            "en": "Open https://news.ycombinator.com. Use SQL to aggregate a.href by domain:\n  SELECT substring_index(substring_index(a.href, '/', 3), '//', -1) AS domain,\n         COUNT(*) AS cnt\n  FROM a\n  WHERE a.href LIKE 'http%'\n  GROUP BY domain\n  ORDER BY cnt DESC\nTake the top 10 rows."
+            "zh": "打开 https://scrapeme.live/shop/,做 HTMLSnapshot。\n侧边栏里每个品类都是一个 <li class=\"cat-item\"> 里面的 <a>,\n<a> 文字包含品类名和商品数(比如 \"Cricket (15)\")。\n用 SQL 把所有品类按名称聚合:\n\n  SELECT a.text AS category_label,\n         COUNT(*) AS entries\n  FROM li.cat-item\n  WHERE a.text IS NOT NULL AND a.text != ''\n  GROUP BY a.text\n  ORDER BY entries DESC\n\n取前 10 行,告诉我哪个品类商品最多。\n(提示:count 是页面上 li.cat-item 的出现次数,不是品类括号里的数字——括号里的数字也可以用 substring_index 单独 parse 出来做双重校验)",
+            "en": "Open https://scrapeme.live/shop/, take an HTMLSnapshot.\nIn the sidebar each category lives in <li class=\"cat-item\"> containing an <a>.\nThe <a> text holds the category name and product count (e.g. \"Cricket (15)\").\nUse SQL to aggregate categories by name:\n\n  SELECT a.text AS category_label,\n         COUNT(*) AS entries\n  FROM li.cat-item\n  WHERE a.text IS NOT NULL AND a.text != ''\n  GROUP BY a.text\n  ORDER BY entries DESC\n\nTake the top 10 rows and tell me which category has the most items.\n(Note: COUNT(*) reflects how many li.cat-item nodes appear on the page; the parenthesised number inside each label can also be extracted with substring_index for cross-checking.)"
           },
           "difficulty": "medium",
           "tech": {
-            "zh": "substring + GROUP BY",
-            "en": "substring + GROUP BY"
+            "zh": "GROUP BY + COUNT + ORDER BY DESC",
+            "en": "GROUP BY + COUNT + ORDER BY DESC"
           }
         },
         {
           "emoji": "🔗",
           "title": {
-            "zh": "多选择器 UNION 跨 HN 标题和评论链接",
-            "en": "UNION HN titles and comment links"
+            "zh": "Books to Scrape UNION 高分书 ∪ 高价书",
+            "en": "UNION high-rating ∪ high-price books on BtS"
           },
           "desc": {
-            "zh": "把 HN 首页的 h2 标题和 \"Comment\" 链接 UNION 到一张表,拼出一个统一视图。",
-            "en": "UNION HN's h2 titles and Comment links into one unified table."
+            "zh": "Books to Scrape 的评分是 CSS class(star-rating One/Four/Five),价格在 .price_color。用 UNION ALL 把“4 星以上”和“£55 以上”两个结果集拼成一张表,看它们的交集。",
+            "en": "Books to Scrape stores rating as a CSS class (star-rating One/Four/Five) and price in .price_color. UNION ALL the \"4+ stars\" and \"above £55\" result sets to see where they overlap."
           },
           "descHtml": false,
           "prompt": {
-            "zh": "打开 https://news.ycombinator.com,\n用 X-SQL 查询页面上所有 h2 标题和所有包含 \"Comment\" 的链接,\n把它们合并成一张 \"hn_nodes\" 表:\n  SELECT 'title' AS node_type, h2.text AS content, NULL AS href FROM h2\n  WHERE h2.text IS NOT NULL AND h2.text != ''\n  UNION ALL\n  SELECT 'comment' AS node_type, a.text AS content, a.href AS href FROM a\n  WHERE a.text LIKE '%Comment%'\nORDER BY node_type, content\n前 15 条。",
-            "en": "Open https://news.ycombinator.com. Use X-SQL to query every h2 heading on the page and every link containing \"Comment\", and merge them into one \"hn_nodes\" table:\n  SELECT 'title' AS node_type, h2.text AS content, NULL AS href FROM h2\n  WHERE h2.text IS NOT NULL AND h2.text != ''\n  UNION ALL\n  SELECT 'comment' AS node_type, a.text AS content, a.href AS href FROM a\n  WHERE a.text LIKE '%Comment%'\nORDER BY node_type, content\nTop 15 rows."
+            "zh": "打开 https://books.toscrape.com/catalogue/page-1.html 做 HTMLSnapshot。\n评分在 class=\"star-rating Four/Five\"，价格在 .price_color。\n用 UNION ALL 把\"4 星以上\"和\"£55 以上\"两个结果集拼起来：\n\n  SELECT 'high_rating' AS bucket,\n         h3.a.text AS title,\n         CAST(REPLACE(p.price_color.text, '£', '') AS DECIMAL(10,2)) AS price\n  FROM article.product_pod\n  WHERE div.star-rating.class LIKE '%Four%' OR div.star-rating.class LIKE '%Five%'\n\n  UNION ALL\n\n  SELECT 'high_price' AS bucket,\n         h3.a.text AS title,\n         CAST(REPLACE(p.price_color.text, '£', '') AS DECIMAL(10,2)) AS price\n  FROM article.product_pod\n  WHERE CAST(REPLACE(p.price_color.text, '£', '') AS DECIMAL(10,2)) > 55\n\n  ORDER BY bucket, price DESC\n\n列出结果，告诉我有没有书同时出现在两个 bucket 里（交集）。",
+            "en": "Open https://books.toscrape.com/catalogue/page-1.html, take an HTMLSnapshot.\nRating lives in class suffixes like class=\"star-rating Four/Five\", price in .price_color.\nUse UNION ALL to combine \"4+ stars\" and \"above £55\" result sets:\n\n  SELECT 'high_rating' AS bucket,\n         h3.a.text AS title,\n         CAST(REPLACE(p.price_color.text, '£', '') AS DECIMAL(10,2)) AS price\n  FROM article.product_pod\n  WHERE div.star-rating.class LIKE '%Four%' OR div.star-rating.class LIKE '%Five%'\n\n  UNION ALL\n\n  SELECT 'high_price' AS bucket,\n         h3.a.text AS title,\n         CAST(REPLACE(p.price_color.text, '£', '') AS DECIMAL(10,2)) AS price\n  FROM article.product_pod\n  WHERE CAST(REPLACE(p.price_color.text, '£', '') AS DECIMAL(10,2)) > 55\n\n  ORDER BY bucket, price DESC\n\nList the results and tell me whether any titles appear in both buckets (the intersection)."
           },
           "difficulty": "medium",
           "tech": {
-            "zh": "UNION ALL 跨选择器",
-            "en": "UNION ALL across selectors"
+            "zh": "UNION ALL 跨条件 WHERE + CAST",
+            "en": "UNION ALL across conditional WHERE + CAST"
           }
         },
         {
           "emoji": "🔍",
           "title": {
-            "zh": "htmlsnapshot grep 正则搜索",
-            "en": "htmlsnapshot grep regex search"
+            "zh": "ScrapeMe Live snapshot-grep 价格正则",
+            "en": "snapshot-grep price regex on ScrapeMe Live"
           },
           "desc": {
-            "zh": "不写 SQL,直接用正则在快照里 grep 关键信息。",
-            "en": "Skip SQL and grep the snapshot with a regex for the key details."
+            "zh": "不写 SQL,直接用 snapshot-grep 在 ScrapeMe Live 里找两种模式:带两位小数的价格数字、以及 \"Nike\" 品牌字样。",
+            "en": "Skip SQL and use snapshot-grep on ScrapeMe Live for two patterns: two-decimal prices and the brand name \"Nike\"."
           },
           "descHtml": false,
           "prompt": {
-            "zh": "打开 https://news.ycombinator.com,\n用 snapshot-grep 搜索页面里所有 \"points\" 后面带数字的模式,\n再用 -w (whole word) 搜索 \"Comment\" 这个词,\n把两处结果分别告诉我。",
-            "en": "Open https://news.ycombinator.com. Use snapshot-grep to search the page for any pattern where \"points\" is followed by a number, then use -w (whole word) to search for the word \"Comment\". Tell me the results of each search separately."
+            "zh": "打开 https://scrapeme.live/shop/,做 HTMLSnapshot。\n\n第一搜:用 -F (fixed string) 精确搜 \"Nike\",看看 Nike-branded 的商品卡片有多少处出现,\n把周围上下文(比如产品标题的几行)一起输出。\n\n第二搜:用正则模式搜价格——ScrapeMe Live 商品价格是 \"£XX.XX\" 这样的格式,\n用 snapshot-grep 的默认正则模式搜 `£[0-9]+\\.[0-9]{2}`,\n统计全页匹配到多少个价格数字。\n\n最后告诉我:\n- Nike 相关的商品标题有哪些\n- 页面上一共有多少个 £XX.XX 格式的价格",
+            "en": "Open https://scrapeme.live/shop/, take an HTMLSnapshot.\n\nFirst search: use -F (fixed string) for a literal \"Nike\" — how many places on the page mention Nike-branded products? Output surrounding context such as a few lines around each match.\n\nSecond search: use regex mode to find prices — ScrapeMe Live prices follow the \"£XX.XX\" pattern.\nRun snapshot-grep with regex `£[0-9]+\\.[0-9]{2}` and count how many price numbers match across the page.\n\nFinally tell me:\n- Which product titles mention Nike\n- How many £XX.XX-formatted prices are on the page in total"
           },
           "difficulty": "easy",
           "tech": {
-            "zh": "snapshot-grep -w -F -v",
-            "en": "snapshot-grep -w -F -v"
+            "zh": "snapshot-grep -F + 正则",
+            "en": "snapshot-grep -F + regex"
+          }
+        },
+        {
+          "emoji": "📷",
+          "title": {
+            "zh": "PowerCSS :expr() 商品主图 vs 缩略图识别",
+            "en": "PowerCSS :expr() — product main image vs thumbnails"
+          },
+          "desc": {
+            "zh": "电商详情页有一堆 <img>,但主图肯定最大。用 :expr(width>400) 一把筛出主图,:expr(width<200) 筛出缩略图,再也不用猜 DOM class。",
+            "en": "An e-commerce detail page has dozens of <img>s, but the hero image is always the biggest. Use :expr(width>400) for the main image and :expr(width<200) for thumbnails — no more guessing DOM classes."
+          },
+          "descHtml": false,
+          "prompt": {
+            "zh": "打开 ScrapeMe Live 任意一个商品详情页，做 HTMLSnapshot。\n用 PowerCSS :expr() 按视觉特征识别主图和缩略图：\n\n  -- 主图: 宽 > 300px 且高 > 300px\n  SELECT DOM_FIRST_ATTR(DOM, 'img:expr(width>300 && height>300)', 'src') AS hero\n  FROM DOM_LOAD_AND_SELECT('https://scrapeme.live/shop/', ':root')\n\n  -- 缩略图: 宽 < 150px\n  SELECT DOM_FIRST_ATTR(DOM, 'img:expr(width<150)', 'src') AS first_thumbnail,\n         DOM_FIRST_ATTR(DOM, 'img:expr(width<150 && img.width<100)', 'src') AS smallest_thumbnail\n  FROM DOM_LOAD_AND_SELECT('https://scrapeme.live/shop/', ':root')\n\n列出 hero、first_thumbnail、smallest_thumbnail 三个 URL，\n说明 PowerCSS 按视觉特征选择比硬编码 CSS class 更抗页面改版。",
+            "en": "Open any ScrapeMe Live product detail page and take an HTMLSnapshot.\nUse PowerCSS :expr() to identify hero vs thumbnail images by visual features:\n\n  -- hero: width > 300px and height > 300px\n  SELECT DOM_FIRST_ATTR(DOM, 'img:expr(width>300 && height>300)', 'src') AS hero\n  FROM DOM_LOAD_AND_SELECT('https://scrapeme.live/shop/', ':root')\n\n  -- thumbnails: width < 150px\n  SELECT DOM_FIRST_ATTR(DOM, 'img:expr(width<150)', 'src') AS first_thumbnail,\n         DOM_FIRST_ATTR(DOM, 'img:expr(width<150 && img.width<100)', 'src') AS smallest_thumbnail\n  FROM DOM_LOAD_AND_SELECT('https://scrapeme.live/shop/', ':root')\n\nList the three URLs (hero, first_thumbnail, smallest_thumbnail) and explain why PowerCSS visual selectors are more resilient than hard-coded CSS classes."
+          },
+          "difficulty": "medium",
+          "tech": {
+            "zh": "PowerCSS :expr() + DOM_FIRST_ATTR/DOM_ALL_ATTR + DOM_LOAD_AND_SELECT",
+            "en": "PowerCSS :expr() + DOM_FIRST_ATTR/DOM_ALL_ATTR + DOM_LOAD_AND_SELECT"
           }
         }
       ]
@@ -1834,8 +1897,8 @@
           },
           "descHtml": false,
           "prompt": {
-            "zh": "目标:采集 40 个同一品类的商品详情页,用 WebMiner 自动提取字段并生成结构化视图。\n\n步骤:\n1) 打开 https://demo.opencart.com/index.php?route=product/category&path=20 这个电子产品分类页\n2) 用 crawl 递归抓取分类下的商品详情页: max-depth=3, 只跟踪产品详情链接, 存 HTML 到 ./products/ 目录, 凑齐 40 个商品详情页\n3) crawl 完成后确认 ./products/ 目录下有多少个 .html 文件\n4) 执行 webminer all ./products/ --max-files 40, 让它跑完整流水线(encode → cluster → views)\n5) 流水线结束后, 找到控制台输出的 kmeans 结果目录, 用 webminer views <那个目录> 把视图重建到结果目录旁边, 避免落在临时目录\n6) 打开生成的交互式 HTML 报告(<project>.html, 不是 index.html), 告诉我:\n   - WebMiner 自动分出了几个聚类(cluster)\n   - 每个 cluster 里商品数量和页面结构特征(比如哪一组都是带规格表的, 哪一组有用户评论区)\n   - 报告里提到的 Top 特征维度有哪些\n7) 把同目录下的 .xlsx 也告诉我路径, 我可以用 Excel 打开做筛选排序",
-            "en": "Goal: collect 40 product detail pages in the same category, then let WebMiner auto-extract fields and produce structured views.\n\nSteps:\n1) Open https://demo.opencart.com/index.php?route=product/category&path=20 (an electronics category page)\n2) Use crawl to recursively collect product detail pages: max-depth=3, follow only product-detail links, save raw HTML into ./products/, until you have 40 unique product pages.\n3) After crawl finishes, confirm how many .html files are now in ./products/.\n4) Run webminer all ./products/ --max-files 40 — this runs the full local pipeline (encode → cluster → views).\n5) When the pipeline prints its kmeans result directory, run webminer views <that-dir> to rebuild views beside the result (not in the OS temp dir).\n6) Open the generated interactive HTML report (<project>.html, not index.html) and tell me:\n   - How many clusters WebMiner auto-detected\n   - For each cluster: how many products and what structural pattern they share (e.g. cluster with specs table, cluster with reviews, etc.)\n   - Which top feature dimensions the report highlights\n7) Tell me the paths of the .xlsx files beside the report so I can open them in Excel for filtering."
+            "zh": "先采集 demo.opencart.com 电子产品分类页下的 40 个商品详情页 HTML。\n然后把 HTML 目录交给 WebMiner 跑完整流水线（encode → cluster → views），\n让它自动发现页面结构模式、聚类分组。\n\n打开 WebMiner 生成的交互式 HTML 报告，回答：\n  分出了几个聚类？每个 cluster 有多少商品、共享什么结构特征？\n  Top 特征维度有哪些？\n把报告旁边的 .xlsx 路径也告诉我。",
+            "en": "First collect 40 product detail page HTML files from the electronics category on demo.opencart.com.\nFeed the HTML directory into WebMiner's full pipeline (encode → cluster → views) — it auto-discovers page-structure patterns and clusters.\n\nOpen the generated interactive HTML report and tell me:\n  How many clusters were detected? How many products per cluster and what structural pattern do they share?\n  What are the top feature dimensions?\nAlso give me the paths of the .xlsx files beside the report."
           },
           "difficulty": "hard",
           "tech": {
@@ -1883,6 +1946,27 @@
           "tech": {
             "zh": "scrape + summarize",
             "en": "scrape + summarize"
+          }
+        },
+        {
+          "emoji": "📄",
+          "title": {
+            "zh": "整站转 LLM 就绪 Markdown",
+            "en": "Convert entire site to LLM-ready Markdown"
+          },
+          "desc": {
+            "zh": "用 crawl 递归抓取整站 HTML,批量转成结构化 Markdown(保留标题层级、表格、代码块、图片引用),生成目录索引,直接丢给 LLM 做 RAG 或问答。",
+            "en": "Crawl an entire site, batch-convert HTML to structured Markdown (headings, tables, code blocks, image refs preserved), generate a table-of-contents index, and feed it straight to an LLM for RAG or Q&A."
+          },
+          "descHtml": false,
+          "prompt": {
+            "zh": "把 MDN Web Docs 的 Web API 子域爬取下来，批量转成 LLM 友好的 Markdown 包，供后续 RAG 问答。\n\n整体流程：\n  1) 递归爬取 Web API 文档目录（同域名、max-depth 2）\n  2) 每页 HTML 提取主内容区（排除导航/侧边栏/页脚），\n     保留标题层级、表格转 Markdown、代码块保留、图片替换为 ![alt](src) 引用\n  3) 生成 Sitemap.md 目录索引（相对路径、页面标题、估算字符数）\n  4) 确认文件数量和总字符数\n\n最后告诉我：共转换了多少页、Sitemap 前 10 条是什么、最大的 3 个 .md 文件有多大。",
+            "en": "Crawl the MDN Web Docs Web API subdomain and batch-convert everything into an LLM-friendly Markdown bundle for RAG.\n\nPipeline:\n  1) Recursively crawl Web API docs (same host, max-depth 2)\n  2) For each HTML file, extract the main content area (strip nav / sidebar / footer),\n     preserve heading levels, convert tables to Markdown, keep code blocks, replace images with ![alt](src)\n  3) Generate Sitemap.md index (relative path, page title, estimated char count)\n  4) Report total file count and total characters\n\nFinally tell me: how many pages converted, the first 10 sitemap entries, and the 3 largest .md files by character count."
+          },
+          "difficulty": "hard",
+          "tech": {
+            "zh": "crawl + scrape + HTML→Markdown 转换 + 目录生成",
+            "en": "crawl + scrape + HTML→Markdown conversion + sitemap"
           }
         }
       ]
@@ -2040,8 +2124,8 @@
           },
           "descHtml": false,
           "prompt": {
-            "zh": "任务:在 https://x.com 上发一条推,内容是 \"Browser4 多浏览器策略测试 🧪\"。\n\n第 0 步(必做,零扰动):\n  browser4-cli discover\n  browser4-cli attach --list\n  如果列表里有 X.com 的 cookie → attach --extension(登录态已经在用户日常浏览器里)\n  如果列表里没有 → open --headed 让我手动登一次,然后 state save x_login.json\n\n第 1 步:\n  browser4-cli -s x goto https://x.com/compose/post\n  snapshot,找到发帖 textbox 和 Post 按钮的 ref\n\n第 2 步:\n  fill textbox_ref \"Browser4 多浏览器策略测试 🧪\"\n  click post_button_ref\n  等 Post 按钮消失\n\n最后:发帖完成,截图 x_posted.png 给我。",
-            "en": "Task: Post a tweet on https://x.com with the text \"Browser4 multi-browser strategy test 🧪\".\n\nStep 0 (mandatory, zero disturbance):\n  browser4-cli discover\n  browser4-cli attach --list\n  If the list already has X.com cookies → attach --extension (login is already in my daily browser)\n  If not → open --headed and let me log in once manually, then state save x_login.json\n\nStep 1:\n  browser4-cli -s x goto https://x.com/compose/post\n  snapshot, find the ref of the textbox and the Post button\n\nStep 2:\n  fill textbox_ref \"Browser4 multi-browser strategy test 🧪\"\n  click post_button_ref\n  wait until the Post button disappears\n\nDone — screenshot x_posted.png for me."
+            "zh": "任务:在 https://x.com 上发一条推,内容是「Browser4 多浏览器策略测试 🧪」。\n\n需要复用用户已登录的 X 会话(不需要手动登录)。连接用户浏览器后打开发帖页面,填入内容并提交。完成后截图。\n\n如果 discover 没找到已登录的 X 会话,让我手动登录一次再继续。",
+            "en": "Task: Post a tweet on https://x.com with the text \"Browser4 multi-browser strategy test 🧪\".\n\nReuse the user's already-logged-in X session (no manual login needed). Attach to their browser, open the compose page, fill in the text, and submit. Screenshot when done.\n\nIf discover finds no logged-in X session, ask me to log in once manually, then continue."
           },
           "difficulty": "hard",
           "tech": {
@@ -2061,8 +2145,8 @@
           },
           "descHtml": false,
           "prompt": {
-            "zh": "任务:在不登录的前提下,抓取 HN 和 Reddit 的今日热门前 5 条标题和分数。\n\ndiscover 之后确认:\n  - 没有需要 attach 的用户浏览器\n  - 没有已跑的 Browser4 session\n\n开两个后台无头 session:\n  browser4-cli -s hn open --headless https://news.ycombinator.com\n  browser4-cli -s reddit open --headless https://www.reddit.com/r/programming/\n\n各自:\n  snapshot -v 0\n  htmlsnapshot query 'SELECT ...' 抓标题和分数\n\n最后汇总成一张表,关闭两个 session(close,不留残进程)。",
-            "en": "Task: Scrape the top 5 trending headlines and scores from HN and Reddit without logging in.\n\nAfter discover confirm:\n  - there is no user browser we need to attach to\n  - no Browser4 session is already running\n\nOpen two background headless sessions:\n  browser4-cli -s hn open --headless https://news.ycombinator.com\n  browser4-cli -s reddit open --headless https://www.reddit.com/r/programming/\n\nEach:\n  snapshot -v 0\n  htmlsnapshot query 'SELECT ...' to scrape titles and scores\n\nAggregate everything into one table, then close both sessions (close — no leftover processes)."
+            "zh": "不登录前提下,抓取 HN (news.ycombinator.com) 和 Reddit (r/programming) 的今日热门前 5 条标题和分数。\n\n对两个站点分别用后台无头浏览器打开、抓取、汇总成表,最后关闭两个 session。",
+            "en": "Without logging in, scrape the top 5 trending titles and scores from Hacker News (news.ycombinator.com) and Reddit (r/programming).\n\nOpen each site in a background headless browser, scrape, aggregate into one table, and close both sessions when done."
           },
           "difficulty": "medium",
           "tech": {
@@ -2082,8 +2166,8 @@
           },
           "descHtml": false,
           "prompt": {
-            "zh": "任务:用 LightPanda 作为 Swarm 的浏览器引擎,并发抓取 HN 评论区前 10 条。\n\n前置配置(application.properties):\n  browser.channels=lightpanda\n  browser.channel.lightpanda.aliases=lightpanda, lp\n  browser.channel.lightpanda.binary.path=${LIGHTPANDA_PATH}  # 或 brew install lightpanda-io/browser/lightpanda\n\n启动 Swarm 指定 channel:\n  browser4-cli swarm create \\\n    --channel lightpanda \\\n    --profile-mode TEMPORARY \\\n    --max-browser-contexts 4 \\\n    --max-tabs-per-browser 8\n\n提交任务(3 类混排,12 个 worker):\n  worker 1-4: HN 首页 → 抓前 10 条标题 + 分数\n  worker 5-8: httpbin.org/ip → 验证 IP 轮换\n  worker 9-12: DuckDuckGo 搜索 → 抓前 5 条结果\n\nLightPanda 优势在本任务中体现在:\n  - 每个 TEMPORARY profile 启动 <1s(Chromium 冷启动 ~3-5s)\n  - 4 context × 8 tabs = 32 并发,内存 <1GB\n  - --obey-robots 默认开启,合规抓取\n\n完成后汇总三批结果,关闭 Swarm 释放资源。",
-            "en": "Task: Use LightPanda as the Swarm browser engine and concurrently scrape the top 10 HN comment sections.\n\nPrerequisites in application.properties:\n  browser.channels=lightpanda\n  browser.channel.lightpanda.aliases=lightpanda, lp\n  browser.channel.lightpanda.binary.path=${LIGHTPANDA_PATH}  # or brew install lightpanda-io/browser/lightpanda\n\nStart Swarm specifying the channel:\n  browser4-cli swarm create \\\n    --channel lightpanda \\\n    --profile-mode TEMPORARY \\\n    --max-browser-contexts 4 \\\n    --max-tabs-per-browser 8\n\nSubmit jobs (3 classes mixed, 12 workers):\n  worker 1–4: HN homepage → scrape top 10 titles + scores\n  worker 5–8: httpbin.org/ip → verify IP rotation\n  worker 9–12: DuckDuckGo search → scrape top 5 results\n\nWhy LightPanda wins here:\n  - Each TEMPORARY profile starts in <1s (Chromium cold start ~3–5s)\n  - 4 contexts × 8 tabs = 32 concurrency, memory < 1 GB\n  - --obey-robots enabled by default for compliant scraping\n\nWhen done aggregate all three batches and shut down Swarm to free resources."
+            "zh": "用 LightPanda（Rust 原生无头浏览器）作为并发引擎，创建 4 个 browser context，\n提交 3 类混排任务：\n  - HN 首页前 10 条标题 + 分数\n  - httpbin.org/ip（验证 IP 轮换）\n  - DuckDuckGo 搜索前 5 条结果\n\n汇总三批结果，关闭引擎释放资源。",
+            "en": "Use LightPanda (Rust-native headless browser) as the concurrent engine. Create 4 browser contexts and submit 3 mixed job classes:\n  - HN homepage top 10 titles + scores\n  - httpbin.org/ip (verify IP rotation)\n  - DuckDuckGo search top 5 results\n\nAggregate the three batches and shut down the engine."
           },
           "difficulty": "hard",
           "tech": {
@@ -2103,8 +2187,8 @@
           },
           "descHtml": false,
           "prompt": {
-            "zh": "任务:调研某竞品的官方博客 + Twitter 动态 + GitHub release,然后把摘要自动发到 X。\n\n流水线:\n\nStage 1 — 登录获取(一次性,之后可复用):\n  attach --extension(用户日常 Chrome,已经登录了 x.com)\n  让代理确认 X 登录态\n  state save x_login.json(下次直接 state load,不用再 attach)\n\nStage 2 — 数据采集(LightPanda 无头并发,不触达任何登录墙):\n  open --channel lightpanda https://blog.competitor.com\n  WebMiner 爬 2 层,深度到 blog 列表\n  htmlsnapshot query 抽标题 + 发布日期 + 首段摘要\n  同时 crawler Twitter 搜索公开结果(无头,不登录 Twitter 不触发风控)\n  同时 swarm 4 worker 各自打开 gitee.com/platon.AI/Browser4,抓 release notes\n\nStage 3 — 汇总 + 发布(回到用户浏览器发帖):\n  attach --extension 回到用户 Chrome\n  open x.com/compose/post\n  把三批采集到的数据整合成一条 thread 发出去\n\n全链路零窗口零打扰,只有发帖那步用用户浏览器。",
-            "en": "Task: Research a competitor's official blog + Twitter activity + GitHub releases, then auto-post the summary to X.\n\nPipeline:\n\nStage 1 — Login capture (one-off, reusable afterwards):\n  attach --extension (my daily Chrome, already logged into x.com)\n  let the agent confirm the X login state\n  state save x_login.json (next time just state load, no re-attach)\n\nStage 2 — Data capture (LightPanda headless concurrent, no login walls hit):\n  open --channel lightpanda https://blog.competitor.com\n  WebMiner crawl 2 levels deep, into the blog listing\n  htmlsnapshot query to extract title + publish date + lead paragraph\n  also crawl Twitter public search results in parallel (headless, no Twitter login needed, no risk)\n  also swarm 4 workers each opening gitee.com/platon.AI/Browser4 to scrape release notes\n\nStage 3 — Summarize + publish (back in my user browser):\n  attach --extension back to my Chrome\n  open x.com/compose/post\n  weave the three batches of data together into a thread and post it\n\nZero windows, zero disturbance throughout — only the final post uses my browser."
+            "zh": "调研竞品的官方博客 + Twitter 公开动态 + GitHub releases，然后把摘要发到 X。\n\n流水线分三段：\n  1) **登录获取** — attach 用户日常 Chrome，确认 X 登录态并保存（一次性，之后可复用）\n  2) **数据采集** — 用 LightPanda 无头并发：爬虫抓博客、Twitter 公开搜索、抓 GitHub release notes\n  3) **汇总发布** — 回到用户浏览器，把三批数据整合成 thread 发出去\n\n只有发帖那步需要触达用户浏览器，全程零窗口零打扰。",
+            "en": "Research a competitor's blog + public Twitter activity + GitHub releases, then auto-post the summary to X.\n\nThree-stage pipeline:\n  1) **Login capture** — attach to the user's daily Chrome, confirm X login state, save for reuse (one-off)\n  2) **Data capture** — headless LightPanda concurrent crawl: blog scraper, public Twitter search, GitHub release notes\n  3) **Publish** — back to the user browser, weave three batches into a thread and post\n\nOnly the final post needs the user browser. Zero windows, zero disturbance throughout."
           },
           "difficulty": "hard",
           "tech": {
@@ -2124,8 +2208,8 @@
           },
           "descHtml": false,
           "prompt": {
-            "zh": "任务:抓取 LinkedIn 某公司的 about 页面详情。LinkedIn 对无头探测比较敏感。\n\n第 0 次尝试(默认):\n  open --headless https://www.linkedin.com/company/company-name/about/\n  snapshot → 页面被 Cloudflare challenge 挡住了,拿到的是 empty shell\n  exit code = blocked\n\n第 1 次升级(--headed,给人类一个窗口):\n  open --headed https://www.linkedin.com/\n  pause(\"浏览器已经打开,请手动过 CAPTCHA/Cloudflare,登录完回我\")\n  用户完成 → 代理再 snapshot,应该看到正常 LinkedIn 页面\n  state save linkedin_login.json\n  close session\n\n后续任务(再次用无头):\n  open --headless https://www.linkedin.com/company/company-name/about/\n  state load linkedin_login.json  # cookies 在,无头不会被 challenge 挡住\n  snapshot → 拿到真实页面结构\n  htmlsnapshot query,完成采集\n\n策略:升一次头,省 N 次后续。state 文件比 attach --extension 更干净,不打扰用户日常浏览器。",
-            "en": "Task: Scrape the about page of a company on LinkedIn. LinkedIn is sensitive to headless detection.\n\nAttempt 0 (default):\n  open --headless https://www.linkedin.com/company/company-name/about/\n  snapshot → page is blocked by Cloudflare challenge, got an empty shell\n  exit code = blocked\n\nEscalation 1 (--headed, give a human a window):\n  open --headed https://www.linkedin.com/\n  pause(\"Browser is open, please manually pass CAPTCHA/Cloudflare and log in, then tell me\")\n  User finishes → agent snapshots again, should see a normal LinkedIn page\n  state save linkedin_login.json\n  close session\n\nSubsequent tasks (use headless again):\n  open --headless https://www.linkedin.com/company/company-name/about/\n  state load linkedin_login.json  # cookies present, headless won't be challenged\n  snapshot → get the real page structure\n  htmlsnapshot query, scrape complete\n\nStrategy: one headed escalation saves N later runs. The state file is cleaner than attach --extension and does not disturb the user's daily browser."
+            "zh": "抓取 LinkedIn 某公司的 about 页面。LinkedIn 对无头探测敏感，需要升级：\n\n  1) 先用无头尝试 → 被 Cloudflare challenge 挡住\n  2) 升级到 **有头模式** 让人类手动过 CAPTCHA/Cloudflare、登录\n  3) 登录成功后保存浏览器状态（state save）\n  4) 后续所有后续任务直接加载 state 文件，继续用无头跑\n\n一次升级，省 N 次后续。",
+            "en": "Scrape the about page of a company on LinkedIn. LinkedIn detects headless browsers, so escalate:\n\n  1) Attempt headless first → blocked by Cloudflare challenge\n  2) Escalate to **headed mode** — a human manually passes CAPTCHA/Cloudflare and logs in\n  3) Save browser state after successful login (state save)\n  4) All subsequent tasks load the state file and run headless again\n\nOne escalation buys N later runs."
           },
           "difficulty": "hard",
           "tech": {
@@ -2145,8 +2229,8 @@
           },
           "descHtml": false,
           "prompt": {
-            "zh": "任务:让 https://news.ycombinator.com 在 Chrome、Brave、LightPanda 三个 channel 上同时打开,对比渲染差异。\n\n配置 browser.channels 确保 brave 和 lightpanda 可用后:\n\nbrowser4-cli -s chrome  open --channel chrome  https://news.ycombinator.com\nbrowser4-cli -s brave   open --channel brave   https://news.ycombinator.com\n browser4-cli -s lp      open --channel lightpanda https://news.ycombinator.com\n\n每个 session 采集:\n  - document.title\n  - navigator.userAgent\n  - h1 的 textContent\n  - (eval) performance.now() - performance.timing.navigationStart\n  - screenshot → chrome.png / brave.png / lp.png\n\n最后汇总一张对比表:\n  UA 字符串差异\n  首屏加载时间差异\n  有没有某个 channel 渲染失败或元素缺失\n\n提示:LightPanda 是非 Chromium 内核,你会在 UA 字符串里看到它自报的 engine 名,这是最容易观察的差异点。",
-            "en": "Task: Open https://news.ycombinator.com on Chrome, Brave, and LightPanda channels simultaneously and compare rendering differences.\n\nAfter configuring browser.channels so brave and lightpanda are available:\n\nbrowser4-cli -s chrome  open --channel chrome  https://news.ycombinator.com\nbrowser4-cli -s brave   open --channel brave   https://news.ycombinator.com\nbrowser4-cli -s lp      open --channel lightpanda https://news.ycombinator.com\n\nEach session collects:\n  - document.title\n  - navigator.userAgent\n  - h1 textContent\n  - (eval) performance.now() - performance.timing.navigationStart\n  - screenshot → chrome.png / brave.png / lp.png\n\nFinally produce a comparison table:\n  UA string differences\n  first-screen load-time differences\n  whether any channel failed to render or is missing elements\n\nHint: LightPanda is a non-Chromium engine, so its UA string will report its own engine name — the easiest difference to spot."
+            "zh": "同时用 Chrome、Brave、LightPanda 三个引擎打开 https://news.ycombinator.com，\n采集每个引擎的 UA 字符串、页面标题、首屏加载时间、截图。\n\n汇总对比：UA 差异、加载时间差异、有没有引擎渲染失败或元素缺失。\n（LightPanda 是非 Chromium 内核，UA 里会自报 engine 名，这是最明显的差异点）",
+            "en": "Open https://news.ycombinator.com simultaneously in Chrome, Brave, and LightPanda engines.\nFor each, collect the UA string, page title, first-screen load time, and a screenshot.\n\nCompare: UA differences, load-time differences, and whether any engine failed to render or is missing elements.\n(LightPanda is non-Chromium — it reports its own engine name in the UA, the easiest difference to spot.)"
           },
           "difficulty": "hard",
           "tech": {
@@ -2166,13 +2250,34 @@
           },
           "descHtml": false,
           "prompt": {
-            "zh": "场景:你的运维同事在服务器上已经启动了一个专用 Chrome:\n  google-chrome --remote-debugging-port=9222 \\\n    --user-data-dir=/home/b4/automation-profile \\\n    https://gitee.com\n\ndiscover 会报告:\n  CDP browser at 127.0.0.1:9222, profile=/home/b4/automation-profile, tabs=3\n\n直接 attach,不用 open:\n  browser4-cli attach --cdp 9222\n\nattach 之后:\n  browser4-cli snapshot -v 0\n  browser4-cli goto https://gitee.com/platon.AI/Browser4\n  browser4-cli htmlsnapshot query ...\n\n整个过程:\n  - 没有新进程\n  - 没有新窗口\n  - 不碰用户日常浏览器\n  - profile 持久,登录态不丢\n\n这是 P7 discover 排在最前面的推荐,优先级高于 open --headless 和 attach --extension。",
-            "en": "Scenario: Your ops colleague already started a dedicated Chrome on the server:\n  google-chrome --remote-debugging-port=9222 \\\n    --user-data-dir=/home/b4/automation-profile \\\n    https://gitee.com\n\ndiscover will report:\n  CDP browser at 127.0.0.1:9222, profile=/home/b4/automation-profile, tabs=3\n\nJust attach — no open needed:\n  browser4-cli attach --cdp 9222\n\nAfter attach:\n  browser4-cli snapshot -v 0\n  browser4-cli goto https://gitee.com/platon.AI/Browser4\n  browser4-cli htmlsnapshot query ...\n\nWhole process:\n  - no new process\n  - no new window\n  - does not touch the user's daily browser\n  - profile persists, login state is not lost\n\nThis is the #1 priority recommend at P7 discover, above open --headless and attach --extension."
+            "zh": "场景: 运维同事已在服务器上启动了一个带 CDP 端口的专用 Chrome（有独立 profile、独立登录态）。\n发现该浏览器后直接 attach，不需要再新启动浏览器。\n\nattach 后可以正常打开页面、执行采集命令、取数据。\n\n优势：零新进程、零新窗口、不碰用户日常浏览器、profile 持久登录态不丢。",
+            "en": "Scenario: ops already launched a dedicated CDP Chrome on the server with its own profile and login state.\nDiscover the browser and attach directly — no need to launch a new one.\n\nAfter attach you can navigate, scrape, and extract data normally.\n\nBenefits: zero new process, zero new window, does not touch the user's daily browser, profile persists with login state intact."
           },
           "difficulty": "medium",
           "tech": {
             "zh": "discover → attach --cdp <port>",
             "en": "discover → attach --cdp <port>"
+          }
+        },
+        {
+          "emoji": "💼",
+          "title": {
+            "zh": "Boss 直聘 · 连接 ego-lite 搜索并采集职位截图",
+            "en": "Boss Zhipin · attach ego-lite, search, scrape & screenshot jobs"
+          },
+          "desc": {
+            "zh": "Boss 直聘对无头探测敏感,直接 open --headless 大概率被登录墙拦截。用 ego-lite(反检测指纹浏览器)登录一次,discover 会自动发现它,attach --cdp ego-lite 零窗口接入,带着用户的登录态跑完整采集流水线。",
+            "en": "Boss Zhipin is sensitive to headless detection — open --headless almost always hits a login wall. Log in once with ego-lite (anti-detection fingerprint browser), discover picks it up automatically, attach --cdp ego-lite plugs in with zero disturbance, and the whole scrape pipeline rides the user's logged-in session."
+          },
+          "descHtml": false,
+          "prompt": {
+            "zh": "⚠️ 前置条件(需用户先手动完成,否则任务无法继续):\n  启动 ego-lite 浏览器 → 在 ego-lite 里打开 https://www.zhipin.com 并登录 Boss 直聘 → 保持窗口打开\n\n任务:\n  1. 连接用户的 ego-lite 浏览器,利用其已登录的 Boss 直聘会话\n  2. 搜索关键词「浏览器」\n  3. 对搜索结果页上的每一个职位:\n     - 打开职位详情页\n     - 截图保存\n     - 采集职位名、薪资、公司、工作地点、经验要求等关键字段\n  4. 输出一份汇总表(Markdown 表格 + JSON),列出每个职位的核心信息和对应截图文件\n  5. 完成后断开与 ego-lite 的连接(不要关闭浏览器进程)\n\n补充:\n  - 如果翻页或大量请求后出现滑块验证,提示用户手动过一次再继续\n  - 需要跨多个关键词或多个城市时,扩展同样的流程即可",
+            "en": "⚠️ Prerequisites (user must complete first; task cannot proceed otherwise):\n  Launch the ego-lite browser → open https://www.zhipin.com inside ego-lite and log into Boss Zhipin → keep the window open\n\nTask:\n  1. Attach to the user's ego-lite browser and ride its already-logged-in Boss Zhipin session\n  2. Search the keyword「浏览器」\n  3. For every job on the search-results page:\n     - Open its detail page\n     - Take and save a screenshot\n     - Collect key fields: job title, salary, company, location, experience requirement, etc.\n  4. Output a summary (Markdown table + JSON) listing each job's core info and its screenshot file\n  5. When done, disconnect from ego-lite (do NOT kill the browser process)\n\nNotes:\n  - If a slider CAPTCHA appears after pagination or heavy request volume, prompt the user to pass it once manually, then continue\n  - Extend the same flow across multiple keywords or cities when needed"
+          },
+          "difficulty": "hard",
+          "tech": {
+            "zh": "discover → attach --cdp ego-lite + HTMLSnapshot + 截图",
+            "en": "discover → attach --cdp ego-lite + HTMLSnapshot + screenshot"
           }
         }
       ]
@@ -2344,6 +2449,151 @@
       ]
     },
     {
+      "id": "video",
+      "icon": "🎬",
+      "nav": {
+        "zh": "视频站",
+        "en": "Video sites"
+      },
+      "title": {
+        "zh": "视频站 · 搜索 / 播放 / 元数据",
+        "en": "Video sites · search / playback / metadata"
+      },
+      "titleHtml": false,
+      "desc": {
+        "zh": "从 HTML5 video 控件到 HLS/DASH 流媒体协议——三层拆解:网页层抓列表和详情,播放器层控制 video 元素,媒体层提取 MP4/m3u8/mpd URL。\n所有案例都在开放资源站(Internet Archive / PeerTube / Wikimedia / Test-Videos / Shaka)上跑,开箱即用。",
+        "en": "From plain HTML5 video to HLS/DASH streaming — three layers: scrape lists & details on the page layer, control the <video> element on the player layer, pull MP4/m3u8/mpd URLs on the media layer.\nEvery example runs on open resource sites (Internet Archive / PeerTube / Wikimedia / Test-Videos / Shaka), ready to copy-paste."
+      },
+      "examples": [
+        {
+          "emoji": "▶️",
+          "title": {
+            "zh": "W3Schools: 基础 HTML5 video 控件交互",
+            "en": "W3Schools: basic HTML5 video controls"
+          },
+          "desc": {
+            "zh": "播放器层入门。打开 W3Schools 的 HTML5 video 示例页,用 JS 直接控制 video 元素:play()/pause()、currentTime 跳转、muted 切换、volume 调整。验证浏览器原生事件 play/pause/timeupdate 正常触发。",
+            "en": "Player-layer onboarding. Open W3Schools' HTML5 video example and control the <video> element directly with JS: play()/pause(), seek via currentTime, toggle muted, adjust volume. Verify native events play/pause/timeupdate fire."
+          },
+          "descHtml": false,
+          "prompt": {
+            "zh": "打开 https://www.w3schools.com/html/html5_video.asp,\n等页面加载完后:\n\n1) 用 eval 找到页面上的 <video> 元素(应该只有一个),\n   读取它的 src、duration、videoWidth × videoHeight、paused、muted、volume 属性。\n2) 调用 video.play(),等 1 秒后读 currentTime,\n   确认 currentTime > 0(视频确实在走)。\n3) 调用 video.pause(),设 video.currentTime = Math.floor(duration / 2),\n   再 pause 确认 paused 为 true。\n4) 切换 video.muted = !video.muted,调整 video.volume = 0.5。\n\n最后告诉我:这个 MP4 的分辨率是多少、时长多少秒、\n刚才 seek 到的时间点是多少秒。",
+            "en": "Open https://www.w3schools.com/html/html5_video.asp. After the page loads:\n\n1) Use eval to find the <video> element (there should be exactly one) and read its src, duration, videoWidth × videoHeight, paused, muted, volume.\n2) Call video.play(), wait 1 s, then read currentTime and confirm currentTime > 0.\n3) Call video.pause(), set video.currentTime = Math.floor(duration / 2), pause again, and confirm paused is true.\n4) Toggle video.muted, then set video.volume = 0.5.\n\nReport: the MP4 resolution, its duration in seconds, and the seek time you landed on."
+          },
+          "difficulty": "easy",
+          "tech": {
+            "zh": "eval + HTMLMediaElement API",
+            "en": "eval + HTMLMediaElement API"
+          }
+        },
+        {
+          "emoji": "🎞️",
+          "title": {
+            "zh": "Test-Videos: 视频元数据批量提取 + 格式分类",
+            "en": "Test-Videos: batch metadata extraction + format taxonomy"
+          },
+          "desc": {
+            "zh": "媒体层入门。test-videos.co.uk 提供多格式开源电影(Big Buck Bunny、Sintel)的不同分辨率/编码版本。打开首页,遍历每个卡片,提取 MP4/WebM/MOV 的媒体 URL、分辨率、文件大小,输出 JSON 目录。",
+            "en": "Media-layer onboarding. test-videos.co.uk hosts open-source films (Big Buck Bunny, Sintel) in multiple resolutions and codecs. Open the homepage, walk every card, and produce a JSON catalog with media URL, resolution, and file size for each MP4/WebM/MOV variant."
+          },
+          "descHtml": false,
+          "prompt": {
+            "zh": "打开 https://test-videos.co.uk,\n等页面完全加载后,找所有包含视频下载链接的卡片(应该有 Big Buck Bunny、Sintel 等)。\n\n对每个卡片:\n  - 提取视频标题、所有下载链接(MP4 / WebM / MOV 等)\n  - 从链接文字中解析分辨率(720p / 1080p / 4K)和文件大小\n\n输出 JSON 文件 test_videos_catalog.json,结构:\n  [{title, videos: [{format, resolution, size_mb, url}]}]\n\n最后告诉我:一共有多少部开源电影、\n哪部的总文件大小最大、支持的格式种类最多。",
+            "en": "Open https://test-videos.co.uk, wait for full load, then find every card that contains video download links (Big Buck Bunny, Sintel, etc.).\n\nFor each card:\n  - Extract the video title and every download link (MP4 / WebM / MOV...)\n  - Parse resolution (720p / 1080p / 4K) and file size from the link text\n\nProduce test_videos_catalog.json shaped as:\n  [{title, videos: [{format, resolution, size_mb, url}]}]\n\nFinally tell me how many open-source films there are, which one has the largest total file size, and which one supports the most formats."
+          },
+          "difficulty": "easy",
+          "tech": {
+            "zh": "goto + 遍历链接 + 正则解析",
+            "en": "goto + iterate links + regex parsing"
+          }
+        },
+        {
+          "emoji": "🏛️",
+          "title": {
+            "zh": "Internet Archive: 视频搜索 + 分页 + 详情页元数据采集",
+            "en": "Internet Archive: video search + pagination + detail metadata"
+          },
+          "desc": {
+            "zh": "网页层核心案例。archive.org/details/movies 提供大规模历史视频,支持 Advanced Search API。用浏览器做真实交互:搜索关键词 → 翻页 → 进详情页 → 提取标题、上传者、年份、时长、播放次数、下载文件列表。最后用 archive.org/advancedsearch.php API 交叉验证前 5 条结果的一致性。",
+            "en": "Web-layer showcase. archive.org/details/movies hosts a massive corpus of historical video and ships an Advanced Search API. Search by keyword, paginate, enter detail pages, and extract title, uploader, year, duration, play count, and the file list. Cross-check the top 5 results with the archive.org/advancedsearch.php API at the end."
+          },
+          "descHtml": false,
+          "prompt": {
+            "zh": "目标站点: https://archive.org/details/movies (互联网档案馆电影区)。\n\n**第一步:搜索**\n在搜索框输入 \"NASA space shuttle\",回车提交。\n\n**第二步:翻页采集**\n连续翻 3 页(每页 20 条左右),采集前 50 个结果的:\n  - 标题、缩略图 URL、item identifier(URL 路径里那串)\n  - 年份(如果页面上有显示)、播放/下载次数(如果能看到)\n\n**第三步:详情页深挖**\n点进前 3 个结果的详情页,对每个详情页:\n  - 读页面标题、描述(text 主体前 200 字)\n  - 找 <video> 元素的 src(如果有)或 \"View/Download\" 链接\n  - 从页面的 Download/Options 区域提取所有可用的文件格式列表\n\n**第四步:API 交叉验证**\n用 archive.org 的 Advanced Search API:\n  GET https://archive.org/advancedsearch.php?q=NASA+space+shuttle&fl[]=title,identifier,year,downloads[]&rows=5\n把 API 返回的前 5 条和网页层前 5 条对比,告诉我 identifier 是否一致、标题是否有差异。\n\n输出 video_search_results.json 和 cross_validation_report.md。",
+            "en": "Target: https://archive.org/details/movies (Internet Archive movie section).\n\n**Step 1 — Search**\nType \"NASA space shuttle\" into the search box and submit.\n\n**Step 2 — Paginate & collect**\nWalk 3 pages (~20 results per page) and collect the first 50:\n  - Title, thumbnail URL, item identifier (the slug in the URL)\n  - Year (if displayed), play count / download count (if visible)\n\n**Step 3 — Drill into detail pages**\nOpen the top 3 result detail pages. For each:\n  - Page title, first 200 chars of description\n  - <video> src (if present) or a \"View/Download\" link\n  - Every available file format listed in the Download/Options area\n\n**Step 4 — Cross-check with API**\nCall the Advanced Search API:\n  GET https://archive.org/advancedsearch.php?q=NASA+space+shuttle&fl[]=title,identifier,year,downloads[]&rows=5\nCompare the top 5 from the API against the top 5 from the web layer. Report whether identifiers line up and where titles differ.\n\nSave video_search_results.json and cross_validation_report.md."
+          },
+          "difficulty": "medium",
+          "tech": {
+            "zh": "搜索 + 翻页 + 详情页 + HTTP API 交叉验证",
+            "en": "search + pagination + detail page + HTTP API cross-check"
+          }
+        },
+        {
+          "emoji": "📜",
+          "title": {
+            "zh": "Wikimedia Commons: 视频文件作者/许可/多格式提取",
+            "en": "Wikimedia Commons: video author / license / multi-format extraction"
+          },
+          "desc": {
+            "zh": "开放媒体元数据案例。Wikimedia Commons 的视频文件页自动转码生成多种格式(Ogg/WebM/MP4),并包含完整的作者、许可协议、描述信息。打开 Category:Videos → 点进几个代表性视频 → 用 MediaWiki API 交叉验证元数据的一致性。",
+            "en": "Open-media metadata case. Wikimedia Commons video file pages auto-transcode into multiple formats (Ogg/WebM/MP4) and carry full author, license, and description info. Open Category:Videos → click a few representative entries → cross-check metadata via the MediaWiki API."
+          },
+          "descHtml": false,
+          "prompt": {
+            "zh": "目标站点: https://commons.wikimedia.org/wiki/Category:Videos。\n\n**第一步:浏览分类页**\n等分类页加载完(可能有懒加载),找到前 10 个视频文件的链接(File:xxx.webm / File:xxx.ogv 等),\n记录每个的文件名和缩略图标题。\n\n**第二步:进入 3 个视频文件页深挖**\n对每个文件页:\n  - 提取文件标题、作者(Creator 字段)、许可协议(License 字段,通常是 CC-BY-XX)\n  - 从页面右侧或下方的下载区域,提取所有可用的文件格式(Ogg / WebM / MP4 / MPEG 等)及其直链 URL\n  - 读描述区前 300 字\n\n**第三步:MediaWiki API 交叉验证**\n对这 3 个文件名,调:\n  GET https://commons.wikimedia.org/w/api.php?action=query&titles=File:<filename>&prop=imageinfo&iiprop=url|extmetadata&format=json\n对比 API 返回的 url、extmetadata 和网页层采集的值,告诉我是否一致。\n\n输出 wikimedia_video_metadata.json 和三个视频各自的可用格式清单。",
+            "en": "Target: https://commons.wikimedia.org/wiki/Category:Videos.\n\n**Step 1 — Browse the category page**\nWait for the category page to fully load (lazy images possible). Find the first 10 video file links (File:xxx.webm / File:xxx.ogv...) and record each filename plus its thumbnail caption.\n\n**Step 2 — Drill into 3 file pages**\nFor each file page:\n  - Extract file title, author (Creator field), license (usually CC-BY-XX)\n  - From the download area, list every available format (Ogg / WebM / MP4 / MPEG...) with its direct URL\n  - First 300 chars of the description\n\n**Step 3 — Cross-check with MediaWiki API**\nFor each of the 3 filenames, call:\n  GET https://commons.wikimedia.org/w/api.php?action=query&titles=File:<filename>&prop=imageinfo&iiprop=url|extmetadata&format=json\nCompare the API url + extmetadata fields against what you scraped on the page. Report whether they match.\n\nSave wikimedia_video_metadata.json plus a per-file format availability list."
+          },
+          "difficulty": "medium",
+          "tech": {
+            "zh": "分类浏览 + 文件页深挖 + MediaWiki API 交叉验证",
+            "en": "category browse + file-page drill-down + MediaWiki API cross-check"
+          }
+        },
+        {
+          "emoji": "🌐",
+          "title": {
+            "zh": "PeerTube: 联邦视频社区频道浏览 + 播放控制 + 视频元数据",
+            "en": "PeerTube: federated video channel browsing + playback + metadata"
+          },
+          "desc": {
+            "zh": "现代开源视频社区。PeerTube 是去中心化平台,支持 ActivityPub 和 REST API。打开 joinpeertube.org,浏览视频列表 → 进频道页 → 进视频详情页 → 控制播放器 → 提取标题、频道名、描述、标签、评论数。用 REST API 交叉验证视频列表的一致性。",
+            "en": "Modern open-source video community. PeerTube is federated, supports ActivityPub and a REST API. Open joinpeertube.org, browse videos → enter a channel → enter a video detail → control the player → extract title, channel, description, tags, comment count. Cross-check the listing with the REST API."
+          },
+          "descHtml": false,
+          "prompt": {
+            "zh": "目标站点: https://joinpeertube.org (PeerTube 实例列表,可任选一个公开实例)。\n\n**第一步:进入一个实例**\n从 joinpeertube.org 的实例列表里选一个英文界面的公开实例(推荐 https://peertube.social 或 https://tilvids.com),\n打开它的首页视频列表。\n\n**第二步:视频列表浏览**\n采集首页前 10 个视频的:\n  - 标题、缩略图 URL、时长、频道名、上传日期、观看数\n\n**第三步:频道页**\n点进一个频道,看它的视频列表,告诉我这个频道一共有多少个视频、\n最新一个视频的标题和发布日期。\n\n**第四步:视频详情 + 播放器控制**\n点进一个视频的详情页:\n  - 读标题、描述(前 300 字)、标签、频道、评论数\n  - 用 eval 找到 <video> 元素,play() → 等 2 秒 → pause(),读 currentTime、duration、videoWidth × videoHeight\n\n**第五步:PeerTube REST API 交叉验证**\n调实例的搜索 API:\n  GET https://<instance>/api/v1/search/videos?search=<keyword>&count=5\n对比 API 返回的前 5 条和网页层前 5 条,告诉我 item 数量和标题是否一致。\n\n输出 peertube_video_list.json 和 channel_info.json。",
+            "en": "Target: https://joinpeertube.org (directory of public PeerTube instances — pick any English one; https://peertube.social or https://tilvids.com are good defaults).\n\n**Step 1 — Pick an instance**\nFrom the instance directory choose one with an English UI. Open its homepage video listing.\n\n**Step 2 — Browse the listing**\nCollect the top 10 videos:\n  - Title, thumbnail URL, duration, channel name, upload date, view count\n\n**Step 3 — Channel page**\nClick into a channel and read its listing. Tell me how many videos this channel has and the latest video's title + publish date.\n\n**Step 4 — Video detail + player control**\nOpen a video detail page:\n  - Read title, first 300 chars of description, tags, channel, comment count\n  - eval-find the <video>, play() → wait 2 s → pause(), report currentTime, duration, videoWidth × videoHeight\n\n**Step 5 — Cross-check with PeerTube REST API**\nCall the instance search API:\n  GET https://<instance>/api/v1/search/videos?search=<keyword>&count=5\nCompare the API top 5 against the web top 5. Do item counts and titles line up?\n\nSave peertube_video_list.json and channel_info.json."
+          },
+          "difficulty": "hard",
+          "tech": {
+            "zh": "多实例 + 频道/详情/播放器三层 + REST API",
+            "en": "multi-instance + channel/detail/player three-layer + REST API"
+          }
+        },
+        {
+          "emoji": "📡",
+          "title": {
+            "zh": "Shaka Player Demo: HLS/DASH 流媒体 + 多音轨 + 字幕提取",
+            "en": "Shaka Player Demo: HLS/DASH streaming + multi-audio + subtitle extraction"
+          },
+          "desc": {
+            "zh": "媒体层进阶——流媒体协议。Shaka Player Demo 提供 DASH/HLS 测试流,含多音轨、多语言字幕。打开 demo 页,选 DASH 或 HLS 测试项 → 等播放器加载 → 用 JS 读已加载的 manifest(MPD/m3u8)中的音轨、字幕轨道、分辨率档。验证浏览器原生 HLS 支持和 Shaka 自管理的 DASH 在事件链上的差异。",
+            "en": "Media-layer advanced — streaming protocols. Shaka Player Demo ships DASH/HLS test streams with multiple audio tracks and multi-language subtitles. Open the demo, pick a DASH or HLS test, wait for the player, then read the manifest (MPD/m3u8) tracks, languages, and resolution buckets via JS. Compare native HLS behavior vs Shaka-managed DASH event chains."
+          },
+          "descHtml": false,
+          "prompt": {
+            "zh": "目标站点: https://shaka-player-demo.appspot.com/demo/\n\n**第一步:选择测试项**\n在 Demo 页选择一个 DASH 测试流(推荐 Sintel 或 Big Buck Bunny),\n或者一个 HLS 测试项。\n\n**第二步:播放器层交互**\n等播放器加载完成,用 eval:\n  - 找 <video> 元素,读它的 src(注意 DASH 可能是 blob:,HLS 是 .m3u8)\n  - 读 video.textTracks 的 length 和每条的 language、label\n  - play() → 等 3 秒 → pause(),读 currentTime 和 buffering 状态\n\n**第三步:流媒体 URL 提取(媒体层)**\nShaka Player Demo 的测试流 manifest URL 通常可以在页面源码或数据里找到。\n找到 DASH 的 .mpd URL 或 HLS 的 .m3u8 URL,用 HTTP 请求拉取原始 manifest:\n  - DASH:读 <AdaptationSet> 的 codec、bandwidth、height,统计有几个分辨率档、几个音轨\n  - HLS:读 #EXT-X-STREAM-INF,统计 Variant Playlist 数量、每个的 BANDWIDTH 和 RESOLUTION\n\n**第四步:字幕轨道验证**\n用 eval 列出 video.textTracks 每条的 language 和 mode,\n然后用 HTTP 请求拉取第一条字幕轨道的 VTT/TTML 文件,\n告诉我它有多少条 cue。\n\n输出 streaming_manifest_analysis.md 和 subtitle_tracks.json。",
+            "en": "Target: https://shaka-player-demo.appspot.com/demo/\n\n**Step 1 — Pick a test item**\nOn the demo page choose a DASH test stream (Sintel or Big Buck Bunny are good) or an HLS test item.\n\n**Step 2 — Player-layer interaction**\nAfter the player loads, eval:\n  - Find the <video>, read its src (DASH may be blob:, HLS is .m3u8)\n  - Read video.textTracks — length, each track's language + label\n  - play() → wait 3 s → pause(), read currentTime and buffering state\n\n**Step 3 — Media-layer manifest extraction**\nShaka Demo test-stream manifest URLs are usually visible in the page source or data.\nFetch the DASH .mpd or HLS .m3u8 URL over HTTP:\n  - DASH: walk <AdaptationSet>, report codec, bandwidth, height. How many resolution buckets? How many audio tracks?\n  - HLS: walk #EXT-X-STREAM-INF, count Variant Playlists and their BANDWIDTH + RESOLUTION\n\n**Step 4 — Subtitle track verification**\neval-list every video.textTracks item's language + mode,\nthen fetch the first subtitle track's VTT/TTML file over HTTP and tell me how many cues it contains.\n\nSave streaming_manifest_analysis.md and subtitle_tracks.json."
+          },
+          "difficulty": "hard",
+          "tech": {
+            "zh": "DASH/HLS manifest 解析 + textTracks + HTTP 请求",
+            "en": "DASH/HLS manifest parse + textTracks + HTTP fetch"
+          }
+        }
+      ]
+    },
+    {
       "id": "coding",
       "icon": "💻",
       "nav": {
@@ -2435,8 +2685,8 @@
           },
           "descHtml": false,
           "prompt": {
-            "zh": "打开 https://codepen.io/pen/,\n在 HTML 编辑器里填:\n  <h1>Hello Browser4</h1>\n  <button id=\"btn\">Click me</button>\n在 CSS 面板里填:\n  body { font-family: sans-serif; text-align: center; padding: 40px; }\n  h1 { color: #58a6ff; }\n  button { padding: 10px 20px; font-size: 16px; }\n在 JS 面板里填:\n  document.getElementById('btn').onclick = () => alert('Browser4 works!');\n等预览面板渲染出来后,\n用 eval 读一下 iframe 里的 document.title 和 h1.textContent,\n然后截图保存到 codepen_demo.png。",
-            "en": "Open https://codepen.io/pen/. In the HTML editor fill:\n  <h1>Hello Browser4</h1>\n  <button id=\"btn\">Click me</button>\nIn the CSS panel fill:\n  body { font-family: sans-serif; text-align: center; padding: 40px; }\n  h1 { color: #58a6ff; }\n  button { padding: 10px 20px; font-size: 16px; }\nIn the JS panel fill:\n  document.getElementById('btn').onclick = () => alert('Browser4 works!');\nOnce the preview panel has rendered, use eval to read document.title and h1.textContent from inside the iframe, then screenshot and save to codepen_demo.png."
+            "zh": "打开 https://codepen.io/pen/,写一个最小的 Demo:\n\n  HTML 面板放一个 h1 标题和一个「点我」按钮\n  CSS 面板设置基础样式(居中、按钮 padding、蓝色标题)\n  JS 面板绑定按钮点击事件 alert 一条消息\n\n预览面板渲染出来后,验证 iframe 里的 h1 标题文字正确、按钮可点击、alert 能弹出。",
+            "en": "Open https://codepen.io/pen/ and build a minimal demo:\n\n  HTML panel: an h1 heading and a \"Click me\" button\n  CSS panel: basic styling (centered, button padding, blue heading)\n  JS panel: wire the button click to show an alert\n\nOnce the preview panel renders, verify inside the iframe that the h1 text is correct, the button is clickable, and the alert fires."
           },
           "difficulty": "hard",
           "tech": {
@@ -2519,8 +2769,8 @@
           },
           "descHtml": false,
           "prompt": {
-            "zh": "在当前工作目录下创建 minesweeper/ 子目录,然后在里面写三个文件,组合成一个完整的扫雷游戏。不需要打开任何网站,纯本地写文件。\n\n技术要求:\n- 9×9 棋盘,10 颗地雷,地雷位置随机但首次点击不能踩雷(第一次点击时才布雷)\n- 左键揭开格子;右键切换标旗\n- 揭开空白格(周围 0 颗雷)时递归扩散\n- 顶部显示剩余雷数、重置按钮、秒级计时器\n- 踩雷弹 Game Over、揭开所有非雷格子弹 You Win,然后停止计时\n- 暗色主题 UI,三文件分离(HTML / CSS / JS),JS 里函数至少包含: init / placeMines / reveal / checkWin / render\n\n步骤:\n1) 创建 minesweeper/ 目录\n2) 写 minesweeper/index.html(用 <link rel=stylesheet> 和 <script src> 分别引入 CSS 和 JS;DOM 结构要有 h1、信息栏、#board 容器;点击通过 onclick / oncontextmenu 绑定)\n3) 写 minesweeper/style.css(布局用 CSS grid,棋盘 9 列等宽;cell 要有 hover / revealed / mine 三种状态;计时器和重置按钮在顶部居中对齐)\n4) 写 minesweeper/game.js(首次点击时才布雷避免首踩雷;contextmenu 要 preventDefault;全局状态用简单数组 + 布尔标记,不要用复杂框架)\n5) 写完后运行 node --check minesweeper/game.js 做一次语法自检;如果 node 不在 PATH,就读文件告诉我定义了哪些核心函数\n6) 最后把三个文件的行数各是多少、game.js 里定义了哪些核心函数列出来",
-            "en": "Create a minesweeper/ subdirectory in the current working directory, then write three files inside it that together form a complete Minesweeper. Do not open any website — write files purely locally.\n\nTechnical requirements:\n- 9×9 board, 10 mines, random mine placement but first click can never be a mine (place mines lazily on first reveal)\n- Left-click to reveal a cell; right-click to toggle a flag\n- Clicking a blank cell (zero adjacent mines) triggers flood-fill recursion\n- Top bar shows remaining mines, reset button, and a seconds counter\n- Click a mine → Game Over alert + stop timer; reveal all non-mines → You Win alert + stop timer\n- Dark-theme UI, three files separated (HTML / CSS / JS), JS must include at least: init / placeMines / reveal / checkWin / render\n\nSteps:\n1) Create minesweeper/ directory\n2) Write minesweeper/index.html (<link rel=stylesheet> and <script src>; DOM has h1, info bar, #board container; click/contextmenu bound via onclick / oncontextmenu)\n3) Write minesweeper/style.css (CSS grid layout, 9 equal columns; cell styles for hover / revealed / mine; timer + reset button centered at top)\n4) Write minesweeper/game.js (lazily place mines on first click to avoid first-click mine; call preventDefault on contextmenu; global state as plain arrays + booleans — no frameworks)\n5) After writing, run node --check minesweeper/game.js for a syntax self-check. If node is not on PATH, read the file and list the core functions defined.\n6) Finish by reporting the line count of each file and which core functions game.js defines."
+            "zh": "在工作目录下创建 minesweeper/ 子目录，写三个文件（index.html + style.css + game.js），\n组合成一个完整可运行的扫雷游戏网页。\n\n核心要求：\n  - 9×9 棋盘，10 颗地雷，首次点击时才布雷保证首击不踩雷\n  - 左键揭开格子；右键切换标旗\n  - 揭开空白格（周围 0 颗雷）时自动扩散\n  - 顶部显示剩余雷数、重置按钮、秒级计时器\n  - 踩雷 → Game Over；揭开所有非雷格 → You Win；两种情况都停止计时\n  - 暗色主题 UI，三文件分离\n\n不需要打开任何网站，纯本地写文件。",
+            "en": "Create a minesweeper/ subdirectory in the workspace and write three files (index.html + style.css + game.js) that together form a runnable Minesweeper web page.\n\nCore requirements:\n  - 9×9 board, 10 mines, mines placed lazily on first click so the first click is never a mine\n  - Left-click to reveal a cell; right-click to toggle a flag\n  - Blank cells (zero adjacent mines) auto-expand via flood-fill\n  - Top bar: remaining mines counter, reset button, seconds timer\n  - Mine hit → Game Over; all non-mines revealed → You Win; timer stops in both cases\n  - Dark-theme UI, three files separated\n\nDo not open any website — write files purely locally."
           },
           "difficulty": "medium",
           "tech": {

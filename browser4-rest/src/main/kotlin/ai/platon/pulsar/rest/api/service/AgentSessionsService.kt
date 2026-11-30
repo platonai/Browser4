@@ -5,6 +5,9 @@ import ai.platon.pulsar.agentic.tools.advanced.agent.AgentSessionContext
 import ai.platon.pulsar.agentic.tools.advanced.agent.AgentSessionIndex
 import ai.platon.pulsar.agentic.tools.advanced.agent.AgentTaskStatus
 import ai.platon.pulsar.common.getLogger
+import ai.platon.pulsar.rest.session.ManagedSession
+import ai.platon.pulsar.rest.session.SessionKind
+import ai.platon.pulsar.skeleton.PulsarSettings
 import org.springframework.stereotype.Service
 
 /**
@@ -90,7 +93,118 @@ class AgentSessionsService(
         val conversation = sessionIndex.of(key)
         if (statuses.isEmpty() && conversation == null) return null
         val live = commandExecutor.liveAgentSessionIds().contains(key)
-        return AgentSessionGrouping.contextOf(key, statuses, conversation, live, now)
+        val managed = runCatching { commandExecutor.sessionManager.getSession(key) }.getOrNull()
+        val browser = managed?.let { buildSessionBrowserView(it) }
+        return AgentSessionGrouping.contextOf(key, statuses, conversation, live, now, browser)
+    }
+
+    /**
+     * Build a [SessionBrowserView] from a live [ManagedSession], or `null` when the
+     * session kind / browser identity cannot be determined (should not happen for a
+     * session the manager knows about, but attached sessions before the browser
+     * connects do carry a SessionKind without a browser identity yet).
+     *
+     * The reason string must be **honest, not declarative** — Browser4 does not know
+     * whether a capability came from the CLI user, from an AI agent, or from another
+     * caller, so it must not say "你指定了" or "AI 选择了". What it *can* state:
+     *   - whether a channel was explicitly present in the capabilities map the
+     *     caller handed us (identity of the caller unknown), or whether we fell
+     *     back to our hardcoded default — the engine, not an AI decision.
+     *   - the connection method (launched / cdp attach / extension attach / swarm)
+     *     and what that implies about process ownership.
+     *   - what browser actually drove, if we can observe it.
+     */
+    private fun buildSessionBrowserView(session: ManagedSession): SessionBrowserView {
+        val kind = session.kind
+        val caps = session.capabilities.orEmpty()
+        val browser = session.browserIdentity
+        val displayMode = runCatching {
+            PulsarSettings.parse(session.capabilities).displayMode?.name
+        }.getOrNull()
+        // Whether capabilities carried a channel key — we know *someone* asked for it,
+        // but we do not know who (CLI flag, LLM tool arg, extension, …).
+        val requestedChannel = caps["channel"]?.takeIf { it.isNotBlank() }
+            ?: caps["browser.channel"]?.takeIf { it.isNotBlank() }
+        val hasExplicitChannel = !requestedChannel.isNullOrBlank()
+
+        val connectMethod = when (kind) {
+            SessionKind.BROWSER4_LAUNCHED -> "Browser4 启动本地浏览器"
+            SessionKind.CDP_ATTACHED -> "通过 CDP 远程调试端口附加"
+            SessionKind.EXTENSION_ATTACHED -> "通过 Browser4 扩展 WebSocket 附加"
+            SessionKind.SWARM -> "Swarm 并行集群中的共享浏览器池"
+        }
+
+        // The actual browser that was driving, with version. "浏览器" as fallback so the
+        // chip never shows an empty right half.
+        val actualBrowser = browser?.run {
+            val name = name ?: family
+            if (version != null) "$name $version" else (name ?: "浏览器")
+        } ?: "浏览器"
+
+        val reason = when (kind) {
+            SessionKind.BROWSER4_LAUNCHED -> {
+                // "显式指定" vs "引擎默认" — we do not attribute the explicit case to a
+                // specific caller because the engine genuinely cannot tell who set it.
+                val channelPart = if (hasExplicitChannel) {
+                    val ch = requestedChannel!!
+                    val matched = browser?.family?.equals(ch, ignoreCase = true) == true
+                    if (matched) "capabilities 指定 channel=$ch"
+                    else "capabilities 指定 channel=$ch，实际启动的是 $actualBrowser"
+                } else {
+                    // Honest: this was a hardcoded engine default, not an AI decision.
+                    // Chrome is what PulsarWebDriver picks when nothing pins the channel.
+                    "capabilities 未指定 channel，引擎使用默认通道（Chrome）"
+                }
+                val modePart = displayMode?.let { mode ->
+                    val modeVerb = when (mode) {
+                        "HEADLESS" -> "显示模式=HEADLESS"
+                        "GUI" -> "显示模式=GUI"
+                        "SUPERVISED" -> "显示模式=SUPERVISED"
+                        else -> "显示模式=$mode"
+                    }
+                    modeVerb
+                } ?: "显示模式未显式指定，使用后端配置默认值"
+                "$channelPart；$modePart。Browser4 自主拉起进程，完全控制其生命周期。"
+            }
+            SessionKind.CDP_ATTACHED -> {
+                val ch = session.attachChannel?.takeIf { it.isNotBlank() }?.let { "请求通道 $it，" } ?: ""
+                val matched = browser?.family?.let { fam ->
+                    session.attachChannel?.let { ch -> fam.equals(ch, ignoreCase = true) }
+                }
+                val matchPart = when {
+                    matched == true -> "目标端点确认为 $actualBrowser"
+                    matched == false -> "注意：请求通道与端点实际浏览器 ($actualBrowser) 不匹配"
+                    else -> "端点实际浏览器 $actualBrowser"
+                }
+                "attach --cdp 附加到调用方已经启动的浏览器，Browser4 不拥有进程。$ch$matchPart。"
+            }
+            SessionKind.EXTENSION_ATTACHED -> {
+                val identityPart = browser?.let {
+                    "通过扩展握手识别为 $actualBrowser"
+                } ?: "等待浏览器侧扩展连接"
+                "attach --extension：Browser4 Chrome/Edge 扩展在用户自己的浏览器里建立 WebSocket 通道，Browser4 不拥有进程。$identityPart。"
+            }
+            SessionKind.SWARM -> {
+                val channelPart = if (hasExplicitChannel) {
+                    "capabilities 指定 channel=$requestedChannel"
+                } else {
+                    "capabilities 未指定 channel，使用后端默认浏览器池"
+                }
+                "swarm create 创建的并行采集集群。$channelPart，Browser4 统一管理池子里的进程生命周期。"
+            }
+        }
+
+        return SessionBrowserView(
+            kind = kind.name,
+            connectMethod = connectMethod,
+            reason = reason,
+            browserName = browser?.name,
+            browserFamily = browser?.family,
+            browserVersion = browser?.version,
+            displayMode = displayMode,
+            attachChannel = session.attachChannel,
+            ownsBrowser = kind.ownsBrowser,
+        )
     }
 }
 
@@ -210,6 +324,7 @@ internal object AgentSessionGrouping {
         conversation: AgentSessionContext?,
         live: Boolean,
         now: Long = System.currentTimeMillis(),
+        browser: SessionBrowserView? = null,
     ): AgentSessionContextView {
         val tasks = statuses.sortedByDescending { it.lastActivity() }
         val explicitWorkspace = tasks
@@ -235,6 +350,7 @@ internal object AgentSessionGrouping {
             compressed = conversation?.compressed,
             turns = turns,
             tasks = tasks.take(MAX_TASKS).map { taskView(it) },
+            browser = browser,
         )
     }
 
@@ -349,6 +465,40 @@ data class AgentSessionContextView(
     val compressed: String?,
     val turns: List<AgentSessionTurnView>,
     val tasks: List<AgentSessionTaskView>,
+    /**
+     * How this session connects to its browser — the connection method, the browser that
+     * is actually driving, and why that choice was made. `null` when the backend does not
+     * have a live ManagedSession for this id (e.g. a session whose tasks/conversation
+     * survive a restart but whose in-memory browser object is gone).
+     */
+    val browser: SessionBrowserView? = null,
+)
+
+/**
+ * How one session connects to its browser — distilled from [ManagedSession.kind],
+ * [ManagedSession.browserIdentity], [ManagedSession.capabilities] and
+ * [ManagedSession.attachChannel]. Small and JSON-friendly: the agent console uses
+ * this to show "what connects to what, and why".
+ */
+data class SessionBrowserView(
+    /** [SessionKind] name: BROWSER4_LAUNCHED / CDP_ATTACHED / EXTENSION_ATTACHED / SWARM. */
+    val kind: String,
+    /** Human-readable Chinese label for the connection method. */
+    val connectMethod: String,
+    /** Human-readable Chinese explanation of why this method was chosen. */
+    val reason: String,
+    /** Name of the browser actually driving (e.g. "Google Chrome"), or null if unknown. */
+    val browserName: String?,
+    /** Normalized browser family: chrome / edge / brave / chromium-other / unknown. */
+    val browserFamily: String?,
+    /** Browser version string, or null if unknown. */
+    val browserVersion: String?,
+    /** Display mode pinned at session creation: GUI / HEADLESS / SUPERVISED, or null. */
+    val displayMode: String?,
+    /** Channel name requested at attach time (e.g. "chrome", "msedge"), or null. */
+    val attachChannel: String?,
+    /** Whether Browser4 owns the browser process lifecycle for this session. */
+    val ownsBrowser: Boolean,
 )
 
 /** One conversation turn of a restored session. */

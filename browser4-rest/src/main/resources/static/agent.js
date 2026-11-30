@@ -416,6 +416,14 @@ const boot = () => {
       'browsers.binary.auto': '（由外部库自动查找，未显式配置路径）',
       'browsers.binary.inaccessible': '（二进制不可访问）',
       'browsers.none': '还没有注册的浏览器通道',
+      'browser.info.launched': 'Browser4 启动',
+      'browser.info.cdp': 'CDP 附加',
+      'browser.info.extension': '扩展附加',
+      'browser.info.swarm': 'Swarm',
+      'browser.info.browser_unknown': '浏览器',
+      'browser.info.chip_title': '连接方式：{method}\n实际浏览器：{target}\n原因：{reason}',
+      'browser.info.headless_suffix': '· headless',
+      'browser.info.supervised_suffix': '· supervised',
       'folder.start': '起始位置',
       'folder.hint.pick': '先选一个位置，再逐级进入文件夹',
       'folder.empty.sub': '这个文件夹里没有子文件夹',
@@ -493,7 +501,7 @@ const boot = () => {
       'backend.toast.still_down': '还是连不上：看看终端里的后端是否启动',
     },
     en: {
-      'page.title': 'Browser4: One browser to drive all browsers',
+      'page.title': 'Browser4: One Browser to Drive Every Browser',
       'page.description': 'Browser4: submit agent tasks in the browser, watch every step live, interject, stop, read results.',
       'sidebar.aria.label': 'Workspaces & Sessions',
       'sidebar.title': 'Workspaces · Sessions',
@@ -516,7 +524,7 @@ const boot = () => {
       'lang.title': 'Switch language',
       'lang.zh': '中文',
       'lang.en': 'EN',
-      'idle.title': 'One browser to drive all browsers',
+      'idle.title': 'One Browser to Drive Every Browser',
       'idle.subtitle': 'Describe what you want in one sentence. It will open pages, click, read, and return results plus any files it writes.',
       'backend.disconnected': 'Cannot reach backend ',
       'backend.reason1': 'The backend is not running, or the URL/port is wrong. Run',
@@ -886,6 +894,14 @@ const boot = () => {
       'browsers.binary.auto': '(found automatically by an external library; no explicit path configured)',
       'browsers.binary.inaccessible': '(binary not accessible)',
       'browsers.none': 'No browser channels registered yet',
+      'browser.info.launched': 'Browser4 launched',
+      'browser.info.cdp': 'CDP attach',
+      'browser.info.extension': 'Extension attach',
+      'browser.info.swarm': 'Swarm',
+      'browser.info.browser_unknown': 'Browser',
+      'browser.info.chip_title': 'Method: {method}\nBrowser: {target}\nWhy: {reason}',
+      'browser.info.headless_suffix': ' · headless',
+      'browser.info.supervised_suffix': ' · supervised',
       'folder.start': 'Start',
       'folder.hint.pick': 'Pick a location first, then walk into its folders',
       'folder.empty.sub': 'This folder has no subfolders',
@@ -2052,6 +2068,7 @@ const boot = () => {
       setBackendPill(false, friendlyError(error));
       show($('backendBanner'), true);
       $('backendBannerUrl').textContent = state.backend;
+      hideBrowserInfo();
       return false;
     }
   }
@@ -4348,6 +4365,8 @@ const boot = () => {
     $('sessionLabel').textContent = state.session;
     syncComposerSession();
     resetRunUi();
+    // A brand-new session has no ManagedSession yet — no browser chip to show.
+    hideBrowserInfo();
     // A brand-new session has nothing to show, so the page returns to its idle shape.
     setComposerDocked(false);
     syncUrl();
@@ -4382,6 +4401,9 @@ const boot = () => {
       // Where this session writes is where its next task should write: the dialog select and
       // the composer chip follow the session the operator just opened.
       adoptSessionWorkspace(context);
+      // How this session connects to its browser — live only while the backend still has
+      // the in-memory ManagedSession (it survives restarts for a transcript, not for a driver).
+      renderBrowserInfo(context.browser || null);
       const latest = (options && options.openLatest) ? (context.tasks || [])[0] : null;
       if (latest) {
         // The task list is newest-first, so this is the run the session ended on. Loading it
@@ -4394,6 +4416,8 @@ const boot = () => {
       }
       return context;
     } catch (error) {
+      // No live ManagedSession → no browser chip to show.
+      hideBrowserInfo();
       if (error instanceof ApiError && error.status === 404) {
         // Nothing to restore yet: keep the friendly empty state instead of replacing it with
         // a lone divider, and say which session the next task will join.
@@ -4404,6 +4428,76 @@ const boot = () => {
       }
       return null;
     }
+  }
+
+  /** Icon per session kind + browser family — deliberately small, lives in a chip. */
+  function browserChipIcon(browser) {
+    // Kind overrides: attached methods get their own glyph so the chip reads without text
+    if (browser.kind === 'EXTENSION_ATTACHED') return '🧩';
+    if (browser.kind === 'CDP_ATTACHED') return '🔌';
+    if (browser.kind === 'SWARM') return '🐝';
+    // BROWSER4_LAUNCHED: pick icon from the actual browser family
+    const fam = (browser.browserFamily || '').toLowerCase();
+    if (fam.includes('edge'))   return '🟩';
+    if (fam.includes('brave'))  return '🦁';
+    if (fam.includes('chrome')) return '🟦';
+    if (fam.includes('firefox')) return '🦊';
+    if (fam.includes('safari')) return '🧭';
+    if (fam.includes('chromium-other')) return '🌐';
+    return '🌐';
+  }
+
+  /** Localized short label for the connection method shown inside the chip. */
+  function browserMethodLabel(kind) {
+    switch (kind) {
+      case 'BROWSER4_LAUNCHED':   return t('browser.info.launched');
+      case 'CDP_ATTACHED':        return t('browser.info.cdp');
+      case 'EXTENSION_ATTACHED':  return t('browser.info.extension');
+      case 'SWARM':               return t('browser.info.swarm');
+      default:                    return kind || '';
+    }
+  }
+
+  /** Short browser name + version for the right half of the chip. */
+  function browserTargetText(browser) {
+    const name = browser.browserName || browser.browserFamily || t('browser.info.browser_unknown');
+    const ver = browser.browserVersion ? (' ' + browser.browserVersion.split('.').slice(0, 2).join('.')) : '';
+    return name + ver;
+  }
+
+  /**
+   * Show or hide the browser-connection chip in the top bar.
+   *
+   * Called from [loadSessionContext] when the backend returns a browser object,
+   * and from session/new/backend-disconnect paths where the chip must be hidden
+   * (there is no live ManagedSession to describe).
+   */
+  function renderBrowserInfo(browser) {
+    const chip = $('browserInfoChip');
+    if (!chip) return;
+    if (!browser) { chip.classList.add('hidden'); return; }
+    const icon = $('browserInfoIcon');
+    const method = $('browserInfoMethod');
+    const target = $('browserInfoTarget');
+    if (icon)   icon.textContent = browserChipIcon(browser);
+    if (method) method.textContent = browserMethodLabel(browser.kind);
+    if (target) target.textContent = browserTargetText(browser);
+    // data-attrs drive CSS colour variants and ::after display-mode suffixes
+    chip.dataset.kind = browser.kind || '';
+    chip.dataset.display = browser.displayMode || '';
+    // Hover title: full picture — method, actual browser, why this method
+    chip.title = t('browser.info.chip_title', {
+      method: browser.connectMethod,
+      target: browserTargetText(browser),
+      reason: browser.reason,
+    });
+    chip.classList.remove('hidden');
+  }
+
+  /** Hide the browser chip — session switching, 404, backend down, etc. */
+  function hideBrowserInfo() {
+    const chip = $('browserInfoChip');
+    if (chip) chip.classList.add('hidden');
   }
 
   function renderSessionContext(context) {

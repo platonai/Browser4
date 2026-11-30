@@ -330,6 +330,44 @@ body.composer-docked .logo { width: 28px; height: 28px; border-radius: 8px; font
 }
 h1 { font-size: 18px; line-height: 1.25; margin: 0; font-weight: 650; }
 .top-right { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+/* Compact pill that tells you how this session talks to its browser, which browser that is,
+   and — on hover — why that method was chosen. Only visible when the backend has a live
+   ManagedSession for the current session id. */
+.browser-info-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 9px 3px 6px;
+  border-radius: 999px;
+  background: var(--surface-chip);
+  border: 1px solid var(--border-soft);
+  color: var(--text-soft);
+  font-size: 11.5px;
+  line-height: 1;
+  cursor: default;
+  white-space: nowrap;
+  transition: border-color .15s, background .15s;
+}
+.browser-info-chip:hover {
+  border-color: var(--border-accent);
+  background: var(--surface-hover);
+}
+.browser-info-chip .browser-info-icon {
+  font-size: 13px; line-height: 1;
+}
+.browser-info-chip .browser-info-method {
+  font-weight: 500;
+}
+.browser-info-chip .browser-info-target {
+  color: var(--muted);
+  border-left: 1px solid var(--border-soft);
+  padding-left: 6px;
+}
+/* Chip colour variants by connection kind — soft accents, never alarming */
+.browser-info-chip[data-kind="BROWSER4_LAUNCHED"]   { border-color: var(--border-soft); }
+.browser-info-chip[data-kind="CDP_ATTACHED"]        { border-color: var(--border-purple); }
+.browser-info-chip[data-kind="EXTENSION_ATTACHED"]  { border-color: var(--border-blue); }
+.browser-info-chip[data-kind="SWARM"]               { border-color: var(--border-accent); }
+.browser-info-chip[data-display="HEADLESS"] .browser-info-method::after { content: " · headless"; color: var(--muted2); font-weight: 400; }
+.browser-info-chip[data-display="SUPERVISED"] .browser-info-method::after { content: " · supervised"; color: var(--muted2); font-weight: 400; }
 /* External links in the header row share the same ghost-button skin as the buttons next to
    them so the idle-state toolbar reads as one cohesive control group. The #backendPill
    alone stays distinct — it reports a status, not an action. */
