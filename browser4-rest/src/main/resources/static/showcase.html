@@ -1416,7 +1416,7 @@ download 其中前 3 张到 downloads/example_imgs/,
       <h2 class="cat-title" data-i18n="cat.swarm.title">Swarm 多浏览器并行</h2>
       <p class="cat-desc" data-i18n="cat.swarm.desc">同时启动多个浏览器,各自独立执行任务,结果汇总在一起。常配合代理池轮换 IP 使用。</p>
     </div>
-    <span class="cat-badge" data-i18n="cat.swarm.badge">7 个案例</span>
+    <span class="cat-badge" data-i18n="cat.swarm.badge">8 个案例</span>
   </div>
   <div class="examples">
 
@@ -1582,6 +1582,32 @@ download 其中前 3 张到 downloads/example_imgs/,
       <div class="example-meta">
         <span class="diff hard" data-i18n="diff.hard">高级</span>
         <span data-i18n="ex.swarm.7.tech">SEQUENTIAL vs TEMPORARY + context 粘性</span>
+      </div>
+      <div class="example-actions">
+        <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
+        <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
+      </div>
+    </article>
+
+    <article class="example">
+      <div class="example-head">
+        <span class="example-emoji">🧠</span>
+        <div>
+          <h3 class="example-title" data-i18n="ex.swarm.8.title">多浏览器分工调度:一个队列自动派活</h3>
+          <p class="example-desc" data-i18n="ex.swarm.8.desc">把不同类型的任务混在一个队列里提交,调度器按各浏览器的空闲情况自动派单,谁先空出来谁领下一个;内存紧张时还会自动暂停、恢复。</p>
+        </div>
+      </div>
+      <pre class="prompt-box">启动 Swarm:2 个浏览器上下文,每个最多开 4 个标签页,
+把下面 12 个目标混在同一个队列里提交(不要按类型分组):
+  - 商品页 × 4        → 抓标题和价格
+  - 评论区 × 4        → 抓前 5 条评论
+  - httpbin.org/ip × 4 → 记录每次拿到的出口 IP
+让调度器"谁先空出来谁领下一个",不要自己指定谁跑哪个;
+全部跑完后按"任务类型 × 处理它的浏览器上下文"汇总成一张表,
+并说明每个上下文各接了几个任务、总耗时多久、负载是否均衡。</pre>
+      <div class="example-meta">
+        <span class="diff hard" data-i18n="diff.hard">高级</span>
+        <span data-i18n="ex.swarm.8.tech">swarm 队列自动派单 + 负载均衡</span>
       </div>
       <div class="example-actions">
         <button class="btn" data-copy data-i18n="btn.copy">📋 复制</button>
@@ -2596,7 +2622,7 @@ const I18N = {
     'cat.file.badge': '7 个案例',
     'cat.swarm.title': 'Swarm 多浏览器并行',
     'cat.swarm.desc': '同时启动多个浏览器,各自独立执行任务,结果汇总在一起。常配合代理池轮换 IP 使用。',
-    'cat.swarm.badge': '7 个案例',
+    'cat.swarm.badge': '8 个案例',
     'cat.agent.title': 'Agent 智能体 · 多步骤任务',
     'cat.agent.desc': '自然语言驱动的复杂任务,代理会自己决定要点哪些按钮、填什么表单。',
     'cat.agent.badge': '6 个案例',
@@ -2760,6 +2786,9 @@ const I18N = {
     'ex.swarm.7.title': 'Swarm + SEQUENTIAL:粘性 IP 场景',
     'ex.swarm.7.desc': '有些任务反而要求一个 worker 在同一 IP 下跑完整个子任务——用 <code>SEQUENTIAL</code> 模式,一个 profile 池多 worker 共享。',
     'ex.swarm.7.tech': 'SEQUENTIAL vs TEMPORARY + context 粘性',
+    'ex.swarm.8.title': '多浏览器分工调度:一个队列自动派活',
+    'ex.swarm.8.desc': '把不同类型的任务混在一个队列里提交,调度器按各浏览器的空闲情况自动派单,谁先空出来谁领下一个;内存紧张时还会自动暂停、恢复。',
+    'ex.swarm.8.tech': 'swarm 队列自动派单 + 负载均衡',
 
     'ex.agent.1.title': '网页调研',
     'ex.agent.1.desc': '给一个主题,让代理自己开多个标签搜信息、整合、给出结论。',
@@ -2931,7 +2960,7 @@ const I18N = {
     'cat.file.badge': '7 cases',
     'cat.swarm.title': 'Swarm parallel browsers',
     'cat.swarm.desc': 'Launch several browsers at once, each running its own task, with results merged. Often paired with a proxy pool for IP rotation.',
-    'cat.swarm.badge': '7 cases',
+    'cat.swarm.badge': '8 cases',
     'cat.agent.title': 'Agent · multi-step tasks',
     'cat.agent.desc': 'Complex tasks driven by natural language — the agent decides which buttons to click and what to fill in.',
     'cat.agent.badge': '6 cases',
@@ -3095,6 +3124,9 @@ const I18N = {
     'ex.swarm.7.title': 'Swarm + SEQUENTIAL: sticky IP',
     'ex.swarm.7.desc': 'Some tasks need one worker to finish a whole subtask on the same IP — use <code>SEQUENTIAL</code> mode with one profile pool shared by many workers.',
     'ex.swarm.7.tech': 'SEQUENTIAL vs TEMPORARY + context stickiness',
+    'ex.swarm.8.title': 'Multi-browser work distribution: one queue, auto-dispatch',
+    'ex.swarm.8.desc': 'Mix different job types in one queue and let the scheduler hand each job to whichever browser is free — first to finish takes the next one. It also pauses and resumes automatically under memory pressure.',
+    'ex.swarm.8.tech': 'swarm auto-dispatch + load balancing',
 
     'ex.agent.1.title': 'Web research',
     'ex.agent.1.desc': 'Give it a topic; the agent opens multiple tabs, gathers information, and delivers a conclusion.',
