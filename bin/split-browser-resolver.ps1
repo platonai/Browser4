@@ -107,16 +107,19 @@ function Invoke-Write([string]$Path, [string]$Content, [string]$What) {
 Write-Step "预检"
 
 if (-not (Test-Path $SourceFile)) {
-    throw "找不到 resolver 源码：$SourceFile"
+    if ($DryRun) { Write-Warn2 "找不到 resolver 源码 $SourceFile（DryRun 继续，可能已拆过）" }
+    else { throw "找不到 resolver 源码：$SourceFile" }
 }
 if (Test-Path $ModuleDir) {
-    throw "目标模块已存在：$ModuleDir（如需重来请先删除该目录）"
+    if ($DryRun) { Write-Warn2 "目标模块已存在（DryRun 继续）" }
+    else { throw "目标模块已存在：$ModuleDir（如需重来请先删除该目录）" }
 }
 
-$registryText = Get-Content $RegistryFile -Raw
+$registryText = if (Test-Path $RegistryFile) { Get-Content $RegistryFile -Raw } else { '' }
 $registryEntryPattern = '(?m)^\s*' + [regex]::Escape($ClassName) + '\(\),?\s*$'
 if ($registryText -notmatch $registryEntryPattern) {
-    throw "在 $RegistryFile 的 builtInResolvers 里找不到 $ClassName 条目，无法安全删除"
+    if ($DryRun) { Write-Warn2 "Registry.builtInResolvers 里找不到 $ClassName 条目（DryRun 继续，可能已拆过）" }
+    else { throw "在 $RegistryFile 的 builtInResolvers 里找不到 $ClassName 条目，无法安全删除" }
 }
 
 # 版本号沿用根 pom，与其它子模块保持一致
@@ -129,8 +132,12 @@ $Version = $Matches[1]
 # 显示名：ego-lite -> Ego Lite
 $Title = (Get-Culture).TextInfo.ToTitleCase(($Id -replace '-', ' '))
 
-# jackson 只在源码确实用到时才加依赖
-$needsJackson = (Get-Content $SourceFile -Raw) -match 'com\.fasterxml\.jackson'
+# jackson 只在源码确实用到时才加依赖（DryRun 时默认 false，继续）
+if (Test-Path $SourceFile) {
+    $needsJackson = (Get-Content $SourceFile -Raw) -match 'com\.fasterxml\.jackson'
+} else {
+    $needsJackson = $false
+}
 
 Write-Done "源码 $ClassName.kt，版本 $Version，jackson=$needsJackson"
 
@@ -322,6 +329,87 @@ if ($SkipBundle) {
                 Write-Done "added $ArtifactId to bundle"
             }
             $changed.Add("edit: $BundlePom")
+        }
+    }
+}
+
+# ---------------------------------------------------------------------------
+# 7b. 加入 browser4-standalone 依赖（如果存在）
+# ---------------------------------------------------------------------------
+$StandalonePom = Join-Path $RepoRoot 'browser4-apps/browser4-standalone/pom.xml'
+Write-Step "同步 browser4-standalone 依赖"
+if ($SkipBundle) {
+    Write-Skip "-SkipBundle 指定，跳过 standalone"
+} elseif (-not (Test-Path $StandalonePom)) {
+    Write-Skip "standalone pom 不存在，跳过"
+} else {
+    $staText = Get-Content $StandalonePom -Raw
+    if ($staText -match [regex]::Escape("<artifactId>$ArtifactId</artifactId>")) {
+        Write-Skip "standalone 已包含 $ArtifactId"
+    } else {
+        # standalone 里 browser4-protocol 也有（和 bundle 同锚点）
+        $depPattern = '(?s)<dependency>\s*<groupId>[^<]*</groupId>\s*<artifactId>browser4-protocol</artifactId>.*?</dependency>'
+        $match = [regex]::Match($staText, $depPattern)
+        if (-not $match.Success) {
+            Write-Warn2 "standalone 里找不到 browser4-protocol 依赖块"
+            $todo.Add("standalone：手工把 $ArtifactId 加入 browser4-standalone/pom.xml 依赖")
+        } else {
+            $newDep = @"
+
+        <!-- $ClassName (ServiceLoader-discovered browser resolver) -->
+        <dependency>
+            <groupId>ai.platon.pulsar</groupId>
+            <artifactId>$ArtifactId</artifactId>
+        </dependency>
+"@
+            $staText = $staText.Insert($match.Index + $match.Length, $newDep)
+            if ($DryRun) {
+                Write-Skip "would add $ArtifactId to browser4-standalone dependencies"
+            } else {
+                Set-Content -Path $StandalonePom -Value $staText -NoNewline -Encoding utf8
+                Write-Done "added $ArtifactId to standalone"
+            }
+            $changed.Add("edit: $StandalonePom")
+        }
+    }
+}
+
+# ---------------------------------------------------------------------------
+# 7c. 加入根 pom.xml dependencyManagement（让 reactor 隐式继承版本）
+# ---------------------------------------------------------------------------
+$RootPom = Join-Path $RepoRoot 'pom.xml'
+Write-Step "同步根 pom dependencyManagement 版本声明"
+if (-not (Test-Path $RootPom)) {
+    Write-Warn2 "找不到根 pom.xml，跳过"
+} else {
+    $rootText = Get-Content $RootPom -Raw
+    if ($rootText -match [regex]::Escape("<artifactId>$ArtifactId</artifactId>")) {
+        Write-Skip "根 pom dependencyManagement 已包含 $ArtifactId"
+    } else {
+        # 锚点：browser4-browser artifactId 条目之后（第一个 browser4-* 运行时模块）
+        $depMgmtPattern = '(?s)<dependency>\s*<groupId>ai\.platon\.pulsar</groupId>\s*<artifactId>browser4-browser</artifactId>\s*<version>\$\{project\.version\}</version>\s*</dependency>'
+        $match = [regex]::Match($rootText, $depMgmtPattern)
+        if (-not $match.Success) {
+            Write-Warn2 "根 pom 里找不到 browser4-browser 依赖块"
+            $todo.Add("根 pom dependencyManagement：手工加 $ArtifactId 的版本声明")
+        } else {
+            $newDep = @"
+
+            <!-- $ClassName (ServiceLoader-discovered browser resolver) -->
+            <dependency>
+                <groupId>ai.platon.pulsar</groupId>
+                <artifactId>$ArtifactId</artifactId>
+                <version>`${project.version}</version>
+            </dependency>
+"@
+            $rootText = $rootText.Insert($match.Index + $match.Length, $newDep)
+            if ($DryRun) {
+                Write-Skip "would add $ArtifactId to root pom dependencyManagement"
+            } else {
+                Set-Content -Path $RootPom -Value $rootText -NoNewline -Encoding utf8
+                Write-Done "added $ArtifactId to root pom dependencyManagement"
+            }
+            $changed.Add("edit: $RootPom")
         }
     }
 }
