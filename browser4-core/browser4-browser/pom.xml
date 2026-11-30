@@ -25,10 +25,18 @@
             <artifactId>browser4-behavior-default</artifactId>
             <scope>runtime</scope>
         </dependency>
-        <!-- An alternative humanizer, NOT a dependency: it ships in the `plugins/` directory
-             and is discovered through ServiceLoader (PluginClasspathEnhancer registers the
-             plugin loader with BrowserBehavior). Pinning
-             `browser.behavior.humanization.provider=ghostcursor` activates it. -->
+        <!-- An alternative humanizer, NOT a runtime dependency: it ships in the `plugins/`
+             directory and is discovered through ServiceLoader (PluginClasspathEnhancer
+             registers the plugin loader with BrowserBehavior). Pinning
+             `browser.behavior.humanization.provider=ghostcursor` activates it.
+             The *test* scope below exists solely so BehaviorProviderRegistrationTest can
+             exercise the ServiceLoader discovery path end-to-end — the production JAR never
+             bundles ghostcursor. -->
+        <dependency>
+            <groupId>ai.platon.pulsar</groupId>
+            <artifactId>browser4-behavior-ghostcursor</artifactId>
+            <scope>test</scope>
+        </dependency>
 
         <!-- pulsar-browser: extracted core browser automation library -->
         <dependency>
