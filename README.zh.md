@@ -88,83 +88,30 @@ Read https://browser4.io/SKILL.md, install or upgrade browser4-cli for browser a
 
 ## 🖥️ 两种交互方式
 
-Browser4 提供**两种一等的 Agent 交互方式**，共用同一套后端引擎与会话存储，随时可以切换——甚至可以混用：在网页控制台提交任务、到终端看实时步骤、再跳回网页读精美排版的结果。
+两种方式共用同一套引擎与会话存储——随时可以混用。
 
 ### 方式一：网页 Agent 控制台（`agent.html`）
 
-后端自带的一个静态页面，由三个纯文件组成（`agent.html` + `agent.css` + `agent.js`），**免费服务**在 `http://127.0.0.1:18182/`（根路径 302 到 `agent.html`，端口改了的话替换一下）。无需安装、无需登录、无需构建步骤——运行时包总是包含它们。
+后端自带的零配置静态页面，地址 `http://127.0.0.1:18182/`。会话侧边栏、任务输入框（Ctrl+Enter 提交）、SSE 实时意图/工具追溯、格式化结果卡片——一个浏览器标签页全搞定。
 
 ```bash
-# 先确认后端在跑（执行过 install 后首次启动会自动拉起）：
-browser4-cli status
-# → Server browser4-rest is running at http://127.0.0.1:18182
-
-# 然后用浏览器打开（根路径、/agent、/agent.html 三个入口都指向它）：
-start "" "http://127.0.0.1:18182/"   # Windows
-xdg-open "http://127.0.0.1:18182/"   # Linux
-open "http://127.0.0.1:18182/"       # macOS
+browser4-cli status                        # 确认后端在运行
+start "" "http://127.0.0.1:18182/"         # 浏览器打开（Windows）
 ```
-
-页面上有这些区域：
-
-| 区域 | 功能 |
-|---|---|
-| **侧边栏——会话列表** | 按工作区分组列出后端记得的所有会话，点击切换页面并恢复对话上下文。 |
-| **composer 输入区** | 写任务、选工作区，**Ctrl+Enter** 提交（单独 `Enter` 只是换行）。任务运行时箭头按钮变成 `■` 停止按钮。 |
-| **执行过程面板——实时追溯** | SSE 事件流。模型每说一句「下一步意图」就展开成一个卡片，背后的工具调用折叠在下面。可以逐条展开看细节，或折叠成只看意图的阅读模式。 |
-| **结果卡片** | 状态徽章 + 模型写的友好标题 + 原始指令 + Markdown 格式的结论，然后是证据分区（关键发现、字段、写了哪些文件、链接……），两列网格清晰展示。 |
-| **浅色 / 深色** | 默认跟随系统，也可以在 `⚙ 设置` 里固定。首次渲染就用正确的配色，不会出现深色闪屏。 |
-
-> **小贴士：** 如果你刚跑完 `browser4-cli agent run -i "帮我找 X 的价格"`，终端横幅里已经打印了带会话 id 的网页地址——点开直接落在**同一个会话**上，对话历史、任务列表、工作区选择器全都就位。
 
 ### 方式二：终端交互式会话（`agent run -i`）
 
-适合偏爱命令行的开发者，或者想把每一次按键、每一次工具调用都放在同一个可滚动终端窗口里的场景：
-
 ```bash
-browser4-cli agent run -i
-# 横幅：
-# Browser4 agent · session=interactive-a3f2 · coding=on · access=full
-# type a task · /help for commands · Ctrl+C cancels the running task
-# web console: http://127.0.0.1:18182/agent.html?session=interactive-a3f2 · same session
-#
-# ▸ 帮我看看这个页面上哪个键盘评分最高
-# → agent 开始工作，意图 + 工具调用实时流式打印
-# /status           # 看当前运行到哪一步、耗时多久
-# /cancel           # 停止（Ctrl+C 同理）
-# /stats            # token 用量、工具调用次数、总耗时
-# /quit             # 退出会话（正在跑的任务会继续在服务器上跑）
+browser4-cli agent run -i                  # 启动交互式会话
+# ▸ 输入任务，/help 查看命令，Ctrl+C 取消
+# ▸ /status /stats /tasks /result /quit    # 最常用的几个命令
 ```
 
-会话内可用的命令（`/help` 列出全部）：
-
-| 命令 | 功能 |
-|---|---|
-| `/status` | 当前运行任务、已执行步骤、耗时、正在执行的那一步 |
-| `/stats` | token 用量（输入 / 输出 / 预算）、工具调用次数、总耗时 |
-| `/tasks` | 列出本次会话跑过的所有任务，最新在前 |
-| `/result [id]` | 打印最后一个（或指定 id）任务的格式化结果 |
-| `/cancel` | 停止正在运行的任务 |
-| `/quit` | 退出会话（正在跑的任务继续在服务器上运行） |
-| `/resume <task-id>` | 从失败点继续一个中断的任务 |
-| `/add-dir <folder>` | 中途授权一个可读写执行的目录（可重复） |
-| `/help [command]` | 所有命令的帮助，或单个命令的详细说明 |
-
-关掉终端也没关系——之后执行 `agent run -i --continue` 会续上 CLI 记录的最后一个会话 id（后端默认保留 12 h，可用 `browser4.agent.session.contextTtlMinutes` 覆盖）。
+之后可通过 `agent run -i --continue` 恢复上次会话。
 
 ### 衔接点：会话 ID
 
-两种方式都走同一套后端端点（`/api/agent/…`、`/api/agent/sessions/{id}/context` 等），所以**会话 ID** 就是它们之间的纽带：
-
-```
-agent run -i ── session=interactive-a3f2 ──▶  网页控制台 URL
-                                                http://…/agent.html?session=interactive-a3f2
-
-浏览器打开那个地址 → 控制台拿到同一个 session id →
-  侧边栏自动归到正确的工作区 → 对话上下文和任务列表自动恢复
-```
-
-不同 id 的两个 `-i` 进程或两个浏览器标签页**完全隔离**——各自独立的会话。同一个 id 的两个标签页**共享实时更新**（通过 SSE），所以你可以在一个标签页看追溯，在另一个标签页中途插话。
+每个会话都有唯一 id。终端横幅会打印带 id 的网页地址——打开它就能直接进入**同一个会话**的网页控制台（对话上下文、任务列表、实时追溯全部自动同步）。同一个 id 的多个标签页通过 SSE 实时共享更新。
 
 ---
 

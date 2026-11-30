@@ -183,39 +183,39 @@
           <span class="ex-hint" data-i18n="examples.hint">试试这些：</span>
           <div class="examples-scroll-wrap">
             <div class="examples-track">
-          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://example.com ，告诉我页面标题和第一段文字。" data-i18n="examples.web">🌐 网页总结</button>
-          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://news.ycombinator.com ，把首页前 5 条新闻的标题和链接列出来。" data-i18n="examples.list">📰 列表抓取</button>
-          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://www.bing.com ，搜索 “Browser4”，把前 3 条结果的标题和链接告诉我。" data-i18n="examples.search">🔍 搜索查询</button>
-          <button class="ex ex-form" type="button" data-category="form" data-task="打开 https://www.wikipedia.org ，在搜索框里输入 “Browser4”，回车后告诉我第一页有几个结果。" data-i18n="examples.form">✍️ 填写表单</button>
-          <button class="ex ex-sql" type="button" data-category="sql" data-task='打开 https://example.com ，把所有 a 标签的 href 和文字用 JSON 格式导出。' data-i18n="examples.structured">📊 结构化提取</button>
-          <button class="ex ex-file" type="button" data-category="file" data-task='打开 https://example.com ，把页面正文保存为 markdown 写到本地文件，文件名为 example.md。' data-i18n="examples.file">💾 写本地文件</button>
-          <button class="ex ex-compare" type="button" data-category="compare" data-task="打开 https://github.com/platonai/Browser4 和 https://github.com/browser-use/browser-use ，比较两个仓库的最新 release 版本和 star 数，用表格展示。" data-i18n="examples.compare">⚖️ 对比两个页面</button>
-          <button class="ex ex-data" type="button" data-category="data" data-task="打开 https://example.com ，截图保存到 screenshots/example.png，然后用一句话总结页面内容。" data-i18n="examples.screenshot">📸 截图 + 总结</button>
-          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://duckduckgo.com ，搜索 AI agent browser，告诉我首页前 5 条结果各自来自什么网站。" data-i18n="examples.multisource">🦆 多源搜索</button>
-          <button class="ex ex-sql" type="button" data-category="sql" data-task="打开 https://news.ycombinator.com ，用 XPath 抓出所有标题的文字和作者，写成 CSV 文件保存到本地。" data-i18n="examples.csv">🧮 抓成 CSV</button>
-          <button class="ex ex-file" type="button" data-category="file" data-task="打开 https://example.com ，把页面 HTML 存到本地 example.html 文件。" data-i18n="examples.download_html">📥 下载页面源码</button>
-          <button class="ex ex-compare" type="button" data-category="compare" data-task="打开 https://github.com 搜索 Browser4，再打开 https://github.com 搜索 Playwright，比较两个搜索结果列表各前 3 条的 star 数，用表格列出。" data-i18n="examples.star_compare">🤖 Star 对比</button>
-          <button class="ex ex-form" type="button" data-category="form" data-task="打开 https://httpbin.org/forms/post ，在 name 里填 Browser4 测试，在 comment 里写 agent 自动填写，点提交，然后把返回的 JSON 告诉我。" data-i18n="examples.submit_form">📮 提交测试表单</button>
-          <button class="ex ex-data" type="button" data-category="data" data-task="打开 https://news.ycombinator.com ，对首页截一张完整长图，保存到 hn_home.png。" data-i18n="examples.long_screenshot">🖼️ 长图截首页</button>
-          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://www.google.com/search?q=Browser4+agent ，等页面加载完，把搜索框的 placeholder 文字原样告诉我。" data-i18n="examples.interaction">🧩 交互细节</button>
-          <button class="ex ex-file" type="button" data-category="file" data-task="打开 https://example.com ，等页面渲染完，把 document.title、浏览器 userAgent 和 viewport 尺寸写成 info.json。" data-i18n="examples.env_snapshot">🧾 环境快照</button>
+          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://news.ycombinator.com，把首页前 5 条新闻的标题、作者和分数列出来，用 Markdown 表格展示。" data-i18n="examples.hn_digest">📰 HN 每日精选</button>
+          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://www.bing.com，搜索 “Browser4 自动化”，把前 3 条结果的标题、摘要和链接告诉我。" data-i18n="examples.search">🔍 搜索查询</button>
+          <button class="ex ex-form" type="button" data-category="form" data-task="打开 https://www.saucedemo.com，用 standard_user / secret_sauce 登录，把前两件商品加入购物车，最后告诉我购物车里有什么。" data-i18n="examples.shop">🛒 SauceDemo 购物流程</button>
+          <button class="ex ex-sql" type="button" data-category="sql" data-task="打开 https://news.ycombinator.com，把所有 a 标签的 href 和文字用 JSON 数组格式导出。" data-i18n="examples.structured">📊 结构化提取</button>
+          <button class="ex ex-file" type="button" data-category="file" data-task='打开 https://news.ycombinator.com，把首页前 10 条新闻转成 Markdown 写到本地 hn_digest.md。' data-i18n="examples.file">💾 写本地文件</button>
+          <button class="ex ex-compare" type="button" data-category="compare" data-task="打开 https://gitee.com/platon.AI/Browser4 和 https://gitee.com/mirrors/Playwright，比较两个仓库的最新 release、star 数、最近一次 commit，用表格展示。" data-i18n="examples.compare">⚖️ 竞品对比</button>
+          <button class="ex ex-data" type="button" data-category="data" data-task="打开 https://news.ycombinator.com，对首页截一张完整长图，保存到 hn_home.png，然后用一句话总结今日热点。" data-i18n="examples.screenshot">📸 截图 + 总结</button>
+          <button class="ex ex-web" type="button" data-category="web" data-task="分别打开 DuckDuckGo 和 Bing 搜索 “AI agent browser automation”，把两站各前 5 条结果的域名列出来，看看哪些网站两边都有。" data-i18n="examples.multisource">🦆 多源交叉搜索</button>
+          <button class="ex ex-sql" type="button" data-category="sql" data-task="打开 https://news.ycombinator.com，用 XPath 抓出所有标题的文字、作者、分数，写成 CSV 文件 hn_top.csv 保存到本地。" data-i18n="examples.csv">🧮 抓成 CSV</button>
+          <button class="ex ex-file" type="button" data-category="file" data-task="打开 https://gitee.com/platon.AI/Browser4，等页面渲染完，把 document.title、浏览器 userAgent、viewport 尺寸和 localStorage 全部条目写成 gitee_env.json。" data-i18n="examples.env_snapshot">🧾 环境快照</button>
+          <button class="ex ex-form" type="button" data-category="form" data-task="打开 https://the-internet.herokuapp.com/javascript_alerts，依次处理 JS Alert、JS Confirm、JS Prompt 三种对话框，告诉我每次处理后页面显示了什么。" data-i18n="examples.dialogs">💬 对话框处理</button>
+          <button class="ex ex-compare" type="button" data-category="compare" data-task="打开 https://baike.baidu.com/item/网页爬虫、https://baike.baidu.com/item/浏览器自动化 和 https://baike.baidu.com/item/Playwright，对比三个技术词条的页面字数和标题差异。" data-i18n="examples.i18n">🌍 多语言页面对比</button>
+          <button class="ex ex-data" type="button" data-category="data" data-task="打开 https://baike.baidu.com/item/浏览器，找到右侧信息框里的主图，只截它本身的图片保存到 wiki_browser_lead.png。" data-i18n="examples.element_shot">🎯 元素截图</button>
+          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://gitee.com/platon.AI/Browser4，把最近 5 个 release 的版本号、发布日期、下载量，做成 Markdown 表格。" data-i18n="examples.releases">📋 Gitee Releases 汇总</button>
+          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://developer.mozilla.org/en-US/docs/Web/API/Document，滚到页面底部，把所有 h2、h3 标题列出来，并告诉我页面里有多少个 &lt;pre&gt; 代码块。" data-i18n="examples.mdn">📚 MDN 文档阅读</button>
+          <button class="ex ex-file" type="button" data-category="file" data-task="打开 https://gitee.com/platon.AI/Browser4，把当前页面的 outerHTML 写到本地 browser4_repo.html 文件用于离线分析。" data-i18n="examples.download_html">📥 下载页面源码</button>
           <!-- 第二遍（无缝循环） -->
-          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://example.com ，告诉我页面标题和第一段文字。" data-i18n="examples.web">🌐 网页总结</button>
-          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://news.ycombinator.com ，把首页前 5 条新闻的标题和链接列出来。" data-i18n="examples.list">📰 列表抓取</button>
-          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://www.bing.com ，搜索 Browser4，把前 3 条结果的标题和链接告诉我。" data-i18n="examples.search">🔍 搜索查询</button>
-          <button class="ex ex-form" type="button" data-category="form" data-task="打开 https://www.wikipedia.org ，在搜索框里输入 Browser4，回车后告诉我第一页有几个结果。" data-i18n="examples.form">✍️ 填写表单</button>
-          <button class="ex ex-sql" type="button" data-category="sql" data-task="打开 https://example.com ，把所有 a 标签的 href 和文字用 JSON 格式导出。" data-i18n="examples.structured">📊 结构化提取</button>
-          <button class="ex ex-file" type="button" data-category="file" data-task="打开 https://example.com ，把页面正文保存为 markdown 写到本地文件，文件名为 example.md。" data-i18n="examples.file">💾 写本地文件</button>
-          <button class="ex ex-compare" type="button" data-category="compare" data-task="打开 https://github.com/platonai/Browser4 和 https://github.com/browser-use/browser-use ，比较两个仓库的最新 release 版本和 star 数，用表格展示。" data-i18n="examples.compare">⚖️ 对比两个页面</button>
-          <button class="ex ex-data" type="button" data-category="data" data-task="打开 https://example.com ，截图保存到 screenshots/example.png，然后用一句话总结页面内容。" data-i18n="examples.screenshot">📸 截图 + 总结</button>
-          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://duckduckgo.com ，搜索 AI agent browser，告诉我首页前 5 条结果各自来自什么网站。" data-i18n="examples.multisource">🦆 多源搜索</button>
-          <button class="ex ex-sql" type="button" data-category="sql" data-task="打开 https://news.ycombinator.com ，用 XPath 抓出所有标题的文字和作者，写成 CSV 文件保存到本地。" data-i18n="examples.csv">🧮 抓成 CSV</button>
-          <button class="ex ex-file" type="button" data-category="file" data-task="打开 https://example.com ，把页面 HTML 存到本地 example.html 文件。" data-i18n="examples.download_html">📥 下载页面源码</button>
-          <button class="ex ex-compare" type="button" data-category="compare" data-task="打开 https://github.com 搜索 Browser4，再打开 https://github.com 搜索 Playwright，比较两个搜索结果列表各前 3 条的 star 数，用表格列出。" data-i18n="examples.star_compare">🤖 Star 对比</button>
-          <button class="ex ex-form" type="button" data-category="form" data-task="打开 https://httpbin.org/forms/post ，在 name 里填 Browser4 测试，在 comment 里写 agent 自动填写，点提交，然后把返回的 JSON 告诉我。" data-i18n="examples.submit_form">📮 提交测试表单</button>
-          <button class="ex ex-data" type="button" data-category="data" data-task="打开 https://news.ycombinator.com ，对首页截一张完整长图，保存到 hn_home.png。" data-i18n="examples.long_screenshot">🖼️ 长图截首页</button>
-          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://www.google.com/search?q=Browser4+agent ，等页面加载完，把搜索框的 placeholder 文字原样告诉我。" data-i18n="examples.interaction">🧩 交互细节</button>
-          <button class="ex ex-file" type="button" data-category="file" data-task="打开 https://example.com ，等页面渲染完，把 document.title、浏览器 userAgent 和 viewport 尺寸写成 info.json。" data-i18n="examples.env_snapshot">🧾 环境快照</button>
+          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://news.ycombinator.com，把首页前 5 条新闻的标题、作者和分数列出来，用 Markdown 表格展示。" data-i18n="examples.hn_digest">📰 HN 每日精选</button>
+          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://www.bing.com，搜索 “Browser4 自动化”，把前 3 条结果的标题、摘要和链接告诉我。" data-i18n="examples.search">🔍 搜索查询</button>
+          <button class="ex ex-form" type="button" data-category="form" data-task="打开 https://www.saucedemo.com，用 standard_user / secret_sauce 登录，把前两件商品加入购物车，最后告诉我购物车里有什么。" data-i18n="examples.shop">🛒 SauceDemo 购物流程</button>
+          <button class="ex ex-sql" type="button" data-category="sql" data-task="打开 https://news.ycombinator.com，把所有 a 标签的 href 和文字用 JSON 数组格式导出。" data-i18n="examples.structured">📊 结构化提取</button>
+          <button class="ex ex-file" type="button" data-category="file" data-task='打开 https://news.ycombinator.com，把首页前 10 条新闻转成 Markdown 写到本地 hn_digest.md。' data-i18n="examples.file">💾 写本地文件</button>
+          <button class="ex ex-compare" type="button" data-category="compare" data-task="打开 https://gitee.com/platon.AI/Browser4 和 https://gitee.com/mirrors/Playwright，比较两个仓库的最新 release、star 数、最近一次 commit，用表格展示。" data-i18n="examples.compare">⚖️ 竞品对比</button>
+          <button class="ex ex-data" type="button" data-category="data" data-task="打开 https://news.ycombinator.com，对首页截一张完整长图，保存到 hn_home.png，然后用一句话总结今日热点。" data-i18n="examples.screenshot">📸 截图 + 总结</button>
+          <button class="ex ex-web" type="button" data-category="web" data-task="分别打开 DuckDuckGo 和 Bing 搜索 “AI agent browser automation”，把两站各前 5 条结果的域名列出来，看看哪些网站两边都有。" data-i18n="examples.multisource">🦆 多源交叉搜索</button>
+          <button class="ex ex-sql" type="button" data-category="sql" data-task="打开 https://news.ycombinator.com，用 XPath 抓出所有标题的文字、作者、分数，写成 CSV 文件 hn_top.csv 保存到本地。" data-i18n="examples.csv">🧮 抓成 CSV</button>
+          <button class="ex ex-file" type="button" data-category="file" data-task="打开 https://gitee.com/platon.AI/Browser4，等页面渲染完，把 document.title、浏览器 userAgent、viewport 尺寸和 localStorage 全部条目写成 gitee_env.json。" data-i18n="examples.env_snapshot">🧾 环境快照</button>
+          <button class="ex ex-form" type="button" data-category="form" data-task="打开 https://the-internet.herokuapp.com/javascript_alerts，依次处理 JS Alert、JS Confirm、JS Prompt 三种对话框，告诉我每次处理后页面显示了什么。" data-i18n="examples.dialogs">💬 对话框处理</button>
+          <button class="ex ex-compare" type="button" data-category="compare" data-task="打开 https://baike.baidu.com/item/网页爬虫、https://baike.baidu.com/item/浏览器自动化 和 https://baike.baidu.com/item/Playwright，对比三个技术词条的页面字数和标题差异。" data-i18n="examples.i18n">🌍 多语言页面对比</button>
+          <button class="ex ex-data" type="button" data-category="data" data-task="打开 https://baike.baidu.com/item/浏览器，找到右侧信息框里的主图，只截它本身的图片保存到 wiki_browser_lead.png。" data-i18n="examples.element_shot">🎯 元素截图</button>
+          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://gitee.com/platon.AI/Browser4，把最近 5 个 release 的版本号、发布日期、下载量，做成 Markdown 表格。" data-i18n="examples.releases">📋 Gitee Releases 汇总</button>
+          <button class="ex ex-web" type="button" data-category="web" data-task="打开 https://developer.mozilla.org/en-US/docs/Web/API/Document，滚到页面底部，把所有 h2、h3 标题列出来，并告诉我页面里有多少个 &lt;pre&gt; 代码块。" data-i18n="examples.mdn">📚 MDN 文档阅读</button>
+          <button class="ex ex-file" type="button" data-category="file" data-task="打开 https://gitee.com/platon.AI/Browser4，把当前页面的 outerHTML 写到本地 browser4_repo.html 文件用于离线分析。" data-i18n="examples.download_html">📥 下载页面源码</button>
             </div>
           </div>
         </div>
