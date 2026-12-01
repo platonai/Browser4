@@ -18,6 +18,9 @@ const THEME_KEY = 'b4.showcase.theme';
 /** Case data (13 categories, 82 cases) lives in its own JSON file. */
 const CASES_URL = './showcase-cases.json';
 
+/** Card element → case data, so the prompt dialog can read the full text. */
+const exampleData = new WeakMap();
+
 /**
  * Strings owned by the page shell. Per-case text (title / desc / tech) is part of the
  * case data instead, so adding a case never touches this dictionary.
@@ -43,6 +46,10 @@ const I18N = {
     'diff.hard': '高级',
     'btn.copy': '📋 复制',
     'btn.run': '🚀 去运行',
+    'btn.expand': '🔍 全文',
+    'prompt.open': '点击查看完整提示词',
+    'dialog.close': '关闭',
+    'dialog.promptLabel': '提示词',
     'footer.line1': 'Browser4 — 在浏览器里跑 agent。<br>\n  每个案例都可以直接复制到 <code>browser4-cli agent run -i</code> 或\n  <a href="./agent.html" target="_blank" rel="noopener">Agent 控制台</a>运行。',
     'footer.line2': '\n    还想看 CLI 级别的命令?试试\n    <code><a href="./status.html" target="_blank" rel="noopener">status.html</a></code> 系统监控面板、\n    <code><a href="./pages.html" target="_blank" rel="noopener">pages.html</a></code> 页面截图面板。\n  ',
     'toast.copied': '已复制',
@@ -70,6 +77,10 @@ const I18N = {
     'diff.hard': 'Expert',
     'btn.copy': '📋 Copy',
     'btn.run': '🚀 Run',
+    'btn.expand': '🔍 Full text',
+    'prompt.open': 'Click to view the full prompt',
+    'dialog.close': 'Close',
+    'dialog.promptLabel': 'Prompt',
     'footer.line1': 'Browser4 — run agents in the browser.<br>\n  Every case can be copied straight into <code>browser4-cli agent run -i</code> or run from the\n  <a href="./agent.html" target="_blank" rel="noopener">Agent Console</a>.',
     'footer.line2': '\n    Want CLI-level commands too? Try the\n    <code><a href="./status.html" target="_blank" rel="noopener">status.html</a></code> system monitor and the\n    <code><a href="./pages.html" target="_blank" rel="noopener">pages.html</a></code> page snapshot panel.\n  ',
     'toast.copied': 'Copied',
@@ -148,6 +159,9 @@ function buildExample(example) {
 
   const promptText = text(example.prompt);
   const prompt = make('pre', 'prompt-box', promptText);
+  // The card only shows a short preview; the dialog shows the whole prompt in a
+  // comfortable reading size. Mouse users can click the preview itself.
+  prompt.title = t('prompt.open');
   article.appendChild(prompt);
 
   const meta = make('div', 'example-meta');
@@ -156,6 +170,11 @@ function buildExample(example) {
   article.appendChild(meta);
 
   const actions = make('div', 'example-actions');
+  const expand = make('button', 'btn', t('btn.expand'));
+  expand.type = 'button';
+  expand.dataset.promptOpen = '';
+  expand.setAttribute('aria-haspopup', 'dialog');
+  actions.appendChild(expand);
   const copy = make('button', 'btn', t('btn.copy'));
   copy.type = 'button';
   copy.dataset.copy = '';
@@ -168,6 +187,7 @@ function buildExample(example) {
   actions.appendChild(run);
   article.appendChild(actions);
 
+  exampleData.set(article, example);
   return article;
 }
 
@@ -252,27 +272,88 @@ function showToast(msg, ok) {
   toastTimer = setTimeout(() => toast.classList.remove('show'), 1800);
 }
 
-/** Copy a case's prompt; delegated, so it survives every re-render. */
-function onCopyClick(event) {
-  const btn = event.target.closest('[data-copy]');
-  if (!btn) return;
-  const box = btn.closest('.example')?.querySelector('.prompt-box');
-  if (!box) return;
-  const value = box.textContent.trim();
+/** Write text to the clipboard, falling back to a hidden textarea. */
+function copyText(value) {
   navigator.clipboard.writeText(value).then(() => {
     showToast(t('toast.copied.clipboard'), true);
   }, () => {
     // Fallback: temp textarea
     const ta = document.createElement('textarea');
     ta.value = value;
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
+    ta.className = 'copy-buffer';
     document.body.appendChild(ta);
     ta.select();
     try { document.execCommand('copy'); showToast(t('toast.copied'), true); }
     catch (err) { showToast(t('toast.copy_failed') + err.message, false); }
     document.body.removeChild(ta);
   });
+}
+
+/** Copy a case's prompt (from the card or from the open dialog); delegated, so it survives every re-render. */
+function onCopyClick(event) {
+  const btn = event.target.closest('[data-copy]');
+  if (!btn) return;
+  const box = btn.closest('.example')?.querySelector('.prompt-box')
+    || document.getElementById('promptDialogBody');
+  if (!box) return;
+  copyText(box.textContent.trim());
+}
+
+/** Fill the dialog with one case and open it as a modal. */
+function openPromptDialog(article) {
+  const example = exampleData.get(article);
+  const dialog = document.getElementById('promptDialog');
+  if (!example || !dialog) return;
+
+  const promptText = text(example.prompt);
+  document.getElementById('promptDialogEmoji').textContent = example.emoji || '';
+  document.getElementById('promptDialogTitle').textContent = text(example.title);
+
+  const desc = document.getElementById('promptDialogDesc');
+  const descText = text(example.desc);
+  if (example.descHtml) desc.innerHTML = descText;
+  else desc.textContent = descText;
+  desc.hidden = !descText;
+
+  document.getElementById('promptDialogMeta').replaceChildren(
+    make('span', 'diff ' + example.difficulty, t('diff.' + example.difficulty)),
+    make('span', null, text(example.tech)),
+  );
+  document.getElementById('promptDialogBody').textContent = promptText;
+  document.getElementById('promptDialogRun').href =
+    './agent.html?prompt=' + encodeURIComponent(promptText);
+
+  if (typeof dialog.showModal === 'function') dialog.showModal();
+  else dialog.setAttribute('open', '');
+}
+
+function closePromptDialog() {
+  const dialog = document.getElementById('promptDialog');
+  if (!dialog) return;
+  if (typeof dialog.close === 'function') dialog.close();
+  else dialog.removeAttribute('open');
+}
+
+/** Open the dialog from the "full text" button or from a click on the prompt preview. */
+function onPromptOpenClick(event) {
+  const btn = event.target.closest('[data-prompt-open]');
+  const box = btn ? null : event.target.closest('.prompt-box');
+  if (!btn && !box) return;
+  // Selecting text inside the preview should not pop the dialog open.
+  const selection = box && window.getSelection ? window.getSelection() : null;
+  if (selection && String(selection) && selection.anchorNode && box.contains(selection.anchorNode)) return;
+  const article = (btn || box).closest('.example');
+  if (article) openPromptDialog(article);
+}
+
+/** Backdrop clicks (outside the dialog box) dismiss the modal. */
+function onDialogClick(event) {
+  const dialog = event.target.closest('.prompt-dialog');
+  if (!dialog || event.target !== dialog) return;
+  const rect = dialog.getBoundingClientRect();
+  const outside = event.clientX < rect.left || event.clientX > rect.right
+    || event.clientY < rect.top || event.clientY > rect.bottom;
+  if (outside) closePromptDialog();
 }
 
 /** Smooth scrolling for the category anchors (nav links and the hero button). */
@@ -312,6 +393,9 @@ function init() {
   });
   document.addEventListener('click', onCopyClick);
   document.addEventListener('click', onAnchorClick);
+  document.addEventListener('click', onPromptOpenClick);
+  document.getElementById('promptDialog').addEventListener('click', onDialogClick);
+  document.getElementById('promptDialogClose').addEventListener('click', closePromptDialog);
 
   // First paint in the stored language, then pull the case data in.
   applyLanguage();

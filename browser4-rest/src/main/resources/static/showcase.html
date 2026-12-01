@@ -61,5 +61,25 @@
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
+<!-- Full-prompt reader: the cards only show a short preview. -->
+<dialog class="prompt-dialog" id="promptDialog" aria-labelledby="promptDialogTitle">
+  <div class="prompt-dialog-head">
+    <span class="prompt-dialog-emoji" id="promptDialogEmoji" aria-hidden="true"></span>
+    <div class="prompt-dialog-heading">
+      <h2 class="prompt-dialog-title" id="promptDialogTitle"></h2>
+      <p class="prompt-dialog-desc" id="promptDialogDesc"></p>
+    </div>
+    <button class="prompt-dialog-close" id="promptDialogClose" type="button"
+            data-i18n-title="dialog.close" data-i18n-aria="dialog.close">✕</button>
+  </div>
+  <div class="prompt-dialog-meta" id="promptDialogMeta"></div>
+  <p class="prompt-dialog-label" data-i18n="dialog.promptLabel">提示词</p>
+  <pre class="prompt-dialog-body" id="promptDialogBody"></pre>
+  <div class="prompt-dialog-actions">
+    <button class="btn" id="promptDialogCopy" type="button" data-i18n="btn.copy">📋 复制</button>
+    <a class="btn primary" id="promptDialogRun" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
+  </div>
+</dialog>
+
 </body>
 </html>
