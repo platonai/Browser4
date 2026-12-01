@@ -360,4 +360,4 @@ irm https://browser4.oss-cn-beijing.aliyuncs.com/scripts/install-browser4-cli.ps
 curl -fsSL https://browser4.oss-cn-beijing.aliyuncs.com/scripts/install-browser4-cli.sh | bash  # Linux/macOS
 ```
 
-Web UI: http://localhost:18182/
+Run `browser4-cli open` and Web UI will be available on http://localhost:18182/ for human.
