@@ -60,7 +60,12 @@ class ImagesPluginTest {
         // so the plugin's release version is the truthful answer, not the host SDK.
         val manifest = classpathManifest()!!
         assertEquals(manifest.version, ImagesPlugin.pluginVersion())
-        assertTrue(Browser4Version.version.startsWith("4.17.0"))
+        // Assert the host SDK version is *resolved* instead of pinning a release
+        // number — the host bumps its version on every release.
+        assertFalse(
+            Browser4Version.version.startsWith("\${"),
+            "host SDK version must be resolved, actual='${Browser4Version.version}'"
+        )
     }
 
     @Test
