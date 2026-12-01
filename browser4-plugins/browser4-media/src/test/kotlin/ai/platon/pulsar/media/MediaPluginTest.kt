@@ -80,8 +80,13 @@ class MediaPluginTest {
         // so the plugin's release version is the truthful answer, not the host SDK.
         val manifest = classpathManifest()!!
         assertEquals(manifest.version, MediaPlugin.pluginVersion())
-        // sanity: host SDK version is still accessible, just not what pluginVersion returns
-        assertTrue(Browser4Version.version.startsWith("4.17.0"))
+        // sanity: host SDK version is still accessible, just not what pluginVersion returns.
+        // Assert it is a *resolved* version instead of pinning a release number — the
+        // host bumps its version on every release and must not break this test.
+        assertFalse(
+            Browser4Version.version.startsWith("\${"),
+            "host SDK version must be resolved, actual='${Browser4Version.version}'"
+        )
     }
 
     @Test
