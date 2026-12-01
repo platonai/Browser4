@@ -41051,18 +41051,12 @@ mod tests {
     }
 
     #[test]
-    fn validate_command_semantics_rejects_unknown_open_channel() {
-        let parsed = HashMap::from([("channel".to_string(), json!("firefox"))]);
+    fn validate_command_semantics_rejects_a_non_string_open_channel() {
+        // Channel *names* are validated by the backend's BrowserBinaryResolverRegistry;
+        // the CLI only rejects shapes the backend cannot accept as a channel name.
+        let parsed = HashMap::from([("channel".to_string(), json!(42))]);
         let err = validate_command_semantics("open", &parsed).unwrap_err();
-        assert!(err.contains("invalid --channel 'firefox'"), "err: {err}");
-    }
-
-    #[test]
-    fn validate_command_semantics_rejects_attach_only_open_channel() {
-        // `msedge` is a valid attach channel but has no managed-launch support.
-        let parsed = HashMap::from([("channel".to_string(), json!("msedge"))]);
-        let err = validate_command_semantics("open", &parsed).unwrap_err();
-        assert!(err.contains("attach --cdp"), "err: {err}");
+        assert!(err.contains("invalid --channel"), "err: {err}");
     }
 
     #[test]
@@ -54288,18 +54282,25 @@ linkGroups:
     mod relocate_data_tests {
         use super::*;
 
+        /// Serializes tests that mutate process-wide env vars: `cargo test` runs
+        /// cases in parallel threads, so two tests pointing `HOME` at different
+        /// temp dirs would otherwise read each other's shell rc files.
+        static ENV_MUTEX: Mutex<()> = Mutex::new(());
+
         /// RAII guard that sets an env var on construction and restores the
-        /// previous value (or removes it) on drop.  Prevents HOME from
-        /// leaking between parallel shell-rc tests.
+        /// previous value (or removes it) on drop.  Holds [ENV_MUTEX] for its
+        /// whole lifetime so env-mutating tests never interleave.
         struct ScopedEnvSet {
             key: String,
             prev: Option<String>,
+            _lock: std::sync::MutexGuard<'static, ()>,
         }
         impl ScopedEnvSet {
             fn new(key: &str, val: String) -> Self {
+                let lock = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
                 let prev = std::env::var(key).ok();
                 std::env::set_var(key, &val);
-                Self { key: key.to_string(), prev }
+                Self { key: key.to_string(), prev, _lock: lock }
             }
         }
         impl Drop for ScopedEnvSet {
@@ -54549,7 +54550,7 @@ linkGroups:
 
             // Override HOME to point at our temp dir so best_shell_rc_path finds our .profile
             // (best_shell_rc_path expands ~/ but we control HOME)
-            let _ = std::env::set_var("HOME", dir.path().to_string_lossy().to_string());
+            let _guard = ScopedEnvSet::new("HOME", dir.path().to_string_lossy().to_string());
             let got = read_shell_rc_env_var("MY_VAR");
             assert_eq!(got, Some("hello".to_string()));
         }
@@ -54560,7 +54561,7 @@ linkGroups:
             let rc = dir.path().join(".profile");
             std::fs::write(&rc, "MY_VAR=\"world\"\n").unwrap();
 
-            let _ = std::env::set_var("HOME", dir.path().to_string_lossy().to_string());
+            let _guard = ScopedEnvSet::new("HOME", dir.path().to_string_lossy().to_string());
             let got = read_shell_rc_env_var("MY_VAR");
             assert_eq!(got, Some("world".to_string()));
         }
