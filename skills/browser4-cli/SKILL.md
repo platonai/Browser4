@@ -359,3 +359,5 @@ npm install -g browser4-cli && browser4-cli install          # Node.js available
 irm https://browser4.oss-cn-beijing.aliyuncs.com/scripts/install-browser4-cli.ps1 | iex   # Windows
 curl -fsSL https://browser4.oss-cn-beijing.aliyuncs.com/scripts/install-browser4-cli.sh | bash  # Linux/macOS
 ```
+
+Web UI: http://localhost:18182/
