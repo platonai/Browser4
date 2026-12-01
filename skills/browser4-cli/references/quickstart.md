@@ -56,7 +56,7 @@ source: ../SKILL.md
 
 **Headless default:** unless the user explicitly asks for a visible window ("show me the browser" / "open visibly"), always use `--headless`. `goto` inherits the display mode set by `open`.
 
-**Bot-detection escalation:** if the site blocks the headless browser (CAPTCHA, challenge/interstitial, "unusual traffic", or an empty body where content was expected), `close` then `open --headed` with the same `-s <name>` and retry **once** — and tell the user that anti-bot protection forced the switch. If the headed retry is blocked too, stop: prefer `attach` over more retries. See [browser-modes.md](browser-modes.md#2-axis-2--display-mode).
+**Bot-detection escalation:** if the site blocks the headless browser (CAPTCHA, challenge/interstitial, "unusual traffic", or an empty body where content was expected), `close` then `open --headed` with the same `-s <name>` and retry **once** — and tell the user that anti-bot protection forced the switch. If the headed retry is blocked too, give up on fresh launches (do not run `browser4-cli stop`): prefer `attach` over more retries. See [browser-modes.md](browser-modes.md#2-axis-2--display-mode).
 
 **Bulk / throughput:** `crawl <url> --depth N` for one-site many-pages; `swarm create → swarm query` for parallel across several contexts. SWARM always launches its own browsers (no attach).
 

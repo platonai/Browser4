@@ -25,7 +25,7 @@ Browser automation CLI for AI agents — Chrome/Chromium via CDP with accessibil
 > **Keep these in mind — ordered by priority:**
 > - **🔝 Minimize user disturbance (top rule)** — before launching anything new, **always check what already exists** on this machine (`attach --list`, `list`, `status`). If a browser with the right login state is already running, **attach to it** rather than `open` a fresh one. If a named session already drove the target site, `goto` on it instead of `close` + `open`. A new Browser4 browser is a new window or a new background process — both are disturbance. Details: [§2 Browser Source & Connection](#browser-source--connection), [browser-modes.md](references/browser-modes.md).
 > - **Headless default for AI agents** — use `--headed` only when the user asks for a visible window, a human must act, or anti-bot escalation (retry **once**). Details: [browser-modes.md](references/browser-modes.md).
-> - **Backend keeps itself alive** — if a sandbox reaps it, just re-run the command; every command brings it up on demand. `browser4-cli status` confirms health.
+> - **Backend is long-lived — never stop it between commands** — one backend process is reused for the whole task; "run a command, then shut it down" is not the intended flow. On-demand startup covers only the first command and a genuine death (host killed the process), so a restart per command is a fault to diagnose with `browser4-cli status`, not expected behaviour.
 > - **Dev mode** — running from a checkout (`ROOT.md` + `pom.xml`) pins one backend port per checkout; stale bundle → the command names the reason and rebuild hint. See [development-mode.md](references/development-mode.md).
 
 ```
@@ -134,7 +134,7 @@ Refs are **ephemeral** — treat them as single-use handles:
 | **Headless** | `--headless` | **Default for AI agents** — scraping, automation, CI/CD |
 | **Headed** | `--headed` | User asks for visible browser; human must act (login/CAPTCHA/QR); **anti-bot escalation (retry once)** |
 
-**Rule for AI agents: always use `--headless` by default.** Use `--headed` for exactly three reasons: (1) the user explicitly asks for a visible window; (2) a human must act; (3) anti-bot escalation — `close` then `open --headed` with the **same** `-s <name>` so profile and cookies survive, retry once, and tell the user you switched. If the headed retry is blocked too, stop — the block is fingerprint/IP-level: prefer `attach --cdp` / `attach --extension`, raise `--interact-level`, or report the site as unreachable.
+**Rule for AI agents: always use `--headless` by default.** Use `--headed` for exactly three reasons: (1) the user explicitly asks for a visible window; (2) a human must act; (3) anti-bot escalation — `close` then `open --headed` with the **same** `-s <name>` so profile and cookies survive, retry once, and tell the user you switched. If the headed retry is blocked too, give up on fresh launches (this is not a reason to run `browser4-cli stop`) — the block is fingerprint/IP-level: prefer `attach --cdp` / `attach --extension`, raise `--interact-level`, or report the site as unreachable.
 
 `open` sets display mode; `goto` inherits it. `close` first to change modes on an existing session.
 
@@ -213,7 +213,7 @@ browser4-cli -s my-session snapshot -v 0 --stdout  # → capture a snapshot dire
 
 None of these require the session to have been created by you just now. As long as `list` shows it as HEALTHY, you can work on it directly. `status` targets the unnamed session by default; add `-s <name> status` to check any named session.
 
-`stop` shuts the backend and marks every session record **stale** — the records stay on disk, cookies and profile survive; next `open`/`goto` revives the same id. `close` removes the record entirely and mints a new session id next time — run `state save` / `state load` around a `close` when browser state must survive.
+`stop` shuts the backend and marks every session record **stale** — the records stay on disk, cookies and profile survive; next `open`/`goto` revives the same id. It is a deliberate teardown (workspace reset, plugin reload, wedged backend), **not routine cleanup** — leave the backend running between commands. `close` removes the record entirely and mints a new session id next time — run `state save` / `state load` around a `close` when browser state must survive.
 
 ### Tab Management
 
@@ -342,7 +342,7 @@ Organized by task — follow the link that matches what you're trying to do; thi
 
 **Choose how the browser runs:** [browser-modes.md](references/browser-modes.md) — session × display × browser source matrix, headless→headed escalation, profile mode, ego-lite, Chrome ≥143 restrictions; [emulation.md](references/emulation.md) — `set geo|offline|headers|media|device`, undo recipes.
 
-**Manage skills & configuration:** [skills.md](references/skills.md) — bundled skill files, backend skill management, sync to `~/.agents/skills`; [config.md](references/config.md) — `config` command family: CLI defaults and server-side overrides; [plugins.md](references/plugins.md) — plugin JAR install, restart workflow, policy refusal.
+**Manage skills & configuration:** [skills.md](references/skills.md) — bundled skill files, backend skill management, sync to `~/.agents/skills`; [config.md](references/config.md) — `config` command family: CLI defaults and server-side overrides; [plugins.md](references/plugins.md) — plugin JAR install (the one case that legitimately needs a backend restart), policy refusal.
 
 **AI-powered extraction:** [agent.md](references/agent.md) — `extract`, `summarize`, `agent run|status|result`, lifecycle; [agent-access.md](references/agent-access.md) — task access presets (`full`/`write`/`read-build`/`read`), `PERMISSION_DENIED` codes, unattended default; [agent-workspace.md](references/agent-workspace.md) — per-task workspace, path boundaries, deliverable formats.
 
