@@ -3089,12 +3089,12 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
     if cmd.name == "discover" {
         lines.push("Notes:".to_string());
         lines.push(wrap_text(
-            "The output has four sections. The first two (CDP browsers, browser-family inventory) are pure client-side probes — no backend is required and they return in under two seconds. The third section (managed sessions) hits the backend; if the backend is down, that section prints a one-line skip message and the rest still works. The fourth section (P7 recommendation) picks paths by effective tier — max(resource creation, authorization & ownership) — so it can tell you when attach --extension would be hijacking the user's daily browser for zero benefit.",
+            "The output has four sections. The first two (CDP browsers, browser-family inventory) are pure client-side probes — no backend is required and they return in under two seconds. The third section (managed sessions) hits the backend; if the backend is down, that section prints a one-line skip message and the rest still works. The fourth section (recommended channel) states the order a channel is chosen in — the channel the task names, then authorization, then task needs, then reuse, then cost — so it can tell you when attach --extension would be hijacking the user's daily browser for zero benefit.",
             "  - ",
             4,
         ));
         lines.push(wrap_text(
-            "Use the three sections as a decision table. For a task that needs no login, a row with profile='dedicated (custom)' and auth='🟢 ok' is always better than a row with auth='🟡 risky' — the latter takes over the user's daily browser for a page that did not need it. For a task that needs logins, the recommendation prints every place the login might already live (dedicated CDP browser, warm managed session, state file, user's daily browser) and only picks attach --extension when no other source exists.",
+            "Use the three sections as a decision table. Each CDP browser reports CDP: connected|unreachable, PROFILE, OWNERSHIP, MUTABILITY and a host-scoped SITE_AUTH line — those are separate facts, and CDP: connected or SITE_AUTH: unknown says nothing about any site login. A row marked unreachable is a browser process that outlived its debug listener: it is listed for diagnosis, cannot be attached, and retrying it is not a connection-failure retry. For a task that needs no login, a row with ownership='automation' is always better than one with ownership='user': the latter takes over the user's daily browser for a page that did not need it. For a task that needs logins, the recommendation prints every place the login might already live (dedicated CDP browser, warm managed session, state file, user's daily browser) and only picks attach --extension when no other source exists.",
             "  - ",
             4,
         ));

@@ -5536,6 +5536,9 @@ struct CdpProbe {
     browser: Option<String>,
     /// `page` targets listed by `/json`; `None` when `/json` did not answer 2xx.
     page_targets: Option<usize>,
+    /// URLs of the first few `page` targets listed by `/json`, query and fragment
+    /// stripped ([page_targets_of]). Empty when `/json` did not answer 2xx.
+    page_urls: Vec<String>,
     /// `ws://…/devtools/browser/<uuid>` when known: from `/json/version`'s
     /// `webSocketDebuggerUrl`, else from the `DevToolsActivePort` path.
     browser_ws_url: Option<String>,
@@ -6124,6 +6127,7 @@ fn probe_cdp_candidate(candidate: CdpCandidate) -> CdpProbe {
         version_status: None,
         browser: None,
         page_targets: None,
+        page_urls: Vec::new(),
         browser_ws_url: published_browser_ws_url,
     };
 
@@ -6170,25 +6174,90 @@ fn probe_cdp_candidate(candidate: CdpCandidate) -> CdpProbe {
         if let Ok(response) = client.get(&list_url).send() {
             if response.status().is_success() {
                 if let Ok(body) = response.json::<serde_json::Value>() {
-                    probe.page_targets = Some(
-                        body.as_array()
-                            .map(|targets| {
-                                targets
-                                    .iter()
-                                    .filter(|target| {
-                                        target.get("type").and_then(|value| value.as_str())
-                                            == Some("page")
-                                    })
-                                    .count()
-                            })
-                            .unwrap_or(0),
-                    );
+                    let (page_targets, page_urls) = page_targets_of(&body);
+                    probe.page_targets = Some(page_targets);
+                    probe.page_urls = page_urls;
                 }
             }
         }
     }
 
     probe
+}
+
+/// How many page URLs `discover` shows per CDP browser.
+const DISCOVER_MAX_PAGE_URLS: usize = 5;
+
+/// Longest page URL `discover` shows, in characters.
+const DISCOVER_MAX_PAGE_URL_CHARS: usize = 120;
+
+/// The pages in a `/json` listing: how many `page` targets it holds, and the
+/// URLs of the first [DISCOVER_MAX_PAGE_URLS] of them.
+///
+/// Which browser already has the target site open is the only observable hint
+/// of where a login lives, so `discover` shows these URLs next to each CDP
+/// browser. They are the user's own tabs and the text ends up in an agent's
+/// prompt, so the query (session tokens, search text) and the fragment are
+/// dropped from every URL.
+fn page_targets_of(listing: &serde_json::Value) -> (usize, Vec<String>) {
+    let mut page_targets = 0;
+    let mut page_urls = Vec::new();
+    let Some(targets) = listing.as_array() else {
+        return (page_targets, page_urls);
+    };
+    for target in targets {
+        let is_page = target.get("type").and_then(|value| value.as_str()) == Some("page");
+        if !is_page {
+            continue;
+        }
+        page_targets += 1;
+        if page_urls.len() < DISCOVER_MAX_PAGE_URLS {
+            if let Some(url) = target.get("url").and_then(|value| value.as_str()) {
+                if let Some(url) = page_url_without_query(url) {
+                    page_urls.push(url);
+                }
+            }
+        }
+    }
+    (page_targets, page_urls)
+}
+
+/// A page URL without its query, fragment or userinfo, cut to
+/// [DISCOVER_MAX_PAGE_URL_CHARS] characters; `None` for a blank.
+///
+/// The URL ends up in an agent's prompt and in logs, so everything that carries a
+/// credential is dropped: the query (session tokens, search text), the fragment, and
+/// the userinfo of a URL a user opened with embedded credentials
+/// (`http://admin:pw@router/`). The path itself is kept — it is what tells an agent
+/// which site the browser already has open.
+fn page_url_without_query(url: &str) -> Option<String> {
+    let end = url.find(['?', '#']).unwrap_or(url.len());
+    let url = strip_url_userinfo(url[..end].trim());
+    if url.is_empty() {
+        return None;
+    }
+    let cut = url
+        .char_indices()
+        .nth(DISCOVER_MAX_PAGE_URL_CHARS)
+        .map(|(index, _)| index)
+        .unwrap_or(url.len());
+    Some(url[..cut].to_string())
+}
+
+/// `scheme://user:pass@host/path` → `scheme://host/path`; anything else unchanged.
+///
+/// Only the authority is touched, and only up to its first `/`: an `@` later in the
+/// path is data, and a URL without `://` has no authority to rewrite.
+fn strip_url_userinfo(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_string();
+    };
+    let authority_end = rest.find('/').unwrap_or(rest.len());
+    let (authority, path) = rest.split_at(authority_end);
+    let Some((_, host)) = authority.rsplit_once('@') else {
+        return url.to_string();
+    };
+    format!("{scheme}://{host}{path}")
 }
 
 /// Cheap localhost TCP probe, used when the HTTP request to a listening port did
@@ -6220,6 +6289,9 @@ pub struct DiscoveredBrowser {
     pub browser: Option<String>,
     /// Page targets the endpoint lists; `None` when it did not answer.
     pub page_targets: Option<usize>,
+    /// URLs of up to 5 pages the endpoint lists, query and fragment stripped.
+    /// Empty when it did not answer or lists no page.
+    pub page_urls: Vec<String>,
 }
 
 impl DiscoveredBrowser {
@@ -6293,6 +6365,7 @@ pub fn discover_debuggable_browsers() -> Vec<DiscoveredBrowser> {
             reachable: probe.http_discovery,
             browser: probe.browser,
             page_targets: probe.page_targets,
+            page_urls: probe.page_urls,
         });
     }
 
@@ -6301,7 +6374,7 @@ pub fn discover_debuggable_browsers() -> Vec<DiscoveredBrowser> {
 }
 
 /// One row in the system browser inventory produced by
-/// [discover_system_browser_inventory].
+/// [system_browser_inventory_from].
 #[derive(Debug, Clone)]
 pub struct SystemBrowserRow {
     /// Family label used everywhere in Browser4 — `chrome`, `edge`, `firefox`,
@@ -6338,36 +6411,30 @@ pub struct SystemBrowserRow {
     pub user_data_dirs: Vec<String>,
 }
 
-/// Enumerate every browser family Browser4 cares about and report its state:
-/// installed or not, running or not, debug port(s), reachability, CDP identity,
-/// and page target count.  This is the inventory that powers `list --browsers`.
-///
-/// The function is **blocking** — it spawns a PowerShell process on Windows
-/// (`Get-CimInstance Win32_Process`) and a `ps` on Unix to count running
-/// processes, plus an HTTP probe per candidate debug port.  Callers that sit
-/// on the async runtime should wrap it in `spawn_blocking`, just like
-/// `discover_debuggable_browsers` already is in `attach --list`.
-pub fn discover_system_browser_inventory() -> Vec<SystemBrowserRow> {
-    // Families Browser4 actually cares about.  `browser_processes_command_lines`
-    // keys off process names, which are consistent across Windows/Unix for the
-    // Chrome/Edge/Ego families.
-    struct FamilySpec {
-        label: &'static str,
-        process_names: &'static [&'static str],
-        find_installed: fn() -> Option<PathBuf>,
-    }
-    let families: &[FamilySpec] = &[
-        FamilySpec {
+/// One browser family the system inventory reports: how to recognize its
+/// processes and where to look for its binary.
+pub struct SystemBrowserFamily {
+    label: &'static str,
+    process_names: &'static [&'static str],
+    find_installed: fn() -> Option<PathBuf>,
+}
+
+/// Families Browser4 actually cares about.  `browser_processes_command_lines`
+/// keys off process names, which are consistent across Windows/Unix for the
+/// Chrome/Edge/Ego families.
+pub fn system_browser_families() -> &'static [SystemBrowserFamily] {
+    &[
+        SystemBrowserFamily {
             label: "chrome",
             process_names: &["chrome", "chromium", "google-chrome", "google chrome"],
             find_installed: find_chrome_executable,
         },
-        FamilySpec {
+        SystemBrowserFamily {
             label: "edge",
             process_names: &["msedge", "Microsoft Edge", "microsoft-edge"],
             find_installed: find_edge_executable,
         },
-        FamilySpec {
+        SystemBrowserFamily {
             label: "firefox",
             process_names: &["firefox"],
             find_installed: || -> Option<PathBuf> {
@@ -6386,7 +6453,7 @@ pub fn discover_system_browser_inventory() -> Vec<SystemBrowserRow> {
                 find_in_path("firefox")
             },
         },
-        FamilySpec {
+        SystemBrowserFamily {
             label: "ego-lite",
             process_names: &["ego"],
             find_installed: || -> Option<PathBuf> {
@@ -6410,19 +6477,32 @@ pub fn discover_system_browser_inventory() -> Vec<SystemBrowserRow> {
                 find_in_path("ego")
             },
         },
-    ];
+    ]
+}
 
-    // One OS query for all browser process names combined — far cheaper than
-    // one spawn per family.
-    let all_process_names: Vec<&str> = families
+/// Process names every family in [system_browser_families] runs under — what
+/// [browser_processes_command_lines] has to be asked for.
+pub fn system_browser_process_names() -> Vec<&'static str> {
+    system_browser_families()
         .iter()
-        .flat_map(|f| f.process_names.iter().copied())
-        .collect();
-    let process_lines = browser_processes_command_lines(&all_process_names);
+        .flat_map(|family| family.process_names.iter().copied())
+        .collect()
+}
 
-    // The debuggable browsers discovered below are keyed by port, but we also
-    // want them grouped by family for the inventory.
-    let debuggable = discover_debuggable_browsers();
+/// The family rows of the system browser inventory: installed or not, running
+/// or not, debug port(s), reachability, CDP identity, and page target count —
+/// the inventory behind `list --browsers`.
+///
+/// Both inputs come from the caller because other callers share them:
+/// `process_lines` is what [browser_processes_command_lines] returned for
+/// [system_browser_process_names], and `debuggable` is what
+/// [discover_debuggable_browsers] returned.  Collecting either one here again
+/// is what made `discover` pay for three OS process queries.
+pub fn system_browser_inventory_from(
+    process_lines: &[String],
+    debuggable: &[DiscoveredBrowser],
+) -> Vec<SystemBrowserRow> {
+    let families = system_browser_families();
 
     let mut rows: Vec<SystemBrowserRow> = families
         .iter()
@@ -11559,7 +11639,14 @@ mod tests {
         }
         let _ = child.kill();
         let _ = child.wait();
-        assert!(!report.is_empty(), "the console probe did not run");
+        // The reported failure used to be only "the probe did not run", which said nothing about
+        // *why* (a spawn failure, a panicking probe child and a slow machine looked alike). The
+        // probe's own log is the evidence; it is small and lives in the temp dir.
+        let probe_log = fs::read_to_string(&log_path).unwrap_or_default();
+        assert!(
+            !report.is_empty(),
+            "the console probe did not run; probe log:\n{probe_log}"
+        );
         report
     }
 
@@ -15911,8 +15998,9 @@ mod tests {
         } else if path.starts_with("/json") && discovery_ok {
             let pages = (0..page_targets)
                 .map(|index| {
+                    // A query and a fragment on every page: `page_urls` must drop both.
                     format!(
-                        r#"{{"id":"p{index}","type":"page","title":"t","url":"about:blank"}}"#
+                        r#"{{"id":"p{index}","type":"page","title":"t","url":"https://example.test/p{index}?token=secret#frag"}}"#
                     )
                 })
                 .collect::<Vec<_>>()
@@ -15952,6 +16040,7 @@ mod tests {
             version_status,
             browser: browser.map(|value| value.to_string()),
             page_targets,
+            page_urls: Vec::new(),
             browser_ws_url: None,
         }
     }
@@ -15971,6 +16060,7 @@ mod tests {
             version_status: Some(404),
             browser: None,
             page_targets: None,
+            page_urls: Vec::new(),
             browser_ws_url: browser_ws_path.map(|path| format!("ws://localhost:{port}{path}")),
         }
     }
@@ -16221,10 +16311,150 @@ mod tests {
         assert_eq!(Some(200), probe.version_status);
         assert_eq!(Some("Chrome/Test".to_string()), probe.browser);
         assert_eq!(Some(2), probe.page_targets);
+        // The pages' URLs without query and fragment: what `discover` shows so an
+        // agent can tell which browser already has the target site open.
+        assert_eq!(
+            vec![
+                "https://example.test/p0".to_string(),
+                "https://example.test/p1".to_string()
+            ],
+            probe.page_urls
+        );
         assert!(probe.attachable());
         assert!(!probe.websocket_only());
         // The stub publishes no webSocketDebuggerUrl, so no socket is known.
         assert_eq!(None, probe.browser_ws_url);
+    }
+
+    #[test]
+    fn page_targets_of_counts_pages_and_keeps_five_stripped_urls() {
+        let listing = serde_json::json!([
+            {"type": "browser", "url": "devtools://devtools/bundled/inspector.html"},
+            {"type": "page", "url": "https://a.test/one?token=secret#top"},
+            {"type": "page", "url": "https://a.test/two#"},
+            {"type": "page", "url": "https://a.test/three?q=1"},
+            {"type": "service_worker", "url": "https://a.test/sw.js"},
+            {"type": "page", "url": "https://a.test/four"},
+            {"type": "page", "url": "https://a.test/five"},
+            {"type": "page", "url": "https://a.test/six"},
+            {"type": "page", "url": "   "},
+            {"type": "page"},
+        ]);
+
+        let (page_targets, page_urls) = page_targets_of(&listing);
+
+        assert_eq!(8, page_targets, "every page counts, the blank one included");
+        assert_eq!(
+            vec![
+                "https://a.test/one".to_string(),
+                "https://a.test/two".to_string(),
+                "https://a.test/three".to_string(),
+                "https://a.test/four".to_string(),
+                "https://a.test/five".to_string(),
+            ],
+            page_urls,
+            "at most five, query and fragment dropped, non-pages skipped"
+        );
+    }
+
+    #[test]
+    fn page_targets_of_cuts_a_long_url_on_a_character_boundary() {
+        let long = format!("https://a.test/{}", "é".repeat(DISCOVER_MAX_PAGE_URL_CHARS));
+        let (page_targets, page_urls) = page_targets_of(&serde_json::json!([
+            {"type": "page", "url": long}
+        ]));
+
+        assert_eq!(1, page_targets);
+        assert_eq!(DISCOVER_MAX_PAGE_URL_CHARS, page_urls[0].chars().count());
+        assert!(page_urls[0].starts_with("https://a.test/"));
+
+        // Not a JSON array: nothing listed.
+        assert_eq!((0, Vec::<String>::new()), page_targets_of(&serde_json::json!({})));
+    }
+
+    #[test]
+    fn page_urls_carry_no_credential_bearing_part() {
+        // These URLs are the user's own tabs and end up in an agent prompt and in
+        // logs: the query (session tokens), the fragment and embedded credentials
+        // must all be gone before they leave the machine.
+        assert_eq!(
+            Some("http://router.local/admin".to_string()),
+            page_url_without_query("http://admin:pw@router.local/admin?token=secret#top")
+        );
+        // An `@` later in the path is data, not userinfo.
+        assert_eq!(
+            Some("https://x.com/@someone/posts".to_string()),
+            page_url_without_query("https://x.com/@someone/posts")
+        );
+        // A URL with no scheme has no authority to rewrite.
+        assert_eq!(Some("about:blank".to_string()), page_url_without_query("about:blank"));
+        // Blank is nothing to report; an over-long path is still cut.
+        assert_eq!(None, page_url_without_query("   "));
+        let long = format!("https://u:p@a.test/{}", "x".repeat(DISCOVER_MAX_PAGE_URL_CHARS * 2));
+        let cut = page_url_without_query(&long).unwrap();
+        assert_eq!(DISCOVER_MAX_PAGE_URL_CHARS, cut.chars().count());
+        assert!(cut.starts_with("https://a.test/"), "userinfo must not eat the budget: {cut}");
+    }
+
+    /// A discovered browser as `discover_debuggable_browsers` reports it; only
+    /// the Chrome family answers on this endpoint.
+    fn a_discovered_browser(family: &'static str, port: u16) -> DiscoveredBrowser {
+        DiscoveredBrowser {
+            family,
+            port,
+            user_data_dir: None,
+            reachable: family == "chrome",
+            browser: Some("Chrome/141.0.7390.55".to_string()),
+            page_targets: Some(3),
+            page_urls: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn system_browser_process_names_covers_every_family() {
+        let names = system_browser_process_names();
+
+        for family in system_browser_families() {
+            for name in family.process_names {
+                assert!(names.contains(name), "{name} is missing from the OS query");
+            }
+        }
+    }
+
+    #[test]
+    fn system_browser_inventory_groups_the_given_inputs_by_family() {
+        let chrome = r#""C:\Program Files\Google\Chrome\Application\chrome.exe" --remote-debugging-port=9222 --user-data-dir=C:\profiles\chrome""#;
+        let edge = r#""C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --user-data-dir=C:\profiles\edge""#;
+        let debuggable = vec![
+            a_discovered_browser("chrome", 9222),
+            a_discovered_browser("unknown", 9333),
+        ];
+
+        let rows =
+            system_browser_inventory_from(&[chrome.to_string(), edge.to_string()], &debuggable);
+        let row = |family: &str| {
+            rows.iter()
+                .find(|row| row.family == family)
+                .unwrap_or_else(|| panic!("no {family} row"))
+        };
+
+        // The debug port lands on the family the command line names.
+        assert_eq!(row("chrome").debug_ports, vec![9222]);
+        assert!(row("chrome").cdp_reachable);
+        assert_eq!(
+            row("chrome").cdp_identity.as_deref(),
+            Some("Chrome/141.0.7390.55")
+        );
+        assert_eq!(row("edge").running_processes, 1);
+        assert!(row("edge").debug_ports.is_empty());
+        assert!(!row("edge").cdp_reachable);
+        assert_eq!(row("firefox").running_processes, 0);
+
+        // A browser no family claims gets a row of its own.
+        let unknown = rows.last().unwrap();
+        assert_eq!(unknown.family, "unknown");
+        assert_eq!(unknown.debug_ports, vec![9333]);
+        assert!(!unknown.cdp_reachable);
     }
 
     #[test]
