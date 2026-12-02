@@ -161,7 +161,7 @@ When a skill provides resources that can disturb the user — browsers, processe
 
 **Scope:** applies to any skill that can launch, create, or start something the user did not explicitly ask to be started. Browser automation is the canonical case (see SKILL.md §1 Core Loop and §2 Browser Source & Connection), but the principle generalizes to: background processes, visible UI elements, system-wide file writes, network daemons, and any other resource the user must later clean up or acknowledge.
 
-**Two independent disturbance dimensions — effective tier = maximum of the two:**
+**Two independent disturbance dimensions, combined by a precedence order — never by a maximum score:**
 
 #### Dimension A: Resource Creation
 
@@ -182,38 +182,54 @@ Who did the user **explicitly authorize** the agent to touch? The agent must nev
 | 🟢 Authorized | The resource exists for automation: a dedicated CDP browser (`--user-data-dir=automation-profile`), a Browser4-managed session, a cloud browser, an Electron app. The user knows it exists. |
 | 🟡 Risky | The resource is the user's daily-use tool (their default Chrome/Edge profile, their normal terminal, their personal desktop). The user did **not** authorize the agent to observe or control it. Touching it creates behavioral disturbance: new tabs open, existing pages scroll, screenshots of unrelated content, relay artifacts the user later cleans up. |
 
-#### Effective disturbance tier
+#### Precedence order, not a combined score
 
-The two dimensions **do not compensate**. A path with Resource 🟢 + Authorization 🟡 is **not** 🟢 — it is the higher of the two. Only when both dimensions are 🟢 does the path earn the 🟢 effective tier.
+The two dimensions are **not** added or averaged. Flattening them into one "effective tier" makes a
+zero-cost hijack and a new dedicated process look equally acceptable, which is how wrong picks get
+justified. They are applied as an ordered list instead — a later rule never overrides an earlier one:
 
-| Example | Resource A | Auth B | Effective |
+| # | Rule |
+|---|---|
+| 1 | The resource the user explicitly named — use it, or report why it failed |
+| 2 | Authorization: never touch a resource that belongs to the user's daily workflow unless the task needs what only it holds |
+| 3 | Task requirements: existing login state, page state that must survive, isolation, capability |
+| 4 | Resource reuse: something authorized that already satisfies 1–3 |
+| 5 | Cost: processes, windows, files — only once 1–4 are satisfied |
+
+| Example | Resource A | Auth B | Where it sits |
 |---------|-----------|--------|-----------|
-| `attach --cdp` on a browser started with a dedicated `--user-data-dir` | 🟢 Zero | 🟢 Authorized | **🟢** Best |
-| `goto` on an existing Browser4 session | 🟡 Low | 🟢 Authorized | **🟡** Acceptable |
-| `open --headless` (new invisible browser) | 🔴 Medium+ | 🟢 Authorized (creating for automation) | **🟡** Acceptable — invisible to the user |
-| `attach --extension` on the user's daily Chrome/Edge | 🟢 Zero | 🟡 Risky (hijacks daily browser) | **🟡** Acceptable **only when the task requires the user's logged-in state** — otherwise the behavioral cost exceeds the resource savings |
-| `open --headed` (new visible window) | 🔴 Medium+ | 🟢 Authorized | **🔴** Use only when user asks or a human must act |
+| `attach --cdp` on a browser started with a dedicated `--user-data-dir` | 🟢 Zero | 🟢 Authorized | Rule 4 — the default reuse choice |
+| `goto` on an existing Browser4 session | 🟡 Low | 🟢 Authorized | Rule 4 — reuse the session that already has the cookies |
+| `open --headless` (new invisible browser) | 🔴 Medium+ | 🟢 Authorized (creating for automation) | Rule 5 — the acceptable cost when nothing is reusable |
+| `attach --extension` on the user's daily Chrome/Edge | 🟢 Zero | 🟡 Risky (hijacks daily browser) | Rule 3 only — **and only when the task requires the user's logged-in state**; rule 2 forbids it otherwise |
+| `open --headed` (new visible window) | 🔴 Medium+ | 🟢 Authorized | Rule 5 — only when the user asks or a human must act |
 
-**This table resolves the apparent contradiction:** `attach --extension` looks 🟢 on the resource dimension (no new process) but is actually 🟡 effective because it risks behavioral disturbance on the user's daily browser. For a task that does **not** need login state, `open --headless` (🔴 on resource but 🟡 effective) is preferable — it keeps its behavioral footprint at zero at the cost of one background process.
+**This table resolves the apparent contradiction:** `attach --extension` looks 🟢 on the resource
+dimension (no new process) but drives a user-owned resource, so it is a rule-3 decision and cannot
+be reachable for a task that needs no login. For such a task `open --headless` is the right pick: a
+new process with a zero behavioral footprint, rather than a zero-cost process that disturbs the
+user's browser.
 
-**Decision rule:** agent evaluates paths by **effective tier** (max of resource and authorization), then picks the first effective tier that can satisfy all task requirements. Within the same effective tier, paths are equivalent — pick the one that is fastest or simplest. A path with a lower effective tier is always better than any path with a higher one, regardless of task-specific convenience.
+**Decision rule:** walk rules 1 → 5 and take the first path that satisfies every earlier rule and all
+task requirements. Resource savings never compensate an authorization cost, and "the task might need
+a login" never promotes a user-owned resource — verify the login first, then decide.
 
-**Task requirements that can force a higher effective tier:**
+**Task requirements that raise the floor:**
 
-| Requirement | Forces a higher tier because… |
+| Requirement | Why the floor rises |
 |-------------|------------------------------|
-| User's logged-in state needed | Only `attach --extension` gives the default profile; the agent must accept the 🟡 authorization risk rather than silently losing the user's login state on an isolated profile |
-| Human must act (login/CAPTCHA/QR) | Requires visible window → `--headed` (🔴 resource) |
-| Anti-detection / fingerprint isolation | May require a dedicated browser (`ego-lite`) — new process (🔴 resource) but justified |
+| User's logged-in state needed | Only `attach --extension` gives the default profile; that is what makes rule 3 reachable instead of rule 4 |
+| Human must act (login/CAPTCHA/QR) | Requires visible window → `--headed` (rule 5, with a stated reason) |
+| Anti-detection / fingerprint isolation | May require a dedicated browser (`ego-lite`) — new process, justified under rule 3 |
 
-If no 🟢 or 🟡-effective path satisfies all requirements, the agent must escalate to 🔴 and **tell the user why**.
+If no path satisfies the earlier rules and all requirements, the agent must escalate to the next rule and **tell the user why**.
 
 **Mandatory implementation in SKILL.md:**
 
 1. **The top of §1 Core Loop** must declare this as the first principle in its "Keep these in mind" block, before any other rule (headless default, backend behavior, etc.). The declaration must use the word **"disturbance"** or **"disturb"**.
 2. **The §0 DISCOVER step** (or its equivalent) must carry a one-line PURPOSE comment that explicitly ties it to minimizing disturbance — DISCOVER exists so the agent knows what is already there before it launches anything new.
 3. **The connection/source decision table** (in §2 Key Concepts or §4 Decision Trees) must have a **disturbance dimension** that covers **both** resource creation **and** authorization risk (two separate columns, or one column that names both tiers).
-4. **The decision tree root** must branch on effective tier ordering and **explicitly differentiate** between "attach to user's daily browser (authorization 🟡)" and "attach to a dedicated automation browser (authorization 🟢)".
+4. **The decision tree root** must branch on the rule order and **explicitly differentiate** between "attach to user's daily browser (authorization 🟡, rule 3)" and "attach to a dedicated automation browser (authorization 🟢, rule 4)".
 5. **§5 Critical Warnings** must carry at least two rows: one for "launching when something already exists" (resource dimension), and one for "hijacking user's daily browser when a dedicated one would work" (authorization dimension). Both rows must name the specific disturbance consequence.
 
 **Anti-patterns this principle rules out:**
@@ -221,7 +237,7 @@ If no 🟢 or 🟡-effective path satisfies all requirements, the agent must esc
 - Skipping DISCOVER and going straight to `open` (resource 🔴 when 🟢 or 🟡 existed)
 - `close` + `open` when `goto` on an existing session would have worked (resource 🔴 when 🟡 existed)
 - `attach --extension` to the user's daily Chrome when the task does **not** need login state (authorization 🟡 risk for zero benefit — should have used `attach --cdp` on a dedicated browser or `open --headless`)
-- `attach --cdp` on a browser that has its own isolated profile when the task **does** need the user's logged-in state (resource 🟢 + authorization 🟢 = effective 🟢, but fails the login-state requirement — should have used `attach --extension`)
+- `attach --cdp` on a browser that has its own isolated profile when the task **does** need the user's logged-in state (it satisfies rule 4 but fails a rule-3 requirement — should have used `attach --extension`)
 - Launching `--headed` when `--headless` works (visible window = resource 🔴 when 🟡 is achievable)
 - Treating attach and goto as "equivalent to 🟢" without checking whether the target is dedicated for automation
 

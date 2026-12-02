@@ -105,6 +105,7 @@ Beyond the step types above, `--ndjson` forwards the **decision events** and the
 | `nudge` | the engine injected a correction | `kind=coding` (`readOnlyRounds`, `mutations`) or `kind=budget` (`percent`, `consumed`, `limit`) |
 | `isolation.merge` | the worktree merge was applied or refused | `decision`, `changedFiles`, `reason` |
 | `access.requested` / `access.resolved` | a `coding.requestAccess` is waiting / was answered | `requestId`, `effect`, `target`, `reason`, `requestedBy` / `decision`, `expiresAt` |
+| `browser.channel.selected` | `b4.selectChannel` succeeded and the gate opened | `policyVersion`, `action` (`reuse`/`attach`/`open`), `target` (e.g. `cdp:9222`), `command`, `reason` (redacted) |
 | `steer` / `follow_up` | a typed line was delivered | `inputIds` — the `inputId` the input call answered with |
 
 `round.start` also carries the progress gauges `mutations` (cumulative file mutations, a **gauge**, not a delta) and `readOnlyRounds` (consecutive rounds that changed no file). "Hundreds of tool calls, `mutations: 0`" is the earliest reliable sign a run will not converge. Every step now also carries `schemaVersion`, and the `detail` payload is bounded (strings ~240 chars, ≤12 keys, ≤20 items, ≤2 levels, ≤4 KB) with `detail.truncated=true` whenever it had to be cut.

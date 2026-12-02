@@ -136,6 +136,90 @@ age (`b4w recover --status` lists them, `b4w recover --prune --force` removes th
 deliberately). `--resume` therefore continues in the interrupted task's own tree, and
 fails with a clear message if that tree is gone — it never silently starts a fresh one.
 
+### Browser channel selection (mandatory)
+
+Which browser a browsing task drives is a decision the task makes explicitly, before it drives
+anything. Left to itself, the first `b4.run("goto …")` of a task launched a fresh headless Chrome
+on the unnamed session slot — whether to attach first, and which session already held the login,
+depended on the model remembering to run `discover`. The engine now runs that step itself:
+
+1. **The environment is collected first.** Before the first model round the backend runs
+   `browser4-cli discover` (same backend, same session namespace as `b4.run`, with its own 30 s
+   deadline and a 45 s outer bound) and puts the listing — CDP-ready browsers, browser families,
+   managed sessions — into the system prompt. Each CDP browser reports `CDP: connected|unreachable`
+   and `PROFILE` / `OWNERSHIP` / `MUTABILITY` plus a host-scoped `SITE_AUTH` line (the hosts it has
+   a page open on). Those are separate facts: `CDP: connected` says the endpoint answers, not that
+   any site is logged in; `unreachable` is a process that outlived its debug listener (listed for
+   diagnosis, not attachable, not retryable); `SITE_AUTH: unknown` is not "logged out"; a failed
+   or timed-out listing becomes one `environment unavailable: …` line; the task is not stopped.
+2. **The model picks the channel in one call:** `b4.selectChannel(command, reason)`.
+
+   | `command` | Use it when |
+   |---|---|
+   | `reuse` | the task needs no browser of its own (a command that starts its own, e.g. `swarm`), or the session the task was given is already the right one — nothing is attached or opened |
+   | `attach --cdp <port>` / `attach --extension` | an existing browser already holds what the task needs |
+   | `open [--headless\|--headed] <url>` | nothing to attach to — the last resort |
+
+   **A channel the task text names wins.** When the task says which browser, port, session or
+   window to use (`use 9222`, "the Chrome I'm logged into", a visible window, `-s work`), the
+   command must be exactly that; the recommendation at the end of the listing is a fallback for
+   a task that names none. When the task and the listing disagree, `reason` quotes the user's
+   own words.
+
+   The rest of the choice follows a fixed precedence — a later rule never overrides an earlier
+   one, and efficiency never buys away authorization:
+
+   | # | Rule | Effect |
+   |---|---|---|
+   | 1 | Explicit user instruction | use that channel exactly, or report why it failed |
+   | 2 | Authorization | never take over a `OWNERSHIP=user` browser for a task that does not need its logins |
+   | 3 | Task requirements | existing login, page state that must survive, profile isolation, capabilities |
+   | 4 | Resource reuse | an authorized dedicated browser or a healthy managed session that satisfies 1–3 |
+   | 5 | Cost | processes and connections, only once 1–4 are satisfied |
+
+   Authentication is verified with low interference: read the `SITE_AUTH` hosts and the open
+   pages instead of navigating, refreshing or submitting a form to find out whether a site is
+   logged in. A dedicated browser whose login state is merely unknown is not a reason to switch
+   to the user's daily browser.
+
+   A global `-s <name>` may precede the command. `reason` names what in the task or the
+   listing makes this the channel; it is the audit record of the choice. The command is awaited to
+   the end of its timeout and never handed back as a job.
+3. **Only a successful command unlocks the gate.** Until then `b4.run` and `b4.batch` answer
+   `PERMISSION_DENIED | code=CHANNEL_NOT_SELECTED` for everything except read-only probes
+   (`discover`, `attach --list`, `list`, `status`, `version`, `help`, any `--help`) and `close`. A
+   failed `attach` (slot taken, port closed) keeps the gate closed and returns the CLI's error
+   plus one typed `[channel-failure code=…]` line:
+
+   | Code | Means | What to do |
+   |---|---|---|
+   | `CDP_CONNECTION_FAILED` | port closed, refused, timed out | re-probe with `discover`, retry **the same** channel |
+   | `CHANNEL_NOT_FOUND` | unknown/unsupported channel | re-probe, pick from the new listing |
+   | `RESOURCE_BUSY` | unnamed slot taken | `close` first, or bind a named session (`-s <name>`) |
+   | `AUTH_INSUFFICIENT` | this browser has no route to the login (e.g. the extension relay is not installed there) | pick a channel that already holds the login, or report it as out of reach |
+   | `CHANNEL_SELECTION_FAILED` | anything else | read the error and fix the command |
+
+   A technical failure may be retried on the same channel; an authorization failure may not be
+   routed around by picking another browser. A command chain (`;`, `&&`, `|`) or
+   a parenthesised command (`eval (browser4-cli open …)`) counts as one command per separator: it
+   is refused until the channel is selected, because its later commands would otherwise hide
+   behind the first one — `b4.batch` is the way to run several commands.
+4. **`attach` and `open` exist only in `b4.selectChannel`** — for the first choice and for every
+   later switch; `b4.run` refuses them with `code=COMMAND_NOT_ALLOWED` before and after a
+   selection. To switch browsers mid-task, `close` first (it releases the unnamed slot), then call
+   `b4.selectChannel` again with a new reason.
+
+`selectChannel` is an ordinary tool call in the step stream, so `agent run -i`, `agent status`
+and the web console show it like any other step. Each successful selection also writes one
+structured JSON log line (`browser.channel.selection {"policyVersion":"1.0","taskId":…,
+"selection":{"action":"attach","target":"cdp:9222",…},"reason":…}`) **and** one
+`browser.channel.selected` step on the task's own log — same decision, `reason` redacted — so
+selections can be audited and grouped per channel (`agent trace`, the console). A literal
+`browser4-cli …` call through `coding.shell` is judged by the same gate, so it is no way around
+it (best effort: the program name in a command line and inside an inline script body, but not in
+a script *file* it would have to read). `--resume` walks the flow again (usually `reuse`);
+`--coding` tasks are exempt. Set `browser4.agent.channelSelection.enabled=false` on the backend to restore the old behaviour.
+
 ### Cost control (`--token-budget`, `--follow` usage lines)
 
 A run is capped at `agent.token.budget.total` (**5M cache-miss tokens** by default) and aborts with `TOKEN_BUDGET` before it can burn unbounded provider credits. The cap counts **cache-miss prompt tokens + output tokens**: prompt-cache reads cost ~10% of the input price and are *not* charged, so a long loop that re-sends a mostly cached prefix no longer aborts a run that actually costs little. Uncached prompt (Anthropic's cache *writes* included) and output stay charged; a provider that reports no cache details charges its whole prompt — an unknown cache is never treated as a hit. Two different knobs:

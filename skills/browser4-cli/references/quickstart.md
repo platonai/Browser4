@@ -16,23 +16,24 @@ source: ../SKILL.md
 ## Core Loop
 
 ```
-0. DISCOVER    browser4-cli discover                 # → inventory + P7 recommendation (run BEFORE every browser task)
+0. DISCOVER    browser4-cli discover                 # → inventory + recommended channel (run BEFORE every browser task)
               # Three read-only probes — launches nothing, returns in seconds:
-              browser4-cli attach --list              # CDP browsers + profile dir + auth tier
+              browser4-cli attach --list              # CDP browsers + profile dir (dedicated vs default profile)
               browser4-cli list                       # existing Browser4 sessions + health
               browser4-cli status                      # default session details
-1. CHOOSE      Pick the LOWEST effective tier that works — two dimensions:
+1. CHOOSE      Walk the precedence top to bottom — a later rule never overrides an earlier one:
+              1. the channel the task names  2. authorization  3. task needs  4. reuse  5. cost
               │
               ├─ NO logins needed (public pages, docs, prices, search results)
-              │   ├─ 🟢 discover shows DEDICATED automation browser → attach --cdp <port>
-              │   ├─ 🟡 healthy Browser4 session already drove this site → -s <name> goto <url>
-              │   ├─ 🟡 nothing reusable → open --headless <url>
-              │   └─ ✗ NEVER attach --extension here — hijacks user's daily browser for nothing
+              │   ├─ discover shows OWNERSHIP=automation browser → attach --cdp <port>     (rule 4: reuse)
+              │   ├─ healthy Browser4 session already drove this site → -s <name> goto <url>
+              │   ├─ nothing reusable → open --headless <url>                              (rule 5: cost)
+              │   └─ ✗ NEVER attach --extension here — rule 2 forbids driving the user's daily browser for nothing
               │
               └─ YES logins needed (dashboards, mail, authenticated pages)
-                  ├─ 🟢 dedicated CDP browser already holds login → attach --cdp <port>
-                  ├─ 🟡 named managed session was logged in here before → -s <name> goto <url>
-                  ├─ 🟡 login lives in user's daily browser ONLY → attach --extension [channel]
+                  ├─ SITE_AUTH shows the host on a dedicated CDP browser → attach --cdp <port>
+                  ├─ named managed session was logged in here before → -s <name> goto <url>
+                  ├─ login lives in user's daily browser ONLY → attach --extension [channel]
                   └─ ✗ no login anywhere → open --headed, let human log in once, persist it
 2. SNAPSHOT    browser4-cli snapshot -v 0           # read the page, get refs (e5/e12...)
 3. INTERACT    browser4-cli click <ref> | fill <ref> "<value>" | press Enter
@@ -42,15 +43,15 @@ source: ../SKILL.md
 
 **DISCOVER is mandatory (Minimize User Disturbance — top rule).** Skipping it means you may `open` a brand-new anonymous browser in front of a site where someone is already logged in (disturbance + login wall), or launch a fourth session when three are already running. Every connection method below DISCOVER is read-only — it launches no browser and creates no session.
 
-**Connection method effective tiers** (resource creation × authorization → effective = worse of the two):
+**Connection methods against the §1 precedence** (the 🟢/🟡 columns are the two raw dimensions; the last column says where each method sits in the order — a 🟢 resource never outranks an authorization problem):
 
-| Method | Resource | Auth | Effective | Pick when |
+| Method | Resource | Authorization | Position in the order | Pick when |
 |---|---|---|---|---|
-| `attach --cdp <port>` on dedicated browser | 🟢 | 🟢 | 🟢 | Dedicated automation browser exists |
-| `-s <name> goto <url>` (reuse session) | 🟡 | 🟢 | 🟡 | Browser4 session already drove this site |
-| `open --headless <url>` | 🔴 | 🟢 | 🟡 | No existing browser, no logins needed |
-| `attach --extension [channel]` | 🟢 | 🟡 | 🟡 | **Only** when login lives nowhere but user's daily browser |
-| `open --headed <url>` | 🔴 | 🟢 | 🔴 | User asks for visible, human must act, or anti-bot escalation |
+| `attach --cdp <port>` on dedicated browser | 🟢 | 🟢 automation | 4th — reuse | Dedicated automation browser exists |
+| `-s <name> goto <url>` (reuse session) | 🟡 | 🟢 Browser4-managed | 4th — reuse | Browser4 session already drove this site |
+| `open --headless <url>` | 🔴 | 🟢 automation | 5th — cost | No existing browser, no logins needed |
+| `attach --extension [channel]` | 🟢 | 🟡 user-owned | 3rd — only if the login lives nowhere else | **Only** when login lives nowhere but user's daily browser |
+| `open --headed <url>` | 🔴 | 🟢 automation | 5th — cost | User asks for visible, human must act, or anti-bot escalation |
 
 `attach` never launches a browser — if the target isn't running, it fails loudly (no silent start, no lost login state). Chrome refuses debug ports on its default profile, so `attach --cdp` always connects to an isolated profile with no shared logins; `attach --extension` is the **only** path to Chrome's default profile logins.
 
@@ -145,6 +146,7 @@ refs are temporary handles: any interaction (click/fill/type/press/select/check/
 - **Session reuse**: `--headless` / `--headed` only apply when creating a new session; running sessions ignore them with a warning.
 - **`-s <name>` goes BEFORE the command**, like every other global flag: `browser4-cli -s job-1 open …`. Written after the command it is rejected as an unexpected positional argument (`unknown option -s for 'open'`), which reads like a broken option rather than a position rule.
 - **When driving the CLI through `b4.run` (agent runs), lifecycle commands are refused**: `stop`, `close all`, `kill all`, `install`, `uninstall`, `upgrade`, `delete data` and `doctor --fix` would stop or rewrite the backend executing the task, so `b4.run` answers `PERMISSION_DENIED | code=COMMAND_NOT_ALLOWED`. Report the blocker in `system.taskComplete(problems=[...])` instead of retrying — a retried `stop` never helps, and the old failure mode was the task killing its own backend.
+- **Inside `agent run`, `attach` and `open` go through `b4.selectChannel(command, reason)`**, never `b4.run`: the engine collects `browser4-cli discover` before the first model round, and `b4.run` / `b4.batch` answer `PERMISSION_DENIED | code=CHANNEL_NOT_SELECTED` until that call succeeds (read-only probes — `discover`, `attach --list`, `list`, `status`, `version`, `help`, any `--help` / `-h` — and `close` stay available). A failed command does not unlock them: fix the command and call again; a later switch uses the same tool with its own reason. [agent.md](agent.md#browser-channel-selection-mandatory)
 - **Spreadsheet output is not supported**: tabular deliverables are **CSV** (or JSONL); an `.xlsx` is an *input* to parse. A "save it as a spreadsheet" request is a documented downgrade — deliver CSV and state the downgrade in `problems`.
 - **A localized marketplace is fixed by OPERATING THE PAGE, not by a header**: landing on a "change language & currency" / `/customer-preferences/` page (or getting Chinese titles for a US task) means the *site* localized for this profile. Open the storefront, `snapshot -v 0` (or `snapshot grep -i "language|currency|English"`), `select`/`click` the language + currency control, then re-snapshot and verify one known product. The choice lands in the browser profile, so the rest of the session (`crawl --session <name>`) inherits it. `?language=en_US`, `set headers Accept-Language` and a hand-written cookie are hints only — on a fresh profile all three left amazon.com on the Chinese interstitial. Never post-process localized values.
 

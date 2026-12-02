@@ -232,15 +232,18 @@ Then verify the connection shows the browser you expect (use `browser4-cli list`
 
 ### 0. Discover a Browser — start with `discover`, fall back to `attach --list`
 
-`browser4-cli discover` is the one-shot entry point: every CDP-ready browser (profile dir + P7 auth tier), every browser-family inventory (debug port + extension status), every managed session (health + last URL), and a **P7 two-dimension recommendation** routing no-login vs login-needed tasks by effective tier. Client-side sections work with no backend and return in seconds.
+`browser4-cli discover` is the one-shot entry point: every CDP-ready browser (with `CDP: connected|unreachable`, `PROFILE` / `OWNERSHIP` / `MUTABILITY` and a host-scoped `SITE_AUTH` line), every browser-family inventory (debug port + extension status), every managed session (health + last URL), and a **recommended channel per task type** stating the order a channel is chosen in. Client-side sections work with no backend and return in seconds.
 
 ```bash
 browser4-cli discover
-#   == CDP-ready browsers ==
-#     PORT  FAMILY  PAGES  PROFILE            AUTH  ATTACH-VIA
-#     9222  chrome  3      dedicated (custom)  🟢 ok  attach --cdp 9222
-#   ... (browser inventory + managed sessions + P7 recommendation) ...
+#     PORT  FAMILY  PAGES  PROFILE             OWNERSHIP   MUTABILITY   ATTACH-VIA
+#     9222  chrome  3      dedicated (custom)  automation  read-write   attach --cdp 9222
+#           CDP: connected · SITE_AUTH: x.com, weibo.com
 ```
+
+The listing continues with the browser inventory, managed sessions and the recommended channel.
+`CDP: connected` only means the endpoint answers, not that a site is logged in; `unreachable` is a
+process that outlived its listener — diagnosed, not retried; `SITE_AUTH: unknown` is not "logged out".
 
 For only the raw CDP scan, use `attach --list` — the client-side probe that `discover` calls internally:
 
