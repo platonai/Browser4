@@ -270,6 +270,17 @@ data class AgentTaskEvent(
         /** A pending access request was approved or denied (`detail`: `requestId`, `decision`, `reason`). */
         const val TYPE_ACCESS_RESOLVED = "access.resolved"
 
+        /**
+         * A browsing task selected the browser channel it drives (`detail`: `policyVersion`,
+         * `action`, `target`, `command`, `reason`, `at`).
+         *
+         * The same decision `b4.selectChannel` writes to the backend log, recorded on the task's
+         * own step stream so a supervisor or `agent trace` reads it next to the tool calls it
+         * explains — and so per-channel behaviour can be counted per task instead of by parsing
+         * prose out of the log. `reason` is redacted before either sink sees it.
+         */
+        const val TYPE_CHANNEL_SELECTED = "browser.channel.selected"
+
         // ── Post-success side effect: auto skill summary ────────────────────
         //
         // Emitted AFTER `task.done` when `browser4.agent.skill.summary.enabled`

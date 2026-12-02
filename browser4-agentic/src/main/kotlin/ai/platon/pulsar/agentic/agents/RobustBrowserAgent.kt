@@ -20,6 +20,7 @@ import ai.platon.pulsar.agentic.memory.external.ExternalMemoryConfig
 import ai.platon.pulsar.agentic.memory.external.MemoryExternalToolExecutor
 import ai.platon.pulsar.agentic.model.*
 import ai.platon.pulsar.agentic.tools.CustomToolRegistry
+import ai.platon.pulsar.agentic.tools.builtin.CHANNEL_ENVIRONMENT_HARD_TIMEOUT_MS
 import ai.platon.pulsar.agentic.tools.builtin.TaskCompletion
 import ai.platon.pulsar.agentic.tools.langchain4j.ToolExecutionCoordinator
 import ai.platon.pulsar.agentic.tools.langchain4j.ToolSpecificationConverter
@@ -1413,6 +1414,9 @@ open class RobustBrowserAgent(
                     sourceRepo = isolation?.repoRoot,
                 )
             }.getOrNull().orEmpty()
+            // Browser channel selection: the environment the channel is chosen from must be in
+            // the very first request, so it is collected before the system message is built.
+            collectBrowserEnvironment(context.sid)
             messages = buildList {
                 add(SystemMessage.from(cliAgentSystemPrompt() + inheritedSection + memorySection))
                 // The session's earlier conversation, exactly as the model saw it last
@@ -3015,6 +3019,47 @@ open class RobustBrowserAgent(
         digest.take(8).joinToString("") { "%02x".format(it) }
     }.getOrDefault(Integer.toHexString(text.hashCode()))
 
+    /**
+     * Collect the browser environment for the channel-selection gate, before the first model
+     * round.
+     *
+     * Only a run that has the gate armed collects, and only once per run: the result is cached
+     * in the per-task state, so the retries inside this run reuse it instead of running
+     * `discover` again — also when an attempt ended in an `environment unavailable: …` line, so
+     * a hung `discover` is not retried either. The runner arms a fresh state for every task
+     * execution, so a resumed or re-run task collects again.
+     *
+     * Never fails the task. Anything but cancellation — the task being cancelled or steered —
+     * leaves an `environment unavailable: …` line in its place; the gate stays armed and the
+     * model selects on what little it has.
+     *
+     * @param taskId the task the environment is collected for (log attribution only)
+     */
+    private suspend fun collectBrowserEnvironment(taskId: String) {
+        if (codingMode) return
+        val state = agentToolManager.channelSelection ?: return
+        if (state.environment != null) return
+        val startedAt = System.currentTimeMillis()
+        val text = try {
+            // The command's own deadline (CHANNEL_ENVIRONMENT_TIMEOUT_SECONDS) is what usually
+            // ends a slow `discover`: the process manager kills it and returns what it printed.
+            // The outer bound only covers a teardown that hangs past that.
+            withTimeoutOrNull(CHANNEL_ENVIRONMENT_HARD_TIMEOUT_MS) {
+                agentToolManager.b4CliExecutor.channelEnvironment(agentToolManager.codingShell.workspaceRoot)
+            } ?: "environment unavailable: discover did not finish in time"
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn("Browser environment collection failed: {}", e.message)
+            "environment unavailable: ${e.message ?: e.javaClass.simpleName}"
+        }
+        state.environment = text
+        logger.info(
+            "browser environment collected for channel selection: task={} cost={}ms chars={}",
+            taskId, System.currentTimeMillis() - startedAt, text.length
+        )
+    }
+
     /** System prompt for the CLI tool-loop engine: role + resident quick reference + hygiene rules. */
     private fun cliAgentSystemPrompt(): String = buildString {
         val conf = session.sessionConfig
@@ -3059,6 +3104,20 @@ open class RobustBrowserAgent(
                 system.skillDoc("SKILL.md", offset=<n>). Each result header carries
                 offset/nextOffset/totalLength; never load the whole document up front.
                 """.trimIndent()
+            )
+        }
+        // Browser channel selection: the environment collected before the first round plus the
+        // rules — only for a browsing task that has the gate armed. Coding runs are exempt, and
+        // a task without a gate (the switch is off) gets no block at all.
+        agentToolManager.channelSelection?.let { state ->
+            append("\n\n")
+            append(
+                CliAgentPrompt.channelSelection(
+                    codingMode = codingMode,
+                    environment = state.environment,
+                    selectedCommand = state.selection?.command,
+                    selectedReason = state.selection?.reason,
+                )
             )
         }
         append("\n\n")

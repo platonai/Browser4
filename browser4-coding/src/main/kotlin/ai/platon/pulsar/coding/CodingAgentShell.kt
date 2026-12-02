@@ -199,6 +199,20 @@ class CodingAgentShell(
      */
     private val commandAllowedProvider: ((String) -> Boolean)? = null,
     /**
+     * Refusal for a direct `browser4-cli <args>` invocation, or null when the arguments may run.
+     *
+     * The agent gates its `b4` tools on an explicit browser-channel choice; a literal call of
+     * the product's own CLI was the way around that gate. The veto is a callback because this
+     * module cannot depend on the agent that defines the gate: it receives the arguments that
+     * follow the program name and returns the refusal text. `null` (direct construction, the
+     * internal build shell) disables the check.
+     *
+     * Best effort by design: only the literal program name is recognised — also inside an
+     * inline script body, which is validated segment by segment — so a script *file* that calls
+     * the CLI is not seen.
+     */
+    private val productCliChannelVeto: ((args: String) -> String?)? = null,
+    /**
      * The boundary [Authorizer] shared with the file system. When provided, [workspaceBoundaryViolation]
      * pins its request to [CodingComponents.CAP_SHELL_BOUNDARY] (lexical scope + toolchain/launcher
      * exemptions). When null, the instance builds its own boundary authorizer — kept so tests and
@@ -718,6 +732,13 @@ class CodingAgentShell(
         private val PROCESS_KILL_COMMANDS = setOf(
             "taskkill", "tskill", "pskill", "kill", "pkill", "killall", "stop-process", "spps",
         )
+
+        /**
+         * Program names that run the product's own CLI: the binary itself, `b4` (the short name
+         * the installers create next to it) and `b4w`, the source-tree wrapper — spelt `b4w.sh`
+         * on Linux/macOS, where the suffix is not stripped (see [productCliChannelViolation]).
+         */
+        private val PRODUCT_CLI_NAMES = setOf("browser4-cli", "b4", "b4w", "b4w.sh")
 
         /** The pid named by `taskkill /PID 42`, `Stop-Process -Id 42`, `kill -9 42`, … */
         private val PID_ARGUMENT = Regex(
@@ -1475,6 +1496,7 @@ class CodingAgentShell(
                 }
                 processKillViolation(command, programTokens.subList(index, programTokens.size))?.let { return it }
                 bootstrapViolation(command, programTokens, index)?.let { return it }
+                productCliChannelViolation(programTokens, index)?.let { return it }
                 if (base in NETWORK_COMMANDS && !networkAllowed()) {
                     return "'$base' $VETO_NETWORK_DISABLED (inside a shape coding.shell cannot decompose)"
                 }
@@ -2132,6 +2154,21 @@ class CodingAgentShell(
         return null
     }
 
+    /**
+     * Refuse a literal call of the product's own CLI when [productCliChannelVeto] says so.
+     *
+     * Recognised by program name only: `browser4-cli` itself, its short name `b4` and `b4w`,
+     * the source-tree wrapper that runs the same CLI. The arguments after the program are
+     * handed to the veto as one string — quotes are already gone, which is enough for a
+     * decision made on the subcommand. A wrapper subcommand the tier already refuses
+     * (`b4w build`, see [bootstrapViolation]) never reaches this check.
+     */
+    private fun productCliChannelViolation(tokens: List<String>, index: Int): String? {
+        val veto = productCliChannelVeto ?: return null
+        if (normalizeCommandName(tokens[index]) !in PRODUCT_CLI_NAMES) return null
+        return veto(tokens.drop(index + 1).joinToString(" "))
+    }
+
     private fun processKillViolation(command: String, tokens: List<String>): String? {
         if (tokens.isEmpty()) return null
         val base = normalizeCommandName(tokens[0])
@@ -2225,6 +2262,8 @@ class CodingAgentShell(
         processKillViolation(segment, tokens.subList(index, tokens.size))?.let { return it }
         // …and it must not rebuild that runtime either (isolation plan §D8).
         bootstrapViolation(segment, tokens, index)?.let { return it }
+        // …and it must not drive the product's own CLI around the agent's browser-channel gate.
+        productCliChannelViolation(tokens, index)?.let { return it }
         // Explicit deny — absolute veto
         if (baseCommand in explicitDeny) return "'$baseCommand' $VETO_EXPLICIT_DENY"
         for (pattern in denyPatterns) {

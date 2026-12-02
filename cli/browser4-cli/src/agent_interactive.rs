@@ -1164,6 +1164,30 @@ impl Renderer {
                     self.time_prefix()
                 ))
             }
+            // Which browser this task drives, and why: `b4.selectChannel` opens the gate the
+            // browser commands below depend on, so the live view shows the decision next to
+            // them instead of leaving it in the backend log.
+            "browser.channel.selected" => {
+                let detail = event.detail.as_ref()?;
+                let action = detail
+                    .get("action")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("channel");
+                let target = detail
+                    .get("target")
+                    .and_then(|v| v.as_str())
+                    .filter(|target| !target.is_empty());
+                let reason = detail
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .filter(|reason| !reason.is_empty());
+                let bound = target.map(|t| format!(" {t}")).unwrap_or_default();
+                let tail = reason.map(|r| format!(" — {}", truncate(r, 140))).unwrap_or_default();
+                Some(format!(
+                    "{}   🌐 browser channel: {action}{bound}{tail}",
+                    self.time_prefix()
+                ))
+            }
             _ => None,
         }
     }
@@ -7117,6 +7141,27 @@ mod tests {
         let line = renderer.format(&denied).expect("a decision is worth a line");
         assert!(line.contains("access denied: req-1"), "{line}");
         assert!(line.contains("never approved"), "{line}");
+
+        // Which browser this task drives: the decision the browser commands below depend on,
+        // recorded when `b4.selectChannel` opens the gate.
+        let mut channel = event("browser.channel.selected");
+        channel.detail = Some(serde_json::json!({
+            "policyVersion": "1.0",
+            "action": "attach",
+            "target": "cdp:9222",
+            "command": "attach --cdp 9222",
+            "reason": "a dedicated Chrome already holds the login",
+        }));
+        let line = renderer.format(&channel).expect("a channel selection is worth a line");
+        assert!(line.contains("browser channel: attach cdp:9222"), "{line}");
+        assert!(line.contains("already holds the login"), "{line}");
+
+        // `reuse` binds nothing, so the line names no target.
+        let mut reuse = event("browser.channel.selected");
+        reuse.detail = Some(serde_json::json!({"action": "reuse", "reason": "no browser needed"}));
+        let line = renderer.format(&reuse).expect("a reuse decision is worth a line");
+        assert!(line.contains("browser channel: reuse"), "{line}");
+        assert!(!line.contains("cdp:"), "{line}");
     }
 
     #[test]

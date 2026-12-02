@@ -355,11 +355,15 @@ object CodingComponents {
      *   `sensitivePaths` / `protectedDirs` from
      * @param sessionEnv variables seeded into every command (e.g. the backend URL and state
      *   namespace that keep a nested `browser4-cli` on the agent's backend and session)
+     * @param productCliChannelVeto refusal for a literal `browser4-cli <args>` call, judged on
+     *   the arguments after the program name; `null` disables the check. The agent passes the
+     *   browser-channel gate here, because a shell call was the way around it.
      */
     fun shell(
         root: Path,
         policy: AgentAccessPolicy = AgentAccessPolicy.serverDefault,
         sessionEnv: Map<String, String> = emptyMap(),
+        productCliChannelVeto: ((args: String) -> String?)? = null,
     ): CodingAgentShell {
         val taskWorkspaces = taskWorkspaceRoots(root, policy)
         val boundary = policy.boundaryOrUnrestricted(root, taskWorkspaces)
@@ -374,6 +378,7 @@ object CodingComponents {
             allowExecution = policy.allowsExec(),
             allowExecutionProvider = { policy.allowsExec() },
             commandAllowedProvider = { policy.allowsCommandExecution(it) },
+            productCliChannelVeto = productCliChannelVeto,
             sensitivePaths = policy.sensitivePaths,
             protectedDirs = policy.effectiveProtectedDirs(),
             boundaryAuthorizer = boundary,

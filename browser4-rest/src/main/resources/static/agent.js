@@ -1136,6 +1136,7 @@ const boot = () => {
     'finish.repair', 'finish.amend', 'nudge', 'isolation.merge',
     'access.requested', 'access.resolved',
     'goal.pinned', 'plan.update', 'goal.changed',
+    'browser.channel.selected',
   ];
 
   /** The composer's two placeholder texts live in the dictionary (`task.placeholder`,

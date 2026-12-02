@@ -97,6 +97,18 @@ class AgentToolManager constructor(
     var lastCompletedApprovals: AccessApprovalsSnapshot? = null
         private set
 
+    /**
+     * Per-task state of the browser channel-selection gate, or `null` while no task has it armed.
+     *
+     * Armed by the task runner when a browsing task starts ([armChannelSelection]) and cleared
+     * when it ends ([clearChannelSelection]): the companion agent is shared across tasks, so a
+     * previous task's channel choice must never unlock the next one. Read lazily — the `b4`
+     * executor's gate, the coding shell's veto and the system prompt all follow the live value.
+     */
+    @Volatile
+    var channelSelection: ChannelSelectionState? = null
+        private set
+
     /** Upper bound for polling document.readyState after a navigation-triggering action. */
     private val navigationPollTimeoutMillis = 30_000L
 
@@ -443,7 +455,16 @@ class AgentToolManager constructor(
     // -- workspace rebinding (fresh-workspace) -----------------------------------
 
     private fun buildCodingShell(root: Path) =
-        CodingComponents.shell(root, accessPolicy, sessionEnv = cliSessionEnv())
+        CodingComponents.shell(
+            root, accessPolicy, sessionEnv = cliSessionEnv(),
+            // `coding.shell("browser4-cli goto …")` was the way around the browser-channel gate.
+            // The state is read live, like the policy: the shell is rebuilt before the runner
+            // arms the gate, and `null` (no gate armed) keeps a coding task / a switched-off
+            // backend ungated.
+            productCliChannelVeto = { args ->
+                channelSelection?.let { b4CliChannelRefusal(args, it.selection) }
+            },
+        )
 
     /**
      * Environment seeded into the coding shell so a `browser4-cli` started through
@@ -516,6 +537,9 @@ class AgentToolManager constructor(
         // Per-task policy: `b4.run`'s file:// and upload must obey the same
         // boundary as the coding tools (read lazily — the policy changes per task).
         accessPolicy = { accessPolicy },
+        // Per-task channel-selection gate, read lazily for the same reason: the executor
+        // outlives tasks, `null` keeps a coding task / a switched-off backend ungated.
+        channelState = { channelSelection },
         // `b4.run` runs the CLI on the same OS boundary as `coding.shell`: it was the widest
         // remaining agent channel (it spawned the CLI at the backend's integrity level). A backend
         // that cannot host the CLI at all (the browse container: profile unreachable, no loopback)
@@ -596,6 +620,34 @@ class AgentToolManager constructor(
         codingShell = buildCodingShell(workspaceRoot)
         codingFs = buildCodingFs(workspaceRoot)
         codingTarget = buildCodingTarget(workspaceRoot)
+    }
+
+    /**
+     * Arm the browser channel-selection gate for the task that is starting.
+     *
+     * From here until the model's `b4.selectChannel` call succeeds, `b4.run` / `b4.batch`
+     * refuse everything but read-only probes and `close`; `attach` and `open` stay refused
+     * for the whole task outside `b4.selectChannel`. The state starts empty — no environment
+     * collected, no channel selected. The runner arms it per task execution: a resumed or
+     * re-run task walks the flow again; only the retries inside one agent run keep it, so a
+     * channel already selected in that run stays selected.
+     *
+     * @param taskId the task the gate belongs to, carried into the structured decision record
+     *   so a logged selection can be traced back to its task
+     * @param onRecorded called once per successful selection with the decision, so the caller
+     *   that owns the task can put it on the task's own step log. `null` (a caller with no
+     *   task log) keeps the JSON log line only.
+     */
+    fun armChannelSelection(
+        taskId: String? = null,
+        onRecorded: ((ChannelSelection) -> Unit)? = null,
+    ) {
+        channelSelection = ChannelSelectionState(taskId, onRecorded)
+    }
+
+    /** Drop the channel-selection state of the task that ended, so the next task starts ungated. */
+    fun clearChannelSelection() {
+        channelSelection = null
     }
 
     /**

@@ -6,9 +6,11 @@ import ai.platon.pulsar.agentic.cli.CliResult
 import ai.platon.pulsar.agentic.cli.CliRunRequest
 import ai.platon.pulsar.agentic.model.ToolCall
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.mockk
 import kotlin.test.*
 import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import org.junit.jupiter.api.io.TempDir
@@ -219,6 +221,49 @@ class B4CliToolExecutorTest {
                 requests.map { it.workingDir?.toAbsolutePath()?.normalize() },
                 "each call must run in the workspace of the shell it is dispatched with",
             )
+        } finally {
+            executor.closeJobs()
+        }
+    }
+
+    // -- browser channel selection: the environment --------------------------
+
+    @Test
+    @DisplayName("the browser environment is collected once per task, in the given directory")
+    fun channelEnvironmentIsCollectedOncePerTask(@TempDir tmp: java.nio.file.Path) = runBlocking {
+        // The `discover` listing is placed in the system prompt before the first model round;
+        // the retries inside one run reuse it instead of scanning the machine again.
+        val state = ChannelSelectionState()
+        val requests = mutableListOf<CliRunRequest>()
+        val manager = mockk<CliProcessManager>(relaxed = true)
+        coEvery { manager.run(any(), any(), any()) } coAnswers {
+            requests += firstArg<CliRunRequest>()
+            CliResult(exitCode = 0, stdout = "CDP browsers:\n  9222 chrome", stderr = "", durationMs = 2)
+        }
+        val executor = B4CliToolExecutor(cliProcessManager = manager, channelState = { state })
+        try {
+            val first = executor.channelEnvironment(tmp)
+            val second = executor.channelEnvironment(tmp)
+
+            assertEquals("CDP browsers:\n  9222 chrome", first)
+            assertEquals(first, second)
+            assertEquals(listOf("discover"), requests.map { it.args }, "one discover per task execution")
+            assertEquals(CHANNEL_ENVIRONMENT_TIMEOUT_SECONDS, requests.single().timeoutSeconds)
+            assertEquals(tmp, requests.single().workingDir)
+            assertEquals(first, state.environment)
+        } finally {
+            executor.closeJobs()
+        }
+    }
+
+    @Test
+    @DisplayName("without an armed gate no environment is collected")
+    fun channelEnvironmentNeedsAnArmedGate() = runBlocking {
+        val manager = mockk<CliProcessManager>(relaxed = true)
+        val executor = B4CliToolExecutor(cliProcessManager = manager)
+        try {
+            assertNull(executor.channelEnvironment(null))
+            coVerify(exactly = 0) { manager.run(any(), any(), any()) }
         } finally {
             executor.closeJobs()
         }

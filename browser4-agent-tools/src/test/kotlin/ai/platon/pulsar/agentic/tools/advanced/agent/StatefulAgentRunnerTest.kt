@@ -11,6 +11,8 @@ import ai.platon.pulsar.agentic.agents.RobustBrowserAgent
 import ai.platon.pulsar.agentic.inference.TokenBudgetExceededException
 import ai.platon.pulsar.agentic.model.AgentHistory
 import ai.platon.pulsar.agentic.model.AgentState
+import ai.platon.pulsar.agentic.tools.AgentToolManager
+import ai.platon.pulsar.agentic.tools.builtin.ChannelSelection
 import ai.platon.pulsar.api.model.BrowserUseState
 import ai.platon.pulsar.common.ResourceStatus
 import ai.platon.pulsar.common.config.VolatileConfig
@@ -20,11 +22,14 @@ import ai.platon.pulsar.coding.AccessRequest
 import ai.platon.pulsar.coding.Effect
 import ai.platon.pulsar.coding.Target
 import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.coVerifyOrder
 import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
 import io.mockk.Runs
 import io.mockk.slot
+import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
@@ -1548,6 +1553,141 @@ class StatefulAgentRunnerTest {
 
         pairs.forEach { (runEventType, taskEventType) ->
             assertEquals(taskEventType, runEventType, "the agent and the task log must agree on '$runEventType'")
+        }
+    }
+
+    // -- browser channel selection ------------------------------------------
+    //
+    // Origin: the first `b4.run("goto …")` of a task launched a fresh headless Chrome by
+    // default. The gate makes the model choose the browser channel first (b4.selectChannel);
+    // the runner owns the gate's lifetime, so a companion agent shared across tasks never
+    // inherits a previous task's choice.
+
+    /** The switch is read from the session config, a relaxed mock here: say what it returns. */
+    private fun channelSelectionEnabled(session: AgenticSession, enabled: Boolean) {
+        every {
+            session.sessionConfig.getBoolean(StatefulAgentRunner.CHANNEL_SELECTION_ENABLED_KEY, any())
+        } returns enabled
+    }
+
+    /** A companion agent whose tool manager is a mock the test can verify against. */
+    private fun agentWithTools(sessionId: String): Pair<RobustBrowserAgent, AgentToolManager> {
+        val tools = mockk<AgentToolManager>(relaxed = true)
+        val agent = mockRobustAgent(history = AgentHistory(), lastRunSessionId = sessionId)
+        every { agent.agentToolManager } returns tools
+        coEvery { agent.run(any<String>()) } coAnswers { AgentHistory() }
+        return agent to tools
+    }
+
+    @Test
+    @DisplayName("a browsing task arms the browser channel gate before the first round and clears it when the task ends")
+    fun browsingTaskArmsTheChannelGateAndClearsIt() = runBlocking {
+        val (agent, tools) = agentWithTools("run-channel-gate")
+        val session = mockSession(agent)
+        channelSelectionEnabled(session, enabled = true)
+        val runner = StatefulAgentRunner(session)
+        try {
+            // A named task id: the gate carries it into the structured decision record, so the
+            // verification pins both the call and the id instead of any-argument.
+            runner.execute("open example.com and report the title", AgentTaskStatus(id = "task-channel-gate"))
+
+            // Armed before the model's first round (so the environment can be collected before
+            // it), cleared when the task ends.
+            coVerifyOrder {
+                tools.armChannelSelection("task-channel-gate", any())
+                agent.run(any<String>())
+                tools.clearChannelSelection()
+            }
+        } finally {
+            runner.close()
+        }
+    }
+
+    @Test
+    @DisplayName("a failed task still clears the browser channel gate")
+    fun failedTaskStillClearsTheChannelGate() = runBlocking {
+        val (agent, tools) = agentWithTools("run-channel-failed")
+        coEvery { agent.run(any<String>()) } throws IllegalStateException("model unavailable")
+        val session = mockSession(agent)
+        channelSelectionEnabled(session, enabled = true)
+        val runner = StatefulAgentRunner(session)
+        try {
+            runner.execute("open example.com and report the title", AgentTaskStatus(id = "task-channel-failed"))
+
+            verify(exactly = 1) { tools.armChannelSelection("task-channel-failed", any()) }
+            verify(exactly = 1) { tools.clearChannelSelection() }
+        } finally {
+            runner.close()
+        }
+    }
+
+    @Test
+    @DisplayName("a coding task is exempt from the browser channel gate")
+    fun codingTaskDoesNotArmTheChannelGate() = runBlocking {
+        val (agent, tools) = agentWithTools("run-channel-coding")
+        val session = mockSession(agent)
+        every { session.sessionConfig.getBoolean("browser4.agent.workspace.isolation.enabled", any()) } returns false
+        channelSelectionEnabled(session, enabled = true)
+        val runner = StatefulAgentRunner(session)
+        try {
+            runner.execute("refactor the parser", AgentTaskStatus(), coding = true)
+
+            // Any task id: the assertion is that the gate is never armed, whatever it would carry.
+            verify(exactly = 0) { tools.armChannelSelection(any(), any()) }
+        } finally {
+            runner.close()
+        }
+    }
+
+    @Test
+    @DisplayName("the switch off keeps a browsing task ungated")
+    fun disabledSwitchKeepsABrowsingTaskUngated() = runBlocking {
+        val (agent, tools) = agentWithTools("run-channel-off")
+        val session = mockSession(agent)
+        channelSelectionEnabled(session, enabled = false)
+        val runner = StatefulAgentRunner(session)
+        try {
+            runner.execute("open example.com and report the title", AgentTaskStatus())
+
+            verify(exactly = 0) { tools.armChannelSelection(any(), any()) }
+        } finally {
+            runner.close()
+        }
+    }
+
+    @Test
+    @DisplayName("a channel selection lands on the task's step log with the decision")
+    fun channelSelectionIsRecordedOnTheTaskLog() = runBlocking {
+        val (agent, tools) = agentWithTools("run-channel-log")
+        val session = mockSession(agent)
+        channelSelectionEnabled(session, enabled = true)
+        val runner = StatefulAgentRunner(session)
+        try {
+            runner.execute("open example.com and report the title", AgentTaskStatus(id = "run-channel-log"))
+
+            // The gate carries a sink: the executor cannot reach this runner's log, so the
+            // decision is handed back instead of being written to the backend log only.
+            val onRecorded = slot<(ChannelSelection) -> Unit>()
+            coVerify { tools.armChannelSelection("run-channel-log", capture(onRecorded)) }
+
+            // What the executor does once the selecting command succeeded.
+            onRecorded.captured(
+                ChannelSelection(command = "attach --cdp 9222", reason = "the login lives there")
+            )
+
+            val event = runner.events("run-channel-log")
+                .single { it.type == AgentTaskEvent.TYPE_CHANNEL_SELECTED }
+            assertEquals("attach", event.detail?.get("action"))
+            assertEquals("cdp:9222", event.detail?.get("target"))
+            assertEquals("attach --cdp 9222", event.detail?.get("command"))
+            assertEquals("the login lives there", event.detail?.get("reason"))
+            assertEquals("1.0", event.detail?.get("policyVersion"))
+            assertTrue(
+                event.text.orEmpty().contains("browser channel: attach cdp:9222"),
+                event.text.orEmpty(),
+            )
+        } finally {
+            runner.close()
         }
     }
 }

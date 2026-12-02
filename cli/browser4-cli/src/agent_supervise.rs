@@ -258,6 +258,9 @@ fn is_decision(kind: &str) -> bool {
             | "isolation.merge"
             | "access.requested"
             | "access.resolved"
+            // Which browser the task drives, and why — the decision every browser command
+            // below it depends on.
+            | "browser.channel.selected"
     )
 }
 

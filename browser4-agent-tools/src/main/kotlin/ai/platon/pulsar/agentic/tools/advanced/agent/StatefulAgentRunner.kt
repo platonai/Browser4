@@ -19,6 +19,7 @@ import ai.platon.pulsar.agentic.model.AgentHistory
 import ai.platon.pulsar.agentic.tools.advanced.agent.skillsummary.SkillSummarizer
 import ai.platon.pulsar.agentic.tools.advanced.agent.skillsummary.SkillSummaryConfig
 import ai.platon.pulsar.agentic.tools.advanced.common.JsonlPersistence
+import ai.platon.pulsar.agentic.tools.builtin.ChannelSelection
 import ai.platon.pulsar.api.AbstractWebDriver
 import ai.platon.pulsar.api.Browser
 import ai.platon.pulsar.coding.AccessDecision
@@ -574,6 +575,35 @@ open class StatefulAgentRunner(
         text = AgentTaskEventSanitizer.preview(text),
         detail = detail,
     )
+
+    /**
+     * Put one successful browser-channel selection on this task's step log.
+     *
+     * The executor hands the decision over through `armChannelSelection`'s callback, because it
+     * cannot reach this runner's log: the step then sits next to the browser commands it
+     * explains, and `agent trace` / `GET /api/agent/{taskId}/events` expose it per task. Only a
+     * successful `b4.selectChannel` reaches here, so the step means "the gate opened", and
+     * `reason` is already redacted at the source.
+     *
+     * @param status the task the decision belongs to
+     * @param selection the channel the model selected
+     */
+    private fun recordChannelSelectionEvent(status: AgentTaskStatus, selection: ChannelSelection) {
+        val target = selection.target?.let { " $it" }.orEmpty()
+        recordStructuredEvent(
+            status,
+            AgentTaskEvent.TYPE_CHANNEL_SELECTED,
+            detail = linkedMapOf(
+                "policyVersion" to selection.policyVersion,
+                "action" to selection.action,
+                "target" to selection.target,
+                "command" to selection.command,
+                "reason" to selection.reason,
+                "at" to selection.at.toString(),
+            ),
+            text = "browser channel: ${selection.action}$target — ${selection.reason}",
+        )
+    }
 
     /**
      * Translate one approval-queue change into a step of this task's log.
@@ -1838,6 +1868,29 @@ open class StatefulAgentRunner(
                     taskPolicy.copy(mode = ai.platon.pulsar.coding.AgentMode.BROWSE)
                 }
                 it.agentToolManager.applyAccessPolicy(policyWithMode, status.id)
+                // Browser channel selection: a browsing task chooses the browser channel it
+                // drives (b4.selectChannel) before b4.run may drive one, so the first `goto`
+                // no longer launches a fresh headless Chrome by default. Armed here — after the
+                // policy, which decides whether the task may use the `b4` tools at all — and
+                // cleared in the finally, so a companion agent shared across tasks never
+                // inherits a previous task's choice. Coding tasks are exempt; so is a backend
+                // with the switch off (`browser4.agent.channelSelection.enabled=false`).
+                val channelSelectionEnabled = runCatching {
+                    session.sessionConfig.getBoolean(CHANNEL_SELECTION_ENABLED_KEY, true)
+                }.getOrDefault(true)
+                if (!codingMode && channelSelectionEnabled &&
+                    policyWithMode.allowsTool("b4", "run") &&
+                    policyWithMode.allowsTool("b4", "selectChannel")
+                ) {
+                    // The second argument puts the decision on THIS task's step log: the
+                    // executor cannot reach the runner's log, and the log is where a supervisor
+                    // or `agent trace` reads the channel next to the commands it explains.
+                    it.agentToolManager.armChannelSelection(status.id) { selection ->
+                        recordChannelSelectionEvent(status, selection)
+                    }
+                } else {
+                    it.agentToolManager.clearChannelSelection()
+                }
                 // Point the trace at the task: the run dir is keyed by the agent's uuid and
                 // start time, so without this row a reviewer holding the task id cannot find
                 // the process behind it (issue #652, gap 5).
@@ -2076,6 +2129,9 @@ open class StatefulAgentRunner(
                 // Restore the server-wide policy: the next task decides its own grant.
                 runCatching { it.agentToolManager.resetAccessPolicy() }
                     .onFailure { w -> logger.warn("reset access policy failed: {}", w.message) }
+                // Drop the channel-selection gate the same way: the next task selects afresh.
+                runCatching { it.agentToolManager.clearChannelSelection() }
+                    .onFailure { w -> logger.warn("clearing channel selection failed: {}", w.message) }
             }
             // Machine-readable failure semantics (P0-6): the code and the resume
             // affordance are derived from the terminal state while it is still in
@@ -2557,6 +2613,15 @@ open class StatefulAgentRunner(
 
         /** How long the titling request may take before the task stays unnamed. */
         const val TITLE_TIMEOUT_MS = 20_000L
+
+        /**
+         * Server-side switch of the browser channel-selection gate
+         * (`browser4.agent.channelSelection.enabled`, default `true`).
+         *
+         * `false` restores the old behaviour: a browsing task is not asked to pick its browser
+         * channel before `b4.run`, and no environment is collected for it.
+         */
+        const val CHANNEL_SELECTION_ENABLED_KEY = "browser4.agent.channelSelection.enabled"
 
         /**
          * Max tasks whose live step logs stay in memory (see the `eventLogs`

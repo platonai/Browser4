@@ -1169,6 +1169,25 @@ browser.channel.ego-lite.post-launch.webrtc.policy=disable_non_proxied_udp
   BROWSER4_SERVER_OPTS="-Dbrowser4.agent.title.enabled=false" browser4-cli open
   ```
 
+* **`browser4.agent.channelSelection.enabled`** *(default: `true`)*
+  Make every browsing agent task choose the browser channel it drives before it drives anything.
+  Before the first model round the backend runs `browser4-cli discover` and puts the listing into
+  the system prompt; the model then picks the channel with `b4.selectChannel(command, reason)`
+  (`reuse`, `attach …` or `open …`). Until that call succeeds, `b4.run` and `b4.batch` answer
+  `PERMISSION_DENIED | code=CHANNEL_NOT_SELECTED` for everything except read-only probes
+  (`discover`, `attach --list`, `list`, `status`, `version`, `help`, any `--help` / `-h`) and
+  `close`; `attach` and
+  `open` are reachable only through `b4.selectChannel`, for the first choice and for every later
+  switch, each with its reason. `--coding` tasks are exempt. Each browsing task pays one
+  `discover` run — its own 30 s deadline (killed at 45 s, partial output kept), listing cut to
+  6,000 characters for the prompt; a failed or timed-out listing becomes an
+  `environment unavailable: …` line and never fails the task. Set `false` to restore the old
+  behaviour, where the first `goto` launched a fresh headless Chrome on the unnamed session slot.
+
+  ```bash
+  BROWSER4_SERVER_OPTS="-Dbrowser4.agent.channelSelection.enabled=false" browser4-cli open
+  ```
+
 * **`browser4.agent.copyTaskInputs`** *(default: `true`)*
   Before a task runs, copy the files its instruction references but that live outside the agent
   workspace into `<workspace>/.b4inputs/`, and tell the model the workspace-relative paths in the
