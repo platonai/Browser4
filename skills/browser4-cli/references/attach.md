@@ -224,15 +224,15 @@ Re-attach to the same browser explicitly: `browser4-cli attach --extension msedg
 Then verify the connection shows the browser you expect (use `browser4-cli list`).
 ```
 
-**The error says WHICH link died.** Two failures look alike and are not: the browser process is gone, or the browser is fine and only the tab/driver link died (the tab was closed, the page crashed, or another session detached it). The first reads *"… is no longer reachable — it was closed or crashed"* (`ENDPOINT_UNREACHABLE`); the second reads *"… is still running — only the tab this session was driving is gone"* (`ENDPOINT_NO_PAGE_TARGETS`). Never start hunting for a crashed browser on the second message: `curl http://localhost:<port>/json/version` answers 200 and the browser is untouched.
+**The error says WHICH link died.** Two failures look alike and are not: the browser process is gone, or the browser is fine and only the tab/driver link died (the tab was closed, the page crashed, or another session detached it). The first reads *"… is no longer reachable — it was closed or crashed"* (`ENDPOINT_UNREACHABLE`); the second reads *"… is still running — only the tab this session was driving is gone"* (`ENDPOINT_NO_PAGE_TARGETS`). Never start hunting for a crashed browser on the second message: `curl http://localhost:<port>/json/version` answers 200 and the browser is untouched. A closed driven tab is not a dead session either: when the browser still offers a page tab, the next command rebinds the session's driver to it automatically (the same rebind `attach` performs, preferring the tab at the session's last URL), so `tab list` / `tab select` keep working; `ENDPOINT_NO_PAGE_TARGETS` remains only when no page tab could be bound — open one there, then re-attach.
 
-**Re-attach IS the recovery.** `attach` rebuilds an unhealthy bound driver on the browser it binds, so re-running the same attach command restores a session whose driven tab was lost — no `close` needed first; confirm with `list`. If the post-attach page read still fails, the browser itself is gone (or the port now answers as a different browser) and the failure says so.
+**Re-attach IS the recovery.** `attach` rebuilds an unhealthy bound driver on the browser it binds, so re-running the same attach command restores a session whose driven tab was lost — no `close` needed first; the tab at the session's last URL is preferred, so confirm the bound page with `list` / `page info`. If the post-attach page read still fails, the browser itself is gone (or the port now answers as a different browser) and the failure says so.
 
 ## Patterns
 
 ### 0. Discover a Browser — start with `discover`, fall back to `attach --list`
 
-`browser4-cli discover` is the one-shot entry point: every CDP-ready browser (with `CDP: connected|unreachable`, `PROFILE` / `OWNERSHIP` / `MUTABILITY` and a host-scoped `SITE_AUTH` line), every browser-family inventory (debug port + extension status), every managed session (health + last URL), and a **recommended channel per task type** stating the order a channel is chosen in. Client-side sections work with no backend and return in seconds.
+`browser4-cli discover` is the one-shot entry point: every CDP-ready browser (with `CDP: connected|unreachable`, `PROFILE` / `OWNERSHIP` / `MUTABILITY` and a host-scoped `SITE_AUTH` line), every browser-family inventory (debug port + extension status), every managed session (health + last URL), and a **recommended channel per task type** stating the order a channel is chosen in. Client-side sections work with no backend and return in seconds; the managed-sessions section is bounded to 3 s, and the command never starts or restarts a backend.
 
 ```bash
 browser4-cli discover
@@ -466,7 +466,7 @@ browser4-cli screenshot --filename remote-state.png
 | `Could not launch Microsoft Edge — open this URL in Microsoft Edge …` | The requested browser's executable was not found. Open the printed `chrome-extension://` URL in that browser by hand; the CLI never substitutes the other family |
 | `Timed out waiting for the extension to connect` | Install/enable the Browser4 Extension in the browser named by the message, approve the connection there, and re-run |
 | Attached session went stale after a disconnect | The error states the session was NOT replaced with a new browser — re-run `attach --extension …` / `attach --cdp …` explicitly, then verify with `list` |
-| Extension session goes stale | Run `close` first, then re-attach with `attach --extension`; avoid navigating to chrome:// internal pages |
+| Extension session goes stale | All tabs closed, or the relay stayed connected while the driven tab's driver closed (the pre-command probe checks the driver's state flags too) — run `close` first, then re-attach with `attach --extension`; avoid navigating to chrome:// internal pages |
 | Extension not found / not installed | Install the Browser4 Chrome Extension in the target browser first |
 
 ## Close vs Disconnect

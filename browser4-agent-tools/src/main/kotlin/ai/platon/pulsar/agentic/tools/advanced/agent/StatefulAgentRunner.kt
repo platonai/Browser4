@@ -600,6 +600,11 @@ open class StatefulAgentRunner(
                 "command" to selection.command,
                 "reason" to selection.reason,
                 "at" to selection.at.toString(),
+                // Measured, not reported by the model: the selecting command's wall time and
+                // what the task paid for the environment preflight (0 on a cache hit). The
+                // backend JSON line carries the same two facts for cross-session analysis.
+                "durationMs" to selection.durationMs,
+                "discoverMs" to (selection.discoverMs ?: 0L),
             ),
             text = "browser channel: ${selection.action}$target — ${selection.reason}",
         )

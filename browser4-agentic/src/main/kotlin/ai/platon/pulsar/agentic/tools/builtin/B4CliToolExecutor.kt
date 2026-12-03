@@ -67,11 +67,34 @@ class B4CliToolExecutor(
      * [accessPolicy].
      */
     private val channelState: () -> ChannelSelectionState? = { null },
+    /**
+     * How long a collected `discover` listing may serve a later task, in ms.
+     *
+     * A parameter rather than the constant so a test can prove both reuse and expiry without
+     * waiting half a minute. 0 disables reuse.
+     */
+    private val channelEnvironmentTtlMs: Long = CHANNEL_ENVIRONMENT_CACHE_TTL_MS,
 ) : AbstractToolExecutor() {
 
     private val logger = getLogger(this)
     private val jobScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val jobRegistry = CliJobRegistry(cliProcessManager, jobScope)
+
+    /** A `discover` listing kept for a later task, and when it was collected. */
+    private data class CachedChannelEnvironment(val text: String, val collectedAtMs: Long)
+
+    /**
+     * Cross-task cache of the `discover` listing, keyed by backend.
+     *
+     * The preflight runs before the first model request of every browsing task and costs
+     * ~1.7 s; consecutive tasks on the same session would otherwise pay it each time. The
+     * working directory is deliberately NOT part of the key: each task gets its own
+     * workspace, so keying by it would make every task miss, while the listing itself does not
+     * depend on it — the client-side sections are machine-global and the managed sessions come
+     * from the backend. Only successful listings are cached (an `environment unavailable: …`
+     * line is not), and a task that binds or releases a browser clears the cache.
+     */
+    private val channelEnvironmentCache = java.util.concurrent.ConcurrentHashMap<String, CachedChannelEnvironment>()
 
     companion object {
         /**
@@ -317,7 +340,13 @@ class B4CliToolExecutor(
                 stdinBatchRefusal(cliArgs, payload, shell)?.let { return it }
                 val timeout = paramLong(args, "timeoutSeconds", functionName, required = false, default = 300L) ?: 300L
                 val explicitWorkingDir = paramString(args, "workingDir", functionName, required = false, default = null)
-                launch(shell, cliArgs, payload, timeout, explicitWorkingDir, "run")
+                val result = launch(shell, cliArgs, payload, timeout, explicitWorkingDir, "run")
+                // `close` releases a session/browser, so a listing a later task would reuse must
+                // not claim it still exists; a failed close changed nothing and keeps the cache.
+                if (parseB4Invocation(cliArgs)?.command == "close" && b4FailureReason(result) == null) {
+                    invalidateChannelEnvironmentCache()
+                }
+                result
             }
             "batch" -> {
                 validateArgs(
@@ -365,22 +394,24 @@ class B4CliToolExecutor(
                 policyRefusal(command)?.let { return it }
                 val timeout = paramLong(args, "timeoutSeconds", functionName, required = false, default = 300L) ?: 300L
                 val explicitWorkingDir = paramString(args, "workingDir", functionName, required = false, default = null)
+                val startedAtNanos = System.nanoTime()
                 if (parseB4Invocation(command)?.command == "reuse") {
                     // No browser is bound: the task keeps the session it was given, so there is
                     // nothing to run and nothing that can fail.
-                    recordChannelSelection(command, reason)
+                    recordChannelSelection(command, reason, elapsedMs = 0)
                     "Browser channel selected: `reuse` — the task keeps the session it was given; " +
                         "no browser is attached or opened."
                 } else {
                     // Awaited to the end of its timeout: a `[job: …]` handle could never unlock
                     // the gate, because only the command's own outcome decides the selection.
                     val result = launch(shell, command, null, timeout, explicitWorkingDir, "selectChannel", awaitFully = true)
+                    val elapsedMs = (System.nanoTime() - startedAtNanos) / 1_000_000
                     // Only a command that succeeded unlocks the gate. A failed attach (slot taken,
                     // port closed) leaves the task unselected and returns the CLI's error as is —
                     // plus one typed line, so the model retries the cause instead of swapping
                     // browsers to "get past" an authorization failure.
                     if (b4FailureReason(result) == null) {
-                        recordChannelSelection(command, reason)
+                        recordChannelSelection(command, reason, elapsedMs)
                         result
                     } else {
                         result + channelSelectionFailureAnnotation(result)
@@ -675,10 +706,20 @@ class B4CliToolExecutor(
      * `reason` is model prose and may quote the user, a URL parameter or a credential line, so
      * it is redacted before either sink sees it (the JSON line and the task's step log).
      */
-    private fun recordChannelSelection(command: String, reason: String) {
+    private fun recordChannelSelection(command: String, reason: String, elapsedMs: Long) {
         val state = runCatching { channelState() }.getOrNull()
-        val selection = ChannelSelection(command, SecretRedactor.redactProse(reason))
+        val selection = ChannelSelection(
+            command = command,
+            reason = SecretRedactor.redactProse(reason),
+            durationMs = elapsedMs,
+            discoverMs = state?.environmentDurationMs,
+        )
         state?.selection = selection
+        // Binding a browser changes what a later task's listing would say; a `reuse` selection
+        // binds nothing, so the cached listing stays valid for the next task.
+        if (selection.action == "attach" || selection.action == "open") {
+            invalidateChannelEnvironmentCache()
+        }
         // One stable JSON line per decision: the audit trail a policy regression or a
         // per-channel success-rate count can be built from, without parsing prose.
         val record = runCatching {
@@ -695,8 +736,15 @@ class B4CliToolExecutor(
     }
 
     /**
-     * The browser environment of the current task: the `browser4-cli discover` listing, run at
-     * most once per task execution and cached in the per-task state.
+     * The browser environment of the current task: the `browser4-cli discover` listing.
+     *
+     * Cached twice, for two different reasons:
+     *  - per task ([ChannelSelectionState.environment]): the retries inside one run reuse it,
+     *    including an `environment unavailable: …` line, so a hung `discover` is not repeated;
+     *  - across tasks ([channelEnvironmentCache]): the listing costs ~1.7 s and is collected
+     *    before the first model request of every browsing task, so consecutive tasks on the
+     *    same session reuse it for [channelEnvironmentTtlMs]. A task that binds (`attach`,
+     *    `open`) or releases (`close`) a browser clears it; a failed listing is not cached.
      *
      * It goes through the same [CliProcessManager] and backend as `b4.run`, and runs in the
      * same working directory, so the session slots it lists are the ones this task will see.
@@ -706,9 +754,47 @@ class B4CliToolExecutor(
     suspend fun channelEnvironment(workingDir: Path?): String? {
         val state = runCatching { channelState() }.getOrNull() ?: return null
         state.environment?.let { return it }
+
+        val key = channelEnvironmentCacheKey()
+        cachedChannelEnvironment(key)?.let { cached ->
+            state.environment = cached
+            // A cache hit costs nothing measurable; recording it as 0 is what a task actually
+            // paid, which is the number the preflight budget is about.
+            state.environmentDurationMs = 0
+            return cached
+        }
+
+        val startedAtMs = System.currentTimeMillis()
         val text = collectChannelEnvironment(workingDir)
+        val elapsedMs = System.currentTimeMillis() - startedAtMs
         state.environment = text
+        state.environmentDurationMs = elapsedMs
+        // A failure is retried by the next task (cheap when the backend is down, and a recovered
+        // backend must not stay hidden for the whole TTL); a successful listing is shared.
+        if (!text.startsWith(ENVIRONMENT_UNAVAILABLE_PREFIX)) {
+            channelEnvironmentCache[key] = CachedChannelEnvironment(text, System.currentTimeMillis())
+        }
         return text
+    }
+
+    /** Cache key: the listing is this backend's view of the machine. */
+    private fun channelEnvironmentCacheKey(): String = backendBaseUrl.orEmpty()
+
+    private fun cachedChannelEnvironment(key: String): String? {
+        val entry = channelEnvironmentCache[key] ?: return null
+        // `<= 0` is the documented "no reuse" setting, and it must not depend on two calls
+        // landing in different milliseconds.
+        if (channelEnvironmentTtlMs <= 0 ||
+            System.currentTimeMillis() - entry.collectedAtMs > channelEnvironmentTtlMs
+        ) {
+            channelEnvironmentCache.remove(key)
+            return null
+        }
+        return entry.text
+    }
+
+    private fun invalidateChannelEnvironmentCache() {
+        if (channelEnvironmentCache.isNotEmpty()) channelEnvironmentCache.clear()
     }
 
     /**
@@ -716,12 +802,14 @@ class B4CliToolExecutor(
      *
      * The request carries its own deadline, so a slow listing is killed by the process manager
      * and whatever it printed so far is kept (see [channelEnvironmentText]). No `--json`: the
-     * CLI prints nothing in JSON mode here.
+     * CLI prints nothing in JSON mode here. `--no-recommend` drops the static recommendation
+     * block: the prompt already carries the decision order it restates, and the block was
+     * ~1.4 KB (~350 tokens) in every request.
      */
     private suspend fun collectChannelEnvironment(workingDir: Path?): String {
         val result = cliProcessManager.run(
             CliRunRequest(
-                args = "discover",
+                args = "discover --no-recommend",
                 timeoutSeconds = CHANNEL_ENVIRONMENT_TIMEOUT_SECONDS,
                 workingDir = workingDir,
             ),
@@ -730,6 +818,9 @@ class B4CliToolExecutor(
         return channelEnvironmentText(result)
     }
 }
+
+/** Prefix [channelEnvironmentText] uses when the listing could not be obtained at all. */
+private const val ENVIRONMENT_UNAVAILABLE_PREFIX = "environment unavailable"
 
 /**
  * A CLI invocation that failed by its own report (exit code, JSON `status:error`,
@@ -1213,6 +1304,14 @@ class ChannelSelectionState(
     @Volatile
     var environment: String? = null
 
+    /**
+     * Time this task spent collecting [environment], ms (0 on a cross-task cache hit); null
+     * until the collection ran. Recorded with the selection so the preflight cost is measurable
+     * per task instead of inferred from logs.
+     */
+    @Volatile
+    var environmentDurationMs: Long? = null
+
     @Volatile
     var selection: ChannelSelection? = null
 }
@@ -1232,6 +1331,10 @@ class ChannelSelectionState(
  * @property at when the selecting command succeeded
  * @property policyVersion the channel policy the decision was made under, carried along so
  *   every sink (the JSON log line, the task's step log) records the same fact
+ * @property durationMs wall time of the selecting command, ms (0 for `reuse`, which runs
+ *   nothing). Measured around the command, not reported by the model.
+ * @property discoverMs time the task spent collecting the environment before the decision, ms;
+ *   0 on a cache hit, null when it was not collected (e.g. a chat session)
  */
 data class ChannelSelection(
     val command: String,
@@ -1240,6 +1343,8 @@ data class ChannelSelection(
     val target: String? = channelSelectionTarget(command),
     val at: Instant = Instant.now(),
     val policyVersion: String = CHANNEL_POLICY_VERSION,
+    val durationMs: Long = 0,
+    val discoverMs: Long? = null,
 )
 
 /** Version of the channel-selection policy a decision was made under. */
@@ -1294,9 +1399,11 @@ internal fun channelSelectionRecord(
         "action" to selection.action,
         "target" to (selection.target ?: ""),
         "command" to selection.command,
+        "durationMs" to selection.durationMs,
     ),
     "reason" to selection.reason,
     "at" to selection.at.toString(),
+    "discoverMs" to (selection.discoverMs ?: 0L),
 )
 
 /**
@@ -1318,14 +1425,24 @@ internal const val CHANNEL_ENVIRONMENT_HARD_TIMEOUT_MS = 45_000L
 /**
  * Characters of the `discover` listing kept for the system prompt.
  *
- * The listing ends with the recommended channel, which the prompt's rules refer to,
- * so the cut has to leave room for it: each CDP browser now contributes a
- * `CDP`/`SITE_AUTH` line plus up to five open-page URLs, and 4,000 characters were
- * exhausted by three browsers. 6,000 keeps the recommendation in the prompt for the
- * listings this listing realistically reaches; the cap is a token budget, not a
- * guarantee, so the rules stay well-formed when it still cuts.
+ * The agent preflight asks for `--no-recommend`, so the cut no longer has to reserve room for
+ * the recommendation block; the cap is a token budget, not a guarantee, so the rules stay
+ * well-formed when it still cuts. Each CDP browser contributes a `CDP`/`SITE_AUTH` line plus
+ * up to three printed open-page URLs (`SITE_AUTH` still sees the five collected ones), and
+ * 4,000 characters were exhausted by three browsers.
  */
 internal const val CHANNEL_ENVIRONMENT_MAX_CHARS = 6_000
+
+/**
+ * How long a collected `discover` listing may serve a later task in the same session.
+ *
+ * The listing costs ~1.7 s on a machine with a couple of CDP browsers, and it is collected
+ * before the first model request of every browsing task. A short TTL is enough to make
+ * consecutive tasks pay it once, while staying fresh enough for channel selection: browsers
+ * and managed sessions change on a human timescale, not a sub-minute one. The cache is also
+ * invalidated whenever a task binds or releases a browser (`attach`, `open`, `close`).
+ */
+internal const val CHANNEL_ENVIRONMENT_CACHE_TTL_MS = 30_000L
 
 /** Read-only CLI probes a task may run before it has selected its browser channel. */
 private val B4_CHANNEL_PROBE_COMMANDS = setOf("discover", "list", "status", "version", "help")

@@ -8,7 +8,8 @@
 
 ```
 任务进入
-  └─ 引擎自动执行 browser4-cli discover（30s 命令超时 / 45s 硬上限，输出截断 6000 字符）
+  └─ 引擎自动执行 browser4-cli discover（30s 命令超时 / 45s 硬上限，输出截断 6000 字符；
+       托管会话探测 3s 上限，且 discover 不会启动/重启后端）
        └─ listing 写入 system prompt
             └─ 模型调用 b4.selectChannel(command, reason)   ← 唯一决策点
                  └─ 命令成功 → 门禁解锁
@@ -17,7 +18,7 @@
 
 四个环节都由引擎强制，不依赖模型“记得先探测”：
 
-1. **环境自动收集。** 第一轮模型请求前，后端执行 `browser4-cli discover`，把 CDP 可连浏览器（逐行 `CDP: connected|unreachable`、端口、家族、`PROFILE`/`OWNERSHIP`/`MUTABILITY`、host 级 `SITE_AUTH`、已开页面）、浏览器家族清单、受管会话列表写进系统提示词（截断 6000 字符）。收集失败或超时只落一行 `environment unavailable: …`，任务继续；同一任务内结果缓存，失败也不重试。
+1. **环境自动收集。** 第一轮模型请求前，后端执行 `browser4-cli discover --no-recommend`（推荐块与提示词五层规则重复，不再注入），把 CDP 可连浏览器（逐行 `CDP: connected|unreachable`、端口、家族、`PROFILE`/`OWNERSHIP`/`MUTABILITY`、host 级 `SITE_AUTH`、已开页面）、浏览器家族清单、受管会话列表写进系统提示词（截断 6000 字符）。收集失败或超时只落一行 `environment unavailable: …`，任务继续；同一任务内结果缓存，失败也不重试；listing 在同一会话内另有 30 秒跨任务缓存（`attach`/`open`/`close` 时失效），连续任务复用，缓存命中记 `discoverMs=0`。托管会话探测默认 3 秒，可用 `BROWSER4_CLI_DISCOVER_SESSIONS_TIMEOUT_SECS`（1–30）调整。
 2. **一次显式决策。** 模型用一次 `b4.selectChannel(command, reason)` 表达选择，`reason` 是审计记录。提示词要求按第 3 节的五层顺序判定；**任务原文点名的浏览器、端口、会话或窗口优先于 listing 末尾的推荐**，冲突时 `reason` 必须引用用户原话。
 3. **门禁。** `b4.selectChannel` 成功前，`b4.run` / `b4.batch` 返回 `PERMISSION_DENIED | code=CHANNEL_NOT_SELECTED`；只放行只读探针（`discover`、`attach --list`、`list`、`status`、`version`、`help`、任意 `--help`）和 `close`。命令链（`;`、`&&`、`|`）与括号表达式按分隔符逐条判定，同样被拒。
 4. **失败不解锁，且分级。** `attach` 失败（槽位占用、端口关闭）保持门禁关闭，CLI 错误原样返回并追加一行 `[channel-failure code=…]`（见 4.1），模型据此区分「可重试的技术失败」与「不可绕过的授权失败」。
@@ -128,12 +129,14 @@
 每次成功选择都会写一条稳定的 JSON 日志（`action` / `target` 由实际执行的命令解析得出，不是模型自述），并在任务自身的事件流里追加一条 `browser.channel.selected` 步骤：
 
 ```json
-{"policyVersion":"1.0","taskId":"…","selection":{"action":"attach","target":"cdp:9222","command":"attach --cdp 9222"},"reason":"…","at":"…"}
+{"policyVersion":"1.0","taskId":"…","selection":{"action":"attach","target":"cdp:9222","command":"attach --cdp 9222","durationMs":640},"reason":"…","at":"…","discoverMs":1700}
 ```
 
 ```json
-{"type":"browser.channel.selected","detail":{"policyVersion":"1.0","action":"attach","target":"cdp:9222","command":"attach --cdp 9222","reason":"…","at":"…"}}
+{"type":"browser.channel.selected","detail":{"policyVersion":"1.0","action":"attach","target":"cdp:9222","command":"attach --cdp 9222","reason":"…","at":"…","durationMs":640,"discoverMs":1700}}
 ```
+
+`durationMs` 是选择命令本身的墙钟耗时（`reuse` 为 0），`discoverMs` 是该任务为环境预检实际付出的时间（缓存命中为 0）；两者都由运行时测量，不接受模型自述，便于观察预检预算与通道回归。
 
 用途：事后审计、按通道统计成功率、策略回归测试。`reason` 保留自由文本，但不再作为唯一可分析字段；两个落点写入前都过 `SecretRedactor.redactProse`（模型可能转述用户原话里的 URL 参数或口令），事件流那一条由 runner 通过 `armChannelSelection` 的回调写入，因此 `agent trace` / 控制台能把它排在它所解释的浏览器命令旁边。
 
@@ -371,9 +374,9 @@ b4.run("-s weibo fill e12 '…'")
 
 ### 8.1 已交付
 
-1. **环境预检**：首轮模型请求前跑一次 `discover`（30 s 命令截止、45 s 硬上限、6000 字符截断），失败或超时降级为 `environment unavailable: …`，同一任务内缓存。
+1. **环境预检**：首轮模型请求前跑一次 `discover --no-recommend`（30 s 命令截止、45 s 硬上限、6000 字符截断；托管会话段 3 s 超时，命令本身不启动/重启后端；成功 listing 在会话内复用 30 s，`attach`/`open`/`close` 失效），失败或超时降级为 `environment unavailable: …`，同一任务内缓存。
 2. **门禁与决策工具**：`b4.selectChannel(command, reason)` 是唯一的绑定点；成功前 `b4.run` / `b4.batch` 只放行只读探针和 `close`；`attach` / `open` 在任何 `b4.run` 里都被拒；`reuse` 短路不起进程；选择命令 await 到超时结束，不升级为后台 job；失败按 `[channel-failure code=…]` 分级且不解锁。
-3. **`discover` 领域字段**：逐行 `CDP: connected|unreachable`、`PROFILE` / `OWNERSHIP` / `MUTABILITY`（平台路径归一，Windows 反斜杠与 Linux XDG 都能识别）、host 级 `SITE_AUTH`（区分「没有页面」与「端点没答」）、每个浏览器最多 5 条 `open:` URL（去 query / fragment / userinfo）；扩展列只对 Chrome/Edge 报「支持」，其余为 `n/a`；Edge 的 profile-relative 扩展路径可解析。
+3. **`discover` 领域字段**：逐行 `CDP: connected|unreachable`、`PROFILE` / `OWNERSHIP` / `MUTABILITY`（平台路径归一，Windows 反斜杠与 Linux XDG 都能识别）、host 级 `SITE_AUTH`（区分「没有页面」与「端点没答」）、每个浏览器最多打印 3 条 `open:` URL（SITE_AUTH 仍基于最多 5 条采集值，去 query / fragment / userinfo）；扩展列只对 Chrome/Edge 报「支持」，其余为 `n/a`；Edge 的 profile-relative 扩展路径可解析。
 4. **决策记录**：成功后写一条 `browser.channel.selection` JSON 日志，并在任务自身事件流追加 `browser.channel.selected` 步骤（`policyVersion/action/target/command/reason/at`，`reason` 经 `SecretRedactor.redactProse`）；控制台 SSE、`agent run -i`、`agent supervise` 都能显示。
 5. **提示词与文档**：五层优先级（用户点名 → 授权 → 任务需求 → 复用 → 成本）、`unknown` 不等同于未登录、失败码表与实现对齐；SKILL.md / quickstart / methodology / agent.md / attach.md / config.md 同步。
 6. **测试稳定化**：并行测试对 `HOME`/`USERPROFILE` 的竞态加共享锁；AOT 探针失败时打印 probe 日志；新增 `AgentTaskEventSseSyncTest` 守卫「后端事件类型 ↔ 控制台 SSE 白名单」同步（唯一豁免 `skill.summarize`，它在终态 `task.done` 之后产生）。

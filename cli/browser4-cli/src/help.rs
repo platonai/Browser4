@@ -469,6 +469,11 @@ const ENVIRONMENT_VARIABLES: &[EnvVarDef] = &[
         description: "Default wait timeout in seconds for async agent tasks (default: 600)",
     },
     EnvVarDef {
+        name: "BROWSER4_CLI_DISCOVER_SESSIONS_TIMEOUT_SECS",
+        json_type: "int",
+        description: "Budget in seconds for `discover`'s managed-sessions probe, 1-30 (default: 3); the probe is a bounded convenience, not a hard dependency",
+    },
+    EnvVarDef {
         name: "BROWSER4_CLI_FORCE_REMOTE_BUNDLE",
         json_type: "bool",
         description: "Use the released runtime bundle instead of building from a source checkout (also disables dev mode)",
@@ -3089,7 +3094,7 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
     if cmd.name == "discover" {
         lines.push("Notes:".to_string());
         lines.push(wrap_text(
-            "The output has four sections. The first two (CDP browsers, browser-family inventory) are pure client-side probes — no backend is required and they return in under two seconds. The third section (managed sessions) hits the backend; if the backend is down, that section prints a one-line skip message and the rest still works. The fourth section (recommended channel) states the order a channel is chosen in — the channel the task names, then authorization, then task needs, then reuse, then cost — so it can tell you when attach --extension would be hijacking the user's daily browser for zero benefit.",
+            "The output has four sections. The first two (CDP browsers, browser-family inventory) are pure client-side probes — no backend is required and they return in under two seconds. The third section (managed sessions) hits the backend; it is bounded to 3 seconds by default (override with BROWSER4_CLI_DISCOVER_SESSIONS_TIMEOUT_SECS, 1-30) and prints a one-line skip message when the backend is down or slow, and the command never starts or restarts a backend for it. The fourth section (recommended channel) states the order a channel is chosen in — the channel the task names, then authorization, then task needs, then reuse, then cost — so it can tell you when attach --extension would be hijacking the user's daily browser for zero benefit.",
             "  - ",
             4,
         ));

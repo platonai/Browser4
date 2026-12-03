@@ -594,6 +594,37 @@ class PulsarSessionManagerTest {
     }
 
     @Test
+    @DisplayName("a connected extension session whose driver closed is not reported healthy")
+    fun connectedExtensionSessionWithAClosedDriverIsUnhealthy() {
+        // The relay WebSocket can stay open while the tab Browser4 drove is closed. The
+        // driver's own state flags must catch that: skipping every check once the driver
+        // left INIT reported such a session healthy, so the CLI never re-attached.
+        val info = sessionManager.createExtensionAttachedSession(channel = "chrome")
+        val sessionId = info.sessionId
+        val sender = Mockito.mock(ExtensionMessageSender::class.java)
+        Mockito.`when`(sender.isOpen).thenReturn(true)
+        sessionManager.onExtensionConnected(sessionId, sender)
+
+        val session = requireNotNull(sessionManager.getSession(sessionId))
+        val browser = Mockito.mock(PulsarBrowser::class.java)
+        runBlocking { Mockito.`when`(browser.healthy()).thenReturn(CheckState(0, "Browser is healthy")) }
+        val driver = Mockito.mock(PulsarWebDriver::class.java)
+        Mockito.`when`(driver.browser).thenReturn(browser)
+        Mockito.`when`(driver.readableState).thenReturn("ACTIVE")
+        // The state flags know the driver was closed; the strict target probe is exactly
+        // what the extension fast path skips.
+        Mockito.`when`(driver.quickCheckHealthy()).thenReturn(CheckState(503, "WebDriver is quit"))
+        runBlocking { Mockito.`when`(driver.healthy()).thenReturn(CheckState(0, "target still answers")) }
+        Mockito.`when`(session.agenticSession.boundBrowser).thenReturn(browser)
+        Mockito.`when`(session.agenticSession.boundDriver).thenReturn(driver)
+
+        assertFalse(
+            sessionManager.checkHealthyBlocking(session).isOK,
+            "a closed driver must not be reported healthy just because the relay is open"
+        )
+    }
+
+    @Test
     fun deleteSessionCleansUpExtensionTracking() {
         // Create an extension-attached session, then delete it. A subsequent
         // getSession should return null (session fully removed).
@@ -967,6 +998,249 @@ class PulsarSessionManagerTest {
     }
 
     @Test
+    @DisplayName("the liveness gate rebinds a live attached browser to another tab after the driven tab is closed")
+    fun cdpAttachedGateRebindsToALiveTabAfterTheDrivenTabIsClosed() {
+        // Closing the tab a session drives is routine (the user closes it, an
+        // OAuth flow replaces it). The browser, profile and every other tab are
+        // untouched, so the gate must perform the same rebind a re-attach would
+        // instead of blocking every following command.
+        val browser = Mockito.mock(PulsarBrowser::class.java)
+        Mockito.`when`(browser.settings).thenReturn(BrowserSettings())
+        runBlocking { Mockito.`when`(browser.healthy()).thenReturn(CheckState(0, "Browser is healthy")) }
+
+        val otherTab = BrowserTab().apply {
+            id = "tab-other"; type = "page"; url = "https://example.com/other"
+        }
+        val lastTab = BrowserTab().apply {
+            id = "tab-last"; type = "page"; url = "https://example.com/last"
+        }
+        Mockito.`when`(browser.listTabs()).thenReturn(arrayOf(otherTab, lastTab))
+
+        val replacement = Mockito.mock(PulsarWebDriver::class.java)
+        Mockito.`when`(replacement.guid).thenReturn("guid-last")
+        Mockito.`when`(replacement.chromeTab).thenReturn(lastTab)
+        Mockito.`when`(replacement.browserProtocol).thenReturn(Mockito.mock(BrowserProtocol::class.java))
+        Mockito.`when`(replacement.browser).thenReturn(browser)
+        Mockito.`when`(browser.newDriverForTab(lastTab)).thenReturn(replacement)
+
+        val deadDriver = Mockito.mock(PulsarWebDriver::class.java)
+        Mockito.`when`(deadDriver.browser).thenReturn(browser)
+        Mockito.`when`(deadDriver.navigateUrl).thenReturn("https://example.com/last")
+        runBlocking {
+            Mockito.`when`(deadDriver.healthy()).thenReturn(
+                CheckState(503, "WebDriver is not open - the connection to the backend tab is lost")
+            )
+        }
+        val bindings = SessionBindings().apply {
+            driver = deadDriver
+            this.browser = browser
+        }
+
+        val session = ManagedSession(
+            sessionId = "dead-tab-heal",
+            agenticSession = mockBindingSession(bindings),
+            capabilities = mapOf(),
+            kind = SessionKind.CDP_ATTACHED,
+        )
+
+        val failure = sessionManager.cdpAttachedSessionUnavailable(session)
+
+        assertNull(failure, "a live browser with another page tab must be rebound in place")
+        assertEquals(SessionStatus.ACTIVE, session.status)
+        assertNotSame(deadDriver, bindings.driver, "the stale driver must be replaced")
+        assertEquals(
+            lastTab, (bindings.driver as PulsarWebDriver).chromeTab,
+            "the rebind must prefer the tab the stale driver was last on"
+        )
+        Mockito.verify(browser).newDriverForTab(lastTab)
+    }
+
+    @Test
+    @DisplayName("the liveness gate keeps the dead-tab failure when the browser offers no other page tab")
+    fun cdpAttachedGateKeepsTheDeadTabFailureWithoutALiveTab() {
+        val browser = Mockito.mock(PulsarBrowser::class.java)
+        Mockito.`when`(browser.settings).thenReturn(BrowserSettings())
+        runBlocking { Mockito.`when`(browser.healthy()).thenReturn(CheckState(0, "Browser is healthy")) }
+        Mockito.`when`(browser.listTabs()).thenReturn(emptyArray<BrowserTab>())
+
+        val deadDriver = Mockito.mock(PulsarWebDriver::class.java)
+        Mockito.`when`(deadDriver.browser).thenReturn(browser)
+        runBlocking {
+            Mockito.`when`(deadDriver.healthy()).thenReturn(CheckState(503, "WebDriver is not open"))
+        }
+        val bindings = SessionBindings().apply {
+            driver = deadDriver
+            this.browser = browser
+        }
+
+        val session = ManagedSession(
+            sessionId = "dead-tab-no-live-tab",
+            agenticSession = mockBindingSession(bindings),
+            capabilities = mapOf(),
+            kind = SessionKind.CDP_ATTACHED,
+        )
+
+        val failure = sessionManager.cdpAttachedSessionUnavailable(session)
+
+        assertNotNull(failure)
+        assertEquals(ToolErrorCode.ENDPOINT_NO_PAGE_TARGETS, failure!!.code)
+        assertTrue(failure.message.contains("still running"), failure.message)
+        assertSame(
+            deadDriver, bindings.driver,
+            "a rebind that found no tab must leave the session exactly as it was"
+        )
+        assertEquals(SessionStatus.STOPPED, session.status)
+        Mockito.verify(browser, Mockito.never())
+            .newDriverForTab(Mockito.any(BrowserTab::class.java) ?: BrowserTab())
+    }
+
+    @Test
+    @DisplayName("the liveness gate reuses a health verdict taken moments earlier")
+    fun cdpAttachedGateReusesAFreshHealthVerdict() {
+        // Tool dispatch resolves the session's health immediately before this gate.
+        // `WebDriver.healthy()` is a CDP `Target.getTargets` round trip, so probing again
+        // here doubled the health cost of every command.
+        val browser = Mockito.mock(PulsarBrowser::class.java)
+        runBlocking { Mockito.`when`(browser.healthy()).thenReturn(CheckState(0, "Browser is healthy")) }
+        val driver = Mockito.mock(PulsarWebDriver::class.java)
+        Mockito.`when`(driver.browser).thenReturn(browser)
+        runBlocking { Mockito.`when`(driver.healthy()).thenReturn(CheckState(0, "WebDriver is healthy")) }
+
+        val session = ManagedSession(
+            sessionId = "fresh-verdict",
+            agenticSession = mockAgenticSession(isActive = true, browser = browser, driver = driver),
+            capabilities = mapOf(),
+            kind = SessionKind.CDP_ATTACHED,
+        )
+
+        // What the dispatcher does first.
+        assertTrue(sessionManager.checkHealthyBlocking(session).isOK)
+
+        assertNull(sessionManager.cdpAttachedSessionUnavailable(session))
+        runBlocking {
+            Mockito.verify(browser, Mockito.times(1)).healthy()
+            Mockito.verify(driver, Mockito.times(1)).healthy()
+        }
+    }
+
+    @Test
+    @DisplayName("a CDP-attached session whose driven tab is gone recovers on its next use")
+    fun getOrRecoverSessionRebindsAnAttachedSessionToALiveTab() {
+        val server = cdpStubServer()
+        try {
+            val port = server.address.port
+            val bindings = SessionBindings()
+            val session = mockBindingSession(bindings)
+            Mockito.doReturn(session)
+                .`when`(agenticContext)
+                .createSession(Mockito.any(PulsarSettings::class.java) ?: PulsarSettings())
+
+            val construction = Mockito.mockConstruction(PulsarBrowser::class.java) { browser, _ ->
+                stubAttachedBrowser(browser, port, 0)
+            }
+            try {
+                val attached = sessionManager.createAttachedSession(
+                    cdpEndpoint = "http://127.0.0.1:$port",
+                    capabilities = mapOf("sessionId" to "heal-on-use"),
+                )
+                val browser = construction.constructed()[0]
+
+                val deadDriver = Mockito.mock(PulsarWebDriver::class.java)
+                Mockito.`when`(deadDriver.browser).thenReturn(browser)
+                runBlocking {
+                    Mockito.`when`(deadDriver.healthy()).thenReturn(CheckState(503, "WebDriver is not open"))
+                }
+                bindings.driver = deadDriver
+
+                val recovered = sessionManager.getOrRecoverSession(attached.sessionId)
+
+                assertNotNull(recovered)
+                assertEquals(SessionStatus.ACTIVE, recovered!!.status)
+                assertNotSame(deadDriver, bindings.driver, "the next use must rebind a live tab")
+                Mockito.verify(browser).newDriverForTab(Mockito.any(BrowserTab::class.java) ?: BrowserTab())
+            } finally {
+                construction.close()
+            }
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    @DisplayName("re-attach prefers the tab at the last driven URL over the first tab")
+    fun reAttachPrefersTheTabAtTheLastDrivenUrl() {
+        val server = cdpStubServer()
+        try {
+            val port = server.address.port
+            val bindings = SessionBindings()
+            val session = mockBindingSession(bindings)
+            Mockito.doReturn(session)
+                .`when`(agenticContext)
+                .createSession(Mockito.any(PulsarSettings::class.java) ?: PulsarSettings())
+
+            val firstTab = BrowserTab().apply {
+                id = "tab-first"; type = "page"; url = "https://example.com/first"
+            }
+            val targetTab = BrowserTab().apply {
+                id = "tab-target"; type = "page"; url = "https://example.com/target"
+            }
+            var browserIndex = 0
+            val construction = Mockito.mockConstruction(PulsarBrowser::class.java) { browser, _ ->
+                if (browserIndex++ == 0) {
+                    stubAttachedBrowser(browser, port, 0)
+                } else {
+                    Mockito.`when`(browser.port).thenReturn(port)
+                    Mockito.`when`(browser.settings).thenReturn(BrowserSettings())
+                    Mockito.`when`(browser.listTabs()).thenReturn(arrayOf(firstTab, targetTab))
+                    Mockito.`when`(browser.newDriverForTab(Mockito.any(BrowserTab::class.java) ?: firstTab))
+                        .thenAnswer { invocation ->
+                            val tab = invocation.getArgument<BrowserTab>(0)
+                            Mockito.mock(PulsarWebDriver::class.java).also { driver ->
+                                Mockito.`when`(driver.guid).thenReturn("guid-${tab.id}")
+                                Mockito.`when`(driver.chromeTab).thenReturn(tab)
+                                Mockito.`when`(driver.browserProtocol)
+                                    .thenReturn(Mockito.mock(BrowserProtocol::class.java))
+                                Mockito.`when`(driver.browser).thenReturn(browser)
+                            }
+                        }
+                }
+            }
+            try {
+                val capabilities = mapOf("sessionId" to "prefer-last-url")
+                sessionManager.createAttachedSession(
+                    cdpEndpoint = "http://127.0.0.1:$port", capabilities = capabilities
+                )
+                val firstBrowser = construction.constructed()[0]
+
+                // The driven tab is gone; the session was last on /target while the
+                // browser now also shows /first first in its tab list.
+                val staleDriver = Mockito.mock(PulsarWebDriver::class.java)
+                Mockito.`when`(staleDriver.browser).thenReturn(firstBrowser)
+                Mockito.`when`(staleDriver.navigateUrl).thenReturn("https://example.com/target")
+                runBlocking {
+                    Mockito.`when`(staleDriver.healthy()).thenReturn(CheckState(503, "WebDriver is not open"))
+                }
+                bindings.driver = staleDriver
+
+                sessionManager.createAttachedSession(
+                    cdpEndpoint = "http://127.0.0.1:$port", capabilities = capabilities
+                )
+
+                val rebound = bindings.driver as PulsarWebDriver
+                assertEquals(
+                    "tab-target", rebound.chromeTab?.id,
+                    "the re-attach must bind the page the session was last driving"
+                )
+                Mockito.verify(construction.constructed()[1]).newDriverForTab(targetTab)
+            } finally {
+                construction.close()
+            }
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
     fun cdpAttachedGateIgnoresOwnedSessionsEvenWhenUnhealthy() {
         val browser = Mockito.mock(Browser::class.java)
         val session = ManagedSession(
@@ -1176,6 +1450,7 @@ class PulsarSessionManagerTest {
     private fun stubAttachedBrowser(browser: PulsarBrowser, port: Int, index: Int) {
         Mockito.`when`(browser.port).thenReturn(port)
         Mockito.`when`(browser.settings).thenReturn(BrowserSettings())
+        runBlocking { Mockito.`when`(browser.healthy()).thenReturn(CheckState(0, "Browser is healthy")) }
         val tab = BrowserTab().apply {
             id = "tab-$index"; type = "page"; url = "https://example.com/$index"
         }

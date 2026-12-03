@@ -50,6 +50,22 @@ data class ManagedSession(
 ) {
     val mutex: Mutex = Mutex()
 
+    /**
+     * When [PulsarSessionManager.checkHealthy] last produced a verdict for this session
+     * (epoch ms; 0 = never checked), and that verdict.
+     *
+     * Tool dispatch resolves a session's health immediately before the CDP liveness gate, and
+     * both used to probe the browser and the driver. `PulsarWebDriver.healthy()` is a CDP
+     * `Target.getTargets` round trip, so repeating the probe here doubled the health cost of
+     * every command. The gate trusts a verdict this fresh instead.
+     */
+    @Volatile
+    var healthCheckedAtMs: Long = 0
+
+    /** The last [checkHealthy] verdict; only meaningful with [healthCheckedAtMs]. */
+    @Volatile
+    var lastHealthOk: Boolean = false
+
     val driver get() = agenticSession.getOrCreateBoundDriver()
     val agent: PerceptiveAgent get() = agenticSession.companionAgent
 
@@ -100,15 +116,16 @@ data class AttachEvidence(
  * The two ways an attached session becomes undrivable look alike in prose and
  * are nothing alike in fact: the browser process is gone (only re-attaching to
  * a new endpoint helps), or the browser is fine and only the tab/driver link
- * died (the user should pick another tab, and their browser was never at risk).
+ * died (Browser4 rebinds to another live tab, and reports this only when none
+ * could be bound — the browser was never at risk).
  * Reporting both as "the browser was closed or crashed" sent users hunting for a
  * crash that never happened (attach-remote-debug#4), so the code travels beside
  * the message and a client never has to infer the condition from wording.
  *
  * @property message the user-facing explanation and recovery
  * @property code [ToolErrorCode.ENDPOINT_UNREACHABLE] when the browser itself is
- *   gone, [ToolErrorCode.ENDPOINT_NO_PAGE_TARGETS] when it is alive but the
- *   session's page is not
+ *   gone, [ToolErrorCode.ENDPOINT_NO_PAGE_TARGETS] when it is alive but no page
+ *   tab could be bound
  */
 data class AttachLivenessFailure(
     val message: String,

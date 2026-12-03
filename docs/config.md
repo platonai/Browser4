@@ -1178,9 +1178,14 @@ browser.channel.ego-lite.post-launch.webrtc.policy=disable_non_proxied_udp
   (`discover`, `attach --list`, `list`, `status`, `version`, `help`, any `--help` / `-h`) and
   `close`; `attach` and
   `open` are reachable only through `b4.selectChannel`, for the first choice and for every later
-  switch, each with its reason. `--coding` tasks are exempt. Each browsing task pays one
-  `discover` run — its own 30 s deadline (killed at 45 s, partial output kept), listing cut to
-  6,000 characters for the prompt; a failed or timed-out listing becomes an
+  switch, each with its reason. `--coding` tasks are exempt. Each browsing task ensures a
+  `discover` listing — its own 30 s deadline (killed at 45 s, partial output kept), whose
+  managed-sessions probe is bounded to 3 s (`BROWSER4_CLI_DISCOVER_SESSIONS_TIMEOUT_SECS`,
+  1–30) so a slow backend cannot consume that deadline, and
+  the CLI never starts or restarts a backend for it; a successful listing is cached for 30 s in
+  the session (invalidated by `attach`/`open`/`close`) so consecutive tasks reuse it, and the
+  preflight asks for `--no-recommend` because the prompt already carries the decision order;
+  listing cut to 6,000 characters for the prompt; a failed or timed-out listing becomes an
   `environment unavailable: …` line and never fails the task. Set `false` to restore the old
   behaviour, where the first `goto` launched a fresh headless Chrome on the unnamed session slot.
 

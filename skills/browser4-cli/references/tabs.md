@@ -56,6 +56,10 @@ All four accept `-s <session>` (DEFAULT session otherwise) and `--json`.
   create a replacement — the CLI prints a note on stderr, and `tab list` still shows 1 tab
   afterward. Whether that replacement is blank depends on Chrome's behavior, so do not rely on it
   being `about:blank`.
+- **A tab closed outside Browser4:** for a CDP-attached session (`attach --cdp`), the next command
+  rebinds the session's driver to another live page tab of the same browser, preferring the tab at
+  the last driven URL — no re-attach is needed unless no page tab is left. The closed tab's page
+  state is gone, so re-`snapshot` after the rebind and check `tab list` for the active tab.
 - **Tab insert position:** New tabs are inserted by Chrome (not Browser4), and the resulting index
   varies by platform, Chrome version and mode. The CLI re-identifies the new tab by GUID rather
   than assuming a position. Always run `tab list` after creating a tab, and prefer `--guid` when

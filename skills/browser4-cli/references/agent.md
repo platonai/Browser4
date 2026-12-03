@@ -144,8 +144,8 @@ on the unnamed session slot — whether to attach first, and which session alrea
 depended on the model remembering to run `discover`. The engine now runs that step itself:
 
 1. **The environment is collected first.** Before the first model round the backend runs
-   `browser4-cli discover` (same backend, same session namespace as `b4.run`, with its own 30 s
-   deadline and a 45 s outer bound) and puts the listing — CDP-ready browsers, browser families,
+   `browser4-cli discover --no-recommend` (same backend/session namespace as `b4.run`; 30 s
+   deadline, 45 s outer bound, 3 s sessions cap, 30 s listing reuse) and puts the listing — CDP-ready browsers,
    managed sessions — into the system prompt. Each CDP browser reports `CDP: connected|unreachable`
    and `PROFILE` / `OWNERSHIP` / `MUTABILITY` plus a host-scoped `SITE_AUTH` line (the hosts it has
    a page open on). Those are separate facts: `CDP: connected` says the endpoint answers, not that

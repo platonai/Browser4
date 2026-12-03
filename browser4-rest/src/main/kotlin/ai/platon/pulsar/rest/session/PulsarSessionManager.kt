@@ -31,6 +31,7 @@ import ai.platon.pulsar.agentic.context.AgenticContexts
 import ai.platon.pulsar.agentic.tools.AttachFailureException
 import ai.platon.pulsar.agentic.tools.ToolErrorCode
 import ai.platon.pulsar.api.AbstractBrowser
+import ai.platon.pulsar.api.AbstractWebDriver
 import ai.platon.pulsar.api.model.BrowserSettings
 import ai.platon.pulsar.common.CheckState
 import ai.platon.pulsar.common.browser.BrowserProfileMode
@@ -74,6 +75,16 @@ import java.util.concurrent.TimeUnit
  *   next access (same session ID, fresh browser); attached sessions are never
  *   recreated implicitly.
  */
+/**
+ * How long a health verdict may be reused by the CDP liveness gate, ms.
+ *
+ * The tool dispatcher resolves a session's health immediately before the gate, so a verdict
+ * this fresh needs no second probe; anything older is re-checked. Kept short on purpose: a
+ * browser or tab that dies inside the window makes the command itself fail with a CDP error,
+ * which is the same outcome as before, only without the friendly typing.
+ */
+private const val ATTACHED_HEALTH_VERDICT_FRESH_MS = 500L
+
 class PulsarSessionManager(
     val agenticContext: AgenticContext,
     /** Idle timeout after which non-default sessions are reaped. */
@@ -393,6 +404,12 @@ class PulsarSessionManager(
      * the last-known URL from `currentUrl`, `null` from `evaluate`, etc. That
      * hides the fact that the target browser is gone.
      *
+     * A driven tab disappearing is not a dead session: the browser is routinely
+     * alive, and the same rebind a re-attach performs is attempted here first
+     * ([rebindCdpAttachedDriverToLiveTab]). Only when even that cannot produce a
+     * drivable tab does the call fail, with the failure that states which link
+     * died.
+     *
      * Returns the user-facing failure — the message plus the code a client
      * branches on — when the bound browser can no longer drive the session's
      * page, or `null` when the call may proceed. Browser4-launched and
@@ -405,9 +422,33 @@ class PulsarSessionManager(
         // error instead of masking it with a liveness message.
         if (session.agenticSession.boundBrowser == null) return null
 
-        if (checkHealthyBlocking(session).isOK) return null
+        // The dispatcher resolved this session's health (`getOrRecoverSession`) immediately
+        // before the gate. Re-probing here would pay a second `WebDriver.healthy()` CDP round
+        // trip for every command, so a fresh verdict is reused; an old one is re-checked.
+        val freshVerdict = session.healthCheckedAtMs > 0 &&
+            System.currentTimeMillis() - session.healthCheckedAtMs <= ATTACHED_HEALTH_VERDICT_FRESH_MS
+        val healthy = if (freshVerdict) session.lastHealthOk else checkHealthyBlocking(session).isOK
+        if (healthy) return null
+
+        // The driven tab may be gone while the browser is perfectly fine. That is
+        // not a dead session: rebind to another live page tab of the SAME browser
+        // (the recovery a re-attach performs) and let the call proceed, so
+        // `tab list` / `tab select` keep working after a user closes a tab. The
+        // tab the stale driver was last on is preferred.
+        val rebind = rebindCdpAttachedDriverToLiveTab(session)
+        if (rebind == CdpAttachedRebind.REBOUND) {
+            markSessionActive(session)
+            recordHealthVerdict(session, healthy = true)
+            logger.info(
+                "Attached session {} recovered in place: its driven tab was gone, its driver was " +
+                    "rebound to another live tab of the same browser",
+                session.sessionId
+            )
+            return null
+        }
 
         markSessionInactive(session)
+        recordHealthVerdict(session, healthy = false)
         val label = session.browserIdentity
             ?.let { listOfNotNull(it.name, it.version).joinToString(" ").ifBlank { null } }
             ?.let { " ($it)" }
@@ -417,20 +458,25 @@ class PulsarSessionManager(
         // answers: the browser process is gone, or the browser is alive and only
         // the tab/driver link died. One "it was closed or crashed" sentence for
         // both made users chase a crash that never happened, while `curl` on the
-        // CDP port answered 200 (attach-remote-debug#4). The browser is asked
-        // directly; a browser that cannot answer is reported as unreachable,
-        // which is the answer that assumes the least.
-        val browserAlive = runCatching {
-            runBlocking { session.agenticSession.boundBrowser?.healthy() }
-        }.getOrNull()?.isOK == true
+        // CDP port answered 200 (attach-remote-debug#4). The rebind attempt above
+        // already asked the browser; a browser that cannot answer is reported as
+        // unreachable, which is the answer that assumes the least.
+        val browserAlive = when (rebind) {
+            CdpAttachedRebind.NO_LIVE_TAB -> true
+            CdpAttachedRebind.BROWSER_GONE -> false
+            // No pulsar browser wrapper (or an unexpected state): ask directly.
+            else -> runCatching {
+                runBlocking { session.agenticSession.boundBrowser?.healthy() }
+            }.getOrNull()?.isOK == true
+        }
 
         return if (browserAlive) {
             AttachLivenessFailure(
                 "The browser$label for session '${session.sessionId}' is still running — only the tab " +
                     "this session was driving is gone (closed, replaced, or its DevTools connection " +
-                    "dropped). Nothing was lost with the browser, and Browser4 will not restart it. " +
-                    "Re-attach to pick up a live tab: browser4-cli attach --cdp <endpoint> " +
-                    "(or attach --extension).",
+                    "dropped) and no other live tab could be bound. Nothing was lost with the browser, " +
+                    "and Browser4 will not restart it. Open a tab there if the browser shows none, then " +
+                    "re-attach: browser4-cli attach --cdp <endpoint> (or attach --extension).",
                 ToolErrorCode.ENDPOINT_NO_PAGE_TARGETS,
             )
         } else {
@@ -441,6 +487,76 @@ class PulsarSessionManager(
                     "browser4-cli attach --cdp <endpoint> (or attach --extension).",
                 ToolErrorCode.ENDPOINT_UNREACHABLE,
             )
+        }
+    }
+
+    /** How an in-place rebind of a CDP-attached session ended (see [rebindCdpAttachedDriverToLiveTab]). */
+    private enum class CdpAttachedRebind {
+        /** A replacement driver is bound to a live page tab of the attached browser. */
+        REBOUND,
+
+        /** The browser answers, but offers no page tab this session can drive. */
+        NO_LIVE_TAB,
+
+        /** The browser itself does not answer: only a re-attach to a new endpoint helps. */
+        BROWSER_GONE,
+
+        /** Not a CDP-attached session, or nothing is bound: the gate does not apply. */
+        NOT_APPLICABLE,
+    }
+
+    /**
+     * Rebind a CDP-attached session whose driven tab is gone to a live page tab of
+     * the browser it is attached to.
+     *
+     * Why: an attached browser outlives the tab this session was driving routinely
+     * — the user closes it, the page crashes, an OAuth flow replaces it. The
+     * browser process, profile, logins and every other tab are untouched, so
+     * demanding a manual re-attach for that case is unnecessary interference:
+     * `attach` would just perform this same rebind. The tab the stale driver was
+     * last on is preferred, so a recovery lands back on the page the task was
+     * using instead of whichever tab happens to be first.
+     *
+     * Nothing is launched and no tab is created: when the browser offers no page
+     * tab the session is left exactly as it was, and the caller reports
+     * `ENDPOINT_NO_PAGE_TARGETS`. The dead link is never used — `navigateUrl` is a
+     * plain field read.
+     *
+     * @return how the attempt ended; only [CdpAttachedRebind.REBOUND] means the
+     *   session is usable again
+     */
+    private fun rebindCdpAttachedDriverToLiveTab(session: ManagedSession): CdpAttachedRebind {
+        if (session.kind != SessionKind.CDP_ATTACHED) return CdpAttachedRebind.NOT_APPLICABLE
+        val agenticSession = session.agenticSession
+        val browser = agenticSession.boundBrowser as? PulsarBrowser
+            ?: return CdpAttachedRebind.NOT_APPLICABLE
+
+        // A browser that cannot answer its own health check has no live tab to
+        // bind; the caller reports it as unreachable.
+        val browserAlive = runCatching { runBlocking { browser.healthy() } }
+            .getOrNull()?.isOK == true
+        if (!browserAlive) return CdpAttachedRebind.BROWSER_GONE
+
+        // Serialised per session: two tool calls failing together must not bind
+        // two drivers and leave one of them orphaned.
+        return synchronized(session) {
+            val staleDriver = agenticSession.boundDriver
+            val lastUrl = (staleDriver as? PulsarWebDriver)?.navigateUrl
+            val replacement = runCatching {
+                bindToExistingPageTab(
+                    browser,
+                    agenticSession,
+                    preferUrl = lastUrl,
+                    staleDriver = staleDriver,
+                )
+            }.onFailure {
+                logger.warn(
+                    "Failed to rebind attached session {} to a live tab of its browser: {}",
+                    session.sessionId, it.message
+                )
+            }.getOrNull()
+
+            if (replacement != null) CdpAttachedRebind.REBOUND else CdpAttachedRebind.NO_LIVE_TAB
         }
     }
 
@@ -471,10 +587,12 @@ class PulsarSessionManager(
                 // For extension-attached sessions, the driver's CDP target may
                 // not be "alive" until the first CDP command initializes the
                 // protocol (Page.enable, etc.).  As long as the driver exists
-                // and has left INIT state, the session is usable.
+                // and has left INIT state, the session is usable — but its own
+                // state flags are still checked: a closed/quit/crashed driver
+                // (the relay's tab was closed) must not be reported healthy.
                 val isExtensionSession = extensionBrowsers.containsKey(session.sessionId)
                 if (isExtensionSession && driver != null && driver.readableState != "INIT") {
-                    // Driver is ready — skip the strict healthy() check.
+                    healthy = (driver as? AbstractWebDriver)?.quickCheckHealthy() ?: CheckState()
                 } else {
                     healthy = driver?.healthy() ?: CheckState()
                 }
@@ -494,7 +612,20 @@ class PulsarSessionManager(
             )
         }
 
+        recordHealthVerdict(session, healthy.isOK)
         return healthy
+    }
+
+    /**
+     * Remember the health verdict [checkHealthy] just produced for [session].
+     *
+     * The CDP liveness gate runs right after the dispatcher resolved the session's health, and
+     * a verdict taken moments ago is enough to skip its duplicate probe — `WebDriver.healthy()`
+     * is a CDP round trip, not a flag read.
+     */
+    private fun recordHealthVerdict(session: ManagedSession, healthy: Boolean) {
+        session.lastHealthOk = healthy
+        session.healthCheckedAtMs = System.currentTimeMillis()
     }
 
     private fun resolveHealthySession(
@@ -532,6 +663,26 @@ class PulsarSessionManager(
             // All non-owned sessions without a connected browser: check
             // health, but never recreate.  The user must re-attach manually.
             if (checkHealthyBlocking(session).isOK) {
+                return markSessionActive(session)
+            }
+
+            // …but a CDP-attached browser is routinely alive while only the tab this
+            // session was driving is gone. Rebinding to another live page tab of
+            // THAT browser is not recreation: nothing is launched, no tab is
+            // created, and the user's profile/logins/other tabs are untouched — it
+            // is the same rebind a re-attach performs, without the round trip.
+            if (session.kind == SessionKind.CDP_ATTACHED &&
+                rebindCdpAttachedDriverToLiveTab(session) == CdpAttachedRebind.REBOUND
+            ) {
+                // The heal produced a drivable session: record it, or the liveness gate that
+                // runs right after this resolution would see the pre-heal "unhealthy" verdict
+                // as fresh and try to heal again.
+                recordHealthVerdict(session, healthy = true)
+                logger.info(
+                    "Non-owned session {} recovered in place: its driven tab was gone, its driver was " +
+                        "rebound to another live tab of the same browser",
+                    sessionId
+                )
                 return markSessionActive(session)
             }
 
@@ -2445,23 +2596,50 @@ class PulsarSessionManager(
     }
 
     /**
-     * Binds a driver to an existing page tab on [browser], preferring a
-     * non-about:blank tab. Sets [AbstractBrowser.frontDriver] so switchTab /
-     * listTabs track the active tab correctly after attach or reconnect.
+     * Binds a driver to an existing page tab on [browser].
+     *
+     * A tab whose URL starts with [preferUrl] wins — the page the session was
+     * last driving, so a re-attach or an in-place recovery lands back where the
+     * task was instead of on whichever tab happens to be first. Without it (or
+     * when the URL is gone) the preference is a non-about:blank page tab, then
+     * the first page tab.
+     *
+     * [staleDriver] is unbound only after the replacement driver has been built,
+     * so a rebind that cannot succeed leaves the session exactly as it was (see
+     * [rebindCdpAttachedDriverToLiveTab]).
+     *
+     * Sets [AbstractBrowser.frontDriver] so switchTab / listTabs track the active
+     * tab correctly after attach or reconnect.
      *
      * Returns the bound driver, or null when the browser has no page tab yet.
      */
     private fun bindToExistingPageTab(
         browser: PulsarBrowser,
         agenticSession: AgenticSession,
+        preferUrl: String? = null,
+        staleDriver: WebDriver? = null,
     ): WebDriver? {
         val tabs = runCatching { browser.listTabs() }.getOrNull()?.toList().orEmpty()
-        val chosen = choosePageTab(tabs) ?: return null
+        val chosen = choosePageTab(tabs, preferUrl = preferUrl) ?: return null
 
-        val b4Driver = toBrowser4Driver(browser.newDriverForTab(chosen))
-        agenticSession.bindDriver(b4Driver)
-        (browser as? AbstractBrowser)?.frontDriver = b4Driver
-        return b4Driver
+        // Build the replacement BEFORE touching the session's bindings: if the
+        // driver cannot be created (the tab vanished in between), the session must
+        // not be left without one.
+        val replacement = toBrowser4Driver(browser.newDriverForTab(chosen))
+
+        if (staleDriver != null) {
+            runCatching { agenticSession.unbindDriver(staleDriver) }
+                .onFailure {
+                    logger.warn(
+                        "attach: could not unbind the previous driver ({}); the replacement is bound next",
+                        it.message
+                    )
+                }
+        }
+
+        agenticSession.bindDriver(replacement)
+        (browser as? AbstractBrowser)?.frontDriver = replacement
+        return replacement
     }
 
     /**
@@ -2485,6 +2663,11 @@ class PulsarSessionManager(
      * page, and a re-attach must not cost them a tab; its DevTools connection is
      * released when the session closes.
      *
+     * The tab at the stale driver's last address is preferred: a re-attach is
+     * how a task recovers from a closed tab, so it must not silently land on some
+     * other page of the same browser. The address is a plain field read on the
+     * stale driver — the dead link is never used.
+     *
      * @return the replacement driver, or null when the browser offers no page tab
      *   to drive (the normal lazy path then creates one on first use, as it does
      *   after a first attach).
@@ -2495,6 +2678,7 @@ class PulsarSessionManager(
         staleDriver: WebDriver,
     ): WebDriver? {
         val agenticSession = session.agenticSession
+        val lastUrl = (staleDriver as? PulsarWebDriver)?.navigateUrl
 
         runCatching { agenticSession.unbindDriver(staleDriver) }
             .onFailure {
@@ -2505,7 +2689,7 @@ class PulsarSessionManager(
                 )
             }
 
-        return runCatching { bindToExistingPageTab(browser, agenticSession) }
+        return runCatching { bindToExistingPageTab(browser, agenticSession, preferUrl = lastUrl) }
             .onFailure {
                 logger.warn(
                     "attach: session {} rebound to a browser but no driver could be bound to its page " +

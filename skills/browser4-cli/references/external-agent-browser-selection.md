@@ -121,7 +121,7 @@ Task starts. Does it need a browser that is ALREADY logged in somewhere?
 | **Channel family must match** — `channel: "msedge"` must resolve to an Edge product | `requireAttachChannelMatches()` → `AttachFailureException(ENDPOINT_WRONG_BROWSER)` — no session, no driver, nothing bound |
 | **Endpoint must list page targets** | `ENDPOINT_NO_PAGE_TARGETS` — attach refuses |
 | **attach session never launches its own browser** | Backend adds `ATTACHED_CAPABILITY: "true"` to session config; every launch attempt is a no-op |
-| **Stale attach sessions stay stale** — they are never silently replaced with a fresh Chrome | Tool calls return `SESSION_UNHEALTHY` with a clear message; re-attach explicitly |
+| **Stale attach sessions stay stale** — they are never silently replaced with a fresh Chrome | A closed driven tab is rebound in place to another live tab of the same browser; a browser that is gone returns `ENDPOINT_UNREACHABLE` and requires an explicit re-attach |
 
 ### attach response fields (the agent should read these back)
 
@@ -344,7 +344,7 @@ The backend surfaces every failure with a stable error code, so the agent can br
 | Code | Scenario | What the agent should do |
 |---|---|---|
 | `ENDPOINT_WRONG_BROWSER` | `attach --cdp msedge` resolved to a Chrome endpoint | Read the `browserFamily` from the error hint; either attach the correct channel or pass an explicit `cdpEndpoint` URL |
-| `ENDPOINT_NO_PAGE_TARGETS` | Browser is reachable but has zero page tabs | Tell the user to open a tab in that browser, then retry |
+| `ENDPOINT_NO_PAGE_TARGETS` | Attach found zero page tabs, or the driven tab was closed and no other tab could be bound | Do **not** `open` a replacement browser: the next command rebinds automatically when a page tab exists; otherwise ask the user to open a tab there, then retry / re-attach |
 | `ENDPOINT_UNREACHABLE` | Nothing answers at the endpoint | Start the browser with `--remote-debugging-port=<port>`, or fix the host/port |
 | `SESSION_UNHEALTHY` | attach session went stale — WebSocket dropped or browser closed | **Don't `open`** (that would silently start a fresh Chrome without login state); `session.attach` again |
 | `requires either 'cdpEndpoint' or 'cdpPort' or 'extension'` | `attach` with none of them | Call `session.open` instead, or add the missing transport flag |

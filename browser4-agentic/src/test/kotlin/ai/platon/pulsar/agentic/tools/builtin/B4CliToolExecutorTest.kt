@@ -247,10 +247,184 @@ class B4CliToolExecutorTest {
 
             assertEquals("CDP browsers:\n  9222 chrome", first)
             assertEquals(first, second)
-            assertEquals(listOf("discover"), requests.map { it.args }, "one discover per task execution")
+            assertEquals(
+                listOf("discover --no-recommend"), requests.map { it.args },
+                "one discover per task execution; the static recommendation block is not requested"
+            )
             assertEquals(CHANNEL_ENVIRONMENT_TIMEOUT_SECONDS, requests.single().timeoutSeconds)
             assertEquals(tmp, requests.single().workingDir)
+            assertNotNull(state.environmentDurationMs, "the task records what the preflight cost")
             assertEquals(first, state.environment)
+        } finally {
+            executor.closeJobs()
+        }
+    }
+
+    @Test
+    @DisplayName("the listing is reused by the next task within its TTL, and reported as free")
+    fun channelEnvironmentIsReusedAcrossTasks(@TempDir tmp: java.nio.file.Path) = runBlocking {
+        // Consecutive browsing tasks on one session used to pay a fresh `discover` (~1.7 s) each.
+        val requests = mutableListOf<CliRunRequest>()
+        val manager = mockk<CliProcessManager>(relaxed = true)
+        coEvery { manager.run(any(), any(), any()) } coAnswers {
+            requests += firstArg<CliRunRequest>()
+            CliResult(exitCode = 0, stdout = "CDP browsers:\n  9222 chrome", stderr = "", durationMs = 2)
+        }
+        var state = ChannelSelectionState()
+        val executor = B4CliToolExecutor(
+            cliProcessManager = manager,
+            channelState = { state },
+            channelEnvironmentTtlMs = 30_000L,
+        )
+        try {
+            val first = executor.channelEnvironment(tmp)
+            assertNotNull(state.environmentDurationMs, "the first task reports what it paid")
+
+            // The next task starts with a fresh per-task state and its OWN workspace (each task
+            // gets one), so the cache must not be keyed by the working directory.
+            state = ChannelSelectionState()
+            val nextWorkspace = java.nio.file.Files.createDirectories(tmp.resolve("next-task"))
+            val second = executor.channelEnvironment(nextWorkspace)
+
+            assertEquals(first, second)
+            assertEquals(1, requests.size, "the second task must reuse the cached listing")
+            assertEquals(0L, state.environmentDurationMs, "a cache hit costs nothing")
+        } finally {
+            executor.closeJobs()
+        }
+    }
+
+    @Test
+    @DisplayName("a zero TTL disables listing reuse")
+    fun channelEnvironmentCacheCanBeDisabled(@TempDir tmp: java.nio.file.Path) = runBlocking {
+        val requests = mutableListOf<CliRunRequest>()
+        val manager = mockk<CliProcessManager>(relaxed = true)
+        coEvery { manager.run(any(), any(), any()) } coAnswers {
+            requests += firstArg<CliRunRequest>()
+            CliResult(exitCode = 0, stdout = "listing", stderr = "", durationMs = 2)
+        }
+        var state = ChannelSelectionState()
+        val executor = B4CliToolExecutor(
+            cliProcessManager = manager,
+            channelState = { state },
+            channelEnvironmentTtlMs = 0L,
+        )
+        try {
+            executor.channelEnvironment(tmp)
+            state = ChannelSelectionState()
+            executor.channelEnvironment(tmp)
+
+            assertEquals(2, requests.size, "a zero TTL must collect again")
+        } finally {
+            executor.closeJobs()
+        }
+    }
+
+    @Test
+    @DisplayName("binding a browser invalidates the cached listing; reuse keeps it")
+    fun bindingInvalidatesTheCachedListing(@TempDir tmp: java.nio.file.Path) = runBlocking {
+        val requests = mutableListOf<CliRunRequest>()
+        val manager = mockk<CliProcessManager>(relaxed = true)
+        coEvery { manager.run(any(), any(), any()) } coAnswers {
+            requests += firstArg<CliRunRequest>()
+            CliResult(exitCode = 0, stdout = "ok", stderr = "", durationMs = 2)
+        }
+        var state = ChannelSelectionState()
+        val executor = B4CliToolExecutor(
+            cliProcessManager = manager,
+            channelState = { state },
+            channelEnvironmentTtlMs = 30_000L,
+        )
+        try {
+            executor.channelEnvironment(tmp)
+
+            // `reuse` binds nothing, so the listing still describes this session.
+            executor.callFunctionOn(
+                "b4", "selectChannel",
+                mapOf("command" to "reuse", "reason" to "the task's session is enough"),
+                shell,
+            )
+            state = ChannelSelectionState()
+            executor.channelEnvironment(tmp)
+            assertEquals(
+                1, requests.count { it.args.startsWith("discover") },
+                "reuse must keep the cached listing"
+            )
+
+            // `attach` binds a browser, so a later task's listing would be wrong.
+            executor.callFunctionOn(
+                "b4", "selectChannel",
+                mapOf("command" to "attach --cdp 9222", "reason" to "the login lives there"),
+                shell,
+            )
+            state = ChannelSelectionState()
+            executor.channelEnvironment(tmp)
+            assertEquals(
+                2, requests.count { it.args.startsWith("discover") },
+                "binding a browser must drop the cached listing"
+            )
+        } finally {
+            executor.closeJobs()
+        }
+    }
+
+    @Test
+    @DisplayName("closing a session invalidates the cached listing")
+    fun closeInvalidatesTheCachedListing(@TempDir tmp: java.nio.file.Path) = runBlocking {
+        val requests = mutableListOf<CliRunRequest>()
+        val manager = mockk<CliProcessManager>(relaxed = true)
+        coEvery { manager.run(any(), any(), any()) } coAnswers {
+            requests += firstArg<CliRunRequest>()
+            CliResult(exitCode = 0, stdout = "ok", stderr = "", durationMs = 2)
+        }
+        var state = ChannelSelectionState()
+        val executor = B4CliToolExecutor(
+            cliProcessManager = manager,
+            channelState = { state },
+            channelEnvironmentTtlMs = 30_000L,
+        )
+        try {
+            executor.channelEnvironment(tmp)
+            executor.callFunctionOn("b4", "run", mapOf("args" to "close"), shell)
+
+            state = ChannelSelectionState()
+            executor.channelEnvironment(tmp)
+
+            assertEquals(
+                2, requests.count { it.args.startsWith("discover") },
+                "a released session must not be served from the cached listing"
+            )
+        } finally {
+            executor.closeJobs()
+        }
+    }
+
+    @Test
+    @DisplayName("the selection record carries the command and preflight durations")
+    fun selectionRecordCarriesDurations(@TempDir tmp: java.nio.file.Path) = runBlocking {
+        val manager = mockk<CliProcessManager>(relaxed = true)
+        coEvery { manager.run(any(), any(), any()) } returns
+            CliResult(exitCode = 0, stdout = "listing", stderr = "", durationMs = 2)
+        val state = ChannelSelectionState(taskId = "task-duration")
+        val executor = B4CliToolExecutor(cliProcessManager = manager, channelState = { state })
+        try {
+            executor.channelEnvironment(tmp)
+            executor.callFunctionOn(
+                "b4", "selectChannel",
+                mapOf("command" to "attach --cdp 9222", "reason" to "the login lives there"),
+                shell,
+            )
+
+            val selection = assertNotNull(state.selection)
+            assertTrue(selection.durationMs >= 0, "the command duration is measured, not declared")
+            assertEquals(state.environmentDurationMs, selection.discoverMs)
+
+            val record = channelSelectionRecord("task-duration", selection)
+            assertEquals(
+                selection.durationMs, (record["selection"] as Map<*, *>)["durationMs"],
+                "the JSON line carries the same duration as the decision"
+            )
+            assertEquals(selection.discoverMs ?: 0L, record["discoverMs"])
         } finally {
             executor.closeJobs()
         }

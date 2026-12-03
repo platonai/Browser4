@@ -633,6 +633,21 @@ class B4CliChannelGuardTest {
         assertEquals("attach --cdp 9222", (record["selection"] as Map<*, *>)["command"])
         assertEquals("cdp:9222", (record["selection"] as Map<*, *>)["target"])
         assertEquals("login lives there", record["reason"])
+        // Measured facts, so the preflight and the selection can be followed over time.
+        assertEquals(0L, (record["selection"] as Map<*, *>)["durationMs"])
+        assertEquals(0L, record["discoverMs"])
+
+        val timed = channelSelectionRecord(
+            "task-8",
+            ChannelSelection(
+                command = "attach --cdp 9222",
+                reason = "login lives there",
+                durationMs = 420,
+                discoverMs = 1_700,
+            ),
+        )
+        assertEquals(420L, (timed["selection"] as Map<*, *>)["durationMs"])
+        assertEquals(1_700L, timed["discoverMs"])
     }
 
     @Test

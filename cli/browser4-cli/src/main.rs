@@ -30074,10 +30074,69 @@ async fn handle_stop(base_url: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Budget for the managed-sessions section of `discover`.
+///
+/// `discover` is the agent's channel-selection preflight and runs before the
+/// first model request of a browsing task, so it must never hold that request
+/// for the CLI's default 30 s HTTP timeout. The client-side sections are printed
+/// before this call; measured on a backend that hangs on `list_sessions`, the
+/// default timeout turned a 1.7 s preflight into a 31.7 s one.
+const DISCOVER_SESSIONS_TIMEOUT_SECS: u64 = 3;
+
+/// Environment override for the managed-sessions probe budget, in seconds.
+///
+/// Values outside 1–30 are clamped: below 1 s a healthy backend could be skipped by a GC
+/// pause, and above the CLI's own 30 s request timeout a longer wait would only delay the
+/// skip it is meant to bound.
+const DISCOVER_SESSIONS_TIMEOUT_ENV: &str = "BROWSER4_CLI_DISCOVER_SESSIONS_TIMEOUT_SECS";
+
+/// Ceiling for the configurable budget: the CLI's own default request timeout.
+const DISCOVER_SESSIONS_TIMEOUT_MAX_SECS: u64 = 30;
+
+/// The budget `discover` actually uses for its managed-sessions probe.
+fn discover_sessions_timeout_secs() -> u64 {
+    discover_sessions_timeout_from(std::env::var(DISCOVER_SESSIONS_TIMEOUT_ENV).ok().as_deref())
+}
+
+/// Parse [DISCOVER_SESSIONS_TIMEOUT_ENV]; absent or malformed input keeps the default.
+fn discover_sessions_timeout_from(raw: Option<&str>) -> u64 {
+    raw.and_then(|value| value.trim().parse::<u64>().ok())
+        .map(|secs| secs.clamp(1, DISCOVER_SESSIONS_TIMEOUT_MAX_SECS))
+        .unwrap_or(DISCOVER_SESSIONS_TIMEOUT_SECS)
+}
+
+/// How many of a browser's open page addresses `discover` prints.
+///
+/// `SITE_AUTH` is still computed from every collected URL (the daemon caps collection at
+/// five), so the host-level login evidence is unchanged; the printed list is context, and
+/// three addresses identify the browser's session without spending prompt tokens on a tab dump.
+const DISCOVER_PRINTED_PAGE_URLS: usize = 3;
+
+/// The open page addresses `discover` prints for one browser (at most three).
+fn printed_page_urls(page_urls: &[String]) -> &[String] {
+    &page_urls[..page_urls.len().min(DISCOVER_PRINTED_PAGE_URLS)]
+}
+
+/// The reason `discover` prints when its bounded managed-sessions probe could not answer.
+///
+/// A timeout is the bounded probe's own outcome — the section must not hold the preflight for
+/// the CLI's default 30 s HTTP timeout. Any other transport failure means the backend is down.
+///
+/// @param timeout_secs the budget that was actually used, so the skip line cannot misreport it
+fn discover_sessions_skip_reason(error: &str, timeout_secs: u64) -> String {
+    if error.to_ascii_lowercase().contains("timed out") {
+        format!("no answer within {timeout_secs}s")
+    } else {
+        "backend down".to_string()
+    }
+}
+
 /// One-shot browser discovery for external agents.
 ///
 /// Three sections — two always work (client-side, no backend), one gracefully
-/// skips when the backend is down. A final recommended-channel section
+/// skips when the backend is down or too slow (bounded by
+/// [DISCOVER_SESSIONS_TIMEOUT_SECS], overridable through [DISCOVER_SESSIONS_TIMEOUT_ENV]).
+/// A final recommended-channel section
 /// picks paths by effective tier (resource × authorization), not by which
 /// browser happens to be listed first.
 async fn handle_discover(
@@ -30085,6 +30144,7 @@ async fn handle_discover(
     base_url: &str,
     no_recommend: bool,
 ) -> Result<(), String> {
+    let sessions_timeout_secs = discover_sessions_timeout_secs();
     // Client-side probes use reqwest::blocking (CDP discovery), which creates
     // its own tokio runtime internally — it must not run inside the current
     // runtime's async context or you get "Cannot drop a runtime in a context
@@ -30149,7 +30209,7 @@ async fn handle_discover(
                 cdp_status_label(b.reachable),
                 site_auth_label(b.reachable, &hosts)
             );
-            for url in &b.page_urls {
+            for url in printed_page_urls(&b.page_urls) {
                 cli_println!("          open: {url}");
             }
         }
@@ -30183,69 +30243,79 @@ async fn handle_discover(
     }
 
     // ---- Section 3: Managed sessions (needs backend — graceful skip) ----
-    let managed_sessions: Vec<(String, String, String, String, String)> = match call_tool(
-        client,
-        base_url,
-        "list_sessions",
-        json!({}),
-    )
-    .await
-    {
-        Ok(result) => {
-            let records = parse_backend_session_records(&result);
-            cli_println!();
-            cli_println!("== Browser4 managed sessions ==");
-            cli_println!();
-            if records.is_empty() {
-                cli_println!("  None.");
-                Vec::new()
-            } else {
-                let mut summary = Vec::new();
-                cli_println!(
-                    "  {:<36} {:<14} {:<20} {:<10} {}",
-                    "SESSION ID", "KIND", "BROWSER", "HEALTH", "LAST URL"
-                );
-                for r in records {
-                    let conn = match r.kind.as_deref() {
-                        Some("BROWSER4_LAUNCHED") => "managed",
-                        Some("CDP_ATTACHED") => "cdp",
-                        Some("EXTENSION_ATTACHED") => "extension",
-                        Some(other) => other,
-                        None => "?",
-                    };
-                    let browser = r
-                        .browser_name
-                        .as_deref()
-                        .or(r.browser_family.as_deref())
-                        .unwrap_or("?");
-                    let health = r
-                        .healthy
-                        .map(|h| if h { "healthy".to_string() } else { "unhealthy".to_string() })
-                        .unwrap_or_else(|| "stale".to_string());
-                    let url = r.url.clone().unwrap_or_else(|| "-".to_string());
-                    // Character-aware: `&url[..47]` panicked on a CJK URL whose 47th byte is
-                    // inside a character, and this table is printed by `discover` on a machine
-                    // whose pages are often not ASCII.
-                    let url_display = truncate_for_table(&url, 48);
+    //
+    // Bounded on purpose: the two sections above are already printed, and this
+    // command is the agent's channel-selection preflight. A backend that is slow
+    // (or wedged on `list_sessions`) must not hold the first model request for the
+    // CLI's default 30 s HTTP timeout — measured on a backend that hangs on that
+    // tool, the 30 s default turned a 1.7 s preflight into a 31.7 s one. The
+    // section degrades to one skip line instead.
+    let managed_sessions: Vec<(String, String, String, String, String)> =
+        match call_tool_with_timeout_override(
+            client,
+            base_url,
+            "list_sessions",
+            json!({}),
+            Some(sessions_timeout_secs),
+        )
+        .await
+        {
+            Ok(result) => {
+                let records = parse_backend_session_records(&result);
+                cli_println!();
+                cli_println!("== Browser4 managed sessions ==");
+                cli_println!();
+                if records.is_empty() {
+                    cli_println!("  None.");
+                    Vec::new()
+                } else {
+                    let mut summary = Vec::new();
                     cli_println!(
                         "  {:<36} {:<14} {:<20} {:<10} {}",
-                        r.session_id, conn, browser, health, url_display
+                        "SESSION ID", "KIND", "BROWSER", "HEALTH", "LAST URL"
                     );
-                    summary.push((r.session_id.clone(), conn.to_string(), browser.to_string(), health, url));
+                    for r in records {
+                        let conn = match r.kind.as_deref() {
+                            Some("BROWSER4_LAUNCHED") => "managed",
+                            Some("CDP_ATTACHED") => "cdp",
+                            Some("EXTENSION_ATTACHED") => "extension",
+                            Some(other) => other,
+                            None => "?",
+                        };
+                        let browser = r
+                            .browser_name
+                            .as_deref()
+                            .or(r.browser_family.as_deref())
+                            .unwrap_or("?");
+                        let health = r
+                            .healthy
+                            .map(|h| if h { "healthy".to_string() } else { "unhealthy".to_string() })
+                            .unwrap_or_else(|| "stale".to_string());
+                        let url = r.url.clone().unwrap_or_else(|| "-".to_string());
+                        // Character-aware: `&url[..47]` panicked on a CJK URL whose 47th byte is
+                        // inside a character, and this table is printed by `discover` on a machine
+                        // whose pages are often not ASCII.
+                        let url_display = truncate_for_table(&url, 48);
+                        cli_println!(
+                            "  {:<36} {:<14} {:<20} {:<10} {}",
+                            r.session_id, conn, browser, health, url_display
+                        );
+                        summary.push((r.session_id.clone(), conn.to_string(), browser.to_string(), health, url));
+                    }
+                    summary
                 }
-                summary
             }
-        }
-        Err(e) if is_backend_unreachable_error(&e) => {
-            cli_println!();
-            cli_println!(
-                "== Browser4 managed sessions (skipped — backend down at {}) ==",
-                base_url
-            );
-            Vec::new()
-        }
-        Err(e) => return Err(e),
-    };
+            Err(e) if is_backend_unreachable_error(&e) => {
+                cli_println!();
+                let reason = discover_sessions_skip_reason(&e, sessions_timeout_secs);
+                cli_println!(
+                    "== Browser4 managed sessions (skipped — {} at {}) ==",
+                    reason, base_url
+                );
+                Vec::new()
+            }
+            Err(e) => return Err(e),
+        };
 
     // ---- Section 4: recommended channel by task type ----
     if !no_recommend {
@@ -33603,7 +33673,14 @@ fn should_enforce_server_version(global: &args::GlobalFlags) -> bool {
 }
 
 fn should_ensure_server_running(command: &str) -> bool {
-    command != "close"
+    // `discover` is the channel-selection preflight: its client-side sections are
+    // documented as backend-free, its managed-sessions section already degrades to
+    // one skip line (bounded by DISCOVER_SESSIONS_TIMEOUT_SECS), and starting (or
+    // restarting) a backend for it can cost minutes in a source checkout, where
+    // dev-mode auto-start builds the runtime bundle. That delay is exactly what the
+    // preflight must not add to a task's first model request.
+    command != "discover"
+        && command != "close"
         && command != "disconnect"
         && command != "close-all"
         && command != "kill-all"
@@ -41826,6 +41903,65 @@ mod tests {
     }
 
     #[test]
+    fn should_not_ensure_server_for_discover() {
+        // The channel-selection preflight must never start/rebuild a backend: its
+        // client-side sections are backend-free, and dev-mode auto-start can cost
+        // minutes before the first model request.
+        assert!(!should_ensure_server_running("discover"));
+    }
+
+    #[test]
+    fn discover_skip_reason_names_the_bounded_timeout() {
+        // The managed-sessions section is bounded by the configured budget; the skip line
+        // must say so instead of blaming a backend that is merely slow.
+        assert_eq!(
+            "no answer within 3s",
+            discover_sessions_skip_reason("HTTP request timed out after 3s: operation timed out", 3)
+        );
+        assert_eq!(
+            "no answer within 5s",
+            discover_sessions_skip_reason("operation TIMED OUT waiting for response", 5)
+        );
+    }
+
+    #[test]
+    fn discover_skip_reason_reports_a_down_backend() {
+        assert_eq!(
+            "backend down",
+            discover_sessions_skip_reason("tcp connect error: Connection refused (os error 10061)", 3)
+        );
+    }
+
+    #[test]
+    fn discover_prints_at_most_three_open_pages() {
+        let urls: Vec<String> = (0..5).map(|i| format!("https://e.test/{i}")).collect();
+        assert_eq!(0, printed_page_urls(&[]).len());
+        assert_eq!(2, printed_page_urls(&urls[..2]).len());
+        assert_eq!(
+            DISCOVER_PRINTED_PAGE_URLS,
+            printed_page_urls(&urls).len(),
+            "the printed list is capped even though SITE_AUTH still sees every URL"
+        );
+    }
+
+    #[test]
+    fn discover_sessions_timeout_falls_back_to_the_default() {
+        assert_eq!(DISCOVER_SESSIONS_TIMEOUT_SECS, discover_sessions_timeout_from(None));
+        assert_eq!(DISCOVER_SESSIONS_TIMEOUT_SECS, discover_sessions_timeout_from(Some("")));
+        assert_eq!(DISCOVER_SESSIONS_TIMEOUT_SECS, discover_sessions_timeout_from(Some("soon")));
+    }
+
+    #[test]
+    fn discover_sessions_timeout_accepts_and_clamps_values() {
+        assert_eq!(5, discover_sessions_timeout_from(Some("5")));
+        assert_eq!(7, discover_sessions_timeout_from(Some(" 7 ")));
+        // Below 1 s would skip a healthy backend on a GC pause; above the CLI's own request
+        // timeout would only delay the skip.
+        assert_eq!(1, discover_sessions_timeout_from(Some("0")));
+        assert_eq!(DISCOVER_SESSIONS_TIMEOUT_MAX_SECS, discover_sessions_timeout_from(Some("999")));
+    }
+
+    #[test]
     fn should_not_ensure_server_for_close() {
         assert!(!should_ensure_server_running("close"));
     }
@@ -45237,6 +45373,51 @@ linkGroups:
             connection_label_full(&cdp_state, Some(&chrome_record)),
             "CDP: http://localhost:9222 (Google Chrome 138.0.0.0)"
         );
+    }
+
+    #[test]
+    fn reconnect_attached_session_message_names_the_explicit_reattach() {
+        // A stale attached session is never silently replaced: the error must name the exact
+        // re-attach command, including the channel/endpoint the session was bound to.
+        let extension = CliState {
+            kind: crate::state::SessionKind::ExtensionAttached,
+            browser_channel: Some("msedge".to_string()),
+            session_id: Some("ext-1".to_string()),
+            ..Default::default()
+        };
+        let message = reconnect_attached_session_message(&extension);
+        assert!(
+            message.contains("browser4-cli attach --extension msedge`\n"),
+            "{message}"
+        );
+        assert!(message.contains("ext-1"), "{message}");
+        assert!(message.contains("NOT replaced"), "{message}");
+
+        // No channel recorded: the command must stay valid instead of naming an empty channel.
+        let extension_without_channel = CliState {
+            kind: crate::state::SessionKind::ExtensionAttached,
+            session_id: Some("ext-2".to_string()),
+            ..Default::default()
+        };
+        let message = reconnect_attached_session_message(&extension_without_channel);
+        assert!(
+            message.contains("browser4-cli attach --extension`\n"),
+            "{message}"
+        );
+
+        // A CDP attach names the recorded endpoint, so the same browser is re-bound.
+        let cdp = CliState {
+            kind: crate::state::SessionKind::CdpAttached,
+            cdp_endpoint: Some("http://127.0.0.1:9222".to_string()),
+            session_id: Some("cdp-1".to_string()),
+            ..Default::default()
+        };
+        let message = reconnect_attached_session_message(&cdp);
+        assert!(
+            message.contains("browser4-cli attach --cdp http://127.0.0.1:9222`\n"),
+            "{message}"
+        );
+        assert!(message.contains("cdp-1"), "{message}");
     }
 
     // -----------------------------------------------------------------------

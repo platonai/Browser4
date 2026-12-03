@@ -1682,6 +1682,9 @@ class StatefulAgentRunnerTest {
             assertEquals("attach --cdp 9222", event.detail?.get("command"))
             assertEquals("the login lives there", event.detail?.get("reason"))
             assertEquals("1.0", event.detail?.get("policyVersion"))
+            // The durations are carried to the task log too (0 when not measured / `reuse`).
+            assertEquals(0L, event.detail?.get("durationMs"))
+            assertEquals(0L, event.detail?.get("discoverMs"))
             assertTrue(
                 event.text.orEmpty().contains("browser channel: attach cdp:9222"),
                 event.text.orEmpty(),

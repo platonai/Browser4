@@ -1962,6 +1962,38 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn test_call_tool_timeout_override_bounds_a_silent_backend() {
+        // The `discover` preflight asks for `Some(3)`: a backend that accepts the
+        // connection and never answers must surface a timeout then, not hold the command
+        // for the client's 30 s default. This is the regression the override exists for.
+        let base_url = spawn_hanging_server();
+        let client = make_client();
+        let started = std::time::Instant::now();
+
+        let error = call_tool_with_timeout_override(
+            &client,
+            &base_url,
+            "list_sessions",
+            json!({}),
+            Some(1),
+        )
+        .await
+        .expect_err("a silent endpoint must time out");
+
+        assert!(is_timeout_error(&error), "expected a timeout, got: {error}");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(4),
+            "the override must bound the call; took {:?}: {error}",
+            started.elapsed()
+        );
+        // `discover` classifies this as a bounded skip, not as a hard failure.
+        assert!(
+            crate::is_backend_unreachable_error(&error),
+            "discover's skip branch must classify this error: {error}"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn test_call_tool_timeout_diagnostics_include_navigation_context() {
         let _env_lock = TIMEOUT_ENV_MUTEX
             .lock()
