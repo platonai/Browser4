@@ -30244,12 +30244,20 @@ fn discover_sessions_skip_reason(error: &str, timeout_secs: u64) -> String {
     }
 }
 
+/// Header of the final `discover` section.
+///
+/// Plain words, not an internal policy number: the section is read by models and CLI users,
+/// and "P7" has no meaning outside this repo. The rule text after the listing must likewise
+/// not depend on that number.
+const DISCOVER_RECOMMENDATION_HEADER: &str =
+    "== Recommended channel by task type (minimize user disturbance) ==";
+
 /// One-shot browser discovery for external agents.
 ///
 /// Three sections — two always work (client-side, no backend), one gracefully
 /// skips when the backend is down or too slow (bounded by
 /// [DISCOVER_SESSIONS_TIMEOUT_SECS], overridable through [DISCOVER_SESSIONS_TIMEOUT_ENV]).
-/// A final P7 two-dimension recommendation
+/// A final two-dimension recommendation
 /// picks paths by effective tier (resource × authorization), not by which
 /// browser happens to be listed first.
 async fn handle_discover(
@@ -30415,16 +30423,16 @@ async fn handle_discover(
         Err(e) => return Err(e),
     };
 
-    // ---- Section 4: P7 two-dimension recommendation ----
+    // ---- Section 4: recommended channel by task type ----
     if !no_recommend {
-        emit_p7_recommendation(&cdp_browsers, &managed_sessions);
+        emit_channel_recommendation(&cdp_browsers, &managed_sessions);
     }
 
     Ok(())
 }
 
 /// Classify a CDP browser's profile path into a human-readable label and
-/// its authorization tier per P7 Dimension B.
+/// its authorization tier (the second decision dimension).
 ///
 /// - `"default profile"` → authorization 🟡 (user's daily browser, risky to hijack)
 /// - anything else       → authorization 🟢 (dedicated automation browser)
@@ -30445,14 +30453,14 @@ fn classify_cdp_profile(user_data_dir: Option<&str>) -> (&'static str, &'static 
     }
 }
 
-/// Print the P7 effective-tier recommendation for login-needed vs no-login
+/// Print the effective-tier recommendation for login-needed vs no-login
 /// tasks based on the inventory we just collected.
-fn emit_p7_recommendation(
+fn emit_channel_recommendation(
     cdp_browsers: &[daemon::DiscoveredBrowser],
     managed_sessions: &[(String, String, String, String, String)],
 ) {
     cli_println!();
-    cli_println!("== P7 two-dimension recommendation (minimize user disturbance) ==");
+    cli_println!("{}", DISCOVER_RECOMMENDATION_HEADER);
     cli_println!("");
     cli_println!("  Effective tier = max(resource creation, authorization & ownership).");
     cli_println!("  🟢 = best (no new process AND dedicated automation resource)");
@@ -41890,6 +41898,21 @@ mod tests {
     }
 
     #[test]
+    fn discover_recommendation_avoids_the_internal_policy_number() {
+        // The section is printed to models and users. "P7" is an internal policy number:
+        // a previous run observed that the model cannot act on it, so the header and the
+        // help page must say what the section does in plain words.
+        assert!(DISCOVER_RECOMMENDATION_HEADER.contains("Recommended channel by task type"));
+        assert!(!DISCOVER_RECOMMENDATION_HEADER.contains("P7"));
+
+        let commands = crate::commands::commands_map();
+        let discover = commands.get("discover").expect("discover command must exist");
+        let help = crate::help::generate_command_help(discover);
+        assert!(!help.contains("P7"), "help must not expose an internal policy number:\n{help}");
+        assert!(help.contains("two-dimension recommendation"), "{help}");
+    }
+
+    #[test]
     fn should_not_ensure_server_for_close() {
         assert!(!should_ensure_server_running("close"));
     }
@@ -53285,7 +53308,7 @@ linkGroups:
 
     #[test]
     fn discover_reuse_note_names_the_sessions_bound_to_a_port() {
-        // `discover`'s SESSION column answers "which session do I reuse?"; the P7
+        // `discover`'s SESSION column answers "which session do I reuse?"; the recommendation
         // recommendation repeats the names so a bare `attach --cdp <port>` (which
         // refuses when the browser is already bound) is not the first surprise.
         assert_eq!(attach_reuse_note_for_bound(&[]), "");

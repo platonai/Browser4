@@ -229,14 +229,14 @@ Then verify the connection shows the browser you expect (use `browser4-cli list`
 
 ### 0. Discover a Browser — start with `discover`, fall back to `attach --list`
 
-`browser4-cli discover` is the one-shot entry point: every CDP-ready browser (with `PROFILE`, an `AUTH` tier, and the `SESSION`(s) already bound to its port), every browser-family inventory (debug port + extension status), every managed session (health + last URL), and a **P7 two-dimension recommendation**. Client-side sections work with no backend and return in seconds; the managed-sessions section is bounded to 3 s (`BROWSER4_CLI_DISCOVER_SESSIONS_TIMEOUT_SECS`, 1–30), and the command never starts or restarts a backend.
+`browser4-cli discover` is the one-shot entry point: every CDP-ready browser (with `PROFILE`, an `AUTH` tier, and the `SESSION`(s) already bound to its port), every browser-family inventory (debug port + extension status), every managed session (health + last URL), and a **two-dimension recommendation**. Client-side sections work with no backend and return in seconds; the managed-sessions section is bounded to 3 s (`BROWSER4_CLI_DISCOVER_SESSIONS_TIMEOUT_SECS`, 1–30), and the command never starts or restarts a backend.
 
 ```bash
 browser4-cli discover
 #   == CDP-ready browsers ==
 #     PORT  FAMILY  PAGES  PROFILE            AUTH  SESSION  ATTACH-VIA
 #     9222  chrome  3      dedicated (custom)  🟢 ok  ego      attach --cdp 9222
-#   ... (browser inventory + managed sessions + P7 recommendation) ...
+#   ... (browser inventory + managed sessions + recommendation) ...
 ```
 
 The **SESSION** column lists the CLI session(s) already bound to that port. Re-attach that

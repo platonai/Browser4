@@ -100,7 +100,7 @@ el.dispatchEvent(new Event('input', { bubbles: true }));
   - 未命名 CDP attach：若未命名槽位已指向该会话 → 用该名字重新 attach（丢标签页后的恢复路径）；
     若该浏览器已有其它命名会话 → 拒绝并点名；否则保持原逻辑（未命名槽位守卫、陈旧会话自动清理）；
     `ensure_unnamed_slot_free()` 抽成一处，扩展/仅 endpoint 传输仍走早期检查。
-  - `discover`：CDP 表格新增 **SESSION** 列（该端口已绑定的 CLI 会话），P7 建议里补
+  - `discover`：CDP 表格新增 **SESSION** 列（该端口已绑定的 CLI 会话），推荐段里补
     “already attached as …” 提示。
 - 文档：`skills/browser4-cli/references/attach.md`（One browser, one name + discover 示例）、
   `SKILL.md`（§0 说明 SESSION 列与复用规则）。
