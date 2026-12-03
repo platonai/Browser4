@@ -480,6 +480,7 @@ fn no_snapshot_commands() -> HashSet<&'static str> {
     [
         "open",
         "attach",
+        "auth-check",
         "profile-import",
         "goto",
         "batch",
@@ -33758,6 +33759,26 @@ fn validate_command_semantics(
     command: &str,
     parsed: &HashMap<String, Value>,
 ) -> Result<(), String> {
+    if command == "auth-check" {
+        let url = parsed
+            .get("url")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        if url.is_empty() {
+            return Err("auth check requires --url <http(s)-url>".to_string());
+        }
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return Err("--url for auth check must be an absolute http(s) URL".to_string());
+        }
+        if let Some(level) = parsed.get("level").and_then(|v| v.as_str()) {
+            if !matches!(level, "auto" | "l0" | "l1") {
+                return Err(
+                    "invalid --level for auth check: expected auto, l0 or l1".to_string(),
+                );
+            }
+        }
+    }
     if command == "open" {
         // Channel validation is left to the backend's BrowserBinaryResolverRegistry:
         // ServiceLoader-discovered plugins (brave, ego-lite, cloakbrowser, moli,
@@ -34083,6 +34104,7 @@ fn validate_required_args(
 /// `close all` is unambiguous; the dispatch still validates the subcommand so a
 /// stray positional (`close /tmp/x`) keeps its "unexpected argument" error.
 const SPACED_PREFIXES: &[(&str, &[&str])] = &[
+    ("auth", &["check"]),
     ("close", &["all"]),
     ("cookie", &["clear", "delete", "get", "list", "set"]),
     ("delete", &["data"]),
@@ -34350,6 +34372,7 @@ fn rewrite_prefixed_command(args: &[String]) -> Option<Vec<String>> {
 
 fn preferred_spaced_command_form(command: &str) -> Option<&'static str> {
     match command {
+        "auth-check" => Some("auth check"),
         "agent-run" => Some("agent run"),
         "agent-status" => Some("agent status"),
         "agent-supervise" => Some("agent supervise"),
@@ -41327,6 +41350,25 @@ mod tests {
     }
 
     #[test]
+    fn validate_command_semantics_requires_an_http_url_for_auth_check() {
+        assert!(validate_command_semantics("auth-check", &HashMap::new()).is_err());
+        let relative = HashMap::from([("url".to_string(), json!("example.com"))]);
+        assert!(validate_command_semantics("auth-check", &relative).is_err());
+        let absolute = HashMap::from([("url".to_string(), json!("https://example.com/home"))]);
+        assert!(validate_command_semantics("auth-check", &absolute).is_ok());
+    }
+
+    #[test]
+    fn validate_command_semantics_rejects_unknown_auth_check_level() {
+        let parsed = HashMap::from([
+            ("url".to_string(), json!("https://example.com/home")),
+            ("level".to_string(), json!("l2")),
+        ]);
+        let err = validate_command_semantics("auth-check", &parsed).unwrap_err();
+        assert!(err.contains("invalid --level"), "err: {err}");
+    }
+
+    #[test]
     fn build_open_session_request_defaults_to_default_session_id() {
         let request = build_open_session_request(None, None);
 
@@ -42641,6 +42683,22 @@ mod tests {
 
         assert_eq!(rewritten[0], "agent-run");
         assert_eq!(rewritten[1], "Open example.com");
+    }
+
+    #[test]
+    fn rewrite_prefixed_command_supports_auth_check() {
+        let rewritten = rewrite_prefixed_command(&[
+            "auth".to_string(),
+            "check".to_string(),
+            "--url".to_string(),
+            "https://example.com".to_string(),
+        ])
+        .unwrap();
+
+        assert_eq!(
+            rewritten,
+            vec!["auth-check", "--url", "https://example.com"]
+        );
     }
 
     #[test]

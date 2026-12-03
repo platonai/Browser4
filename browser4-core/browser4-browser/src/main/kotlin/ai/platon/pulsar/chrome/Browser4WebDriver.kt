@@ -3555,6 +3555,30 @@ internal enum class DragDropPosition(val key: String) {
         }
 
     /**
+     * Cookie metadata for the login-state verifier, deliberately without cookie values.
+     *
+     * Uses the same raw-CDP read as [getCookies] (so extension-attached sessions work), but
+     * drops `value` while projecting: the verifier never needs it, and keeping it out of the
+     * type makes an accidental log/JSON leak impossible by construction.
+     */
+    suspend fun cookieFacts(): List<LoginCookieFact> = readAllCookiesViaCdp().mapNotNull { cookie ->
+        val name = cookie["name"]?.toString()?.trim().orEmpty()
+        val domain = cookie["domain"]?.toString()?.trim().orEmpty()
+        if (name.isEmpty() || domain.isEmpty()) {
+            null
+        } else {
+            LoginCookieFact(
+                name = name,
+                domain = domain,
+                expiresAtEpochSeconds = (cookie["expires"] as? Number)?.toLong()?.takeIf { it > 0 },
+                httpOnly = cookie["httpOnly"] as? Boolean ?: false,
+                secure = cookie["secure"] as? Boolean ?: false,
+                sameSite = cookie["sameSite"]?.toString(),
+            )
+        }
+    }
+
+    /**
      * Read the whole cookie jar through `Network.getAllCookies` and normalize
      * every entry into the canonical storage-state field set
      * ([normalizeStorageStateCookie]).

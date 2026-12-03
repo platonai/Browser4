@@ -1,6 +1,7 @@
 # 登录验证 L0–L2 设计（#14）
 
-> 状态：设计稿，待评审；日期：2026-12-03；范围：`auth check` 与登录态判定引擎。
+> 状态：**P1 已实现**（L0/L1 判定器 + `auth check` CLI/MCP + controller no-launch + 门禁/缓存/测试）；
+> L2（主动同源 GET）仍为设计，`--level l2` 当前被拒绝。日期：2026-12-03；范围：`auth check` 与登录态判定引擎。
 > 前作：`docs-dev/copilot/agent-browser-channel-selection.md` §6（旧版 L0–L3 方案，字段与接口已随 4.17.x 合并变化）。
 > 本文取代其实现细节，保留“低干扰优先、证据分级、unknown 不折叠”的原则。
 
@@ -349,7 +350,7 @@ Login: unknown (L1, low) — x.com
 | 内容 | 位置 |
 |---|---|
 | 纯分类器/组合器 | 新增 `browser4-core/browser4-browser/src/main/kotlin/ai/platon/pulsar/chrome/LoginStateVerifier.kt`（或同包拆分 `LoginDomClassifier`/`CookieJarAnalyzer`/`ProbeResponseClassifier`） |
-| cookie 元数据投影 | `Browser4WebDriver.kt` 新增 `cookieFacts(host): List<CookieFact>`（复用 `readAllCookiesViaCdp`，投影即丢 value；extension relay 兼容） |
+| cookie 元数据投影 | `Browser4WebDriver.kt` 新增 `cookieFacts(): List<LoginCookieFact>`（复用 `readAllCookiesViaCdp`，投影即丢 value；host 过滤在 verifier；extension relay 兼容） |
 | 控制器 no-launch 入口 | `MCPToolController.kt` 在通用 dispatch 前拦截 `auth_check`，用 `managed.agenticSession.boundDriver` |
 | MCP 别名 | `FRONTEND_TOOL_NAME_ALIASES["browser_auth_check"]="auth_check"`；`AgenticCliRunner.normalizeFrontendToolCall` 镜像 |
 | CLI 命令 | `cli/browser4-cli/src/commands.rs` 新增 `auth-check`；`main.rs` 的 `rewrite_prefixed_command`/`preferred_spaced_command_form` |

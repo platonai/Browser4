@@ -26,11 +26,13 @@ import ai.platon.pulsar.agentic.tools.builtin.ToolExecutor
 import ai.platon.pulsar.agentic.tools.builtin.CodingToolExecutor
 import ai.platon.pulsar.coding.CodingWorkspace
 import ai.platon.pulsar.chrome.Browser4WebDriver
+import ai.platon.pulsar.chrome.LoginCheckRequest
 import ai.platon.pulsar.chrome.window.SessionWindowProbe
 import ai.platon.pulsar.chrome.window.WindowObservation
 import ai.platon.pulsar.chrome.window.WindowVisibilityPolicy
 import ai.platon.pulsar.chrome.window.WindowVisibilityReport
 import ai.platon.pulsar.rest.session.ManagedSession
+import ai.platon.pulsar.rest.session.AuthCheckService
 import ai.platon.pulsar.rest.session.PulsarSessionManager
 import ai.platon.pulsar.rest.session.SessionCloseReport
 import ai.platon.pulsar.rest.session.SessionStatus
@@ -194,6 +196,12 @@ class MCPToolController(
     private val windowProbe = SessionWindowProbe()
 
     /**
+     * Read-only login-state checks. Resolves the session's already-bound driver only, so a
+     * probe never launches a browser (see [AuthCheckService]).
+     */
+    private val authCheckService = AuthCheckService({ sessionId -> sessionManager.getSession(sessionId) })
+
+    /**
      * Shared receiver resolution — the very same helper backs the standard MCP
      * server, so a custom-domain tool cannot behave differently per channel.
      */
@@ -312,6 +320,9 @@ class MCPToolController(
             "browser_pdf_save" to "pdf",
             "browser_save_storage_state" to "save_storage_state",
             "browser_load_storage_state" to "load_storage_state",
+            // Login state is a session-scoped, read-only probe with no tab method behind it;
+            // the dispatcher handles it before generic resolution (see handleAuthCheck).
+            "browser_auth_check" to "auth_check",
             "browser_console_messages" to "consoleMessages",
             "browser_console_clear" to "consoleClear",
             "browser_focus" to "focus",
@@ -626,6 +637,9 @@ class MCPToolController(
                 // applied *after* this switch (inside dispatchToToolExecutor), so an
                 // inline tool has to accept the name the client actually sends.
                 "window_state", "browser_window_state" -> handleWindowState(request)
+                // Login state is not the `AUTH` (ownership) column of `discover`: this probe
+                // answers whether the bound browser appears logged in on the target host.
+                "auth_check", "browser_auth_check" -> handleAuthCheck(request)
                 "command_batch" -> handleCommandBatch(request)
                 // All other tools → dynamic dispatch through CustomToolRegistry or AgentToolManager
                 else -> dispatchToToolExecutor(request)
@@ -971,6 +985,35 @@ class MCPToolController(
             pageTargetUrls = targetUrls,
         )
         return ResponseEntity.ok(textResponse(pulsarObjectMapper().writeValueAsString(windowStatePayload(sessionId, report))))
+    }
+
+    /**
+     * `auth check`: read-only login verification on the session's already-bound browser.
+     *
+     * Deliberately does not call `dispatchToToolExecutor`: that path resolves
+     * `AgentToolManager.driver` / `getOrCreateBoundDriver()`, and a probe must never launch a
+     * browser. [AuthCheckService] reads `agenticSession.boundDriver` instead; a session
+     * without one answers `unknown / no-browser-bound`.
+     */
+    private suspend fun handleAuthCheck(request: MCPToolCallRequest): ResponseEntity<MCPToolCallResponse> {
+        val sessionId = requireSessionId(request)
+        val args = request.arguments ?: emptyMap()
+        val url = args["url"]?.toString()?.trim().orEmpty()
+        if (url.isEmpty()) {
+            return ResponseEntity.ok(errorResponse("auth check requires --url <http(s)-url>"))
+        }
+        val level = args["level"]?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        val refresh = when (val raw = args["refresh"]) {
+            is Boolean -> raw
+            null -> false
+            else -> raw.toString().toBoolean()
+        }
+        return try {
+            val result = authCheckService.check(sessionId, LoginCheckRequest(url, level, refresh))
+            ResponseEntity.ok(textResponse(pulsarObjectMapper().writeValueAsString(result.toMap())))
+        } catch (e: IllegalArgumentException) {
+            ResponseEntity.ok(errorResponse(e.message ?: "auth check failed"))
+        }
     }
 
     /** The JSON contract the CLI renders from: session id plus the full verdict. */

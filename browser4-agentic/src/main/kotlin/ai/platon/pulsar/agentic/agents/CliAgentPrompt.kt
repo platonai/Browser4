@@ -369,6 +369,10 @@ internal object CliAgentPrompt {
                 - SESSION lists the CLI session(s) already bound to that port. Re-attach that name
                   (`-s <name> attach --cdp <port>`) instead of creating a second session for the
                   same browser.
+                - When the task relies on an existing login, run
+                  `b4.run("auth check --url <task-url>")` after selecting a channel; it reports
+                  verified/absent/unknown without navigating. `unknown` is not "logged out" —
+                  do not swap browsers over it.
                 - The listing does not prove a login: an open page is evidence of a session, not
                   proof of one. Do not navigate, refresh or submit a form merely to find out
                   whether a site is logged in; read the session's current page, or run the task and

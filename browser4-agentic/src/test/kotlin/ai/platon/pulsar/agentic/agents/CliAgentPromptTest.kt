@@ -425,6 +425,8 @@ class CliAgentPromptTest {
         assertTrue(block.contains("AUTH is the"), block)
         assertTrue(block.contains("SESSION lists the CLI session(s) already bound"), block)
         assertTrue(block.contains("AUTH=🟡 unknown"), block)
+        // Login state is verified after binding, with the read-only probe, not by navigating.
+        assertTrue(block.contains("auth check --url"), block)
         // b4.batch is gone; a batch payload rides on b4.run and is checked step by step.
         assertTrue(block.contains("b4.run is refused"), block)
         assertFalse(block.contains("b4.batch"), block)

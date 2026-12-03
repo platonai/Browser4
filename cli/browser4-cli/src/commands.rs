@@ -3807,6 +3807,34 @@ pub fn all_commands() -> Vec<CommandDef> {
             },
         },
         CommandDef {
+            name: "auth-check",
+            description: "Read-only login-state probe for the session's already-bound browser: L0 reads the open page, L1 reads cookie metadata (never cookie values). Prints a JSON verdict; it never navigates, reloads or launches a browser",
+            category: Category::Browsers,
+            hidden: false,
+            batch_supported: false,
+            args: &[],
+            options: &[
+                OptionDef { name: "url <url>", description: "Target page URL; its host is the login scope", is_bool: false, short: None },
+                OptionDef { name: "level <auto|l0|l1>", description: "Highest verification level (default auto: L0 then L1)", is_bool: false, short: None },
+                OptionDef { name: "refresh", description: "Bypass the short-lived result cache", is_bool: true, short: None },
+            ],
+            e2e_coverage: E2eCoverage::Excluded,
+            tool_name_fn: |_| "browser_auth_check".to_string(),
+            tool_params_fn: |args| {
+                let mut params = json!({});
+                if let Some(url) = get_opt_str(args, "url") {
+                    params["url"] = json!(url);
+                }
+                if let Some(level) = get_opt_str(args, "level") {
+                    params["level"] = json!(level);
+                }
+                if let Some(true) = get_bool(args, "refresh") {
+                    params["refresh"] = json!(true);
+                }
+                params
+            },
+        },
+        CommandDef {
             name: "list",
             description: "List browser sessions with their status and next-open behavior",
             category: Category::Browsers,
@@ -6481,6 +6509,27 @@ mod tests {
                 cmd.name
             );
         }
+    }
+
+    #[test]
+    fn auth_check_maps_to_the_dispatcher_alias() {
+        let cmd = commands_map()
+            .remove("auth-check")
+            .expect("auth-check command must be registered");
+        let args = HashMap::from([
+            ("url".to_string(), json!("https://example.com/home")),
+            ("level".to_string(), json!("l0")),
+            ("refresh".to_string(), json!(true)),
+        ]);
+        assert_eq!((cmd.tool_name_fn)(&args), "browser_auth_check");
+        assert_eq!(
+            (cmd.tool_params_fn)(&args),
+            json!({
+                "url": "https://example.com/home",
+                "level": "l0",
+                "refresh": true
+            })
+        );
     }
 
     #[test]

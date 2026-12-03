@@ -94,6 +94,7 @@ fn char_width(c: char) -> usize {
 
 pub fn public_command_name(name: &str) -> &str {
     match name {
+        "auth-check" => "auth check",
         "agent-run" => "agent run",
         "agent-status" => "agent status",
         "agent-result" => "agent result",
@@ -3133,9 +3134,32 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
         );
     }
 
-    if cmd.name == "list" {
+    if cmd.name == "auth-check" {
         lines.push("Notes:".to_string());
-        lines.push(
+        lines.push(wrap_text(
+            "Read-only login-state probe for the session's ALREADY-BOUND browser. L0 reads the open page (a visible password form / login-wall URL is absent; a logout affordance is verified); L1 reads cookie metadata for the target host. It never navigates, reloads, clicks, submits a form, or prints a cookie value.",
+            "  - ",
+            4,
+        ));
+        lines.push(wrap_text(
+            "Verdict: verified | absent | unknown, with confidence high/medium/low and the levels actually run. L0/L1 cap at medium; unknown is not 'logged out'. L2 (active same-origin GET) is not available yet.",
+            "  - ",
+            4,
+        ));
+        lines.push(wrap_text(
+            "A session with no bound browser answers unknown / no-browser-bound without launching one; select a channel (or probe an existing session with -s) first.",
+            "  - ",
+            4,
+        ));
+        lines.push(String::new());
+        lines.push("Examples:".to_string());
+        lines.push("  browser4-cli auth check --url https://example.com/account".to_string());
+        lines.push("  browser4-cli auth check --url https://example.com/account --level l0".to_string());
+        lines.push("  browser4-cli -s work auth check --url https://example.com/account --refresh".to_string());
+    }
+
+    if cmd.name == "list" {
+        lines.push("Notes:".to_string());        lines.push(
             "  - Status shows whether the backend currently reports the saved session as Active, Stale, or Unknown."
                 .to_string(),
         );
@@ -5862,6 +5886,7 @@ const COMMAND_REFERENCES: &[(&str, &[&str])] = &[
     ("crawl", &["crawl.md", "load-options-guide.md"]),
     ("swarm", &["swarm.md"]),
     ("attach", &["attach.md", "browser-modes.md", "browser-state-import.md"]),
+    ("auth-check", &["auth-check.md"]),
     ("open", &["browser-modes.md", "browser-state-import.md"]),
     ("set", &["emulation.md"]),
     ("loop", &["loop.md"]),

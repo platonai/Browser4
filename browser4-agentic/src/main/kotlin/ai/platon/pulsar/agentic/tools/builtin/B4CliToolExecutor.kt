@@ -1428,8 +1428,8 @@ private val B4_PROGRAM_NAMES = setOf("browser4-cli", "b4w", "b4")
  * was left to the model remembering to discover the environment. Two rules now apply:
  *
  * - until `b4.selectChannel` succeeded, everything is refused except read-only probes
- *   (`discover`, `attach --list`, `list`, `status`, `version`, `help`, any `--help`) and
- *   `close` (the documented way to release the unnamed slot before a switch);
+ *   (`discover`, `attach --list`, `list`, `status`, `version`, `help`, `auth check`, any
+ *   `--help`) and `close` (the documented way to release the unnamed slot before a switch);
  * - `attach` (other than `--list`) and `open` are refused **always**, before and after a
  *   selection: binding a browser is what `b4.selectChannel` is for, so the first choice and
  *   every later switch carry a reason.
@@ -1473,13 +1473,18 @@ internal fun b4CliChannelRefusal(args: String, selection: ChannelSelection?): St
         // `--help` token counts: inside a quoted payload it is text.
         val asksForHelp = words.any { it.equals("--help", ignoreCase = true) || it == "-h" }
         val listOnly = rest.any { it.equals("--list", ignoreCase = true) }
+        // `auth check` is the read-only login probe; its kebab spelling is the same command.
+        // A bare `auth` is not a whitelisted prefix, so an unknown/future `auth *` subcommand
+        // stays refused.
+        val authCheckOnly = command == "auth-check" ||
+            (command == "auth" && rest.firstOrNull()?.equals("check", ignoreCase = true) == true)
         if (!asksForHelp && (command == "open" || (command == "attach" && !listOnly))) {
             return bindingRefusal(command!!)
         }
         if (selection != null) return null
         // `attach --list` describes the machine without binding anything: a probe.
         val probe = command == null || asksForHelp || command in B4_CHANNEL_PROBE_COMMANDS ||
-            command == "close" || (command == "attach" && listOnly)
+            command == "close" || (command == "attach" && listOnly) || authCheckOnly
         if (probe) return null
         return PermissionAudit.format(
             tool = "b4.run",
@@ -1488,7 +1493,7 @@ internal fun b4CliChannelRefusal(args: String, selection: ChannelSelection?): St
             hint = "call b4.selectChannel(command=…, reason=…) first — `reuse` to stay on the task's " +
                 "session, or `attach …` / `open …` to bind another browser — then continue. Until it " +
                 "succeeds only read-only probes run: discover, attach --list, list, status, version, " +
-                "help, any --help, and close",
+                "auth check, help, any --help, and close",
         )
     }
 

@@ -86,6 +86,7 @@ class B4CliChannelGuardTest {
             "click e12",
             "eval --stdin --json",
             "batch --json",
+            "auth whoami",
             "swarm submit --task x",
         ).forEach { args ->
             val r = refusal(args)
@@ -103,6 +104,8 @@ class B4CliChannelGuardTest {
             "discover",
             "attach --list",
             "attach --list --cdp",
+            "auth check --url https://example.com",
+            "auth-check --url https://example.com",
             "list",
             "status",
             "version",

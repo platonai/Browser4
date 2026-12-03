@@ -406,6 +406,6 @@ b4.run("-s weibo fill e12 '…'")
 | P1 | 授权规则的运行时校验 | 只报告 `OWNERSHIP`，不拒绝「不需要登录却选 user 浏览器」的选择；需要任务需求的结构化输入或 `agent run --channel` |
 | P1 | 跨任务按通道统计 | 事件已落分片，但无聚合查询；要新接口或离线 rollup |
 | P1 | `reuse` 的「无浏览器执行模式」 | `reuse` 解锁后首条 `goto` 仍会惰性拉起 headless Chrome |
-| P1 | 域名级登录验证引擎（L0–L2） | 设计见 [20261203-login-verification-l0-l2.md](20261203-login-verification-l0-l2.md)，尚未实现 |
+| P1 | 域名级登录验证引擎（L0–L2） | L0/L1 已实现（`auth check`）；L2 设计见 [20261203-login-verification-l0-l2.md](20261203-login-verification-l0-l2.md)，待实现 |
 | P2 | Lease / 并发控制、多 Session（Browser Resource Set） | 策略 §5 / §8，尚未实现 |
 | — | 其它 | `AUTH_UNVERIFIED` 未产出（验证引擎依赖）；`skill.summarize` 永远不在 SSE 白名单内（终态后产生，设计使然） |
