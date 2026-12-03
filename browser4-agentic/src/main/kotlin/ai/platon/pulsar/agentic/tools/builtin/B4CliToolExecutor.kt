@@ -88,7 +88,7 @@ class B4CliToolExecutor(
                 ToolSpec.Arg(
                     "stdin", "String", "null",
                     "Payload for a command that reads stdin (`eval --stdin`, " +
-                        "`htmlsnapshot inspect --stdin`, `fs write --stdin`, `batch --json`).",
+                        "`htmlsnapshot inspect --stdin`, `fs write --stdin`).",
                 ),
                 ToolSpec.Arg("timeoutSeconds", "Long", "300"),
                 ToolSpec.Arg("workingDir", "String", "null"),
@@ -116,7 +116,7 @@ class B4CliToolExecutor(
                 "text is still PowerShell syntax — quote @file references ('@query.sql' — an " +
                 "unquoted @file is PowerShell splatting) and do not use cmd.exe syntax " +
                 "(dir /b, %VAR%). " +
-                "Several commands in one call: `batch --json` (see BATCH MODE). " +
+                "Several commands in one call: write a script (see MULTI-STEP). " +
                 "Keep one round to roughly 8 tool calls: a round that runs past the per-round cap " +
                 "is cut mid-flight, everything that lived only in the conversation is lost, and " +
                 "the continuation only sees a summary — write collected rows to .b4scratch/ as " +
@@ -130,10 +130,11 @@ class B4CliToolExecutor(
                 "`wait --selector <css> --timeout <ms>`, `wait --fn '<expr>' --timeout <ms>`, or " +
                 "poll with short evals. Pass timeoutSeconds for longer non-eval commands, or " +
                 "split a long batch (20 pages in 4 batches of 5). " +
-                "BATCH MODE: `b4.run(args=\"batch --json\", stdin='[\"goto https://example.com\"," +
-                "\"eval --file .b4scratch/extract.js\"]')` chains several DOM operations in one " +
-                "process; every step's output comes back, and a failing step makes the call exit 5. " +
-                "Batch subcommands MUST NOT include --server, -s/--session, or nested batch. " +
+                "MULTI-STEP: a repeatable sequence belongs in a script — write one into the " +
+                "workspace (`.b4scratch/run.ps1` / `.sh`) with coding.write, run it once with " +
+                "coding.shell, and it can branch on an earlier step's output and retry; a fixed " +
+                "command list cannot. The CLI's `batch` subcommand is deprecated (it still runs, " +
+                "but is no longer advertised and says so on stderr). " +
                 "For multi-step workflows spanning many pages (e.g. scrape 20 product detail pages), " +
                 "prefer writing a short Python driver script in .b4scratch/ that calls browser4-cli " +
                 "via subprocess, rather than 20 separate b4.run invocations. " +
@@ -362,6 +363,11 @@ class B4CliToolExecutor(
     /**
      * Refusal for a step of a `batch --json` payload — same guards as `b4.run`, naming the step.
      *
+     * The CLI's `batch` command is deprecated (it still runs, but it is not advertised in
+     * `--help`, the quick reference, the skill docs or the agent prompt), so this guard is
+     * what keeps the still-supported shape from becoming a way around the single-command
+     * refusals. It stays until the command itself is removed.
+     *
      * The result carries [PermissionAudit]'s own envelope, because that is what makes
      * a refusal render as `[fail]` (`ToolOutcome.isRefusal` matches the *leading*
      * `PERMISSION_DENIED | code=`): a batch that was refused must not look like a
@@ -576,8 +582,8 @@ internal fun classifyCliResult(
         if (result.timedOut) {
             add(
                 "the command did not finish in ${result.durationMs}ms: raise timeoutSeconds " +
-                    "(max 600), or chain DOM operations in fewer calls with " +
-                    "b4.run(args=\"batch --json\", stdin='[\"goto ...\",\"eval --file ...\"]')"
+                    "(max 600), or split the work into shorter commands (or one script) that " +
+                    "each finish sooner"
             )
         }
         if (result.exitCode != null && result.exitCode != 0 && looksLikeMissingPath(text)) {

@@ -89,8 +89,8 @@ $BrowsingTaskCodingMethods = @(
 $Baseline = @{
     CodingPromptChars           = 5133   # role + hygiene + workspace-boundary block
     CodingPromptRestrictedChars = 6063   # role + hygiene + permissions block (write preset)
-    CodingTaskToolChars         = 22188  # 38 tools + the two disclosure meta tools
-    BrowsingTaskToolChars       = 16169  # 28 tools + the two disclosure meta tools
+    CodingTaskToolChars         = 22233  # 38 tools + the two disclosure meta tools
+    BrowsingTaskToolChars       = 16214  # 28 tools + the two disclosure meta tools
     CodingTaskToolCount         = 38
     BrowsingTaskToolCount       = 28
 }

@@ -1349,7 +1349,7 @@ function Select-BundlePluginJar {
              versions like 4.14.3 stay pinned even when the repo version
              bumps to 4.17.x).
           3. The newest SNAPSHOT JAR (development fallback).
-        JARs parsed from the candidates directory are always bundled — the
+        JARs parsed from the candidates directory are always bundled - the
         caller's job is to supply a directory specific to one plugin group.
     .OUTPUTS
         PSCustomObject: Jar (the selected file) and FoundVersions (every
@@ -1561,7 +1561,7 @@ foreach ($pluginModule in $defaultBundledPlugins) {
         $bundledPluginNames.Add($selection.Jar.Name)
         $bundledPluginBaseNames.Add($pluginModule)
         if (-not $bundledPluginVersion) {
-            # Use the version of the jar we actually selected — plugins may pin
+            # Use the version of the jar we actually selected - plugins may pin
             # their versions independently of the repo (e.g. 4.14.3 while the
             # repo is 4.17.x-SNAPSHOT).
             $bundledPluginVersion = Get-PluginVersionFromJarName -jarName $selection.Jar.Name
@@ -1575,7 +1575,7 @@ foreach ($pluginModule in $defaultBundledPlugins) {
         continue
     }
 
-    # Could not pick any jar — every candidate failed to parse as a valid plugin jar.
+    # Could not pick any jar - every candidate failed to parse as a valid plugin jar.
     $foundVersions = if ($selection.FoundVersions.Count -gt 0) {
         $selection.FoundVersions -join ', '
     } else {

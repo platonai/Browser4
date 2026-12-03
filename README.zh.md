@@ -145,7 +145,7 @@ dsh plugin --profile web add github:platonai/dsh-browser4  # GitHub
 │  ├─ 等 URL 变化？→ wait --url "**/target"
 │  └─ 等加载 / 网络请求完成？→ wait --load networkidle
 ├─ 需要确认动作之后页面发生了什么变化？→ snapshot、get 或 eval
-└─ 需要连续执行多个 UI 步骤？→ batch "goto ..." "click ..." "fill ..."（步骤在客户端逐条执行）
+└─ 需要连续执行多个 UI 步骤？→ 把步骤写成脚本一次跑完（每条命令仍是独立调用，会话在服务端）
 ```
 
 页面内容嵌在 `<iframe>` 中（支付表单、编辑器、小组件）时，使用内置的 frame 切换：`frames` 列出 frame 树，`frame "<iframe 选择器>"` 把后续元素命令的作用域切到该 iframe（同源 iframe 完整支持），`frame main` 回到主文档——无需手写 `contentDocument` eval。
@@ -352,7 +352,7 @@ export DEEPSEEK_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
 | 检查与提取 | `get`、`eval`、`console`、`cdp`、`screenshot`、`pdf`、`htmlsnapshot`、`generate locator`、`resize`、`dialog accept`、`dialog dismiss` |
 | 标签页与存储 | `tab list`、`tab new`、`tab close`、`tab select`、`state save`、`state load`、`cookie`、`localstorage`、`sessionstorage`、`webdb` |
 | AI（需要 LLM key） | `extract`、`summarize`、`chat`、`chat result`、`agent run`、`agent status`、`agent result`、`agent list` |
-| 规模化自动化 | `batch`、`loop`、`swarm`、`crawl`、`webminer` |
+| 规模化自动化 | `loop`、`swarm`、`crawl`、`webminer` |
 | 网络 | `network requests`、`network request`、`network har`、`network route`、`network unroute` |
 | 插件、工具与 skills | `plugin`、`tool list`、`tool call`、`skills`、`skill-*` |
 | 经验记忆 | `experience save`、`experience query`、`experience list`、`experience deep learn` |
@@ -364,7 +364,6 @@ browser4-cli open --headed https://example.com     # 默认是无头模式
 browser4-cli snapshot -i --boxes                   # 取得后续步骤要用的 ref
 browser4-cli fill e4 "john@example.com" --submit
 browser4-cli htmlsnapshot query --sql @query.sql
-browser4-cli batch --bail "goto https://example.com" "snapshot" "screenshot"
 browser4-cli crawl "https://example.com" --depth 2 --out-link-selector "a[href]"
 browser4-cli agent run "compare the first 3 keyboards" --wait
 ```
@@ -372,7 +371,7 @@ browser4-cli agent run "compare the first 3 keyboards" --wait
 四条最容易踩的规则：
 
 - **`htmlsnapshot` 读的是活页面。** 每次读取都先捕获活动标签页，所以页面变化后直接重跑即可；想读页面库里的旧快照就加 `--expires 1d`，标签页完全不动。
-- **`batch` 在客户端执行。** 每一步都是一次独立后端调用，行为与单命令一致；失败步骤会报出，除非给 `--bail` 否则继续执行，只要有步骤失败退出码即为 `5`。
+- **多步序列写成脚本。** 每条命令都是一次独立调用，页面状态在会话里；需要重复执行就把命令写成文件一次跑完，脚本还能根据上一步结果分支、失败重试。
 - **`networkidle` 不等于"结果已渲染"。** 它只证明网络安静了；延迟渲染的内容请轮询元素（`wait "<result-selector>"`）。
 - **`--proxy` 是下载代理。** 只作用于 install/upgrade，不会让页面流量走代理；页面流量请按 [IP 代理](docs/ip-proxy.zh.md) 配置。
 

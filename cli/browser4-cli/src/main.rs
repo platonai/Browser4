@@ -35078,6 +35078,12 @@ fn compile_batch_steps(
 }
 
 async fn handle_batch(global: &args::GlobalFlags) -> Result<(), CliError> {
+    // `batch` is deprecated but still works; every discovery surface hides it (see
+    // `commands::DEPRECATED_COMMANDS`), so the notice is how an existing caller learns that
+    // a script is the supported shape. stderr keeps a `--json` consumer's stdout parseable.
+    if let Some(notice) = commands::deprecation_notice("batch") {
+        eprintln!("warning: {notice}");
+    }
     let (bail, commands, stdin_available) = resolve_batch_commands(global)?;
     let base_url = resolve_base_url(global.server_url.as_deref(), global.session_name.as_deref());
 

@@ -23,10 +23,11 @@ import java.nio.file.Paths
  * The `b4.run` stdin payload path and the `batch --json` step guard (evaluation E-1/E-2).
  *
  * `b4.batch` is gone (#661): it duplicated `b4.run(args="batch --json", stdin=…)` and
- * cost ~1,699 characters of tool description on every request. What remains is the
- * payload beside the command line (no shell, one process per sequence) and the guard
- * that keeps a batch from becoming a way around the single-command refusals. The tests
- * below pin both, plus the absence of the removed method so it cannot creep back.
+ * cost ~1,699 characters of tool description on every request. The CLI's own `batch`
+ * subcommand is deprecated (not advertised by `--help`/tips/skill docs/`b4.run`) but still
+ * runs, so the payload path and the per-step guard below stay pinned until it is removed:
+ * the command line is always the constant `batch --json`, which makes this the only place
+ * the steps can be checked. The tests also pin that the removed tool cannot creep back.
  */
 @DisplayName("b4.run stdin batch guard and payloads")
 class B4CliStdinBatchTest {

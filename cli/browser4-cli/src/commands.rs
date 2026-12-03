@@ -6388,6 +6388,44 @@ pub fn commands_map() -> HashMap<String, CommandDef> {
         .collect()
 }
 
+// ---------------------------------------------------------------------------
+// Deprecated commands
+// ---------------------------------------------------------------------------
+
+/// Commands kept for compatibility that are no longer advertised anywhere.
+///
+/// A deprecated command still runs (its behaviour and its tests are unchanged), but every
+/// discovery surface filters it out: the `browser4-cli --help` category listing, the
+/// `--help-json` command map, the quick reference and the per-command reference-doc
+/// pointer. Invoking one prints [`deprecation_notice`] on stderr, and its own
+/// `--help <command>` page carries a `DEPRECATED` banner.
+///
+/// `batch` is the first entry: a multi-command sequence is better expressed as a script
+/// (or as the standalone commands themselves) — a model that can write a script does not
+/// need a second command-line dialect with its own allowlist, `--json` stdin channel and
+/// exit-code contract. Everything `batch` supported keeps working until it is removed.
+pub const DEPRECATED_COMMANDS: &[&str] = &["batch"];
+
+/// True when [name] is kept for compatibility but no longer advertised.
+pub fn is_deprecated(name: &str) -> bool {
+    DEPRECATED_COMMANDS.contains(&name)
+}
+
+/// What to tell a user who invokes the deprecated [name], or `None` when it is current.
+///
+/// One line, with the replacement: the point of the notice is that the caller can act on
+/// it without another round (`browser4-cli batch --help` used to be the only way to learn
+/// what to write instead).
+pub fn deprecation_notice(name: &str) -> Option<&'static str> {
+    match name {
+        "batch" => Some(
+            "'batch' is deprecated and will be removed in a future release — write a script \
+             (or run the commands one by one) instead",
+        ),
+        _ => None,
+    }
+}
+
 /// The commands that define an option, as `(command, long option key)` pairs in
 /// registry order.
 ///

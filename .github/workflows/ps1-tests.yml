@@ -41,6 +41,9 @@ on:
       - '**/*.psm1'
       - '**/*.psd1'
       - 'cli/browser4-cli/src/commands.rs'
+      # The release-notes template embeds `browser4-cli ...` examples; a PS test checks it
+      # against commands.rs, so a template edit has to run that gate.
+      - '.github/actions/create-release-notes/action.yml'
       - 'browser4-tests/real-world-scenarios/tasks/**'
       - '.github/workflows/ps1-tests.yml'
   # Every PR touching PowerShell code, whatever branch it targets (pr.yml only
@@ -51,6 +54,9 @@ on:
       - '**/*.psm1'
       - '**/*.psd1'
       - 'cli/browser4-cli/src/commands.rs'
+      # The release-notes template embeds `browser4-cli ...` examples; a PS test checks it
+      # against commands.rs, so a template edit has to run that gate.
+      - '.github/actions/create-release-notes/action.yml'
       - 'browser4-tests/real-world-scenarios/tasks/**'
       - '.github/workflows/ps1-tests.yml'
   # On demand. GitHub only exposes workflow_dispatch once the file is on the

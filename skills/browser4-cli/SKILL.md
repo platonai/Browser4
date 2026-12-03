@@ -253,7 +253,6 @@ Element commands resolve CSS selectors against the main document by default. For
 | `network requests`, `network har start/stop`, `network route/routes/unroute` | Network inspection, HAR recording, request mocking/abort | [network.md](references/network.md) |
 | `profiler start`, `profiler stop` | V8 CPU profiling via CDP | — |
 | `scrape --formats <list>`, `scrape formats` | **One page capture → many outputs in one document**; quote comma lists | [scrape-formats.md](references/scrape-formats.md) |
-| `batch` | Run several commands in one invocation — steps run on the client, one backend call per step; exit code 5 = at least one step failed | [quickstart.md](references/quickstart.md) |
 | `tool call <mcp-name> [--json '{...}']` | Generic MCP passthrough for plugin-provided tools; names are snake_case; `--fail-on-error` makes PERMISSION_DENIED exit non-zero | — |
 | `config`, `status`, `doctor`, `doctor log\|metrics\|status` | Persistent CLI defaults + server health diagnostics | [config.md](references/config.md) |
 | `skills`, `skill ...` | Bundled skill files + backend skill management | [skills.md](references/skills.md) |

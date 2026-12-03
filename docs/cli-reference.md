@@ -12,7 +12,7 @@ English | [简体中文](cli-reference.zh.md)
 | Command | Description |
 |---|---|
 | `open [url]` | Open a browser session or reconnect to an existing one. **Headless by default.** Supports `--headed` (visible window), `--headless`, `--profile <path>`, `--profile-mode <DEFAULT\|SYSTEM_DEFAULT\|SEQUENTIAL\|TEMPORARY>`, `--interact-level <FASTEST\|FAST\|DEFAULT>`. **Note:** `SYSTEM_DEFAULT` is deprecated and unsupported on Chrome ≥ 143 — use `attach` + `state save`/`state load` to reuse system browser state (see [browser-state-import.md](../skills/browser4-cli/references/browser-state-import.md)). |
-| `attach` | Attach to an existing browser via CDP or the Browser4 extension. Supports `--cdp <url\|port\|channel>` and remote endpoint options. A channel name resolves candidates from the browser's `DevToolsActivePort`, `--remote-debugging-port` and listening ports, and binds the first endpoint that can host a page — over `/json`, or over the browser-level WebSocket that Chrome's built-in `chrome://inspect/#remote-debugging` toggle publishes (`attach --cdp ws://127.0.0.1:<port>/devtools/browser/<uuid>` also works). After a successful attach the CLI prints the browser that actually connected (`Connected browser: …` / `Attached to … at …`) and shows a ⚠ warning when it conflicts with the requested channel (e.g. requested msedge but Chrome connected) — verify it before driving the session. |
+| `attach` | Attach to an existing browser via CDP or the Browser4 extension. Supports `--cdp <url\|port\|channel>` and remote endpoint options. A channel name resolves candidates from the browser's `DevToolsActivePort`, `--remote-debugging-port` and listening ports, and binds the first endpoint that can host a page — over `/json`, or over the browser-level WebSocket that Chrome's built-in `chrome://inspect/#remote-debugging` toggle publishes (`attach --cdp ws://127.0.0.1:<port>/devtools/browser/<uuid>` also works). After a successful attach the CLI prints the browser that actually connected (`Connected browser: …` / `Attached to … at …`) and shows a ⚠ warning when it conflicts with the requested channel (e.g. requested msedge but Chrome connected) — verify it before driving the session. **One browser, one name:** an unnamed attach to an endpoint already bound to a named session fails and names the session(s) with the exact `-s <name> attach --cdp <endpoint>` command (re-attaching that name also recovers a tab lost to `ENDPOINT_NO_PAGE_TARGETS`); `discover` prints the bound names in its SESSION column. |
 | `close` | Close the active browser session. |
 | `list` | List browser sessions with their status and next-open behavior. The Connection column prefers the backend-reported actual browser and annotates channel conflicts (e.g. `requested msedge · actual Google Chrome`). Supports `--all`, which adds a Workspace column and includes the sessions persisted by every other checkout (`*` marks the workspace you are running in; foreign rows read Unknown / `-` / Refresh because this backend cannot verify them). |
 | `session default <name>` | Make a named session become the default unnamed session. |
@@ -159,7 +159,7 @@ All interaction commands accept a snapshot ref such as `e15` or a CSS selector u
 | `click <ref> [button]` | Click an element. Supports `--modifiers`, `--follow`, `--auto-dismiss-dialogs`. |
 | `dblclick <ref> [button]` | Double-click an element. Supports `--modifiers`, `--follow`, `--auto-dismiss-dialogs`. |
 | `hover <ref>` | Hover over an element. |
-| `fill <ref> <text>` | Clear and fill text into an editable field. Supports `--submit`, `--verify`. |
+| `fill <ref> <text>` | **Replace** an editable element's content — framework-controlled inputs (React/Vue value trackers) and rich-text `contenteditable` editors (Draft.js/ProseMirror/Lexical) included, written in one editor transaction. Supports `--submit`. The write is read back: a page that drops it fails loudly even without `--verify`, and `--verify` also fails when the editor rewrote the text. |
 | `type <text> [ref]` | Type text into the focused element or a target element. Supports `--submit`, `--verify`, `--focus`, `--interactable-timeout`, and `--method auto\|chars\|exec` (requires a target ref; `auto` types short text per-character and bulk-inserts long/multi-line text on textarea/contenteditable via a single `execCommand('insertText')`, `chars` forces per-character typing, `exec` forces the bulk insert). |
 | `press <key> [ref]` | Press a key on the focused element or a target element. Supports `--verify`, `--follow`. |
 | `select <ref> <value>` | Select a dropdown value. Supports `--verify`. |
@@ -330,39 +330,30 @@ browser4-cli agent run "Go to amazon.com, compare the first 3 keyboards, write a
 browser4-cli agent status agent-task-1
 ```
 
-## Batch and loop automation
+## Scripted sequences and loop automation
+
+A repeatable sequence belongs in a script: every command is its own invocation, so a
+script is a file of `browser4-cli …` lines run once — and unlike a fixed command list it
+can branch on what an earlier step returned and retry a failed step.
 
 | Command | Description |
 |---|---|
-| `batch [command...]` | Execute multiple commands in one invocation. The steps run on the client — one backend call per step, through the same path as the equivalent standalone command. Supports `--bail` (stop at the first failed step) and `--json` (read the command array from stdin). Exit code 5 means at least one step failed. |
 | `loop [task]` | Run a task repeatedly. Supports `--name`, `-i/--interval`, `-n/--count`, `-t/--timeout`, `--shell`, `--list`, `--pause`, `--resume`, `--pause-all`, `--resume-all`, `--stop`, `--stop-all`, `--status`, `--history`, `--keep-state`. |
 
-Batch-compatible commands:
-
-```text
-goto, go back, go forward, reload, press, key, keyboard, type, keydown, keyup,
-click, dblclick, hover, fill, select, upload, check, uncheck, drag, focus,
-mousemove, mousedown, mouseup, mousewheel, scroll, wait, get, eval,
-snapshot, screenshot, pdf, dialog accept, dialog dismiss, resize,
-tab list, tab new, window new, tab close, tab select, frame,
-htmlsnapshot, htmlsnapshot capture, htmlsnapshot get, htmlsnapshot get all
-```
-
 ```bash
-browser4-cli batch --bail "goto https://example.com" "snapshot" "screenshot"
+# .b4scratch/run.sh — one process per step, page state shared through the session
+browser4-cli goto https://example.com
+browser4-cli snapshot -v 0
+browser4-cli click e12
 browser4-cli loop "load https://example.com and extract the title" -i 300 -n 10
 browser4-cli loop --shell "curl -s https://api.example.com/health" -i 60
 browser4-cli loop --list
 ```
 
-Every batch step is compiled and executed on the client through the same code
-path as the equivalent standalone command, so a step behaves exactly as it would
-on its own: it opens the session when needed, restores the focused element and
-the mouse position, honours `--timeout` and `--verify`, and prints its snapshot.
-The steps are **not** packed into a single backend request — each one is its own
-call. A step that fails is reported on stderr as
-`Batch command N failed (<command>): <reason>` and the batch continues with the
-next step, unless `--bail` was given.
+The legacy `batch [command...]` command still runs (steps on the client, `--bail`,
+`--json`, exit code 5 when a step failed) but is **deprecated**: it is no longer listed in
+`--help` or the quick reference, and every invocation prints a deprecation warning on
+stderr. Write a script instead.
 
 ## Network inspection, HAR recording & request routing
 

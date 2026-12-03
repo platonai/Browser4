@@ -99,14 +99,17 @@ class B4CliToolExecutorTest {
     }
 
     @Test
-    fun `a timeout names batching and the timeout knob`() {
+    fun `a timeout names the timeout knob and splitting the work`() {
         val result = CliResult(exitCode = null, stdout = "", stderr = "", timedOut = true, durationMs = 30_000)
 
         val text = classifyCliResult(result, "run")
 
         assertTrue(text.contains("[fail] timed out"), text)
         assertTrue(text.contains("timeoutSeconds"), "the hint must name the knob: $text")
-        assertTrue(text.contains("batch"), "the hint must suggest batching: $text")
+        // `batch` is deprecated, so the hint must not send the model back to it: the way to make
+        // a timing-out command finish is to split it (a script can do that and more).
+        assertTrue(text.contains("split"), "the hint must suggest splitting: $text")
+        assertFalse(text.contains("batch"), "the hint must not advertise the deprecated command: $text")
     }
 
     @Test
