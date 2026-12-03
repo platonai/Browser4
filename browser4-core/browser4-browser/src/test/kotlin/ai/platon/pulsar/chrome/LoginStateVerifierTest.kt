@@ -24,6 +24,8 @@ class LoginStateVerifierTest {
         var dom: String? = "0|0|0|0",
         var cookies: List<LoginCookieFact> = emptyList(),
         var cookieFailure: Throwable? = null,
+        var probeAnswer: Any? = "1|200|basic|0",
+        var probeFailure: Throwable? = null,
     ) : LoginProbeSource {
         var cookieReads = 0
 
@@ -35,6 +37,11 @@ class LoginStateVerifierTest {
             cookieReads++
             cookieFailure?.let { throw it }
             return cookies
+        }
+
+        override suspend fun evaluateAwaitingPromise(expression: String): Any? {
+            probeFailure?.let { throw it }
+            return probeAnswer
         }
     }
 
@@ -55,8 +62,10 @@ class LoginStateVerifierTest {
         source: FakeSource,
         url: String = "https://x.com/home",
         level: String? = null,
+        probeUrl: String? = null,
+        full: Boolean = false,
     ): LoginCheckResult = runBlocking {
-        LoginStateVerifier(source).check(LoginCheckRequest(url, level))
+        LoginStateVerifier(source).check(LoginCheckRequest(url, level, probeUrl = probeUrl, full = full))
     }
 
     @Test
@@ -174,8 +183,8 @@ class LoginStateVerifierTest {
     }
 
     @Test
-    @DisplayName("L2 is rejected until the active probe ships")
-    fun l2IsRejected() {
+    @DisplayName("L2 requires an explicit probe URL")
+    fun l2RequiresAProbeUrl() {
         val error = assertThrows(IllegalArgumentException::class.java) {
             runBlocking {
                 LoginStateVerifier(FakeSource()).check(
@@ -183,7 +192,148 @@ class LoginStateVerifierTest {
                 )
             }
         }
-        assertTrue(error.message.orEmpty().contains("L2"))
+        assertTrue(error.message.orEmpty().contains("--probe-url"))
+    }
+
+    @Test
+    @DisplayName("a 2xx probe is verified at high confidence")
+    fun probe2xxIsVerifiedHigh() {
+        val result = check(
+            FakeSource(cookies = listOf(cookie()), probeAnswer = "1|200|basic|0"),
+            probeUrl = "/api/me",
+        )
+
+        assertEquals(LoginVerdict.VERIFIED, result.verdict)
+        assertEquals(LoginConfidence.HIGH, result.confidence)
+        assertEquals(LoginLevel.L2, result.level)
+        assertEquals(listOf(LoginLevel.L0, LoginLevel.L1, LoginLevel.L2), result.levelsRun)
+        assertTrue(result.evidence.any { it.kind == "fetch" && it.fields["status"] == 200 })
+    }
+
+    @Test
+    @DisplayName("a 401 probe is absent at high confidence")
+    fun probe401IsAbsentHigh() {
+        val result = check(
+            FakeSource(cookies = listOf(cookie()), probeAnswer = "0|401|basic|0"),
+            probeUrl = "/api/me",
+        )
+
+        assertEquals(LoginVerdict.ABSENT, result.verdict)
+        assertEquals(LoginConfidence.HIGH, result.confidence)
+        assertEquals(LoginLevel.L2, result.level)
+    }
+
+    @Test
+    @DisplayName("a manual redirect probe is absent at medium confidence")
+    fun probeRedirectIsAbsentMedium() {
+        val result = check(
+            FakeSource(cookies = listOf(cookie()), probeAnswer = "0|0|opaqueredirect|0"),
+            probeUrl = "/api/me",
+        )
+
+        assertEquals(LoginVerdict.ABSENT, result.verdict)
+        assertEquals(LoginConfidence.MEDIUM, result.confidence)
+        assertEquals(LoginLevel.L2, result.level)
+    }
+
+    @Test
+    @DisplayName("a failed or blocked probe is unknown, not absent")
+    fun probeFailureIsUnknown() {
+        val result = check(
+            FakeSource(
+                cookies = listOf(cookie()),
+                probeFailure = IllegalStateException("blocked by CSP"),
+            ),
+            probeUrl = "/api/me",
+        )
+
+        assertEquals(LoginVerdict.UNKNOWN, result.verdict)
+        assertEquals(LoginConfidence.MEDIUM, result.confidence)
+        assertEquals(LoginLevel.L2, result.level)
+        assertTrue(result.notes.orEmpty().contains("probe-failed"))
+    }
+
+    @Test
+    @DisplayName("L2 needs a page on the target host")
+    fun probeNeedsAPageOnTheTargetHost() {
+        val result = check(
+            FakeSource(
+                pageUrl = "https://other.example/home",
+                cookies = listOf(cookie()),
+            ),
+            probeUrl = "/api/me",
+        )
+
+        assertEquals(LoginVerdict.UNKNOWN, result.verdict)
+        assertEquals(LoginLevel.L2, result.level)
+        assertTrue(result.notes.orEmpty().contains("no-page-on-host"))
+    }
+
+    @Test
+    @DisplayName("a cross-origin probe URL is rejected")
+    fun crossOriginProbeIsRejected() {
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking {
+                LoginStateVerifier(FakeSource()).check(
+                    LoginCheckRequest(
+                        "https://x.com/home",
+                        "l2",
+                        probeUrl = "https://evil.example/api",
+                    ),
+                )
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("probe URLs resolve against the target and must keep scheme/host/port")
+    fun probeUrlResolutionKeepsTheOrigin() {
+        val target = parseTarget("https://x.com/home")
+        assertEquals("https://x.com/api/me", resolveProbeUrl(target, "/api/me")!!.toString())
+
+        assertThrows(IllegalArgumentException::class.java) {
+            resolveProbeUrl(target, "https://evil.example/api")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            resolveProbeUrl(target, "http://x.com/api")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            resolveProbeUrl(target, "https://x.com:8443/api")
+        }
+    }
+
+    @Test
+    @DisplayName("same-origin uses the effective default ports")
+    fun sameOriginUsesEffectivePorts() {
+        assertTrue(sameOrigin("https://x.com:443/a", "https://x.com/b"))
+        assertTrue(sameOrigin("http://x.com:80/a", "http://x.com/b"))
+        assertFalse(sameOrigin("http://x.com/a", "https://x.com/a"))
+        assertFalse(sameOrigin("https://x.com:8443/a", "https://x.com/a"))
+    }
+
+    @Test
+    @DisplayName("the probe script escapes the URL instead of concatenating it raw")
+    fun probeScriptEscapesTheUrl() {
+        assertEquals("\"a\\\"b\"", jsString("a\"b"))
+        val script = buildProbeJs("https://x.com/api?a=\"b\"", 3000)
+        assertTrue(script.contains("await fetch"), script)
+        assertTrue(script.contains("\\\"b\\\""), script)
+        assertTrue(script.contains("redirect: 'manual'"), script)
+    }
+
+    @Test
+    @DisplayName("--full runs every level and L2 outranks the page/cookie evidence")
+    fun fullRunsEveryLevelAndL2Wins() {
+        val result = check(
+            FakeSource(dom = "1|0|0|1", probeAnswer = "1|200|basic|0"),
+            probeUrl = "/api/me",
+            full = true,
+        )
+
+        assertEquals(LoginVerdict.VERIFIED, result.verdict)
+        assertEquals(LoginConfidence.HIGH, result.confidence)
+        assertEquals(LoginLevel.L2, result.level)
+        assertEquals(listOf(LoginLevel.L0, LoginLevel.L1, LoginLevel.L2), result.levelsRun)
     }
 
     @Test

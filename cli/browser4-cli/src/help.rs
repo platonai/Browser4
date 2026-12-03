@@ -3137,12 +3137,12 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
     if cmd.name == "auth-check" {
         lines.push("Notes:".to_string());
         lines.push(wrap_text(
-            "Read-only login-state probe for the session's ALREADY-BOUND browser. L0 reads the open page (a visible password form / login-wall URL is absent; a logout affordance is verified); L1 reads cookie metadata for the target host. It never navigates, reloads, clicks, submits a form, or prints a cookie value.",
+            "Read-only login-state probe for the session's ALREADY-BOUND browser. L0 reads the open page (a visible password form / login-wall URL is absent; a logout affordance is verified); L1 reads cookie metadata for the target host; L2 (opt-in, --probe-url) sends one same-origin read-only GET. It never navigates, reloads, clicks, submits a form, or prints a cookie value.",
             "  - ",
             4,
         ));
         lines.push(wrap_text(
-            "Verdict: verified | absent | unknown, with confidence high/medium/low and the levels actually run. L0/L1 cap at medium; unknown is not 'logged out'. L2 (active same-origin GET) is not available yet.",
+            "Verdict: verified | absent | unknown, with confidence high/medium/low and the levels actually run. L0/L1 cap at medium; unknown is not 'logged out'. L2 is only enabled by --probe-url (or --level l2 with one) and can reach high.",
             "  - ",
             4,
         ));
@@ -3155,6 +3155,7 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
         lines.push("Examples:".to_string());
         lines.push("  browser4-cli auth check --url https://example.com/account".to_string());
         lines.push("  browser4-cli auth check --url https://example.com/account --level l0".to_string());
+        lines.push("  browser4-cli auth check --url https://example.com/account --probe-url /api/me".to_string());
         lines.push("  browser4-cli -s work auth check --url https://example.com/account --refresh".to_string());
     }
 

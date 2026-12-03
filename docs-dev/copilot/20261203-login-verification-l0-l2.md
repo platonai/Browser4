@@ -1,7 +1,8 @@
 # 登录验证 L0–L2 设计（#14）
 
-> 状态：**P1 已实现**（L0/L1 判定器 + `auth check` CLI/MCP + controller no-launch + 门禁/缓存/测试）；
-> L2（主动同源 GET）仍为设计，`--level l2` 当前被拒绝。日期：2026-12-03；范围：`auth check` 与登录态判定引擎。
+> 状态：**P1+P2 已实现**（L0/L1 判定器、L2 opt-in 同源 GET、`auth check` CLI/MCP、
+> controller no-launch、门禁/缓存/测试）；L2 默认关闭且必须显式 `--probe-url`（`--level l2`
+> 也要求它），配置项与夹具/e2e 待补。日期：2026-12-03；范围：`auth check` 与登录态判定引擎。
 > 前作：`docs-dev/copilot/agent-browser-channel-selection.md` §6（旧版 L0–L3 方案，字段与接口已随 4.17.x 合并变化）。
 > 本文取代其实现细节，保留“低干扰优先、证据分级、unknown 不折叠”的原则。
 
@@ -324,7 +325,7 @@ Login: unknown (L1, low) — x.com
 | 阶段 | 内容 | 风险 |
 |---|---|---|
 | P1 | L0+L1 纯分类器 + `LoginStateVerifier` + 控制器 no-launch 路径 + `auth check` CLI/MCP + 门禁白名单 + 缓存 + 单测 | 低：零网络、不导航 |
-| P2 | L2 opt-in + 配置 + 夹具/e2e + 限流 | 中：站点侧一次 GET |
+| P2 | L2 opt-in + 缓存（已完成）；配置 + 夹具/e2e + 每 host 限流待补 | 中：站点侧一次 GET |
 | P3 | `selectChannel` 决策记录写入 login 证据；#11 任务需求 + `AUTH_UNVERIFIED`/`AUTH_INSUFFICIENT` | 中：需要任务需求输入 |
 | P4 | L3 任务内 `landed_on_login_wall` 回写；按 host 适配器 | 低 |
 

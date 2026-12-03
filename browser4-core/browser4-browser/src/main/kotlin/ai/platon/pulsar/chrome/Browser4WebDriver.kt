@@ -3081,6 +3081,33 @@ internal enum class DragDropPosition(val key: String) {
         return super.evaluate(expression)
     }
 
+    /**
+     * Evaluate [expression] and wait for its promise, returning the by-value result.
+     *
+     * Used by the read-only login probe (L2) so a page-side `fetch` can finish without
+     * navigating. A page-side throw becomes a [WebDriverException]; the verifier maps it to
+     * `unknown` instead of treating it as "logged out".
+     */
+    suspend fun evaluateAwaitingPromise(expression: String): Any? {
+        val raw = executeCdpCommand(
+            "Runtime.evaluate",
+            mapOf(
+                "expression" to expression,
+                "awaitPromise" to true,
+                "returnByValue" to true,
+                "userGesture" to false,
+            ),
+        ) as? Map<*, *> ?: return null
+        if (raw["exceptionDetails"] != null) {
+            throw WebDriverException(
+                "Page evaluation failed: ${raw["exceptionDetails"]}",
+                driver = this@Browser4WebDriver,
+            )
+        }
+        val result = raw["result"] as? Map<*, *>
+        return result?.get("value") ?: raw["value"]
+    }
+
     // ---------------------------------------------------------------------------
     // Dual-world runtime recovery — PulsarWebDriver registers the Browser4
     // runtime (__pulsar_utils__) into a tab's isolated world when it navigates

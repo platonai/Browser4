@@ -25,12 +25,7 @@ enum class LoginConfidence { HIGH, MEDIUM, LOW }
 enum class LoginLevel(val rank: Int) {
     L0(0),
     L1(1),
-    ;
-
-    companion object {
-        /** Highest level for an `auto` request: L0 then L1, no network. */
-        val AUTO_MAX: LoginLevel = L1
-    }
+    L2(2),
 }
 
 /**
@@ -57,10 +52,14 @@ data class LoginEvidence(
 /** Input for one `auth check` probe. */
 data class LoginCheckRequest(
     val url: String,
-    /** `auto` (default), `l0` or `l1`; `l2` is rejected until the active probe ships. */
+    /** `auto` (default), `l0`, `l1` or `l2`; `l2` requires [probeUrl]. */
     val level: String? = null,
     /** Bypass the short-lived result cache. */
     val refresh: Boolean = false,
+    /** Same-origin, read-only GET used by L2; omit to keep L2 off. */
+    val probeUrl: String? = null,
+    /** Run every available level and combine instead of short-circuiting at the first verdict. */
+    val full: Boolean = false,
 )
 
 /**
@@ -123,6 +122,9 @@ interface LoginProbeSource {
     suspend fun currentUrl(): String?
     suspend fun evaluate(expression: String): Any?
     suspend fun cookieFacts(): List<LoginCookieFact>
+
+    /** Evaluate an async expression and wait for its promise (used by L2). */
+    suspend fun evaluateAwaitingPromise(expression: String): Any?
 }
 
 /** Adapts the already-bound [Browser4WebDriver] to [LoginProbeSource]. */
@@ -130,6 +132,8 @@ class Browser4LoginProbe(private val driver: Browser4WebDriver) : LoginProbeSour
     override suspend fun currentUrl(): String? = driver.currentUrl()
     override suspend fun evaluate(expression: String): Any? = driver.evaluate(expression)
     override suspend fun cookieFacts(): List<LoginCookieFact> = driver.cookieFacts()
+    override suspend fun evaluateAwaitingPromise(expression: String): Any? =
+        driver.evaluateAwaitingPromise(expression)
 }
 
 /**
@@ -146,94 +150,208 @@ class LoginStateVerifier(
 
     suspend fun check(request: LoginCheckRequest): LoginCheckResult {
         val target = parseTarget(request.url)
-        val maxLevel = parseMaxLevel(request.level)
+        val probeUrl = resolveProbeUrl(target, request.probeUrl)
+        val maxLevel = parseMaxLevel(request.level, probeUrl != null)
         val levelsRun = mutableListOf<LoginLevel>()
-        var pageOnHost = false
+        var pageOnTarget = false
+        var l0: LoginVerification? = null
+        var l1: LoginVerification? = null
+        var l2: LoginVerification? = null
 
-        if (maxLevel.rank >= LoginLevel.L0.rank) {
-            val pageUrl = runCatching { source.currentUrl() }.getOrNull()
-            if (pageUrl != null && sameSite(pageUrl, target.host)) {
-                pageOnHost = true
+        val pageUrl = runCatching { source.currentUrl() }.getOrNull()
+        if (pageUrl != null && sameSite(pageUrl, target.host)) {
+            pageOnTarget = true
+            if (maxLevel.rank >= LoginLevel.L0.rank) {
+                levelsRun += LoginLevel.L0
                 val raw = runCatching { source.evaluate(LOGIN_DOM_SIGNAL_JS) }.getOrNull()?.toString()
                 val signals = parseDomSignals(raw)
-                if (signals != null) {
-                    levelsRun += LoginLevel.L0
-                    val verdict = classifyDomSignals(signals, pageUrl)
-                    if (verdict.verdict != LoginVerdict.UNKNOWN) {
-                        return result(target, verdict, levelsRun)
-                    }
+                l0 = if (signals != null) {
+                    classifyDomSignals(signals, pageUrl)
+                } else {
+                    LoginVerification(
+                        LoginVerdict.UNKNOWN,
+                        LoginConfidence.LOW,
+                        LoginLevel.L0,
+                        emptyList(),
+                        "dom-signal-unavailable: the page was on the host but the read-only scan failed",
+                        15,
+                    )
+                }
+                if (!request.full && l0.verdict != LoginVerdict.UNKNOWN) {
+                    return result(target, l0, levelsRun)
                 }
             }
+        } else if (maxLevel.rank >= LoginLevel.L0.rank) {
+            l0 = LoginVerification(
+                LoginVerdict.UNKNOWN,
+                LoginConfidence.LOW,
+                LoginLevel.L0,
+                emptyList(),
+                "no-page-on-host: L0 needs an already-open page on the target host",
+                15,
+            )
         }
 
         if (maxLevel.rank >= LoginLevel.L1.rank) {
             levelsRun += LoginLevel.L1
-            val facts = try {
-                source.cookieFacts()
+            l1 = try {
+                classifyCookieJar(source.cookieFacts(), target.host, clock() / 1000)
             } catch (e: Throwable) {
-                return result(
-                    target,
-                    LoginVerification(
-                        verdict = LoginVerdict.UNKNOWN,
-                        confidence = LoginConfidence.LOW,
-                        level = LoginLevel.L1,
-                        evidence = emptyList(),
-                        notes = "cookie-read-failed: ${e.message?.take(160) ?: e.javaClass.simpleName}",
-                        ttlSeconds = 15,
-                    ),
-                    levelsRun,
+                LoginVerification(
+                    LoginVerdict.UNKNOWN,
+                    LoginConfidence.LOW,
+                    LoginLevel.L1,
+                    emptyList(),
+                    "cookie-read-failed: ${e.message?.take(160) ?: e.javaClass.simpleName}",
+                    15,
                 )
             }
-            val nowSeconds = clock() / 1000
-            val relevant = facts.filter { it.matchesHost(target.host) && !it.isExpired(nowSeconds) }
-            val verdict = if (relevant.isEmpty()) {
-                LoginVerification(
-                    verdict = LoginVerdict.ABSENT,
-                    confidence = LoginConfidence.MEDIUM,
-                    level = LoginLevel.L1,
-                    evidence = listOf(LoginEvidence("cookie", mapOf("count" to 0))),
-                    notes = "no unexpired cookie for $target.host; a token in localStorage/IndexedDB " +
-                        "would not appear here",
-                    ttlSeconds = 60,
-                )
-            } else {
-                LoginVerification(
-                    verdict = LoginVerdict.UNKNOWN,
-                    confidence = LoginConfidence.MEDIUM,
-                    level = LoginLevel.L1,
-                    evidence = listOf(
-                        LoginEvidence(
-                            "cookie",
-                            linkedMapOf(
-                                "count" to relevant.size,
-                                "http_only" to relevant.count { it.httpOnly },
-                                "secure" to relevant.count { it.secure },
-                            ),
-                        ),
-                    ),
-                    notes = "cookie presence does not prove a valid session",
-                    ttlSeconds = 60,
-                )
+            if (!request.full && l1.verdict != LoginVerdict.UNKNOWN) {
+                return result(target, l1, levelsRun)
             }
-            return result(target, verdict, levelsRun)
         }
 
+        if (maxLevel.rank >= LoginLevel.L2.rank && probeUrl != null) {
+            levelsRun += LoginLevel.L2
+            l2 = probe(target, probeUrl, pageOnTarget)
+            if (!request.full && l2.verdict != LoginVerdict.UNKNOWN) {
+                return result(target, l2, levelsRun)
+            }
+        }
+
+        if (request.full) {
+            // Active evidence outranks a page/cookie observation; L0 outranks L1 because it is
+            // page-specific. A lower-level unknown never overrides a higher-level verdict.
+            val chosen = listOfNotNull(l2, l0, l1).firstOrNull { it.verdict != LoginVerdict.UNKNOWN }
+            if (chosen != null) {
+                return result(target, chosen, levelsRun)
+            }
+            val notes = listOfNotNull(l0?.notes, l1?.notes, l2?.notes)
+                .joinToString("; ")
+                .ifBlank { "all available levels returned unknown" }
+            return result(
+                target,
+                LoginVerification(
+                    LoginVerdict.UNKNOWN,
+                    LoginConfidence.LOW,
+                    levelsRun.lastOrNull() ?: LoginLevel.L0,
+                    emptyList(),
+                    notes,
+                    15,
+                ),
+                levelsRun,
+            )
+        }
+
+        val fallback = l2 ?: l1 ?: l0
+        if (fallback != null) {
+            return result(target, fallback, levelsRun)
+        }
         return result(
             target,
             LoginVerification(
-                verdict = LoginVerdict.UNKNOWN,
-                confidence = LoginConfidence.LOW,
-                level = LoginLevel.L0,
-                evidence = emptyList(),
-                notes = if (pageOnHost) {
-                    "dom-signal-unavailable: the page was on the host but the read-only scan failed"
-                } else {
-                    "no-page-on-host: L0 needs an already-open page on the target host"
-                },
-                ttlSeconds = 15,
+                LoginVerdict.UNKNOWN,
+                LoginConfidence.LOW,
+                LoginLevel.L0,
+                emptyList(),
+                "no-page-on-host: L0 needs an already-open page on the target host",
+                15,
             ),
             levelsRun,
         )
+    }
+
+    /**
+     * L2: one same-origin, read-only `GET` from the already-open page.
+     *
+     * The probe URL is opt-in and validated against the target origin before it runs; the
+     * page is never navigated, and a CSP/network failure stays `unknown`.
+     */
+    private suspend fun probe(
+        target: TargetUrl,
+        probeUrl: URI,
+        pageOnTarget: Boolean,
+    ): LoginVerification {
+        if (!pageOnTarget) {
+            return LoginVerification(
+                LoginVerdict.UNKNOWN,
+                LoginConfidence.LOW,
+                LoginLevel.L2,
+                emptyList(),
+                "no-page-on-host: L2 needs an already-open page on the target host",
+                15,
+            )
+        }
+        val pageUrl = runCatching { source.currentUrl() }.getOrNull()
+        if (pageUrl == null || !sameOrigin(pageUrl, target.url)) {
+            return LoginVerification(
+                LoginVerdict.UNKNOWN,
+                LoginConfidence.LOW,
+                LoginLevel.L2,
+                emptyList(),
+                "probe-page-not-same-origin: open a page on the target origin before an active probe",
+                15,
+            )
+        }
+        val raw = try {
+            source.evaluateAwaitingPromise(buildProbeJs(probeUrl.toASCIIString(), PROBE_TIMEOUT_MS))
+                ?.toString()
+        } catch (e: Throwable) {
+            return LoginVerification(
+                LoginVerdict.UNKNOWN,
+                LoginConfidence.MEDIUM,
+                LoginLevel.L2,
+                emptyList(),
+                "probe-failed: ${e.message?.take(160) ?: e.javaClass.simpleName}",
+                15,
+            )
+        }
+        val signal = parseProbeSignal(raw)
+            ?: return LoginVerification(
+                LoginVerdict.UNKNOWN,
+                LoginConfidence.LOW,
+                LoginLevel.L2,
+                emptyList(),
+                "probe-unreadable: the page returned an unexpected result",
+                15,
+            )
+        return classifyProbeSignal(signal, probeUrl.path)
+    }
+
+    private fun classifyCookieJar(
+        facts: List<LoginCookieFact>,
+        host: String,
+        nowSeconds: Long,
+    ): LoginVerification {
+        val relevant = facts.filter { it.matchesHost(host) && !it.isExpired(nowSeconds) }
+        return if (relevant.isEmpty()) {
+            LoginVerification(
+                LoginVerdict.ABSENT,
+                LoginConfidence.MEDIUM,
+                LoginLevel.L1,
+                listOf(LoginEvidence("cookie", mapOf("count" to 0))),
+                "no unexpired cookie for $host; a token in localStorage/IndexedDB would not appear here",
+                60,
+            )
+        } else {
+            LoginVerification(
+                LoginVerdict.UNKNOWN,
+                LoginConfidence.MEDIUM,
+                LoginLevel.L1,
+                listOf(
+                    LoginEvidence(
+                        "cookie",
+                        linkedMapOf(
+                            "count" to relevant.size,
+                            "http_only" to relevant.count { it.httpOnly },
+                            "secure" to relevant.count { it.secure },
+                        ),
+                    ),
+                ),
+                "cookie presence does not prove a valid session",
+                60,
+            )
+        }
     }
 
     private fun result(
@@ -283,13 +401,174 @@ internal fun parseTarget(url: String): TargetUrl {
     return TargetUrl(uri.toString(), host)
 }
 
-internal fun parseMaxLevel(level: String?): LoginLevel = when (level?.trim()?.lowercase(Locale.ROOT)) {
-    null, "", "auto" -> LoginLevel.AUTO_MAX
-    "l0" -> LoginLevel.L0
-    "l1" -> LoginLevel.L1
-    "l2" -> throw IllegalArgumentException("auth check L2 (active probe) is not available yet; use l0, l1 or auto")
-    else -> throw IllegalArgumentException("invalid --level for auth check: $level (expected auto, l0 or l1)")
+internal fun parseMaxLevel(level: String?, hasProbe: Boolean): LoginLevel =
+    when (level?.trim()?.lowercase(Locale.ROOT)) {
+        null, "", "auto" -> if (hasProbe) LoginLevel.L2 else LoginLevel.L1
+        "l0" -> LoginLevel.L0
+        "l1" -> LoginLevel.L1
+        "l2" -> {
+            require(hasProbe) { "auth check --level l2 requires --probe-url" }
+            LoginLevel.L2
+        }
+        else -> throw IllegalArgumentException(
+            "invalid --level for auth check: $level (expected auto, l0, l1 or l2)",
+        )
+    }
+
+/**
+ * Resolve and validate the optional L2 probe URL.
+ *
+ * The probe must be same-origin with `--url`: using the browser's cookies against an
+ * arbitrary origin would turn this read-only check into a credential-bearing SSRF helper.
+ */
+internal fun resolveProbeUrl(target: TargetUrl, raw: String?): URI? {
+    if (raw.isNullOrBlank()) return null
+    val base = runCatching { URI(target.url) }
+        .getOrElse { throw IllegalArgumentException("auth check needs an absolute URL: ${target.url}") }
+    val resolved = runCatching { base.resolve(raw.trim()) }
+        .getOrElse { throw IllegalArgumentException("invalid --probe-url: $raw") }
+    require(
+        resolved.scheme.equals("http", ignoreCase = true) ||
+            resolved.scheme.equals("https", ignoreCase = true),
+    ) { "--probe-url must be http(s): $raw" }
+    require(resolved.userInfo == null) { "--probe-url must not contain user info: $raw" }
+    require(!resolved.host.isNullOrBlank()) { "--probe-url has no host: $raw" }
+    require(sameOrigin(resolved.toString(), target.url)) {
+        "auth check --probe-url must be same-origin with --url (${target.url}); got ${resolved.toASCIIString()}"
+    }
+    return resolved
 }
+
+/** Scheme + host + effective port equality, the fetch origin rule. */
+internal fun sameOrigin(a: String, b: String): Boolean {
+    val ua = runCatching { URI(a) }.getOrNull() ?: return false
+    val ub = runCatching { URI(b) }.getOrNull() ?: return false
+    val scheme = ua.scheme?.lowercase(Locale.ROOT) ?: return false
+    if (scheme != ub.scheme?.lowercase(Locale.ROOT)) return false
+    if (!ua.host.equals(ub.host, ignoreCase = true)) return false
+    return effectivePort(ua) == effectivePort(ub)
+}
+
+private fun effectivePort(uri: URI): Int = if (uri.port > 0) {
+    uri.port
+} else {
+    when (uri.scheme?.lowercase(Locale.ROOT)) {
+        "https" -> 443
+        else -> 80
+    }
+}
+
+/** The L2 probe result, as returned by the page-side fetch. */
+internal data class ProbeSignal(
+    val ok: Boolean,
+    val status: Int,
+    val type: String,
+    val redirected: Boolean,
+)
+
+internal fun parseProbeSignal(raw: String?): ProbeSignal? {
+    val parts = raw?.trim()?.split('|') ?: return null
+    if (parts.size != 4) return null
+    val status = parts[1].toIntOrNull() ?: return null
+    return ProbeSignal(ok = parts[0] == "1", status = status, type = parts[2], redirected = parts[3] == "1")
+}
+
+internal fun classifyProbeSignal(signal: ProbeSignal, probePath: String?): LoginVerification {
+    val path = probePath?.take(120).orEmpty()
+    val evidence = LoginEvidence(
+        "fetch",
+        linkedMapOf(
+            "probe" to path,
+            "status" to signal.status,
+            "type" to signal.type,
+            "redirected" to signal.redirected,
+        ),
+    )
+    return when {
+        signal.ok && signal.status in 200..299 -> LoginVerification(
+            LoginVerdict.VERIFIED,
+            LoginConfidence.HIGH,
+            LoginLevel.L2,
+            listOf(evidence),
+            "the probe endpoint answered 2xx; it is evidence for this endpoint, not every page",
+            300,
+        )
+        signal.status == 401 || signal.status == 403 -> LoginVerification(
+            LoginVerdict.ABSENT,
+            LoginConfidence.HIGH,
+            LoginLevel.L2,
+            listOf(evidence),
+            "the probe endpoint rejected the session",
+            300,
+        )
+        signal.type == "opaqueredirect" -> LoginVerification(
+            LoginVerdict.ABSENT,
+            LoginConfidence.MEDIUM,
+            LoginLevel.L2,
+            listOf(evidence),
+            "the probe redirected (manual mode, usually to a login page)",
+            300,
+        )
+        signal.status == 0 -> LoginVerification(
+            LoginVerdict.UNKNOWN,
+            LoginConfidence.MEDIUM,
+            LoginLevel.L2,
+            listOf(evidence),
+            "probe-aborted-or-blocked: timeout, CSP or network failure",
+            15,
+        )
+        else -> LoginVerification(
+            LoginVerdict.UNKNOWN,
+            LoginConfidence.MEDIUM,
+            LoginLevel.L2,
+            listOf(evidence),
+            "probe-http-${signal.status}: not a definitive answer",
+            15,
+        )
+    }
+}
+
+/**
+ * The page-side L2 fetch. It returns four pipe-separated fields and never a cookie:
+ * `ok|status|type|redirected`. `redirect: manual` keeps a 3xx form reading the login page's
+ * content as if it were a successful probe.
+ */
+internal fun buildProbeJs(url: String, timeoutMs: Long): String = """
+(async () => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), $timeoutMs);
+  try {
+    const response = await fetch(${jsString(url)}, {
+      method: 'GET',
+      credentials: 'include',
+      redirect: 'manual',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    return (response.ok ? 1 : 0) + '|' + response.status + '|' + response.type + '|' +
+      (response.redirected ? 1 : 0);
+  } finally {
+    clearTimeout(timer);
+  }
+})()
+""".trimIndent()
+
+internal fun jsString(value: String): String = buildString {
+    append('"')
+    for (ch in value) {
+        when (ch) {
+            '\\' -> append("\\\\")
+            '"' -> append("\\\"")
+            '\n' -> append("\\n")
+            '\r' -> append("\\r")
+            '\t' -> append("\\t")
+            else -> append(ch)
+        }
+    }
+    append('"')
+}
+
+private const val PROBE_TIMEOUT_MS = 3_000L
 
 /** Whether two hosts belong to the same site for "is this page on the target?" purposes. */
 internal fun sameSite(pageUrl: String, targetHost: String): Boolean {

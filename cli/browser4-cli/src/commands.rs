@@ -3815,7 +3815,9 @@ pub fn all_commands() -> Vec<CommandDef> {
             args: &[],
             options: &[
                 OptionDef { name: "url <url>", description: "Target page URL; its host is the login scope", is_bool: false, short: None },
-                OptionDef { name: "level <auto|l0|l1>", description: "Highest verification level (default auto: L0 then L1)", is_bool: false, short: None },
+                OptionDef { name: "level <auto|l0|l1|l2>", description: "Highest verification level (default auto: L0, L1, and L2 only when --probe-url is given)", is_bool: false, short: None },
+                OptionDef { name: "probe-url <path>", description: "Opt-in L2: a same-origin read-only GET path (for example /api/me) fetched from the open page", is_bool: false, short: None },
+                OptionDef { name: "full", description: "Run every available level and combine, instead of stopping at the first decisive verdict", is_bool: true, short: None },
                 OptionDef { name: "refresh", description: "Bypass the short-lived result cache", is_bool: true, short: None },
             ],
             e2e_coverage: E2eCoverage::Excluded,
@@ -3827,6 +3829,12 @@ pub fn all_commands() -> Vec<CommandDef> {
                 }
                 if let Some(level) = get_opt_str(args, "level") {
                     params["level"] = json!(level);
+                }
+                if let Some(probe_url) = get_opt_str(args, "probe-url") {
+                    params["probe_url"] = json!(probe_url);
+                }
+                if let Some(true) = get_bool(args, "full") {
+                    params["full"] = json!(true);
                 }
                 if let Some(true) = get_bool(args, "refresh") {
                     params["refresh"] = json!(true);
@@ -6518,7 +6526,9 @@ mod tests {
             .expect("auth-check command must be registered");
         let args = HashMap::from([
             ("url".to_string(), json!("https://example.com/home")),
-            ("level".to_string(), json!("l0")),
+            ("level".to_string(), json!("l2")),
+            ("probe-url".to_string(), json!("/api/me")),
+            ("full".to_string(), json!(true)),
             ("refresh".to_string(), json!(true)),
         ]);
         assert_eq!((cmd.tool_name_fn)(&args), "browser_auth_check");
@@ -6526,7 +6536,9 @@ mod tests {
             (cmd.tool_params_fn)(&args),
             json!({
                 "url": "https://example.com/home",
-                "level": "l0",
+                "level": "l2",
+                "probe_url": "/api/me",
+                "full": true,
                 "refresh": true
             })
         );

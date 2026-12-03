@@ -1003,13 +1003,22 @@ class MCPToolController(
             return ResponseEntity.ok(errorResponse("auth check requires --url <http(s)-url>"))
         }
         val level = args["level"]?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        val probeUrl = (args["probe_url"] ?: args["probeUrl"])?.toString()?.trim()?.takeIf { it.isNotEmpty() }
         val refresh = when (val raw = args["refresh"]) {
             is Boolean -> raw
             null -> false
             else -> raw.toString().toBoolean()
         }
+        val full = when (val raw = args["full"]) {
+            is Boolean -> raw
+            null -> false
+            else -> raw.toString().toBoolean()
+        }
         return try {
-            val result = authCheckService.check(sessionId, LoginCheckRequest(url, level, refresh))
+            val result = authCheckService.check(
+                sessionId,
+                LoginCheckRequest(url, level, refresh, probeUrl, full),
+            )
             ResponseEntity.ok(textResponse(pulsarObjectMapper().writeValueAsString(result.toMap())))
         } catch (e: IllegalArgumentException) {
             ResponseEntity.ok(errorResponse(e.message ?: "auth check failed"))

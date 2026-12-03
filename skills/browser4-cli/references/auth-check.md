@@ -20,6 +20,7 @@ form submit, no cookie values in its output.
 browser4-cli discover --no-recommend          # pick a channel (AUTH = ownership, not login)
 browser4-cli -s work attach --cdp 9222        # bind the browser to probe
 browser4-cli auth check --url https://example.com/account
+browser4-cli auth check --url https://example.com/account --probe-url /api/me   # L2, opt-in
 ```
 
 Read `verdict`, not the exit code: `verified`, `absent` and `unknown` all exit `0` because
@@ -34,7 +35,7 @@ the measurement completed. `unknown` is not "logged out".
 - You need a scriptable, value-free answer for an audit or a decision record.
 
 Do **not** use it to ask who owns a browser (`discover`'s `AUTH`), to log in automatically,
-or to type credentials. L2 (an active same-origin GET) is not available yet.
+or to type credentials. L2 is opt-in and only ever sends one same-origin, read-only `GET`.
 
 ## How It Works
 
@@ -44,14 +45,15 @@ or to type credentials. L2 (an active same-origin GET) is not available yet.
 |---|---|---|---|
 | **L0** | The already-open page on the target host: visible password form / login-wall URL vs a logout affordance | login wall → `absent/medium`; logout link → `verified/medium`; otherwise `unknown` | Zero requests, zero navigation |
 | **L1** | Cookie metadata for the host (`Network.getAllCookies`; the value is dropped before it leaves the driver) | no unexpired cookie → `absent/medium`; cookies present → `unknown/medium` | Zero network requests |
+| **L2** | One same-origin, read-only `GET` from the open page (`--probe-url`); `credentials: include`, `redirect: manual`, 3 s timeout | 2xx → `verified/high`; 401/403 → `absent/high`; manual redirect → `absent/medium`; timeout/5xx → `unknown` | One request, opt-in |
 
 `auto` runs L0 when a page on the host is open, then L1, and stops at the first decisive
-verdict. L0 and L1 cap at `medium` confidence: a cookie is not a valid session, and a logout
-link does not prove the server still accepts it. Only an active probe (L2, later) can reach
-`high`.
+verdict. If L1 is only `unknown` and `--probe-url` is given, L2 runs next. L0 and L1 cap at
+`medium` confidence: a cookie is not a valid session, and a logout link does not prove the
+server still accepts it. `high` comes only from L2.
 
-L2 (an opt-in same-origin `GET`) is designed but **not available yet**; `--level l2` is
-rejected.
+L2 requires `--probe-url` (or `--level l2` plus `--probe-url`); `--full` runs every available
+level and combines them (L2 outranks L0/L1).
 
 ### Verdicts
 
@@ -94,11 +96,13 @@ answers honestly instead of starting Chrome.
 ```bash
 discover --no-recommend                # 1. pick the channel; AUTH says how safe it is to drive
 -s work attach --cdp 9222              # 2. bind the chosen browser
-auth check --url https://example.com/account   # 3. verify login state
+auth check --url https://example.com/account   # 3. verify login state (L0/L1)
+auth check --url https://example.com/account --probe-url /api/me   # 3b. confirm with one GET
 ```
 
 - `verified` → continue.
 - `unknown` → run the task and observe where it redirects; do not navigate just to check.
+  If a same-origin read-only endpoint exists, add `--probe-url` instead.
 - `absent` + the task needs a login → `close`, pick a browser that holds it, and cite this
   evidence in the next `selectChannel` reason.
 - Never swap browsers merely because the state is `unknown`.
@@ -108,20 +112,26 @@ auth check --url https://example.com/account   # 3. verify login state
 | Flag | Meaning |
 |---|---|
 | `--url <url>` | Required. The task's target page; its host is the login scope. Must be absolute http(s). |
-| `--level <auto\|l0\|l1>` | Highest level to run. Default `auto`: L0 then L1. `l2` is rejected until the active probe ships. |
+| `--level <auto\|l0\|l1\|l2>` | Highest level to run. Default `auto`: L0, L1, then L2 when `--probe-url` is given. `l2` requires `--probe-url`. |
+| `--probe-url <path>` | Opt-in L2: a same-origin, read-only `GET` path (for example `/api/me`). The URL is resolved against `--url` and must stay on the same scheme/host/port. |
+| `--full` | Run every available level and combine instead of stopping at the first decisive verdict. |
 | `--refresh` | Bypass the short-lived result cache. |
 | `-s <name>` | Global flag (before the command): probe an existing named session instead of the current one. |
+
+`--level` only sets a ceiling: the ladder still stops at a decisive lower level. Use `--full`
+when you want L2 to confirm (or override) a page/cookie verdict.
 
 ## Errors & Recovery
 
 | Symptom | Meaning | What to do |
 |---|---|---|
 | `auth check requires --url` / `must be an absolute http(s) URL` | CLI-side validation | Pass the task URL with a scheme. |
-| `invalid --level` | `l2` or an unknown value | Use `auto`, `l0` or `l1`. |
+| `invalid --level` | An unknown value, or `l2` without `--probe-url` | Use `auto`, `l0`, `l1`, or `l2` together with a same-origin `--probe-url`. |
 | `Session not found` | The `-s`/current session does not exist | Open or attach a session first. |
 | `unknown / no-browser-bound` | The session exists but has no bound driver | `selectChannel`/`attach` first; this is not a login failure. |
 | `unknown / cookie-read-failed` | The browser could not answer the cookie read | Treat as unmeasured; do not claim "logged out". |
-| `absent` | Login wall or no cookie evidence at medium confidence | If the task needs a login, choose another channel rather than silently swapping. |
+| `unknown / probe-failed` | L2 could not complete (timeout, CSP, network) | Treat as unmeasured; do not claim "logged out". |
+| `absent` | Login wall, no cookie evidence, or a rejected/redirected probe | If the task needs a login, choose another channel rather than silently swapping. |
 
 Exit codes: `0` for a completed measurement (`verified`/`absent`/`unknown`), `2` usage,
 `3` unknown session, `4` unreachable backend.
@@ -132,6 +142,6 @@ Exit codes: `0` for a completed measurement (`verified`/`absent`/`unknown`), `2`
   signal names.
 - L0 returns booleans/signal names, not page text, account names or avatar URLs.
 - No credentials are stored, typed or transmitted by this command.
-- L2, when it ships, stays same-origin, read-only `GET`, opt-in and rate-limited.
+- L2 stays same-origin, read-only `GET`, opt-in; no custom headers, body or redirect following.
 
 See the design: `docs-dev/copilot/20261203-login-verification-l0-l2.md`.

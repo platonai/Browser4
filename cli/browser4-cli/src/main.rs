@@ -33772,9 +33772,21 @@ fn validate_command_semantics(
             return Err("--url for auth check must be an absolute http(s) URL".to_string());
         }
         if let Some(level) = parsed.get("level").and_then(|v| v.as_str()) {
-            if !matches!(level, "auto" | "l0" | "l1") {
+            if !matches!(level, "auto" | "l0" | "l1" | "l2") {
                 return Err(
-                    "invalid --level for auth check: expected auto, l0 or l1".to_string(),
+                    "invalid --level for auth check: expected auto, l0, l1 or l2".to_string(),
+                );
+            }
+            if level == "l2"
+                && parsed
+                    .get("probe-url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .is_empty()
+            {
+                return Err(
+                    "--level l2 requires --probe-url <same-origin-path>".to_string(),
                 );
             }
         }
@@ -41362,10 +41374,27 @@ mod tests {
     fn validate_command_semantics_rejects_unknown_auth_check_level() {
         let parsed = HashMap::from([
             ("url".to_string(), json!("https://example.com/home")),
-            ("level".to_string(), json!("l2")),
+            ("level".to_string(), json!("bogus")),
         ]);
         let err = validate_command_semantics("auth-check", &parsed).unwrap_err();
         assert!(err.contains("invalid --level"), "err: {err}");
+    }
+
+    #[test]
+    fn validate_command_semantics_requires_a_probe_url_for_l2() {
+        let missing = HashMap::from([
+            ("url".to_string(), json!("https://example.com/home")),
+            ("level".to_string(), json!("l2")),
+        ]);
+        let err = validate_command_semantics("auth-check", &missing).unwrap_err();
+        assert!(err.contains("--probe-url"), "err: {err}");
+
+        let with_probe = HashMap::from([
+            ("url".to_string(), json!("https://example.com/home")),
+            ("level".to_string(), json!("l2")),
+            ("probe-url".to_string(), json!("/api/me")),
+        ]);
+        assert!(validate_command_semantics("auth-check", &with_probe).is_ok());
     }
 
     #[test]

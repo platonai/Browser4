@@ -27,7 +27,8 @@ class AuthCheckService(
         val driver = session.agenticSession.boundDriver as? Browser4WebDriver
             ?: return LoginCheckResult.noBrowser(request.url, host, System.currentTimeMillis())
 
-        val key = "$sessionId|${driver.id}|$host|${request.level ?: "auto"}"
+        val key = "$sessionId|${driver.id}|$host|${request.level ?: "auto"}|" +
+            "${request.probeUrl.orEmpty()}|${request.full}"
         if (!request.refresh) {
             cache.get(key)?.let { return it }
         }
