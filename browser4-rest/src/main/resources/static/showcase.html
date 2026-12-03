@@ -31,7 +31,21 @@
 <section class="hero">
   <div class="brand-mark">B4</div>
   <h2 data-i18n="hero.title">实战场景 · 案例集</h2>
-  <p data-i18n="hero.desc" data-i18n-html="true">从一行 prompt 开始,让 Browser4 代理替你操作浏览器。下面的每个案例都可以直接复制到 <code>browser4-cli agent run -i</code> 或 Agent 控制台运行。</p>
+  <p data-i18n="hero.desc">从日常浏览到多浏览器并行,从简单点击到 Agent 自主调研——每个案例都附带一段大白话提示词,复制到任意智能体即可执行。</p>
+
+  <!-- The one thing the whole page rests on: every case is a plain-language prompt. -->
+  <div class="hero-notice" role="note">
+    <div class="hero-notice-icon" aria-hidden="true">💬</div>
+    <div class="hero-notice-body">
+      <p class="hero-notice-title" data-i18n="hero.noticeTitle">所有案例都是大白话提示词</p>
+      <p class="hero-notice-desc" data-i18n="hero.noticeDesc">不用写代码,也不用改脚本。复制任意案例的提示词,粘贴到你常用的任意 AI 智能体中即可执行;也可以点「🚀 去运行」,把提示词直接送进 Browser4 自带的 Agent 控制台。</p>
+      <ul class="hero-notice-points">
+        <li data-i18n="hero.noticeAnyAgent">任意 AI 智能体:如 Claude、ChatGPT、Trae、WorkBuddy、Codex、OpenCode</li>
+        <li data-i18n="hero.noticeBuiltinAgent">Browser4 自带智能体:点「🚀 去运行」直接带过去</li>
+      </ul>
+    </div>
+  </div>
+
   <div class="hero-actions">
     <a class="btn primary" href="./agent.html" target="_blank" rel="noopener" data-i18n="hero.open">🚀 打开 Agent 控制台</a>
     <a class="btn" href="#cat-web" data-i18n="hero.browse">浏览全部案例</a>
@@ -60,6 +74,26 @@
 </footer>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<!-- Full-prompt reader: the cards only show a short preview. -->
+<dialog class="prompt-dialog" id="promptDialog" aria-labelledby="promptDialogTitle">
+  <div class="prompt-dialog-head">
+    <span class="prompt-dialog-emoji" id="promptDialogEmoji" aria-hidden="true"></span>
+    <div class="prompt-dialog-heading">
+      <h2 class="prompt-dialog-title" id="promptDialogTitle"></h2>
+      <p class="prompt-dialog-desc" id="promptDialogDesc"></p>
+    </div>
+    <button class="prompt-dialog-close" id="promptDialogClose" type="button"
+            data-i18n-title="dialog.close" data-i18n-aria="dialog.close">✕</button>
+  </div>
+  <div class="prompt-dialog-meta" id="promptDialogMeta"></div>
+  <p class="prompt-dialog-label" data-i18n="dialog.promptLabel">提示词</p>
+  <pre class="prompt-dialog-body" id="promptDialogBody"></pre>
+  <div class="prompt-dialog-actions">
+    <button class="btn" id="promptDialogCopy" type="button" data-i18n="btn.copy">📋 复制</button>
+    <a class="btn primary" id="promptDialogRun" target="_blank" rel="noopener" data-i18n="btn.run">🚀 去运行</a>
+  </div>
+</dialog>
 
 </body>
 </html>

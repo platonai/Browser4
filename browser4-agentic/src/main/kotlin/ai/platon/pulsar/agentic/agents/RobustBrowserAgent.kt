@@ -384,6 +384,35 @@ internal fun progressDigestFromSummary(summary: String?, maxLines: Int = 20, max
 }
 
 /**
+ * The tail of `.b4scratch/progress.txt`, for the overflow continuation.
+ *
+ * Naming the file is not enough: the 2026-12-03 run was cut eight times and spent
+ * ~13% of its tool calls re-orienting — re-reading `round-N.log` and
+ * `progress.txt` after every cut. The collected-item list is the state the next
+ * round needs first, so its tail ships inline; the file itself stays the source
+ * of truth for the full list.
+ *
+ * Bounded like [progressDigestFromSummary] because it rides along in every
+ * continuation. Returns `null` when there is no usable content, so the caller can
+ * keep the summary block alone.
+ *
+ * @param content the whole `progress.txt` (null when the file does not exist)
+ */
+internal fun progressFileDigest(content: String?, maxLines: Int = 12, maxChars: Int = 800): String? {
+    val lines = content
+        ?.lineSequence()
+        ?.map { it.trimEnd() }
+        ?.filter { it.isNotBlank() }
+        ?.toList()
+        .orEmpty()
+    if (lines.isEmpty()) return null
+    val tail = lines.takeLast(maxLines).joinToString("\n").take(maxChars)
+    val header = "### Collected work already on disk " +
+        "(.b4scratch/progress.txt, last ${minOf(lines.size, maxLines)} line(s))"
+    return "$header\n$tail"
+}
+
+/**
  * Continuation prompt handed back to the model after an internal tool-loop overflow.
  *
  * The [modelError] carries a bounded digest of the executed tools and their newest
@@ -2516,13 +2545,25 @@ open class RobustBrowserAgent(
      * rewrites finished work — the 2026-10-27 run crawled the same 20 pages four times
      * across six overflows. `coding.changeSummary` is the authoritative list of files
      * this run wrote; it is bounded here because the block ships in every continuation.
+     *
+     * The collected-item list itself is included too (the tail of
+     * `.b4scratch/progress.txt`): naming the file still cost a re-read per cut in the
+     * 2026-12-03 run, which was cut eight times and spent ~13% of its tool calls
+     * re-orienting. The file remains the source of truth for the full list.
      */
-    private fun progressDigest(maxLines: Int = 20, maxChars: Int = 1_200): String =
-        progressDigestFromSummary(
+    private fun progressDigest(maxLines: Int = 20, maxChars: Int = 1_200): String {
+        val summary = progressDigestFromSummary(
             runCatching { agentToolManager.codingFs.changeSummary() }.getOrNull(),
             maxLines,
             maxChars,
         )
+        val progressText = runCatching {
+            val target = agentToolManager.codingFs.workspaceRoot.resolve(".b4scratch/progress.txt")
+            if (Files.isRegularFile(target)) Files.readString(target) else null
+        }.getOrNull()
+        val collected = progressFileDigest(progressText) ?: return summary
+        return "$summary\n\n$collected"
+    }
 
     /**
      * Complete-prompt + run tracing for the CLI engine.

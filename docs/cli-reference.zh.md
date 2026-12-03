@@ -11,7 +11,7 @@
 | 命令 | 说明 |
 |---|---|
 | `open [url]` | 打开浏览器会话，或重新连接已有会话。**默认为无头模式。** 支持 `--headed`（可视窗口）、`--headless`、`--profile <path>`、`--profile-mode <DEFAULT\|SYSTEM_DEFAULT\|SEQUENTIAL\|TEMPORARY>`、`--interact-level <FASTEST\|FAST\|DEFAULT>`。**注意：** `SYSTEM_DEFAULT` 已废弃，Chrome ≥ 143 不支持——复用系统浏览器状态请用 `attach` + `state save`/`state load`（见 [browser-state-import.md](../skills/browser4-cli/references/browser-state-import.md)）。 |
-| `attach` | 通过 CDP 或 Browser4 扩展附加到现有浏览器。支持 `--cdp <url\|port\|channel>` 与远程 endpoint 选项。channel 名会依次从浏览器的 `DevToolsActivePort`、`--remote-debugging-port` 与监听端口收集候选，并绑定第一个能承载页面的端点——走 `/json`，或走 Chrome 内置 `chrome://inspect/#remote-debugging` 开关发布的浏览器级 WebSocket（也可直接 `attach --cdp ws://127.0.0.1:<port>/devtools/browser/<uuid>`）。成功附加后 CLI 会打印实际连接的浏览器（`Connected browser: …` / `Attached to … at …`），当实际浏览器与请求的 channel 不符（如请求 msedge 却连到 Chrome）时会输出 ⚠ 告警——请在驱动会话前核对。 |
+| `attach` | 通过 CDP 或 Browser4 扩展附加到现有浏览器。支持 `--cdp <url\|port\|channel>` 与远程 endpoint 选项。channel 名会依次从浏览器的 `DevToolsActivePort`、`--remote-debugging-port` 与监听端口收集候选，并绑定第一个能承载页面的端点——走 `/json`，或走 Chrome 内置 `chrome://inspect/#remote-debugging` 开关发布的浏览器级 WebSocket（也可直接 `attach --cdp ws://127.0.0.1:<port>/devtools/browser/<uuid>`）。成功附加后 CLI 会打印实际连接的浏览器（`Connected browser: …` / `Attached to … at …`），当实际浏览器与请求的 channel 不符（如请求 msedge 却连到 Chrome）时会输出 ⚠ 告警——请在驱动会话前核对。**一个浏览器一个名字**：该端点已有命名会话时，未命名 `attach` 会失败并点名会话，给出可直接复制的 `-s <name> attach --cdp <endpoint>`（按该名字重挂也能恢复因 `ENDPOINT_NO_PAGE_TARGETS` 丢失的标签页）；`discover` 的 SESSION 列列出这些名字。 |
 | `close` | 关闭当前活动浏览器会话。 |
 | `list` | 列出浏览器会话及其状态和下次打开行为。Connection 列优先显示后端上报的真实浏览器，并在 channel 冲突时标注（如 `requested msedge · actual Google Chrome`）。支持 `--all`：额外加一列 Workspace 并纳入其它 checkout 持久化的会话（`*` 标记当前所在 workspace；其它 workspace 的行显示 Unknown / `-` / Refresh，因为当前后端无法校验它们）。 |
 | `session default <name>` | 把一个命名会话设为默认未命名会话。 |
@@ -73,7 +73,7 @@ SWARM 会话的所有页面仅显示占位图。截图采用**异步加载**—�
 | `click <ref> [button]` | 点击元素。支持 `--modifiers`、`--follow`、`--auto-dismiss-dialogs`。 |
 | `dblclick <ref> [button]` | 双击元素。支持 `--modifiers`、`--follow`、`--auto-dismiss-dialogs`。 |
 | `hover <ref>` | 悬停到元素上。 |
-| `fill <ref> <text>` | 清空并填写可编辑字段。支持 `--submit`、`--verify`。 |
+| `fill <ref> <text>` | **替换**可编辑元素的全部内容——React/Vue 受控输入与富文本 `contenteditable`（Draft.js/ProseMirror/Lexical）同样可用，一次编辑器事务写入。支持 `--submit`。写入后会回读：页面丢弃时即使不加 `--verify` 也会失败；`--verify` 还会在编辑器改写文本时报错。 |
 | `type <text> [ref]` | 向当前焦点元素或指定目标元素输入文本。支持 `--submit`、`--verify`、`--focus`、`--interactable-timeout`，以及 `--method auto\|chars\|exec`（需同时给目标 ref：`auto` 默认——短文本逐字符输入，长文本/多行文本对 textarea/contenteditable 通过一次 `execCommand('insertText')` 批量插入；`chars` 强制逐字符；`exec` 强制批量插入）。 |
 | `press <key> [ref]` | 向当前焦点元素或指定目标元素发送按键。支持 `--verify`、`--follow`。 |
 | `select <ref> <value>` | 选择下拉框值。支持 `--verify`。 |
@@ -244,37 +244,28 @@ browser4-cli agent run "Go to amazon.com, compare the first 3 keyboards, write a
 browser4-cli agent status agent-task-1
 ```
 
-## Batch 与 loop 自动化
+## 脚本化序列与 loop 自动化
+
+需要重复执行的序列请写成脚本：每条命令都是一次独立调用，所以脚本就是一个装着
+`browser4-cli …` 行的文件，跑一次即可；而且与固定命令列表不同，脚本能根据上一步的返回值分支、对失败步骤重试。
 
 | 命令 | 说明 |
 |---|---|
-| `batch [command...]` | 在一次调用中执行多条命令。步骤在客户端逐条执行——每步一次后端调用，走与等价单命令完全相同的路径。支持 `--bail`（首个失败步骤即停）与从 stdin 读取命令数组的 `--json`；退出码 5 表示至少有一个步骤失败。 |
 | `loop [task]` | 周期性运行一个任务。支持 `--name`、`-i/--interval`、`-n/--count`、`-t/--timeout`、`--shell`、`--list`、`--pause`、`--resume`、`--pause-all`、`--resume-all`、`--stop`、`--stop-all`、`--status`、`--history`、`--keep-state`。 |
 
-可用于 batch 的命令：
-
-```text
-goto, go back, go forward, reload, press, key, keyboard, type, keydown, keyup,
-click, dblclick, hover, fill, select, upload, check, uncheck, drag, focus,
-mousemove, mousedown, mouseup, mousewheel, scroll, wait, get, eval,
-snapshot, screenshot, pdf, dialog accept, dialog dismiss, resize,
-tab list, tab new, window new, tab close, tab select, frame,
-htmlsnapshot, htmlsnapshot capture, htmlsnapshot get, htmlsnapshot get all
-```
-
 ```bash
-browser4-cli batch --bail "goto https://example.com" "snapshot" "screenshot"
+# .b4scratch/run.sh —— 每步一个进程，页面状态通过会话共享
+browser4-cli goto https://example.com
+browser4-cli snapshot -v 0
+browser4-cli click e12
 browser4-cli loop "load https://example.com and extract the title" -i 300 -n 10
 browser4-cli loop --shell "curl -s https://api.example.com/health" -i 60
 browser4-cli loop --list
 ```
 
-batch 的每个步骤都在客户端编译并执行，走的是与等价单命令相同的代码路径，
-因此步骤的行为与单独执行时一致：必要时自动开会话、恢复焦点元素与鼠标位置、
-遵守 `--timeout` 与 `--verify`，并各自输出快照。步骤**不会**被打包成一个后端
-请求——每一步都是一次独立调用。失败的步骤会在 stderr 上以
-`Batch command N failed (<command>): <reason>` 报出，批次继续执行后续步骤，
-除非显式传了 `--bail`。
+旧的 `batch [command...]` 命令仍然可用（步骤在客户端执行、支持 `--bail` 与
+`--json`、有步骤失败时退出码 5），但已**弃用**：它不再出现在 `--help` 与快速参考里，
+每次调用都会在 stderr 打印弃用提示。请改用脚本。
 
 ## 网络检查、HAR 录制与请求路由
 

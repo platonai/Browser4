@@ -52,30 +52,83 @@ internal fun codePoints(text: String): List<String> {
 
 /**
  * The `function()` body used by [fillSafe] (and the executor's fallback) to
- * set an element's value while honoring user-input constraints.  Evaluated
- * with `this` bound to the target element (via `callFunctionOn`).
+ * replace an element's content while honoring user-input constraints.
+ * Evaluated with `this` bound to the target element (via `callFunctionOn`).
+ *
+ * ## Why this is not just `el.value = text`
+ *
+ * Framework-controlled inputs (React and everything that copied its value
+ * tracker) redefine `value` on the **element instance** so they can tell a
+ * programmatic write from a user edit.  Assigning `el.value` goes through that
+ * patched setter, which updates the tracker; the following `input` event then
+ * looks like "nothing changed", so the framework's state — and the send button
+ * bound to it — never updates.  The DOM read-back still shows the text, which
+ * is why the old implementation *looked* successful while the site posted
+ * nothing.  Calling the **prototype** setter bypasses the instance patch and
+ * reproduces exactly what a paste does.  Measured on the 2026-12-03 run: the
+ * agent had to hand-write this trick in page JS to fill the Weibo composer.
+ *
+ * Contenteditable editors (X/Twitter's Draft.js, ProseMirror, Lexical) have the
+ * same class of problem: replacing `textContent` destroys their internal model
+ * and the editor never sees an edit.  One `execCommand('insertText')` over the
+ * selected content is the transaction those editors accept (and the one the
+ * same run used by hand).
+ *
+ * ## Return value
+ *
+ * `{ok: true, kind, text, maxLength}` with the element's content read back
+ * after the write, or `{ok: false, reason}` when the element refuses input.
+ * [fillSafe] compares `text` with what it asked for, so a write that the page
+ * silently dropped fails loudly instead of reporting success.
  */
 internal fun fillValueJs(text: String): String =
     """
     function() {
         var el = this;
-        if (!el) { return; }
-        if (el.disabled || el.readOnly) { return; }
+        if (!el) { return { ok: false, reason: 'no element' }; }
+        if (el.disabled || el.readOnly) {
+            return { ok: false, reason: 'target is disabled or read-only' };
+        }
         var val = '${escapeJsString(text)}';
         var maxLen = el.maxLength;
         if (maxLen > 0 && val.length > maxLen) { val = val.substring(0, maxLen); }
-        if (el.isContentEditable) {
-            el.textContent = val;
-        } else if (el.type === 'number' || el.type === 'range') {
+        var tag = (el.tagName || '').toUpperCase();
+        var kind = el.isContentEditable ? 'contenteditable'
+            : (tag === 'TEXTAREA' ? 'textarea' : (tag === 'INPUT' ? 'input' : 'other'));
+        if (kind === 'contenteditable') {
+            try { el.focus(); } catch (e) {}
+            try {
+                var sel = window.getSelection();
+                var range = document.createRange();
+                range.selectNodeContents(el);
+                sel.removeAllRanges();
+                sel.addRange(range);
+            } catch (e) {}
+            var inserted = false;
+            try { inserted = document.execCommand('insertText', false, val); } catch (e) { inserted = false; }
+            if (!inserted) { el.textContent = val; }
+        } else if (kind === 'input' && (el.type === 'number' || el.type === 'range')) {
+            try { el.focus(); } catch (e) {}
             var numVal = parseFloat(val);
             if (!isNaN(numVal)) { el.valueAsNumber = numVal; }
             else { el.value = val; }
         } else {
-            el.value = val;
+            var proto = kind === 'textarea' ? window.HTMLTextAreaElement.prototype
+                : (kind === 'input' ? window.HTMLInputElement.prototype : null);
+            var desc = proto ? Object.getOwnPropertyDescriptor(proto, 'value') : null;
+            try { el.focus(); } catch (e) {}
+            if (desc && desc.set) { desc.set.call(el, val); }
+            else { el.value = val; }
+            try {
+                if (typeof el.setSelectionRange === 'function') { el.setSelectionRange(val.length, val.length); }
+            } catch (e) {}
         }
-        if (typeof el.focus === 'function') { el.focus(); }
         el.dispatchEvent(new Event('input', { bubbles: true }));
         el.dispatchEvent(new Event('change', { bubbles: true }));
+        var actual = (kind === 'input' || kind === 'textarea')
+            ? (el.value || '')
+            : (el.innerText !== undefined ? (el.innerText || '') : (el.textContent || ''));
+        return { ok: true, kind: kind, text: actual, maxLength: maxLen > 0 ? maxLen : -1 };
     }
     """.trimIndent()
 

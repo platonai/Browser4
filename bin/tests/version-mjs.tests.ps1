@@ -81,7 +81,10 @@ function New-FixturePom {
         [string]$DependencyVersion,
         # "artifactId@version" entries, emitted as dependencyManagement pins the
         # way the PDK BOM pins in-repo artifacts.
-        [string[]]$PinnedInRepoDependency = @()
+        [string[]]$PinnedInRepoDependency = @(),
+        # Emitted as <browser4.pdk.bom.version>, the property browser4-pdk uses
+        # to import its own BOM.  `mvn versions:set` never rewrites it.
+        [string]$PdkBomVersion
     )
 
     $parent = ''
@@ -131,6 +134,11 @@ function New-FixturePom {
         $pinnedBlock = "    <dependencyManagement>`n        <dependencies>`n$pins`n        </dependencies>`n    </dependencyManagement>`n"
     }
 
+    $propertiesBlock = ''
+    if ($PdkBomVersion) {
+        $propertiesBlock = "    <properties>`n        <browser4.pdk.bom.version>$PdkBomVersion</browser4.pdk.bom.version>`n    </properties>`n"
+    }
+
     $content = @"
 <?xml version="1.0" encoding="UTF-8"?>
 <project xmlns="http://maven.apache.org/POM/4.0.0">
@@ -139,7 +147,7 @@ $parent
     <artifactId>$ArtifactId</artifactId>
 $ownVersionBlock
     <name>$ArtifactId</name>
-$modulesBlock$pinnedBlock$dependencyBlock
+$propertiesBlock$modulesBlock$pinnedBlock$dependencyBlock
 </project>
 "@
 
@@ -264,6 +272,42 @@ try {
 
     $result = Invoke-VersionCheck -FixtureRoot $fixtureRoot
     Write-Check -Name 'in-repo pin at the project version passes' -Ok ($result.ExitCode -eq 0) -Detail $result.Output
+
+    # The v4.17.3 release failure (2026-12-03): browser4-pdk imports its own BOM
+    # through <browser4.pdk.bom.version>, and `mvn versions:set` does not rewrite
+    # properties, so a bump left the pin on the previous SNAPSHOT.  Maven then
+    # failed to load the whole reactor ("Non-resolvable import POM") and the
+    # Docker build died after the artifact jobs — while `version.mjs check` was
+    # green.  The property must therefore be checked like any other pin.
+    New-FixturePom -Path (Join-Path $fixtureRoot 'pom.xml') `
+        -ArtifactId 'browser4' `
+        -OwnVersion $ExpectedVersion `
+        -Modules @('core', 'pdk')
+
+    New-FixturePom -Path (Join-Path $fixtureRoot 'pdk' 'pom.xml') `
+        -ArtifactId 'browser4-pdk' `
+        -ParentArtifactId 'browser4' `
+        -ParentVersion $ExpectedVersion `
+        -PdkBomVersion $StaleVersion
+
+    $result = Invoke-VersionCheck -FixtureRoot $fixtureRoot
+    Write-Check -Name 'stale <browser4.pdk.bom.version> fails the check' `
+        -Ok ($result.ExitCode -ne 0) -Detail $result.Output
+    Write-Check -Name 'failure names the property and both versions' `
+        -Ok (($result.Output -match "property browser4\.pdk\.bom\.version is $([regex]::Escape($StaleVersion))") -and
+             ($result.Output -match "expected $([regex]::Escape($ExpectedVersion))")) `
+        -Detail $result.Output
+
+    # Same pom, property at the project version: passes.
+    New-FixturePom -Path (Join-Path $fixtureRoot 'pdk' 'pom.xml') `
+        -ArtifactId 'browser4-pdk' `
+        -ParentArtifactId 'browser4' `
+        -ParentVersion $ExpectedVersion `
+        -PdkBomVersion $ExpectedVersion
+
+    $result = Invoke-VersionCheck -FixtureRoot $fixtureRoot
+    Write-Check -Name '<browser4.pdk.bom.version> at the project version passes' `
+        -Ok ($result.ExitCode -eq 0) -Detail $result.Output
 } finally {
     Remove-Item -Recurse -Force $fixtureRoot -ErrorAction SilentlyContinue
 }

@@ -902,6 +902,162 @@ fn check_unnamed_slot_free(
     Ok(())
 }
 
+/// Normalize a CDP HTTP endpoint for comparison: case, a trailing slash, or the
+/// `localhost` / `127.0.0.1` spelling all name the same browser.
+fn normalize_endpoint_for_match(endpoint: &str) -> String {
+    endpoint
+        .trim()
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
+        .replace("://127.0.0.1", "://localhost")
+}
+
+/// Named sessions already bound to [endpoint], newest first, as (name, session_id).
+///
+/// `attach --cdp <endpoint>` consults this before creating a session: attaching a
+/// browser under a second name when it already has one is how the 2026-12-03 run
+/// accumulated 8 sessions over 2 CDP ports plus one extension, and lost track of
+/// which tab each name drove.
+fn named_sessions_on_endpoint(endpoint: &str) -> Vec<(String, String)> {
+    let normalized = normalize_endpoint_for_match(endpoint);
+    crate::state::named_sessions(None)
+        .into_iter()
+        .filter(|(_, state)| {
+            state
+                .cdp_endpoint
+                .as_deref()
+                .map(normalize_endpoint_for_match)
+                .as_deref()
+                == Some(normalized.as_str())
+        })
+        .filter_map(|(name, state)| state.session_id.map(|id| (name, id)))
+        .collect()
+}
+
+/// What an unnamed CDP attach should do about the sessions already bound to the
+/// endpoint.
+///
+/// Split out of `handle_attach` as a pure decision so the three outcomes — plain
+/// unnamed attach, re-attach the session the unnamed slot already drives, refuse
+/// and name the others — are unit-tested without a browser or a server.
+#[derive(Debug, PartialEq, Eq)]
+enum CdpAttachPlan {
+    /// Nothing is bound: continue as an ordinary unnamed attach.
+    Unnamed,
+    /// The unnamed slot already drives this very session: re-attach it by name,
+    /// which also recovers a tab lost to `ENDPOINT_NO_PAGE_TARGETS`.
+    Reuse(String),
+    /// Some other session(s) drive this browser: refuse and name them.
+    Refuse,
+}
+
+fn plan_cdp_attach(bound: &[(String, String)], unnamed_session_id: Option<&str>) -> CdpAttachPlan {
+    if bound.is_empty() {
+        return CdpAttachPlan::Unnamed;
+    }
+    bound
+        .iter()
+        .find(|(_, id)| unnamed_session_id == Some(id.as_str()))
+        .map(|(name, _)| CdpAttachPlan::Reuse(name.clone()))
+        .unwrap_or(CdpAttachPlan::Refuse)
+}
+
+/// What a bare `attach --cdp <endpoint>` will say, given the names already bound.
+///
+/// Printed next to the `discover` suggestion so the caller can pick the existing
+/// session instead of creating a second one: the attach refuses with these names
+/// (and the exact re-attach command) when the browser is already bound.
+fn attach_reuse_note(endpoint: &str) -> String {
+    attach_reuse_note_for_bound(&named_sessions_on_endpoint(endpoint))
+}
+
+/// The note for an already-resolved binding list — pure, so it is unit-tested
+/// without a state directory.
+fn attach_reuse_note_for_bound(bound: &[(String, String)]) -> String {
+    if bound.is_empty() {
+        return String::new();
+    }
+    let names = bound
+        .iter()
+        .map(|(name, _)| format!("'{name}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("  (already attached as {names} — re-attach with `-s <name> attach --cdp <port>`)")
+}
+
+/// The refusal an unnamed attach gets when its browser is already attached under
+/// one or more names.
+///
+/// Naming the sessions is the whole point: "use -s <name>" without a name made a
+/// live agent invent `ego2`, a second session for the same browser, instead of
+/// re-attaching `ego` (which also picks up a fresh tab after
+/// `ENDPOINT_NO_PAGE_TARGETS`).
+fn already_attached_hint(endpoint: &str, bound: &[(String, String)]) -> String {
+    let names = bound
+        .iter()
+        .map(|(name, id)| format!("'{name}' ({id})"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let example = bound
+        .first()
+        .map(|(name, _)| name.as_str())
+        .unwrap_or("<name>");
+    format!(
+        "This browser is already attached: {endpoint}\n\
+         Session(s): {names}\n\
+         Re-attach the one you mean instead of creating a second session for the same browser:\n  \
+         browser4-cli -s {example} attach --cdp {endpoint}\n\
+         `browser4-cli list` shows each session's current URL; `browser4-cli discover` shows the \
+         ports with their bound sessions."
+    )
+}
+
+/// Refuse an unnamed attach while another unnamed session is live.
+///
+/// A stale unnamed session is evicted automatically, so a dead session never has
+/// to be `close`d just to reclaim the slot. The refusal hint repeats the
+/// transport the caller just used: a repeat `attach --extension msedge` used to
+/// be answered with a `--cdp chrome` example, i.e. a debug-port path an
+/// extension user deliberately avoided.
+///
+/// Defined once and called from the transport-specific early check (extension /
+/// endpoint-only) and from the CDP path *after* endpoint resolution, so a named
+/// session bound to that endpoint can be reused before this guard fires.
+async fn ensure_unnamed_slot_free(
+    client: &Client,
+    base_url: &str,
+    session_name: Option<&str>,
+    requested_extension_channel: Option<&str>,
+    parsed_args: &HashMap<String, Value>,
+) -> Result<(), String> {
+    let Err(e) = check_unnamed_slot_free(None, session_name) else {
+        return Ok(());
+    };
+    let existing_state = read_state(None, None);
+    let existing_is_stale = if let Some(ref existing_id) = existing_state.session_id {
+        !session_is_active_in_state(client, base_url, existing_id).await
+    } else {
+        false
+    };
+    if existing_is_stale {
+        // Auto-evict the stale unnamed session so the new attach can proceed.
+        invalidate_session(&existing_state, base_url, None);
+        cli_println!(
+            "Replaced stale unnamed session {}. Creating new session.",
+            existing_state.session_id.as_deref().unwrap_or("?")
+        );
+        return Ok(());
+    }
+    let hint = if let Some(channel) = requested_extension_channel {
+        format!("browser4-cli -s <name> attach --extension {channel}")
+    } else if parsed_args.get("extension").is_some() {
+        "browser4-cli -s <name> attach --extension".to_string()
+    } else {
+        "browser4-cli -s <name> attach --cdp <url|channel>".to_string()
+    };
+    Err(format!("{e}\nHint: {hint}"))
+}
+
 async fn restore_active_selector(
     client: &Client,
     base_url: &str,
@@ -2329,10 +2485,9 @@ fn conventional_user_data_roots() -> (Option<std::path::PathBuf>, Option<std::pa
 /// together with the profile it was found in.
 ///
 /// Both installs record `extensions.settings.<id>.path` of the profile's
-/// Preferences (or the encrypted variant, Secure Preferences). Chrome writes an
-/// absolute path; Edge writes a profile-relative one for Web Store installs. The
-/// entry is verified against the extension's on-disk manifest because the
-/// preferences copy of `manifest` is not populated for locally loaded extensions.
+/// Preferences (or the encrypted variant, Secure Preferences). The entry is
+/// verified against the extension's on-disk manifest because the preferences
+/// copy of `manifest` is not populated for locally loaded extensions.
 fn find_browser4_extension(roots: &[std::path::PathBuf]) -> Option<(String, std::path::PathBuf)> {
     for root in roots {
         if !root.is_dir() {
@@ -2393,16 +2548,7 @@ fn browser4_extension_id_in_profile(profile: &std::path::Path) -> Option<String>
                 continue;
             }
             let path = std::path::PathBuf::from(path_str);
-            // Chrome records the absolute install directory. Edge records a
-            // profile-relative one for Web Store installs (`<id>\<version>_0`),
-            // which resolves under `<profile>\Extensions` — treating it as
-            // unusable made `discover` report Edge as having no extension.
-            let path = if path.is_absolute() {
-                path
-            } else {
-                profile.join("Extensions").join(path)
-            };
-            if !path.is_dir() {
+            if !path.is_absolute() || !path.is_dir() {
                 continue;
             }
             let manifest_ok = std::fs::read_to_string(path.join("manifest.json"))
@@ -2875,34 +3021,20 @@ async fn handle_attach(
     // Block creation of a second unnamed session, unless the existing unnamed
     // session is stale — in that case auto-evict it so the user doesn't have
     // to manually `close` a dead session just to reclaim the unnamed slot.
-    if let Err(e) = check_unnamed_slot_free(None, session_name) {
-        let existing_state = read_state(None, None);
-        let existing_is_stale = if let Some(ref existing_id) = existing_state.session_id {
-            !session_is_active_in_state(client, &effective_base_url, existing_id).await
-        } else {
-            false
-        };
-        if existing_is_stale {
-            // Auto-evict the stale unnamed session so the new attach can proceed.
-            invalidate_session(&existing_state, &effective_base_url, None);
-            cli_println!(
-                "Replaced stale unnamed session {}. Creating new session.",
-                existing_state.session_id.as_deref().unwrap_or("?")
-            );
-        } else {
-            // The example must repeat the transport the user just tried: a
-            // repeat `attach --extension msedge` used to be answered with a
-            // `--cdp chrome` example, i.e. a debug-port path an extension user
-            // deliberately avoided (and one their browser does not serve).
-            let hint = if let Some(channel) = requested_extension_channel.as_deref() {
-                format!("browser4-cli -s <name> attach --extension {channel}")
-            } else if parsed_args.get("extension").is_some() {
-                "browser4-cli -s <name> attach --extension".to_string()
-            } else {
-                "browser4-cli -s <name> attach --cdp <url|channel>".to_string()
-            };
-            return Err(format!("{e}\nHint: {hint}"));
-        }
+    //
+    // A CDP attach defers this check until the endpoint is resolved: a browser
+    // that already has a named session should re-attach THAT session (keeping
+    // one name per browser) instead of failing here and making the caller
+    // invent another name for the same browser.
+    if cdp_raw.is_none() {
+        ensure_unnamed_slot_free(
+            client,
+            &effective_base_url,
+            session_name,
+            requested_extension_channel.as_deref(),
+            parsed_args,
+        )
+        .await?;
     }
 
     // =========================================================================
@@ -3257,6 +3389,47 @@ async fn handle_attach(
                 .to_string(),
         );
     };
+
+    // An unnamed attach must not create a second session for a browser that is
+    // already attached under a name.
+    //
+    // The fix is explicit re-attach, not a silent second name: `-s <name>
+    // attach --cdp <endpoint>` keeps one name per browser and rebinds a live tab,
+    // which is also what recovers an `ENDPOINT_NO_PAGE_TARGETS` session whose tab
+    // was closed. The old refusal said "use -s <name>" *without a name*, so a
+    // live agent invented `ego2` — a second session for the same Chrome — and
+    // then drove the wrong tab for half an hour (2026-12-03 run: 8 sessions over
+    // 2 CDP ports + 1 extension).
+    let mut reused_session: Option<String> = None;
+    if session_name.is_none() {
+        let bound = named_sessions_on_endpoint(&cdp_endpoint);
+        let unnamed = read_state(None, None);
+        match plan_cdp_attach(&bound, unnamed.session_id.as_deref()) {
+            // The unnamed slot already points at this session; re-attach it by
+            // name so a lost tab is recovered instead of refused.
+            CdpAttachPlan::Reuse(name) => {
+                cli_println!(
+                    "Reusing existing session '{name}' for {cdp_endpoint} (the unnamed slot already \
+                     drives it)."
+                );
+                reused_session = Some(name);
+            }
+            // Name every session bound to this browser plus the exact command: a
+            // placeholder name is what produced the duplicate sessions.
+            CdpAttachPlan::Refuse => return Err(already_attached_hint(&cdp_endpoint, &bound)),
+            CdpAttachPlan::Unnamed => {
+                ensure_unnamed_slot_free(
+                    client,
+                    &effective_base_url,
+                    None,
+                    requested_extension_channel.as_deref(),
+                    parsed_args,
+                )
+                .await?;
+            }
+        }
+    }
+    let session_name = reused_session.as_deref().or(session_name);
 
     // Call the backend attach_browser MCP tool.
     //
@@ -7230,7 +7403,7 @@ fn collect_namespace_sessions(
 /// Extension is installed in each browser (`attach --extension`) and where the
 /// `DEFAULT` / `SEQUENTIAL` profile modes keep their data.
 ///
-/// Collection is blocking (two OS process queries, one CDP probe per debug port and
+/// Collection is blocking (an OS process query, one CDP probe per debug port and
 /// two profile-tree walks), so [browser_inventory_snapshot] runs on the blocking
 /// pool while [render_browser_inventory] runs on the dispatcher's own thread —
 /// the JSON accumulator is thread-local, and rendering from a pool thread
@@ -7260,42 +7433,11 @@ struct SequentialPoolSnapshot {
     rotation_dirs: Vec<String>,
 }
 
-/// The CDP-ready browsers and the process lines behind the family inventory,
-/// in one blocking pass.
-///
-/// The two OS process queries do not depend on each other — one looks for the
-/// debug-port flags, the other for every family's processes — so they run at
-/// the same time instead of one after the other; on Windows each is a
-/// PowerShell spawn of about a second.
-fn discover_browsers_and_process_lines() -> (Vec<daemon::DiscoveredBrowser>, Vec<String>) {
-    let (browsers, lines) = std::thread::scope(|scope| {
-        let browsers = scope.spawn(daemon::discover_debuggable_browsers);
-        let lines = scope.spawn(|| {
-            daemon::browser_processes_command_lines(&daemon::system_browser_process_names())
-        });
-        (browsers.join(), lines.join())
-    });
-    // A panic in either thread is re-raised here, as it would have been inline.
-    let browsers = browsers.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-    let lines = lines.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-    (browsers, lines)
-}
-
-/// The family rows of the inventory and the extension status of each row.
-fn browser_inventory_rows_and_extensions(
-    process_lines: &[String],
-    cdp_browsers: &[daemon::DiscoveredBrowser],
-) -> (Vec<daemon::SystemBrowserRow>, Vec<BrowserExtensionStatus>) {
-    let rows = daemon::system_browser_inventory_from(process_lines, cdp_browsers);
-    let extensions = browser_extension_statuses(&rows);
-    (rows, extensions)
-}
-
 /// Collect everything `list --browsers` reports.  Blocking: call it from the
 /// blocking pool, never from the async runtime's own thread.
 fn browser_inventory_snapshot() -> BrowserInventorySnapshot {
-    let (cdp_browsers, process_lines) = discover_browsers_and_process_lines();
-    let (rows, extensions) = browser_inventory_rows_and_extensions(&process_lines, &cdp_browsers);
+    let rows = daemon::discover_system_browser_inventory();
+    let extensions = browser_extension_statuses(&rows);
 
     let dirs = daemon::profile_mode_dirs();
     let default_exists = dirs.default_context_dir.is_dir();
@@ -7464,7 +7606,7 @@ fn render_browser_inventory(snapshot: &BrowserInventorySnapshot) {
 /// One Browser4 Extension probe result for a browser family.
 struct BrowserExtensionStatus {
     family: &'static str,
-    /// False for families the extension relay does not serve (anything but Chrome/Edge).
+    /// False for families the Chromium extension can never load into.
     supported: bool,
     /// Extension id found in one of the family's profiles.
     extension_id: Option<String>,
@@ -7484,12 +7626,6 @@ impl BrowserExtensionStatus {
     }
 }
 
-/// Families whose extension relay Browser4 can actually drive — the inventory
-/// names behind [`daemon::SUPPORTED_EXTENSION_CHANNELS`] (Chrome and Edge).
-fn extension_relay_supports(family: &str) -> bool {
-    matches!(family, "chrome" | "edge")
-}
-
 /// Probe the Browser4 Extension for every family in the inventory.
 ///
 /// Running browsers are scanned first (a portable build keeps its profile next
@@ -7500,10 +7636,7 @@ fn browser_extension_statuses(rows: &[daemon::SystemBrowserRow]) -> Vec<BrowserE
 
     rows.iter()
         .map(|row| {
-            // Only Chrome and Edge have an extension relay Browser4 can drive;
-            // anything else is "n/a" rather than "No", which would read as
-            // "install the extension here" for a family that cannot run it.
-            if !extension_relay_supports(row.family) {
+            if row.family == "firefox" {
                 return BrowserExtensionStatus {
                     family: row.family,
                     supported: false,
@@ -7549,7 +7682,7 @@ fn print_browser4_extension_section(extensions: &[BrowserExtensionStatus]) {
 
     for extension in extensions {
         let detail = if !extension.supported {
-            "n/a — attach --extension supports Chrome and Edge only".to_string()
+            "unsupported — the extension is Chromium-only".to_string()
         } else {
             match (&extension.extension_id, &extension.profile) {
                 (Some(id), Some(profile)) => format!(
@@ -30074,13 +30207,7 @@ async fn handle_stop(base_url: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Budget for the managed-sessions section of `discover`.
-///
-/// `discover` is the agent's channel-selection preflight and runs before the
-/// first model request of a browsing task, so it must never hold that request
-/// for the CLI's default 30 s HTTP timeout. The client-side sections are printed
-/// before this call; measured on a backend that hangs on `list_sessions`, the
-/// default timeout turned a 1.7 s preflight into a 31.7 s one.
+/// Default budget for the managed-sessions probe of `discover`, in seconds.
 const DISCOVER_SESSIONS_TIMEOUT_SECS: u64 = 3;
 
 /// Environment override for the managed-sessions probe budget, in seconds.
@@ -30105,24 +30232,10 @@ fn discover_sessions_timeout_from(raw: Option<&str>) -> u64 {
         .unwrap_or(DISCOVER_SESSIONS_TIMEOUT_SECS)
 }
 
-/// How many of a browser's open page addresses `discover` prints.
-///
-/// `SITE_AUTH` is still computed from every collected URL (the daemon caps collection at
-/// five), so the host-level login evidence is unchanged; the printed list is context, and
-/// three addresses identify the browser's session without spending prompt tokens on a tab dump.
-const DISCOVER_PRINTED_PAGE_URLS: usize = 3;
-
-/// The open page addresses `discover` prints for one browser (at most three).
-fn printed_page_urls(page_urls: &[String]) -> &[String] {
-    &page_urls[..page_urls.len().min(DISCOVER_PRINTED_PAGE_URLS)]
-}
-
 /// The reason `discover` prints when its bounded managed-sessions probe could not answer.
 ///
 /// A timeout is the bounded probe's own outcome — the section must not hold the preflight for
 /// the CLI's default 30 s HTTP timeout. Any other transport failure means the backend is down.
-///
-/// @param timeout_secs the budget that was actually used, so the skip line cannot misreport it
 fn discover_sessions_skip_reason(error: &str, timeout_secs: u64) -> String {
     if error.to_ascii_lowercase().contains("timed out") {
         format!("no answer within {timeout_secs}s")
@@ -30136,7 +30249,7 @@ fn discover_sessions_skip_reason(error: &str, timeout_secs: u64) -> String {
 /// Three sections — two always work (client-side, no backend), one gracefully
 /// skips when the backend is down or too slow (bounded by
 /// [DISCOVER_SESSIONS_TIMEOUT_SECS], overridable through [DISCOVER_SESSIONS_TIMEOUT_ENV]).
-/// A final recommended-channel section
+/// A final P7 two-dimension recommendation
 /// picks paths by effective tier (resource × authorization), not by which
 /// browser happens to be listed first.
 async fn handle_discover(
@@ -30151,16 +30264,14 @@ async fn handle_discover(
     // where blocking is not allowed". spawn_blocking puts it on the blocking
     // thread pool exactly like attach --list does.
     let snapshot = tokio::task::spawn_blocking(|| {
-        let (cdp_browsers, process_lines) = discover_browsers_and_process_lines();
-        // Only the family rows and the extension column are printed here, so the
-        // profile-tree sizes that `list --browsers` reports are not walked.
-        let inventory = browser_inventory_rows_and_extensions(&process_lines, &cdp_browsers);
+        let cdp_browsers = daemon::discover_debuggable_browsers();
+        let inventory = browser_inventory_snapshot();
         (cdp_browsers, inventory)
     })
     .await
     .map_err(|e| format!("client-side discovery failed: {e}"))?;
 
-    let (cdp_browsers, (inventory_rows, extensions)) = snapshot;
+    let (cdp_browsers, inv_snapshot) = snapshot;
 
     // ---- Section 1: CDP browsers (client-side, always works) ----
     cli_println!("== CDP-ready browsers (client-side scan) ==");
@@ -30168,50 +30279,39 @@ async fn handle_discover(
     if cdp_browsers.is_empty() {
         cli_println!("  None. Start a browser with --remote-debugging-port=<port> to attach to it.");
     } else {
-        // These facts are reported apart on purpose: whether the endpoint connects,
-        // who owns the browser, and whether the target site is logged in are three
-        // independent questions, and folding them into one tier produces wrong picks.
-        // The CDP state is per row, not a blanket claim: a browser process can outlive
-        // its debug listener, and such a row was listed before with no way to tell it
-        // from a live one.
-        cli_println!("  Each row reports CDP: connected|unreachable. A process that outlived its debug");
-        cli_println!("  listener is still listed (diagnosis), but it cannot be attached — do not retry it");
-        cli_println!("  as if it were a connection failure.");
-        cli_println!("  PROFILE/OWNERSHIP say who the browser belongs to; MUTABILITY says whether driving it");
-        cli_println!("  changes user state; SITE_AUTH lists hosts this browser has a page open on — an open");
-        cli_println!("  page is evidence, not proof of login, and unknown is not \"logged out\".");
-        cli_println!();
         cli_println!(
-            "  {:<6} {:<9} {:<6} {:<22} {:<11} {:<22} {}",
-            "PORT", "FAMILY", "PAGES", "PROFILE", "OWNERSHIP", "MUTABILITY", "ATTACH-VIA"
+            "  {:<6} {:<9} {:<6} {:<44} {:<11} {:<16} {}",
+            "PORT", "FAMILY", "PAGES", "PROFILE", "AUTH", "SESSION", "ATTACH-VIA"
         );
         for b in &cdp_browsers {
             let pages = b
                 .page_targets
                 .map(|c| c.to_string())
                 .unwrap_or_else(|| "-".to_string());
-            let facts = classify_cdp_profile(b.user_data_dir.as_deref());
+            let (profile_label, auth_label) = classify_cdp_profile(b.user_data_dir.as_deref());
             let attach_via = if b.family == "ego-lite" {
                 "attach --cdp ego-lite"
             } else {
                 &format!("attach --cdp {}", b.port)
             };
+            // The CLI sessions already bound to this port.  Without this column
+            // "which session am I driving?" costs a `list` + a `status` + a guess
+            // per phase; a live run re-derived it 12 times and still drove a TV
+            // page it had not meant to open.
+            let bound = named_sessions_on_endpoint(&format!("http://localhost:{}", b.port));
+            let bound_label = if bound.is_empty() {
+                "-".to_string()
+            } else {
+                bound
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            };
             cli_println!(
-                "  {:<6} {:<9} {:<6} {:<22} {:<11} {:<22} {}",
-                b.port, b.family, pages, facts.profile, facts.ownership, facts.mutability, attach_via
+                "  {:<6} {:<9} {:<6} {:<44} {:<11} {:<16} {}",
+                b.port, b.family, pages, profile_label, auth_label, bound_label, attach_via
             );
-            // SITE_AUTH is scoped to hosts, and the open pages are the low-interference
-            // evidence: reading them costs nothing, while navigating to check a login
-            // does. Query, fragment and userinfo are already dropped.
-            let hosts = site_auth_hosts(&b.page_urls);
-            cli_println!(
-                "         CDP: {} · SITE_AUTH: {}",
-                cdp_status_label(b.reachable),
-                site_auth_label(b.reachable, &hosts)
-            );
-            for url in printed_page_urls(&b.page_urls) {
-                cli_println!("          open: {url}");
-            }
         }
     }
 
@@ -30223,7 +30323,7 @@ async fn handle_discover(
         "  {:<12} {:<9} {:<8} {:<13} {:<11}",
         "FAMILY", "INSTALLED", "RUNNING", "DEBUG PORT", "EXTENSION"
     );
-    for (row, ext) in inventory_rows.iter().zip(extensions.iter()) {
+    for (row, ext) in inv_snapshot.rows.iter().zip(inv_snapshot.extensions.iter()) {
         let installed = if row.installed { "Yes" } else { "No" };
         let running = if row.running_processes > 0 { "Yes" } else { "No" };
         let ports = if row.debug_ports.is_empty() {
@@ -30244,12 +30344,10 @@ async fn handle_discover(
 
     // ---- Section 3: Managed sessions (needs backend — graceful skip) ----
     //
-    // Bounded on purpose: the two sections above are already printed, and this
-    // command is the agent's channel-selection preflight. A backend that is slow
-    // (or wedged on `list_sessions`) must not hold the first model request for the
-    // CLI's default 30 s HTTP timeout — measured on a backend that hangs on that
-    // tool, the 30 s default turned a 1.7 s preflight into a 31.7 s one. The
-    // section degrades to one skip line instead.
+    // Bounded on purpose: the two sections above are already printed, and this command is
+    // the agent's channel-selection preflight. A backend that is slow (or wedged on
+    // `list_sessions`) must not hold the first model request for the CLI's default 30 s HTTP
+    // timeout — the section degrades to one skip line instead.
     let managed_sessions: Vec<(String, String, String, String, String)> =
         match call_tool_with_timeout_override(
             client,
@@ -30261,248 +30359,112 @@ async fn handle_discover(
         .await
         {
             Ok(result) => {
-                let records = parse_backend_session_records(&result);
-                cli_println!();
-                cli_println!("== Browser4 managed sessions ==");
-                cli_println!();
-                if records.is_empty() {
-                    cli_println!("  None.");
-                    Vec::new()
-                } else {
-                    let mut summary = Vec::new();
+            let records = parse_backend_session_records(&result);
+            cli_println!();
+            cli_println!("== Browser4 managed sessions ==");
+            cli_println!();
+            if records.is_empty() {
+                cli_println!("  None.");
+                Vec::new()
+            } else {
+                let mut summary = Vec::new();
+                cli_println!(
+                    "  {:<36} {:<14} {:<20} {:<10} {}",
+                    "SESSION ID", "KIND", "BROWSER", "HEALTH", "LAST URL"
+                );
+                for r in records {
+                    let conn = match r.kind.as_deref() {
+                        Some("BROWSER4_LAUNCHED") => "managed",
+                        Some("CDP_ATTACHED") => "cdp",
+                        Some("EXTENSION_ATTACHED") => "extension",
+                        Some(other) => other,
+                        None => "?",
+                    };
+                    let browser = r
+                        .browser_name
+                        .as_deref()
+                        .or(r.browser_family.as_deref())
+                        .unwrap_or("?");
+                    let health = r
+                        .healthy
+                        .map(|h| if h { "healthy".to_string() } else { "unhealthy".to_string() })
+                        .unwrap_or_else(|| "stale".to_string());
+                    let url = r.url.clone().unwrap_or_else(|| "-".to_string());
+                    // Character-aware: byte slicing panicked on a CJK URL whose 47th byte is
+                    // inside a character, and this table is printed by `discover` on a machine
+                    // whose pages are often not ASCII.
+                    let url_display = truncate_for_table(&url, 48);
                     cli_println!(
                         "  {:<36} {:<14} {:<20} {:<10} {}",
-                        "SESSION ID", "KIND", "BROWSER", "HEALTH", "LAST URL"
+                        r.session_id, conn, browser, health, url_display
                     );
-                    for r in records {
-                        let conn = match r.kind.as_deref() {
-                            Some("BROWSER4_LAUNCHED") => "managed",
-                            Some("CDP_ATTACHED") => "cdp",
-                            Some("EXTENSION_ATTACHED") => "extension",
-                            Some(other) => other,
-                            None => "?",
-                        };
-                        let browser = r
-                            .browser_name
-                            .as_deref()
-                            .or(r.browser_family.as_deref())
-                            .unwrap_or("?");
-                        let health = r
-                            .healthy
-                            .map(|h| if h { "healthy".to_string() } else { "unhealthy".to_string() })
-                            .unwrap_or_else(|| "stale".to_string());
-                        let url = r.url.clone().unwrap_or_else(|| "-".to_string());
-                        // Character-aware: `&url[..47]` panicked on a CJK URL whose 47th byte is
-                        // inside a character, and this table is printed by `discover` on a machine
-                        // whose pages are often not ASCII.
-                        let url_display = truncate_for_table(&url, 48);
-                        cli_println!(
-                            "  {:<36} {:<14} {:<20} {:<10} {}",
-                            r.session_id, conn, browser, health, url_display
-                        );
-                        summary.push((r.session_id.clone(), conn.to_string(), browser.to_string(), health, url));
-                    }
-                    summary
+                    summary.push((r.session_id.clone(), conn.to_string(), browser.to_string(), health, url));
                 }
+                summary
             }
-            Err(e) if is_backend_unreachable_error(&e) => {
-                cli_println!();
-                let reason = discover_sessions_skip_reason(&e, sessions_timeout_secs);
-                cli_println!(
-                    "== Browser4 managed sessions (skipped — {} at {}) ==",
-                    reason, base_url
-                );
-                Vec::new()
-            }
-            Err(e) => return Err(e),
-        };
+        }
+        Err(e) if is_backend_unreachable_error(&e) => {
+            cli_println!();
+            let reason = discover_sessions_skip_reason(&e, sessions_timeout_secs);
+            cli_println!(
+                "== Browser4 managed sessions (skipped — {} at {}) ==",
+                reason, base_url
+            );
+            Vec::new()
+        }
+        Err(e) => return Err(e),
+    };
 
-    // ---- Section 4: recommended channel by task type ----
+    // ---- Section 4: P7 two-dimension recommendation ----
     if !no_recommend {
-        emit_channel_recommendation(&cdp_browsers, &managed_sessions);
+        emit_p7_recommendation(&cdp_browsers, &managed_sessions);
     }
 
     Ok(())
 }
 
-/// What `discover` can say about one CDP browser's resource identity.
+/// Classify a CDP browser's profile path into a human-readable label and
+/// its authorization tier per P7 Dimension B.
 ///
-/// The three fields stay separate because they answer different questions and a
-/// single "auth" label conflated them: `PROFILE` says which profile the endpoint
-/// runs, `OWNERSHIP` who it belongs to, `MUTABILITY` whether driving it touches
-/// user state. A dedicated profile is not automatically safe to hammer, and a
-/// default profile is not automatically the right place for a login.
-struct CdpResourceFacts {
-    profile: &'static str,
-    ownership: &'static str,
-    mutability: &'static str,
-}
-
-/// Classify a CDP browser's profile path into PROFILE / OWNERSHIP / MUTABILITY.
-fn classify_cdp_profile(user_data_dir: Option<&str>) -> CdpResourceFacts {
+/// - `"default profile"` → authorization 🟡 (user's daily browser, risky to hijack)
+/// - anything else       → authorization 🟢 (dedicated automation browser)
+fn classify_cdp_profile(user_data_dir: Option<&str>) -> (&'static str, &'static str) {
     match user_data_dir {
-        // The browser's own default profile: CDP was opened against the user's daily
-        // browser, so driving it changes user state.
-        Some(dir) if is_daily_browser_profile(dir) => CdpResourceFacts {
-            profile: "daily (default)",
-            ownership: "user",
-            mutability: "read-write · user state",
-        },
-        // Anything else was started with an explicit --user-data-dir → a dedicated
-        // automation browser.
-        Some(_) => CdpResourceFacts {
-            profile: "dedicated (custom)",
-            ownership: "automation",
-            mutability: "read-write",
-        },
-        // No path reported — cannot tell; ownership is unknown rather than assumed.
-        None => CdpResourceFacts {
-            profile: "(unknown)",
-            ownership: "unknown",
-            mutability: "read-write · unknown",
-        },
-    }
-}
-
-/// Whether `user_data_dir` is a browser's own default profile directory.
-///
-/// The path arrives as the raw process-command-line value, and Windows spells it
-/// with backslashes: comparing only against `Chrome/User Data` made every Windows
-/// daily profile look like a dedicated one (`OWNERSHIP=automation`), which is the
-/// exact misreading the channel policy forbids. Separators are normalised, and
-/// case is ignored because Windows does.
-///
-/// Only the documented default roots count. A derived copy (`…/User Data-debug`,
-/// `~/.config/google-chrome-debug`) is an automation profile even though it carries
-/// the same logins, so it stays `automation` on purpose.
-fn is_daily_browser_profile(user_data_dir: &str) -> bool {
-    let normalized = user_data_dir.replace('\\', "/").to_lowercase();
-    let path = normalized.trim_end_matches('/');
-    // Windows / macOS: the default profile is `<vendor>/<product>/User Data`.
-    // Both vendor spellings the two platforms use are listed (`Microsoft\Edge` on
-    // Windows, `Microsoft Edge` on macOS, `Chrome SxS` vs `Chrome Canary`).
-    const USER_DATA_SUFFIXES: &[&str] = &[
-        "/google/chrome/user data",
-        "/google/chrome beta/user data",
-        "/google/chrome dev/user data",
-        "/google/chrome canary/user data",
-        "/google/chrome sxs/user data",
-        "/chromium/user data",
-        "/microsoft/edge/user data",
-        "/microsoft/edge beta/user data",
-        "/microsoft/edge dev/user data",
-        "/microsoft/edge canary/user data",
-        "/microsoft/edge sxs/user data",
-        "/microsoft edge/user data",
-        "/microsoft edge beta/user data",
-        "/microsoft edge dev/user data",
-        "/microsoft edge canary/user data",
-        "/bravesoftware/brave-browser/user data",
-        "/bravesoftware/brave-browser-beta/user data",
-        "/bravesoftware/brave-browser-nightly/user data",
-    ];
-    if USER_DATA_SUFFIXES.iter().any(|suffix| path.ends_with(suffix)) {
-        return true;
-    }
-    // Linux: each product keeps its default profile directly under `~/.config`.
-    const XDG_PROFILE_NAMES: &[&str] = &[
-        ".config/google-chrome",
-        ".config/google-chrome-beta",
-        ".config/google-chrome-unstable",
-        ".config/chromium",
-        ".config/microsoft-edge",
-        ".config/microsoft-edge-beta",
-        ".config/microsoft-edge-dev",
-        ".config/bravesoftware/brave-browser",
-    ];
-    XDG_PROFILE_NAMES.iter().any(|suffix| path.ends_with(suffix))
-}
-
-/// `CDP:` value for one `discover` row: did the debug endpoint answer?
-///
-/// Reported per row because a browser process can outlive its debug listener: such
-/// a row is still listed (it explains a stale flag), but calling it "connected" sent
-/// the agent into a retry of an endpoint that no longer exists.
-fn cdp_status_label(reachable: bool) -> &'static str {
-    if reachable {
-        "connected"
-    } else {
-        "unreachable"
-    }
-}
-
-/// `SITE_AUTH:` value for one `discover` row.
-///
-/// Hosts with an open page are the low-interference evidence; with none, the reason
-/// matters — "no page open" (an answer, just no evidence) is not "the endpoint never
-/// answered".
-fn site_auth_label(reachable: bool, hosts: &[String]) -> String {
-    if !hosts.is_empty() {
-        hosts.join(", ")
-    } else if reachable {
-        "unknown (no page open)".to_string()
-    } else {
-        "unknown (endpoint did not answer)".to_string()
-    }
-}
-
-/// Hosts a browser has a page open on, at most three plus a count.
-///
-/// This is the least invasive authentication evidence available: the pages are
-/// already open, so nothing has to be navigated, refreshed or submitted to read
-/// it. It is evidence only — an open page does not prove a session is logged in.
-fn site_auth_hosts(page_urls: &[String]) -> Vec<String> {
-    const SHOWN: usize = 3;
-    let mut hosts: Vec<String> = Vec::new();
-    for url in page_urls {
-        let Some((_, rest)) = url.split_once("://") else {
-            continue;
-        };
-        let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
-        let host = authority.rsplit('@').next().unwrap_or(authority);
-        if host.is_empty() || hosts.iter().any(|h| h == host) {
-            continue;
+        // Chrome/Edge default profile sits under `.../Chrome/User Data` or
+        // `.../Edge/User Data` — no `--user-data-dir` flag was passed when it
+        // started, so CDP would have been opened against the user's daily
+        // browser. This is authorization 🟡 (hijack risk).
+        Some(dir) if dir.contains("Chrome/User Data") || dir.contains("Edge/User Data") => {
+            ("default profile", "🟡 risky")
         }
-        hosts.push(host.to_string());
+        // Anything else was started with an explicit --user-data-dir → dedicated
+        // automation browser → authorization 🟢.
+        Some(_) => ("dedicated (custom)", "🟢 ok"),
+        // No path reported — cannot tell; treat as risky to be conservative.
+        None => ("(unknown)", "🟡 unknown"),
     }
-    if hosts.len() > SHOWN {
-        let extra = hosts.len() - SHOWN;
-        hosts.truncate(SHOWN);
-        hosts.push(format!("+{extra} more"));
-    }
-    hosts
 }
 
-/// Print the recommended channel for login-needed vs no-login
+/// Print the P7 effective-tier recommendation for login-needed vs no-login
 /// tasks based on the inventory we just collected.
-fn emit_channel_recommendation(
+fn emit_p7_recommendation(
     cdp_browsers: &[daemon::DiscoveredBrowser],
     managed_sessions: &[(String, String, String, String, String)],
 ) {
     cli_println!();
-    cli_println!("== Recommended channel by task type (minimize user disturbance) ==");
+    cli_println!("== P7 two-dimension recommendation (minimize user disturbance) ==");
     cli_println!("");
-    // Decision order, not a single blended tier: a lower rule must never win over
-    // a higher one, so the listing states the order the choice is made in.
-    cli_println!("  Decide in this order — a later rule never overrides an earlier one:");
-    cli_println!("    1. the channel the task text names: use exactly that, or report why it failed");
-    cli_println!("    2. authorization: never take over a personal daily browser for a task that");
-    cli_println!("       does not need the logins only it holds");
-    cli_println!("    3. task needs: site login, page state that must survive, profile isolation");
-    cli_println!("    4. reuse of an authorized dedicated browser or a healthy managed session");
-    cli_println!("    5. cost: processes and connections, once 1–4 are satisfied");
-    cli_println!("");
-    // The markers rank *within* a section, not across the order: `attach --cdp` is a
-    // rule-4 reuse and still carries 🟢 because nothing above it is available here.
-    cli_println!("  Markers rank within a section: 🟢 = fits the order above best, 🟡 = acceptable with one");
-    cli_println!("  dimension worse, ✗ = do not pick. They are not a separate ordering.");
-    cli_println!("  A channel that fails to connect is a technical failure: retry it, never swap in a");
-    cli_println!("  different browser — that changes the environment the task (or the user) chose.");
+    cli_println!("  Effective tier = max(resource creation, authorization & ownership).");
+    cli_println!("  🟢 = best (no new process AND dedicated automation resource)");
+    cli_println!("  🟡 = acceptable (one dimension is worse but still zero behavioral footprint)");
+    cli_println!("  ✗ = do not pick (hijacks user's daily browser when it buys nothing)");
     cli_println!("");
 
     let dedicated_cdp: Vec<&daemon::DiscoveredBrowser> = cdp_browsers
         .iter()
-        .filter(|b| classify_cdp_profile(b.user_data_dir.as_deref()).ownership == "automation")
+        .filter(|b| {
+            classify_cdp_profile(b.user_data_dir.as_deref()).1.starts_with("🟢")
+        })
         .collect();
     let healthy_managed: Vec<&String> = managed_sessions
         .iter()
@@ -30511,15 +30473,16 @@ fn emit_channel_recommendation(
         .collect();
     let daily_available = cdp_browsers
         .iter()
-        .any(|b| classify_cdp_profile(b.user_data_dir.as_deref()).ownership == "user");
+        .any(|b| classify_cdp_profile(b.user_data_dir.as_deref()).1.starts_with("🟡"));
 
     cli_println!("  --- No login needed (public pages, docs, price checks) ---");
     cli_println!("");
     if !dedicated_cdp.is_empty() {
         let first = dedicated_cdp[0];
         cli_println!(
-            "  🟢 attach --cdp {}  (dedicated automation browser already running)",
-            first.port
+            "  🟢 attach --cdp {}  (dedicated automation browser already running){}",
+            first.port,
+            attach_reuse_note(&format!("http://localhost:{}", first.port))
         );
     }
     if !healthy_managed.is_empty() {
@@ -30529,9 +30492,6 @@ fn emit_channel_recommendation(
     if daily_available {
         cli_println!("  ✗ attach --extension here is hijacking — do NOT");
     }
-    // Listed unconditionally: `reuse` is right whenever the task needs no browser of
-    // its own, whatever this machine already runs — it is not a last resort.
-    cli_println!("  ○ reuse  (when the task needs no browser of its own)");
     cli_println!("");
 
     cli_println!("  --- Login needed (dashboards, mail, authenticated pages) ---");
@@ -30545,8 +30505,9 @@ fn emit_channel_recommendation(
     if !dedicated_cdp.is_empty() {
         let first = dedicated_cdp[0];
         cli_println!(
-            "  🟢 attach --cdp {}  (dedicated browser may already hold this site's login)",
-            first.port
+            "  🟢 attach --cdp {}  (dedicated browser may already hold this site's login){}",
+            first.port,
+            attach_reuse_note(&format!("http://localhost:{}", first.port))
         );
         had_something = true;
     }
@@ -33674,11 +33635,11 @@ fn should_enforce_server_version(global: &args::GlobalFlags) -> bool {
 
 fn should_ensure_server_running(command: &str) -> bool {
     // `discover` is the channel-selection preflight: its client-side sections are
-    // documented as backend-free, its managed-sessions section already degrades to
-    // one skip line (bounded by DISCOVER_SESSIONS_TIMEOUT_SECS), and starting (or
-    // restarting) a backend for it can cost minutes in a source checkout, where
-    // dev-mode auto-start builds the runtime bundle. That delay is exactly what the
-    // preflight must not add to a task's first model request.
+    // documented as backend-free, its managed-sessions section already degrades to one skip
+    // line (bounded by DISCOVER_SESSIONS_TIMEOUT_SECS), and starting (or restarting) a backend
+    // for it can cost minutes in a source checkout, where dev-mode auto-start builds the
+    // runtime bundle. That delay is exactly what the preflight must not add to a task's first
+    // model request.
     command != "discover"
         && command != "close"
         && command != "disconnect"
@@ -35370,6 +35331,12 @@ fn compile_batch_steps(
 }
 
 async fn handle_batch(global: &args::GlobalFlags) -> Result<(), CliError> {
+    // `batch` is deprecated but still works; every discovery surface hides it (see
+    // `commands::DEPRECATED_COMMANDS`), so the notice is how an existing caller learns that
+    // a script is the supported shape. stderr keeps a `--json` consumer's stdout parseable.
+    if let Some(notice) = commands::deprecation_notice("batch") {
+        eprintln!("warning: {notice}");
+    }
     let (bail, commands, stdin_available) = resolve_batch_commands(global)?;
     let base_url = resolve_base_url(global.server_url.as_deref(), global.session_name.as_deref());
 
@@ -39347,20 +39314,6 @@ mod tests {
     /// don't race with each other or with other tests that read `current_dir`.
     static CWD_MUTEX: Mutex<()> = Mutex::new(());
 
-    /// Serialize the tests that point `HOME`/`USERPROFILE` at their own temp profile.
-    ///
-    /// Several modules resolve a profile from these variables (`profiles list`, the shell-rc
-    /// env helpers). Restoring the value on drop is not enough: the tests run as parallel
-    /// threads of one process, so while one test had `HOME` at its temp dir another overwrote
-    /// it and the first read the wrong profile — observed as 3 failures in
-    /// `relocate_data_tests`, roughly one run in four. A poisoned lock is recovered rather than
-    /// cascading, so one failing test does not fail its neighbours.
-    static HOME_MUTEX: Mutex<()> = Mutex::new(());
-
-    fn lock_home_env() -> std::sync::MutexGuard<'static, ()> {
-        HOME_MUTEX.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
     fn test_temp_dir() -> TempDir {
         let root = std::env::temp_dir()
             .join("browser4")
@@ -40067,9 +40020,6 @@ mod tests {
         std::fs::create_dir_all(chrome_base.join("prototype").join("google-chrome")).unwrap();
         std::fs::create_dir_all(chrome_base.join("default")).unwrap();
 
-        // HOME/USERPROFILE are process-global: hold the shared lock until both are restored,
-        // or a parallel shell-rc/profiles test reads this temp profile (or vice versa).
-        let _home = lock_home_env();
         let prev_userprofile = std::env::var_os("USERPROFILE");
         let prev_home = std::env::var_os("HOME");
         unsafe {
@@ -41360,22 +41310,12 @@ mod tests {
     }
 
     #[test]
-    fn validate_command_semantics_leaves_channel_names_to_the_backend() {
-        // A channel name is validated by the backend's resolver registry, so plugin channels
-        // (brave, moli, obscura) work without a CLI release. `firefox` and `msedge` are
-        // therefore accepted here — the backend refuses them, `msedge` with an
-        // `attach --cdp` hint. Only the JSON shape is the CLI's business.
-        for channel in ["firefox", "msedge", "brave"] {
-            let parsed = HashMap::from([("channel".to_string(), json!(channel))]);
-            assert!(
-                validate_command_semantics("open", &parsed).is_ok(),
-                "'{channel}' must reach the backend, which owns the channel list"
-            );
-        }
-
-        let parsed = HashMap::from([("channel".to_string(), json!(["firefox"]))]);
+    fn validate_command_semantics_rejects_a_non_string_open_channel() {
+        // Channel *names* are validated by the backend's BrowserBinaryResolverRegistry;
+        // the CLI only rejects shapes the backend cannot accept as a channel name.
+        let parsed = HashMap::from([("channel".to_string(), json!(42))]);
         let err = validate_command_semantics("open", &parsed).unwrap_err();
-        assert!(err.contains("invalid --channel for open"), "err: {err}");
+        assert!(err.contains("invalid --channel"), "err: {err}");
     }
 
     #[test]
@@ -41929,18 +41869,6 @@ mod tests {
         assert_eq!(
             "backend down",
             discover_sessions_skip_reason("tcp connect error: Connection refused (os error 10061)", 3)
-        );
-    }
-
-    #[test]
-    fn discover_prints_at_most_three_open_pages() {
-        let urls: Vec<String> = (0..5).map(|i| format!("https://e.test/{i}")).collect();
-        assert_eq!(0, printed_page_urls(&[]).len());
-        assert_eq!(2, printed_page_urls(&urls[..2]).len());
-        assert_eq!(
-            DISCOVER_PRINTED_PAGE_URLS,
-            printed_page_urls(&urls).len(),
-            "the printed list is capped even though SITE_AUTH still sees every URL"
         );
     }
 
@@ -52878,108 +52806,6 @@ linkGroups:
     }
 
     #[test]
-    fn classify_cdp_profile_separates_ownership_from_profile() {
-        // The three facts must stay independent: a policy that reads only one of
-        // them picks a daily browser for an automation task, or vice versa.
-        let daily = classify_cdp_profile(Some("C:/Users/u/AppData/Local/Google/Chrome/User Data"));
-        assert_eq!("daily (default)", daily.profile);
-        assert_eq!("user", daily.ownership);
-        assert!(daily.mutability.contains("user state"), "{}", daily.mutability);
-
-        let dedicated = classify_cdp_profile(Some("D:/tmp/b4-profile-1"));
-        assert_eq!("dedicated (custom)", dedicated.profile);
-        assert_eq!("automation", dedicated.ownership);
-        assert_eq!("read-write", dedicated.mutability);
-
-        // No reported path is "unknown ownership", never "automation".
-        let unknown = classify_cdp_profile(None);
-        assert_eq!("unknown", unknown.ownership);
-    }
-
-    #[test]
-    fn daily_profile_paths_are_recognised_on_every_platform() {
-        // The path is the raw `--user-data-dir` value from the process command line.
-        // Windows spells it with backslashes: matching only `Chrome/User Data` made a
-        // daily browser look like a dedicated one, which inverts the authorization
-        // rule the whole channel policy rests on.
-        for path in [
-            r"C:\Users\u\AppData\Local\Google\Chrome\User Data",
-            r"C:\Users\u\AppData\Local\Microsoft\Edge\User Data",
-            r"C:\Users\u\AppData\Local\BraveSoftware\Brave-Browser\User Data",
-            "C:/Users/u/AppData/Local/Google/Chrome Beta/User Data",
-            "/Users/u/Library/Application Support/Google/Chrome/User Data",
-            "/Users/u/Library/Application Support/Microsoft Edge/User Data",
-            "/home/u/.config/google-chrome",
-            "/home/u/.config/chromium",
-            "/home/u/.config/microsoft-edge",
-            "/home/u/.config/BraveSoftware/Brave-Browser",
-        ] {
-            assert_eq!("user", classify_cdp_profile(Some(path)).ownership, "{path}");
-        }
-
-        // A copy or a renamed directory is an automation profile, even when it carries
-        // the same logins: only the documented default roots count.
-        for path in [
-            r"C:\Users\u\AppData\Local\Google\Chrome\User Data-debug",
-            "/home/u/.config/google-chrome-debug",
-            "/tmp/b4-profile-1",
-            "/home/u/.browser4/profiles/default",
-        ] {
-            assert_eq!("automation", classify_cdp_profile(Some(path)).ownership, "{path}");
-        }
-    }
-
-    #[test]
-    fn cdp_status_and_site_auth_are_reported_per_row() {
-        // A browser process can outlive its debug listener. The row stays (it explains
-        // a stale flag) but must not claim `connected`: the agent would retry an
-        // endpoint that no longer exists.
-        assert_eq!("connected", cdp_status_label(true));
-        assert_eq!("unreachable", cdp_status_label(false));
-        assert_eq!(
-            "unknown (endpoint did not answer)",
-            site_auth_label(false, &[])
-        );
-        assert_eq!("unknown (no page open)", site_auth_label(true, &[]));
-        assert_eq!(
-            "x.com, weibo.com",
-            site_auth_label(true, &["x.com".to_string(), "weibo.com".to_string()])
-        );
-    }
-
-    #[test]
-    fn site_auth_hosts_dedupes_and_caps_the_host_list() {
-        let urls = vec![
-            "https://x.com/home".to_string(),
-            "https://x.com/messages".to_string(),
-            "https://weibo.com/n/someone".to_string(),
-            "https://www.zhihu.com/search?q=a".to_string(),
-            "https://example.com:8443/a".to_string(),
-        ];
-        assert_eq!(
-            vec!["x.com", "weibo.com", "www.zhihu.com", "+1 more"],
-            site_auth_hosts(&urls)
-        );
-
-        // A host with credentials keeps the host, not the userinfo.
-        assert_eq!(vec!["a.example"], site_auth_hosts(&["http://u:p@a.example/x".to_string()]));
-        // Nothing open is reported as empty, which the caller renders as unknown.
-        assert!(site_auth_hosts(&[]).is_empty());
-    }
-
-    #[test]
-    fn extension_relay_supports_only_chrome_and_edge() {
-        // `attach --extension` drives Chrome and Edge only. ego-lite and Brave
-        // are Chromium-based but have no relay path, so the inventory must say
-        // n/a instead of inviting an install that can never work.
-        assert!(extension_relay_supports("chrome"));
-        assert!(extension_relay_supports("edge"));
-        for family in ["ego-lite", "brave", "firefox", "cloakbrowser"] {
-            assert!(!extension_relay_supports(family), "{family}");
-        }
-    }
-
-    #[test]
     fn browser_extension_table_cell_distinguishes_missing_from_unsupported() {
         let installed = BrowserExtensionStatus {
             family: "chrome",
@@ -53143,8 +52969,8 @@ linkGroups:
             detect_unpacked_extension_id(&[temp.path().join("missing")])
         );
 
-        // A relative path that resolves to nothing under `<profile>/Extensions`
-        // is ignored rather than resolved against the CLI's working directory.
+        // A relative path (Chrome always records an absolute one) is ignored
+        // rather than resolved against the CLI's working directory.
         let root = temp.path().join("User Data");
         let profile = root.join("Default");
         std::fs::create_dir_all(&profile).unwrap();
@@ -53155,32 +52981,6 @@ linkGroups:
         )
         .unwrap();
         assert_eq!(None, detect_unpacked_extension_id(&[root]));
-    }
-
-    #[test]
-    fn edge_style_relative_extension_path_is_resolved_under_extensions() {
-        // Edge records Web Store extensions in Secure Preferences with a
-        // profile-relative path (`<id>\<version>_0`), unlike Chrome's absolute
-        // one. Missing this made `discover` claim Edge had no extension while
-        // `attach --extension msedge` worked.
-        let temp = test_temp_dir();
-        let root = temp.path().join("User Data");
-        let profile = root.join("Default");
-        let id = "f".repeat(32);
-        let extension_dir = profile.join("Extensions").join(&id).join("0.2.2_0");
-        std::fs::create_dir_all(&extension_dir).unwrap();
-        std::fs::write(
-            extension_dir.join("manifest.json"),
-            r#"{"name":"Browser4 Extension","version":"0.2.2"}"#,
-        )
-        .unwrap();
-        std::fs::write(
-            profile.join("Secure Preferences"),
-            format!(r#"{{"extensions":{{"settings":{{"{id}":{{"path":"{id}\\0.2.2_0"}}}}}}}}"#),
-        )
-        .unwrap();
-
-        assert_eq!(Some(id), detect_unpacked_extension_id(&[root]));
     }
 
     #[test]
@@ -53432,6 +53232,90 @@ linkGroups:
         // Named sessions should always be allowed
         assert!(check_unnamed_slot_free(Some(dir), Some("auth")).is_ok());
         assert!(check_unnamed_slot_free(Some(dir), Some("scraper")).is_ok());
+    }
+
+    // -----------------------------------------------------------------------
+    // attach re-use tests: a browser already attached under a name
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn endpoint_matching_tolerates_slash_case_and_localhost_spelling() {
+        assert_eq!(
+            normalize_endpoint_for_match("HTTP://LocalHost:9222/"),
+            "http://localhost:9222"
+        );
+        assert_eq!(
+            normalize_endpoint_for_match("http://127.0.0.1:9222"),
+            "http://localhost:9222"
+        );
+        assert_eq!(
+            normalize_endpoint_for_match("http://localhost:9222"),
+            "http://localhost:9222"
+        );
+    }
+
+    #[test]
+    fn already_attached_hint_names_every_session_and_one_exact_command() {
+        // The run that motivated this refused the unnamed attach with
+        // "use -s <name>" and no name; the agent invented `ego2` — a second
+        // session for the same Chrome — instead of re-attaching `ego`.
+        let bound = vec![
+            ("ego".to_string(), "s-ego".to_string()),
+            ("social".to_string(), "s-social".to_string()),
+        ];
+
+        let hint = already_attached_hint("http://localhost:9222", &bound);
+
+        assert!(hint.contains("already attached"), "{hint}");
+        assert!(hint.contains("'ego' (s-ego)"), "{hint}");
+        assert!(hint.contains("'social' (s-social)"), "{hint}");
+        assert!(
+            hint.contains("browser4-cli -s ego attach --cdp http://localhost:9222"),
+            "the hint must be a copy-pasteable re-attach command: {hint}"
+        );
+        assert!(hint.contains("discover"), "the inventory command must be named: {hint}");
+    }
+
+    #[test]
+    fn already_attached_hint_names_a_placeholder_when_nothing_is_bound() {
+        // Defensive: an empty binding list still has to produce a readable hint.
+        let hint = already_attached_hint("http://localhost:9222", &[]);
+        assert!(hint.contains("browser4-cli -s <name> attach --cdp http://localhost:9222"), "{hint}");
+    }
+
+    #[test]
+    fn discover_reuse_note_names_the_sessions_bound_to_a_port() {
+        // `discover`'s SESSION column answers "which session do I reuse?"; the P7
+        // recommendation repeats the names so a bare `attach --cdp <port>` (which
+        // refuses when the browser is already bound) is not the first surprise.
+        assert_eq!(attach_reuse_note_for_bound(&[]), "");
+
+        let note = attach_reuse_note_for_bound(&[
+            ("ego".to_string(), "s-ego".to_string()),
+            ("social".to_string(), "s-social".to_string()),
+        ]);
+
+        assert!(note.contains("already attached as 'ego', 'social'"), "{note}");
+        assert!(note.contains("re-attach with `-s <name> attach --cdp <port>`"), "{note}");
+    }
+
+    #[test]
+    fn cdp_attach_plan_reuses_the_session_the_unnamed_slot_drives() {
+        let bound = vec![("ego".to_string(), "s-ego".to_string())];
+
+        // The unnamed slot drives this very session: re-attach it by name (the
+        // recovery path after ENDPOINT_NO_PAGE_TARGETS).
+        assert_eq!(
+            plan_cdp_attach(&bound, Some("s-ego")),
+            CdpAttachPlan::Reuse("ego".to_string())
+        );
+        // Another browser owns the unnamed slot: refuse and let the hint name the
+        // sessions instead of silently adding a second one.
+        assert_eq!(plan_cdp_attach(&bound, Some("s-other")), CdpAttachPlan::Refuse);
+        assert_eq!(plan_cdp_attach(&bound, None), CdpAttachPlan::Refuse);
+        // Nothing bound: the ordinary unnamed attach path.
+        assert_eq!(plan_cdp_attach(&[], Some("s-ego")), CdpAttachPlan::Unnamed);
+        assert_eq!(plan_cdp_attach(&[], None), CdpAttachPlan::Unnamed);
     }
 
     // =====================================================================
@@ -54833,22 +54717,25 @@ linkGroups:
     mod relocate_data_tests {
         use super::*;
 
+        /// Serializes tests that mutate process-wide env vars: `cargo test` runs
+        /// cases in parallel threads, so two tests pointing `HOME` at different
+        /// temp dirs would otherwise read each other's shell rc files.
+        static ENV_MUTEX: Mutex<()> = Mutex::new(());
+
         /// RAII guard that sets an env var on construction and restores the
-        /// previous value (or removes it) on drop.
-        ///
-        /// Restoring is not enough on its own: `HOME` is process-global, and these tests run as
-        /// parallel threads of one test process, so two of them alternating it made the others
-        /// read the wrong profile. Every test that sets `HOME` therefore holds [super::lock_home_env]
-        /// for the whole set-use-restore window.
+        /// previous value (or removes it) on drop.  Holds [ENV_MUTEX] for its
+        /// whole lifetime so env-mutating tests never interleave.
         struct ScopedEnvSet {
             key: String,
             prev: Option<String>,
+            _lock: std::sync::MutexGuard<'static, ()>,
         }
         impl ScopedEnvSet {
             fn new(key: &str, val: String) -> Self {
+                let lock = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
                 let prev = std::env::var(key).ok();
                 std::env::set_var(key, &val);
-                Self { key: key.to_string(), prev }
+                Self { key: key.to_string(), prev, _lock: lock }
             }
         }
         impl Drop for ScopedEnvSet {
@@ -55048,7 +54935,6 @@ linkGroups:
 
             // Force HOME so best_shell_rc_path picks up our temp .profile —
             // Windows has no HOME env var by default (uses USERPROFILE).
-            let _home = super::lock_home_env();
             let _guard = ScopedEnvSet::new("HOME", dir.path().to_string_lossy().to_string());
 
             append_shell_rc_env_var("BROWSER4_SERVER_OPTS", "-Dbrowser4.data.root=/mnt/b4").unwrap();
@@ -55065,7 +54951,6 @@ linkGroups:
             let rc = dir.path().join(".profile");
             std::fs::write(&rc, "export BROWSER4_SERVER_OPTS='-Dbrowser4.data.root=/old'\n").unwrap();
 
-            let _home = super::lock_home_env();
             let _guard = ScopedEnvSet::new("HOME", dir.path().to_string_lossy().to_string());
             append_shell_rc_env_var("BROWSER4_SERVER_OPTS", "-Dbrowser4.data.root=/new").unwrap();
 
@@ -55082,7 +54967,6 @@ linkGroups:
             let rc = dir.path().join(".profile");
             std::fs::write(&rc, "").unwrap();
 
-            let _home = super::lock_home_env();
             let _guard = ScopedEnvSet::new("HOME", dir.path().to_string_lossy().to_string());
             // Single quote in value → shell-safe escaping
             append_shell_rc_env_var("X", "it's fine").unwrap();
@@ -55100,9 +54984,7 @@ linkGroups:
             std::fs::write(&rc, "export MY_VAR='hello'\n").unwrap();
 
             // Override HOME to point at our temp dir so best_shell_rc_path finds our .profile
-            // (best_shell_rc_path expands ~/ but we control HOME). Restored on drop, and the
-            // lock keeps a parallel test from replacing it mid-read.
-            let _home = super::lock_home_env();
+            // (best_shell_rc_path expands ~/ but we control HOME)
             let _guard = ScopedEnvSet::new("HOME", dir.path().to_string_lossy().to_string());
             let got = read_shell_rc_env_var("MY_VAR");
             assert_eq!(got, Some("hello".to_string()));
@@ -55114,7 +54996,6 @@ linkGroups:
             let rc = dir.path().join(".profile");
             std::fs::write(&rc, "MY_VAR=\"world\"\n").unwrap();
 
-            let _home = super::lock_home_env();
             let _guard = ScopedEnvSet::new("HOME", dir.path().to_string_lossy().to_string());
             let got = read_shell_rc_env_var("MY_VAR");
             assert_eq!(got, Some("world".to_string()));

@@ -703,6 +703,79 @@ pub(super) fn test_interaction_commands(ctx: &mut E2ECtx) {
         "Expected #fill-target value to become 'filled text' after fill",
     );
 
+    // Fill must reach a framework-controlled input (React installs a value
+    // tracker by redefining `value` on the element instance; a plain
+    // `el.value = x` updates the tracker too, so onChange never fires and the
+    // composer's send button stays disabled — the 2026-12-03 run had to
+    // hand-write the native-setter trick in page JS for this).
+    run_command(ctx, &["fill", "#controlled-input", "framework write"]);
+    wait_for_state_or_abort(
+        ctx,
+        |s| s["controlledInputValue"].as_str() == Some("framework write"),
+        2_000,
+        "Expected fill to notify a React-style controlled input (prototype setter)",
+    );
+    wait_for_state_or_abort(
+        ctx,
+        |s| s["controlledInputHasValue"].as_bool() == Some(true),
+        2_000,
+        "Expected the controlled input's framework state to receive the filled text",
+    );
+
+    // `--verify`: the driver reads the content back and fails when the editor
+    // rewrote or dropped it.  A matching write must stay exit 0.
+    run_command(
+        ctx,
+        &["fill", "#controlled-textarea", "verified body", "--verify"],
+    );
+    wait_for_state_or_abort(
+        ctx,
+        |s| s["controlledTextareaValue"].as_str() == Some("verified body"),
+        2_000,
+        "Expected fill --verify to report the write and update the controlled textarea state",
+    );
+
+    // Contenteditable composers (X's Draft.js editor, ProseMirror, Lexical):
+    // the content is replaced in ONE editor transaction, not appended to and
+    // not replaced through textContent (which destroys the editor model).
+    run_command(ctx, &["fill", "#contenteditable-target", "new post body"]);
+    wait_for_state_or_abort(
+        ctx,
+        |s| s["contenteditableText"].as_str().map(|t| t.trim()) == Some("new post body"),
+        2_000,
+        "Expected fill to replace the contenteditable content in one transaction",
+    );
+
+    // A write the page drops must fail the command, not print "✓ Filled" and
+    // exit 0 — the exact silent no-op that let a live agent believe it had
+    // filled a composer while the site received nothing.
+    run_command_expecting_failure(
+        ctx,
+        &["fill", "#drop-target", "hello"],
+        "still empty after writing",
+    );
+    wait_for_state_or_abort(
+        ctx,
+        |s| s["droppedInputCount"].as_u64() == Some(1),
+        2_000,
+        "Expected the dropped-write failure to come from a real write attempt",
+    );
+
+    // `--verify` fails when the editor rewrites the text; the same write without
+    // the flag is accepted (the field is not empty), which is what the flag buys.
+    run_command_expecting_failure(
+        ctx,
+        &["fill", "#rewriting", "hello", "--verify"],
+        "verification failed",
+    );
+    run_command(ctx, &["fill", "#rewriting", "hello"]);
+    wait_for_state_or_abort(
+        ctx,
+        |s| s["rewritingValue"].as_str() == Some("HELLO"),
+        2_000,
+        "Expected the non-verify fill to accept the editor's rewrite",
+    );
+
     // ── press (special characters) ────────────────────────────────────
     // Verify the input value directly from the DOM — the native
     // form-control state is the source of truth, not JS event listeners

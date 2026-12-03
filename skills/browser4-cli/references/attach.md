@@ -146,6 +146,22 @@ reported rather than silent: a warning names the owning session, the attach resp
 `ownedBySessionId`, and `list` shows it on the row. Two sessions driving one browser share its tabs
 and profile, so closing one must not be expected to shut the other's browser down.
 
+**One browser, one name.** An *unnamed* CDP attach (`attach --cdp <endpoint>` without `-s`) checks
+the local session records for a name already bound to that endpoint before creating anything:
+
+- the unnamed slot already drives that very session → the attach re-uses that name and rebinds a
+  live tab, which is the recovery path after `ENDPOINT_NO_PAGE_TARGETS` (its tab was closed);
+- any other name is bound to the endpoint → the attach **fails** and names the session(s) with the
+  exact command to run (`browser4-cli -s ego attach --cdp http://localhost:9222`). It does not add a
+  second session for the same browser: the old refusal said `-s <name>` *with a placeholder*, and a
+  live agent answered it by inventing `ego2` — one browser, several names, and commands driving the
+  wrong tab for half an hour;
+- nothing is bound → the normal unnamed attach runs (the unnamed-slot guard still applies: an
+  already-live unnamed session must be reused with `-s` or closed first).
+
+The same names appear in `discover`'s SESSION column, so the reuse decision does not need a
+second command.
+
 The attach response is JSON, so scripts can branch on the observed facts instead of parsing prose:
 `{sessionId, browser, browserFamily, browserVersion, endpoint, port, pageTargets, pageTargetUrls,
 ownedBySessionId, reboundFromPort, warning?}`.
@@ -157,9 +173,7 @@ ownedBySessionId, reboundFromPort, warning?}`.
 - **Extension attach (`--extension`)** prints `Extension connected and healthy!` followed by `Connected browser: Google Chrome 138`. Identity comes from the extension WebSocket handshake User-Agent — Chrome and Edge run the same extension id, and Edge advertises an `Edg/` UA token, so the User-Agent is the only reliable signal.
 - **CDP attach (`--cdp`)** prints `Attached to Google Chrome 138 at http://localhost:9222`. Identity comes from the browser's `GET /json/version` response.
 
-**Channel identity is enforced, not just warned about.** When an explicitly requested
-channel (`--cdp msedge`, `--extension msedge`) resolves to a browser of a different
-family, the attach **fails**.
+**Channel identity is enforced, not just warned about:** an explicitly requested channel that resolves to a different browser family fails the attach.
 
 For CDP the CLI sends the channel to the backend, which compares it with the product the
 endpoint reports **before binding anything** — no session, no driver, no claimed tab:
@@ -173,22 +187,10 @@ or pass that browser's exact endpoint so the wrong instance cannot be picked.
 ```
 
 For the extension transport the family is only knowable after the relay handshake, so the
-session has already been created when the mismatch is detected — it is then disconnected
-and forgotten:
-
-```text
-Error: Attached to the WRONG browser: the requested channel 'msedge' (extension)
-resolved to a browser that reports Google Chrome 138 (family: chrome).
-The session was disconnected and its local record removed, so no command will drive that browser.
-The connect page was opened in, or answered by, Google Chrome 138. Install and enable the
-Browser4 Extension in Microsoft Edge, then re-run `browser4-cli attach --extension msedge`.
-```
-
-Why a hard failure rather than a warning: Chrome and Edge share the conventional debug
-port 9222 and the same Web Store extension id, so a wrong-family bind looks exactly like a
-working one until the session reports missing login state. After a refused attach no command
-can drive the wrong browser; the external browser keeps running, and re-running the same
-attach in the right browser (or naming the right channel) is the fix — no `close` needed.
+session is created and then disconnected when the mismatch is detected; the error names both
+families and the fix. A hard failure, not a warning: Chrome and Edge share port 9222 and the
+Web Store extension id, so a wrong-family bind looks working until the login state is missing.
+The external browser keeps running; re-running the attach in the right browser is the fix — no `close` needed.
 
 With an explicit endpoint (`--cdp http://localhost:9222`, `--cdp 9222`, a WebSocket URL)
 there is no channel to compare against: `Attached to …` names the product that answered,
@@ -200,12 +202,7 @@ CLI never falls back to the other family, and never hands the URL to the OS defa
 handler, when a channel was requested. It also scans the profiles of that family first
 when resolving a locally loaded (unpacked) extension id, so Chrome's dev-mode id is never
 used to open an Edge connect page. If the requested browser is not installed, the CLI
-says so and prints the URL to open by hand:
-
-```text
-⚠  Could not launch Microsoft Edge — open this URL in Microsoft Edge to authorize the connection:
-  chrome-extension://<id>/connect.html?mcpRelayUrl=...
-```
+says so and prints the URL to open by hand (for example `⚠ Could not launch Microsoft Edge — open this URL in Microsoft Edge to authorize the connection: chrome-extension://<id>/connect.html?mcpRelayUrl=...`).
 
 A bare `attach --extension` (no channel) deliberately uses Chrome first, then Edge, then
 the OS default browser — nothing was requested, so the extension that answers decides.
@@ -232,18 +229,19 @@ Then verify the connection shows the browser you expect (use `browser4-cli list`
 
 ### 0. Discover a Browser — start with `discover`, fall back to `attach --list`
 
-`browser4-cli discover` is the one-shot entry point: every CDP-ready browser (with `CDP: connected|unreachable`, `PROFILE` / `OWNERSHIP` / `MUTABILITY` and a host-scoped `SITE_AUTH` line), every browser-family inventory (debug port + extension status), every managed session (health + last URL), and a **recommended channel per task type** stating the order a channel is chosen in. Client-side sections work with no backend and return in seconds; the managed-sessions section is bounded to 3 s, and the command never starts or restarts a backend.
+`browser4-cli discover` is the one-shot entry point: every CDP-ready browser (with `PROFILE`, an `AUTH` tier, and the `SESSION`(s) already bound to its port), every browser-family inventory (debug port + extension status), every managed session (health + last URL), and a **P7 two-dimension recommendation**. Client-side sections work with no backend and return in seconds; the managed-sessions section is bounded to 3 s (`BROWSER4_CLI_DISCOVER_SESSIONS_TIMEOUT_SECS`, 1–30), and the command never starts or restarts a backend.
 
 ```bash
 browser4-cli discover
-#     PORT  FAMILY  PAGES  PROFILE             OWNERSHIP   MUTABILITY   ATTACH-VIA
-#     9222  chrome  3      dedicated (custom)  automation  read-write   attach --cdp 9222
-#           CDP: connected · SITE_AUTH: x.com, weibo.com
+#   == CDP-ready browsers ==
+#     PORT  FAMILY  PAGES  PROFILE            AUTH  SESSION  ATTACH-VIA
+#     9222  chrome  3      dedicated (custom)  🟢 ok  ego      attach --cdp 9222
+#   ... (browser inventory + managed sessions + P7 recommendation) ...
 ```
 
-The listing continues with the browser inventory, managed sessions and the recommended channel.
-`CDP: connected` only means the endpoint answers, not that a site is logged in; `unreachable` is a
-process that outlived its listener — diagnosed, not retried; `SITE_AUTH: unknown` is not "logged out".
+The **SESSION** column lists the CLI session(s) already bound to that port. Re-attach that
+name (`-s ego attach --cdp 9222`) rather than creating a second session for the same browser —
+see *One browser, one name* under [How It Works](#how-it-works).
 
 For only the raw CDP scan, use `attach --list` — the client-side probe that `discover` calls internally:
 

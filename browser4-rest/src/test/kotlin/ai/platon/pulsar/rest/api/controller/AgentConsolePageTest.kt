@@ -113,33 +113,35 @@ class AgentConsolePageTest {
     }
 
     @Test
-    @DisplayName("the live view can hide the step purpose and the tool rows independently")
-    fun consolePageExposesTheStepViewSwitches() {
-        listOf("intentToggle", "toolToggle").forEach { id ->
-            assertTrue(page.contains("id=\"$id\""), "missing live-view switch #$id")
-        }
-        // A hidden family of rows stays rendered and is hidden by one class on the log, so
-        // turning the switch back on shows the following steps at once.
-        assertTrue(
-            page.contains(".steps.hide-intent .step-intent"),
-            "the intent rows need their own switch"
-        )
-        assertTrue(
-            page.contains(".steps.hide-toolcalls .step-tool"),
-            "the tool rows need their own switch"
-        )
-        assertTrue(page.contains("model.intent"), "the page must render the model.intent steps")
-        // The intent switch also reaches the backend: the line exists only because the system
-        // prompt asks for it, so hiding it must stop the request (and its token cost).
-        assertTrue(page.contains("&intent=false"), "hiding the intent line must reach the backend")
-        assertTrue(page.contains("b4.agent.web.intent"), "the switch is remembered across visits")
-        // The view switches live in the settings dialog now: the run panel is only about
-        // watching the run, so its header must not grow a control bar again.
-        val runHead = html.substringAfter("id=\"runPanel\"").substringBefore("id=\"runBody\"")
+    @DisplayName("the settings dialog carries the task model, the reasoning effort and the appearance — nothing else")
+    fun consolePageSettingsDialogCarriesOnlyTheThreePicks() {
         val settings = html.substringAfter("id=\"settingsDialog\"").substringBefore("</dialog>")
-        listOf("intentToggle", "toolToggle", "verboseToggle", "autoScroll").forEach { id ->
-            assertTrue(settings.contains("id=\"$id\""), "the view switch #$id belongs to the settings dialog")
-            assertFalse(runHead.contains("id=\"$id\""), "the run panel must not keep the switch #$id")
+        listOf("settingsModelSelect", "settingsEffortSelect", "themeSelect").forEach { id ->
+            assertTrue(settings.contains("id=\"$id\""), "missing setting #$id")
+        }
+        // The order is the dialog's own: the model, then how hard it may think, then the look.
+        assertTrue(
+            settings.indexOf("id=\"settingsModelSelect\"") < settings.indexOf("id=\"settingsEffortSelect\"") &&
+                settings.indexOf("id=\"settingsEffortSelect\"") < settings.indexOf("id=\"themeSelect\""),
+            "the settings dialog must read model -> reasoning effort -> appearance",
+        )
+        // Everything the dialog used to carry is reachable without it (the sidebar switches
+        // sessions, a served page talks to its own origin, `?task=` reopens a run), so none
+        // of it may come back as a form field here.
+        listOf(
+            "sessionInput", "sessionLabel", "copySessionBtn", "newSessionBtn",
+            "backendInput", "saveBackendBtn", "taskIdInput", "loadTaskBtn",
+            "intentToggle", "toolToggle", "verboseToggle", "autoScroll",
+        ).forEach { id ->
+            assertFalse(settings.contains("id=\"$id\""), "the settings dialog must not carry #$id")
+        }
+        // The unattended-approval note was part of the information this dialog used to
+        // spell out; the run panel's own auth hints still point at `agent run -i`.
+        assertFalse(page.contains("settings.note_html"), "the approval note left the page")
+        assertFalse(settings.contains("class=\"note\""), "the settings dialog keeps no free-form note block")
+        // Each remaining pick is still remembered across visits.
+        listOf("b4.agent.web.model", "b4.agent.web.effort", "b4.agent.web.theme").forEach { key ->
+            assertTrue(page.contains(key), "the choice $key must be remembered across visits")
         }
     }
 
@@ -241,13 +243,20 @@ class AgentConsolePageTest {
     @Test
     @DisplayName("the live view reads intent-first: tool calls are folded by default, one group at a time")
     fun consolePageFoldsToolCallsUnderTheIntent() {
-        // The default view is the model's stated intents. Tool rows come back either all
-        // at once (the switch) or one intent at a time (the card's fold) — never dropped.
+        // The log has one fixed view now — no switches reach it from the settings dialog.
+        // The purpose rows are the story and the tool rows ride folded inside them, which
+        // is what the shell's permanent `hide-toolcalls` class expresses.
         assertTrue(
-            page.contains("<input type=\"checkbox\" id=\"toolToggle\">"),
-            "the tool-call switch must be off unless the operator asks for it",
+            html.contains("id=\"steps\" class=\"steps hide-toolcalls\""),
+            "the step log must be intent-first without a runtime switch",
         )
-        assertTrue(page.contains("readStore(STORE_TOOLCALLS) === 'on'"), "only a remembered choice turns it on")
+        assertTrue(
+            page.contains(".steps.hide-toolcalls .step-tool"),
+            "the tool rows are hidden by CSS, not dropped from the log",
+        )
+        assertFalse(page.contains("&intent=false"), "the intent line is no longer hideable")
+        assertFalse(page.contains("hide-intent"), "the intent switch is gone")
+        assertTrue(page.contains("model.intent"), "the page must render the model.intent steps")
         assertTrue(
             page.contains(".steps.hide-toolcalls .step-tool.group-open"),
             "one intent's tool calls must be unfoldable while the rest stay folded",

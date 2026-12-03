@@ -932,6 +932,65 @@ pub fn has_persisted_state(session_name: Option<&str>) -> bool {
     legacy_fallback_for(None, &primary).is_some_and(|dir| state_file(&dir, session_name).is_file())
 }
 
+/// Every named session recorded on disk, newest `last_accessed_at` first.
+///
+/// `attach --cdp <endpoint>` uses this to answer "is this browser already
+/// attached under a name?" before creating a second session for the same
+/// browser.  The 2026-12-03 run ended up with 8 sessions over 2 CDP ports plus
+/// one extension session; every refused unnamed attach made the agent invent
+/// another name (`ego`, `ego2`, …), and the names no longer said which tab they
+/// drove.  Only sessions with a persisted `session_id` are returned.
+///
+/// Reads every location [`read_state`] would read (primary, anchored fallback,
+/// legacy fallback), so a session created before a relocation is still found.
+pub fn named_sessions(state_dir: Option<&Path>) -> Vec<(String, CliState)> {
+    let dir = state_dir
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(resolve_default_state_dir);
+
+    let mut dirs = vec![dir.clone()];
+    if let Some(fallback) = fallback_for(state_dir, &dir) {
+        dirs.push(fallback);
+    }
+    if let Some(legacy) = legacy_fallback_for(state_dir, &dir) {
+        dirs.push(legacy);
+    }
+
+    let mut names: Vec<String> = Vec::new();
+    for d in dirs {
+        let Ok(entries) = fs::read_dir(d.join("sessions")) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("json") {
+                continue;
+            }
+            if let Some(name) = path.file_stem().and_then(|s| s.to_str()) {
+                names.push(name.to_string());
+            }
+        }
+    }
+    names.sort();
+    names.dedup();
+
+    let mut sessions: Vec<(String, CliState)> = names
+        .into_iter()
+        .filter_map(|name| {
+            let state = read_state(state_dir, Some(&name));
+            if state.session_id.is_some() {
+                Some((name, state))
+            } else {
+                None
+            }
+        })
+        .collect();
+    // Newest first: two names can point at the same browser (the old flow allowed
+    // it), and the most recently used one is the better reuse candidate.
+    sessions.sort_by(|a, b| b.1.last_accessed_at.cmp(&a.1.last_accessed_at));
+    sessions
+}
+
 /// Parse and migrate a raw state JSON string.
 fn parse_state(raw: &str) -> CliState {
     let mut state: CliState = serde_json::from_str::<CliState>(raw).unwrap_or_default();
@@ -3174,6 +3233,43 @@ mod tests {
         assert!(state_file(tmp.path(), None).exists());
         clear_state(Some(tmp.path()), None);
         assert!(!state_file(tmp.path(), None).exists());
+    }
+
+    #[test]
+    fn test_named_sessions_lists_the_sessions_bound_to_each_endpoint() {
+        // `attach --cdp <endpoint>` asks this before creating a session: an
+        // unnamed attach must re-use the name already bound to that browser
+        // instead of adding a second one (the 2026-12-03 run grew 8 sessions
+        // over 2 CDP ports + 1 extension that way).
+        let tmp = test_temp_dir();
+        let ego = CliState {
+            session_id: Some("s-ego".to_string()),
+            cdp_endpoint: Some("http://localhost:9222".to_string()),
+            last_accessed_at: Some("2026-12-03T09:00:00Z".to_string()),
+            ..Default::default()
+        };
+        let social = CliState {
+            session_id: Some("s-social".to_string()),
+            cdp_endpoint: Some("http://localhost:9222".to_string()),
+            last_accessed_at: Some("2026-12-03T08:00:00Z".to_string()),
+            ..Default::default()
+        };
+        let stale = CliState {
+            // No session id: a closed/never-created record must not become a
+            // reuse candidate (there is nothing to re-attach).
+            cdp_endpoint: Some("http://localhost:9222".to_string()),
+            ..Default::default()
+        };
+        write_state(&ego, Some(tmp.path()), Some("ego")).unwrap();
+        write_state(&social, Some(tmp.path()), Some("social")).unwrap();
+        write_state(&stale, Some(tmp.path()), Some("closed")).unwrap();
+        write_state(&CliState::default(), Some(tmp.path()), None).unwrap();
+
+        let names: Vec<String> = named_sessions(Some(tmp.path()))
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(names, vec!["ego".to_string(), "social".to_string()], "newest first");
     }
 
     /// A fresh install with no `config.json` launches its backend on this

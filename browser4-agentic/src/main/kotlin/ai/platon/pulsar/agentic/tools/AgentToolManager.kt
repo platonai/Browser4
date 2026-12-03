@@ -625,8 +625,8 @@ class AgentToolManager constructor(
     /**
      * Arm the browser channel-selection gate for the task that is starting.
      *
-     * From here until the model's `b4.selectChannel` call succeeds, `b4.run` / `b4.batch`
-     * refuse everything but read-only probes and `close`; `attach` and `open` stay refused
+     * From here until the model's `b4.selectChannel` call succeeds, `b4.run`
+     * refuses everything but read-only probes and `close`; `attach` and `open` stay refused
      * for the whole task outside `b4.selectChannel`. The state starts empty — no environment
      * collected, no channel selected. The runner arms it per task execution: a resumed or
      * re-run task walks the flow again; only the retries inside one agent run keep it, so a

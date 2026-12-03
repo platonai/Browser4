@@ -157,6 +157,8 @@ bin/maintenance/state/*.lock
 /.junie/
 /.workbuddy/
 /.trae/
+# Trae's "share HTML" zips of the static pages (local tool output)
+/.trae-html-share-packages/
 /.claude/
 /.coworker/
 /.b4scratch/

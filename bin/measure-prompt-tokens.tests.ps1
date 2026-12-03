@@ -8,7 +8,7 @@
     What is guarded:
       - the script parses the sources (it throws, rather than reporting zero, when an
         anchor or a toolSpec block disappears);
-      - the initial tool-set sizes stay what RobustBrowserAgent builds (39 / 29);
+      - the initial tool-set sizes stay what RobustBrowserAgent builds (38 / 28);
       - the design invariants hold: the coding system prompt is far smaller than the
         browsing one, and progressive disclosure really is smaller than the full registry;
       - -Check passes at the recorded baseline and fails when a description grows.
@@ -68,10 +68,10 @@ Assert-True ($null -ne $result) 'the -Json output is parseable JSON'
 
 if ($null -ne $result) {
     # ── 2. the initial tool sets match what RobustBrowserAgent builds ---------------
-    Assert-True ($result.CodingTaskToolCount -eq 39) "coding task exposes 39 tools (got $($result.CodingTaskToolCount))"
-    Assert-True ($result.BrowsingTaskToolCount -eq 29) "browsing task exposes 29 tools (got $($result.BrowsingTaskToolCount))"
+    Assert-True ($result.CodingTaskToolCount -eq 38) "coding task exposes 38 tools (got $($result.CodingTaskToolCount))"
+    Assert-True ($result.BrowsingTaskToolCount -eq 28) "browsing task exposes 28 tools (got $($result.BrowsingTaskToolCount))"
     Assert-True ($result.CodingSpecCount -eq 58) "the coding domain declares 58 methods (got $($result.CodingSpecCount))"
-    Assert-True ($result.FullCliRegistryToolCount -eq 78) "the full CLI registry is 78 tools (got $($result.FullCliRegistryToolCount))"
+    Assert-True ($result.FullCliRegistryToolCount -eq 77) "the full CLI registry is 77 tools (got $($result.FullCliRegistryToolCount))"
     Assert-True ($result.MetaToolChars -gt 300) 'the two disclosure meta tools were measured'
 
     # ── 3. design invariants --------------------------------------------------------
@@ -82,7 +82,7 @@ if ($null -ne $result) {
     Assert-True ($result.CodingTaskToolChars -lt $result.FullCliRegistryChars) `
         'disclosure exposes less than the full registry'
     Assert-True ($result.CodingTaskToolChars -gt 20000) `
-        "the initial tool payload is ~22.5k chars (got $($result.CodingTaskToolChars))"
+        "the initial tool payload is ~22.2k chars (got $($result.CodingTaskToolChars))"
 }
 
 # ── 4. -Check passes at the recorded baseline --------------------------------------

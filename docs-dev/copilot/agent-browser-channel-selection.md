@@ -1,5 +1,11 @@
 # Agent 任务的浏览器通道选择
 
+> 注（4.17.x 合并后，2026-12-03）：`discover` 的 CDP 行字段已改为 `PROFILE` / `AUTH` / `SESSION`，
+> 旧的 `OWNERSHIP` / `MUTABILITY` / `SITE_AUTH` 是本文早期的字段名；主机级登录证据不再出现在 listing 里，
+> 改用 `SESSION` + 当前页面判断。当前字段语义与决策顺序见 `skills/browser4-cli/SKILL.md` §2 与
+> `skills/browser4-cli/references/attach.md`；下文涉及旧字段的段落保留为设计记录。
+> `b4.batch` 已在 #661 移除；多步命令改用 `b4.run(args="batch --json", stdin=…)`，门禁按步检查。
+
 > 适用范围：`agent run` 提交的 browsing 任务（`--coding` 任务豁免）。
 > 说明对象：任务进入后如何选择浏览器通道、可选的全部启动决策、常见任务的正确选择。
 > 最后核对：2026-12-02

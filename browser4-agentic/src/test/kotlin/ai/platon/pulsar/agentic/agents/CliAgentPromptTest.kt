@@ -97,6 +97,32 @@ class CliAgentPromptTest {
     }
 
     @Test
+    @DisplayName("a browsing run is told which primitive carries each phase")
+    fun browsingRoleNamesTheCheapPrimitivePerPhase() {
+        // The 2026-12-03 Amazon→briefing→Weibo/X run spent half its wall clock
+        // publishing two posts: it hand-wrote page JS, re-typed a contenteditable
+        // draft, and verified by scanning toast text. It also collected 6 pages
+        // with 155 raw `eval`s and zero `crawl`s. The prompt names the primitive
+        // for each phase because the reference docs alone did not change behaviour.
+        val prompt = CliAgentPrompt.role(
+            codingMode = false, repairMaxRounds = 3, workspaceDir = workspace, windows = true,
+        )
+
+        // One session per browser, reused by name — 8 sessions over 3 browsers was
+        // the second-largest time sink (wrong-URL detours, attach failures).
+        assertTrue(prompt.contains("`discover`"), prompt)
+        assertTrue(prompt.contains("reuse the session"), prompt)
+        assertTrue(prompt.contains("One session per browser"), prompt)
+        // Bulk collection: crawl/swarm in one call, not per-page eval / python driver.
+        assertTrue(prompt.contains("ONE `crawl"), prompt)
+        assertTrue(prompt.contains("not a Python driver that shells out per page"), prompt)
+        // Publishing: fill → click → read the permalink; fill handles the editor.
+        assertTrue(prompt.contains("`fill <ref> <text>`"), prompt)
+        assertTrue(prompt.contains("permalink is the completion signal"), prompt)
+        assertTrue(prompt.contains("React-controlled"), prompt)
+    }
+
+    @Test
     @DisplayName("hygiene block follows the mode")
     fun hygieneFollowsMode() {
         val coding = CliAgentPrompt.hygiene(codingMode = true, workspaceDir = workspace)
@@ -393,12 +419,15 @@ class CliAgentPromptTest {
         // A precedence list, not one blended tier: efficiency must not outrank authorization.
         assertTrue(block.contains("Decide in this order"), block)
         assertTrue(block.contains("never buys away authorization"), block)
-        // Authentication is scoped per host, and unknown is not "logged out".
-        assertTrue(block.contains("SITE_AUTH is per host"), block)
-        // CDP connectivity is read per row: an unreachable listener must not be retried as if
-        // it were a transient connection failure.
-        assertTrue(block.contains("CDP is per row"), block)
-        assertTrue(block.contains("`unreachable` is a browser process that outlived its debug"), block)
+        // The merged `discover` layout: profile/auth tier per row, plus the sessions bound to
+        // the port; a browser that cannot be attached is not offered as a retry target.
+        assertTrue(block.contains("PROFILE says which profile"), block)
+        assertTrue(block.contains("AUTH is the"), block)
+        assertTrue(block.contains("SESSION lists the CLI session(s) already bound"), block)
+        assertTrue(block.contains("AUTH=🟡 unknown"), block)
+        // b4.batch is gone; a batch payload rides on b4.run and is checked step by step.
+        assertTrue(block.contains("b4.run is refused"), block)
+        assertFalse(block.contains("b4.batch"), block)
         assertTrue(block.contains("SKILL.md §1–§2"), block)
         assertTrue(block.contains("CHANNEL_NOT_SELECTED"), block)
         // A failed selection is typed, so a technical retry cannot become a silent swap.

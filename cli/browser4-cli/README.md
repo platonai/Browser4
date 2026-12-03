@@ -48,10 +48,9 @@ development mode). Precedence for the server URL is unchanged:
 ```
 
 `BROWSER4_CLI_SERVER` and `BROWSER4_CLI_SESSION` are **top-level defaults**: they are
-applied once, to the CLI's own command line, and never to `batch` steps or to the
-payload a `loop` forwards. A batch step therefore cannot trip over an exported
-variable, and the only way to point a run at another backend stays the top-level
-`--server`. The unit tests are expected to pass with either variable exported
+applied once, to the CLI's own command line, and never to the payload a `loop` forwards.
+The only way to point a run at another backend stays the top-level `--server`. The unit
+tests are expected to pass with either variable exported
 (`cargo test --lib`, `cargo test --bin browser4-cli`). Tests that assert on argv
 semantics call `parse_global_flags_no_env()` (or the shared `crate::test_env` lock
 directly), so an exported variable can neither change an assertion nor race a test
@@ -128,7 +127,7 @@ report the skew). See [CLI install & upgrade](../../docs/cli-install-upgrade.md#
 | `type <text> [ref]` | Type text into the focused element or an optional target ref. `--method auto\|chars\|exec` (needs a target ref): `auto` (default) per-character for short text, one `execCommand('insertText')` bulk insert for long/multi-line text; `chars`/`exec` force either mode |
 | `keydown <key>` | Press a key down on the keyboard |
 | `keyup <key>` | Press a key up on the keyboard |
-| `fill <ref> <text>` | Fill text into an editable element |
+| `fill <ref> <text>` | Replace an editable element's content — works on framework-controlled inputs (React value trackers) and rich-text `contenteditable` editors. The write is read back: a dropped write fails, and `--verify` also fails when the editor rewrote the text |
 
 ### Mouse
 
@@ -167,7 +166,6 @@ report the skew). See [CLI install & upgrade](../../docs/cli-install-upgrade.md#
 | `resize <w> <h>` | Resize the browser window |
 | `delete data` | Delete session data |
 | `upload <ref> <file> [file...]` | Upload one or more local files to a page file input (target must be an `<input type="file">`; paths must be readable by the browser process — remote backend: resolved on the backend host; supports multi-file and `--no-snapshot`) |
-| `batch [command...]` | Execute multiple commands in one invocation — the steps run on the client, one backend call per step, through the same path as the equivalent standalone command (`--bail` stops at the first failure, `--json` reads the command array from stdin; exit code 5 means at least one step failed) |
 
 ### Save as
 

@@ -196,8 +196,11 @@ all, so it skips the shell entirely (~200 ms per call on Windows):
 
 ```text
 ✓ b4.run(args="eval --stdin --json", stdin="[document.title, ...document.querySelectorAll('h2')]")
-✓ b4.batch(commands="goto <url>\nsnapshot -v 0\nclick e12")   # one process for the sequence
 ```
+
+A sequence that has to be repeatable belongs in a script: write it to the workspace, run it
+once, and the steps keep their own stdin, quoting and control flow (a fixed command list
+cannot branch on an earlier step's output).
 
 ## Flags
 

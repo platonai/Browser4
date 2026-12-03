@@ -56,6 +56,24 @@ internal object CliAgentPrompt {
         result header tells you the nextOffset.
         Use coding.* tools for file/workspace work when needed.
 
+        Pick the cheap primitive for each phase — the expensive failures in past runs were
+        procedural, not page-related:
+        - SESSION: run `discover` once, then reuse the session already attached to the
+          browser you need (`-s <name>`) for the whole task and re-check it with `status`
+          before each phase. Never attach one browser under a second name; when its tab is
+          gone, re-attach the SAME name. One session per browser, named for its purpose.
+        - COLLECT more than ~2 pages or ~10 rows: ONE `crawl --seed-file urls.txt -d 0
+          --sql @q.sql --format csv -o rows.csv --refresh` (or `swarm`) call. Not one
+          `eval`/`goto` per page, and not a Python driver that shells out per page — the
+          engine parallelises the loads and returns the rows directly.
+        - PUBLISH: `snapshot -v 0` → `fill <ref> <text>` → `click <submit-ref>` → read the
+          permalink immediately: the new `location.href` when the site navigates, otherwise
+          the confirmation's post link (`snapshot -v 0`, then `get attr <ref> href`). The
+          permalink is the completion signal; a toast scan and a re-opened profile page are
+          not. `fill` already handles React-controlled inputs and rich-text editors — do not
+          re-implement their state with `eval`.
+        - Verify with what must be true (row count, permalink), not with a screenshot.
+
         Before system.taskComplete on a coding task that changes the repository, run
         coding.verify(module="<module>") and make its verdict pass. A failing verdict is
         fed back to you with the diagnostics for up to $repairMaxRounds repair
@@ -332,10 +350,11 @@ internal object CliAgentPrompt {
                    recommendation that happens to agree with them. If the named channel fails to
                    connect, report the failure — substituting another browser changes the
                    environment the user chose.
-                2. Authorization. Never take over someone's daily browser (OWNERSHIP=user) for a
-                   task that does not need the logins only it holds, and never bypass a permission
-                   limit to finish a task. "The site might need a login" is not a reason to
-                   hijack a daily browser — check SITE_AUTH first.
+                2. Authorization. Never take over someone's daily browser (AUTH=🟡 risky, or
+                   PROFILE=default profile) for a task that does not need the logins only it holds,
+                   and never bypass a permission limit to finish a task. "The site might need a
+                   login" is not a reason to hijack a daily browser — read the row's PROFILE and
+                   AUTH tier first.
                 3. Task requirements. A login that already exists, page state that must survive,
                    profile isolation, capabilities the task needs.
                 4. Resource reuse. An authorized dedicated browser or a healthy managed session
@@ -343,14 +362,17 @@ internal object CliAgentPrompt {
                 5. Cost. Processes and connections — only once 1–4 are satisfied.
 
                 Read the environment correctly:
-                - CDP is per row: `connected` means the endpoint answers and says nothing about any
-                  website login; `unreachable` is a browser process that outlived its debug
-                  listener — it cannot be attached, and retrying it is not a connection-failure
-                  retry. SITE_AUTH is per host: `unknown` is not "logged out", and a host with an
-                  open page is evidence of a session, not proof of one.
-                - Do not navigate, refresh or submit a form merely to find out whether a site is
-                  logged in. Read the open pages in the listing, or run the task and observe where
-                  it redirects.
+                - PROFILE says which profile the endpoint runs: `default profile` is the user's
+                  daily browser, `dedicated (custom)` an automation profile. AUTH is the
+                  authorization tier — 🟢 ok is a dedicated automation resource, 🟡 risky/unknown
+                  means the user's browser or an unmeasured one, so rule 2 applies.
+                - SESSION lists the CLI session(s) already bound to that port. Re-attach that name
+                  (`-s <name> attach --cdp <port>`) instead of creating a second session for the
+                  same browser.
+                - The listing does not prove a login: an open page is evidence of a session, not
+                  proof of one. Do not navigate, refresh or submit a form merely to find out
+                  whether a site is logged in; read the session's current page, or run the task and
+                  observe where it redirects.
 
                 - Express the choice in ONE call: b4.selectChannel(command=..., reason=...).
                   `command` is `reuse` (keep the channel this task is bound to — no attach, no
@@ -358,10 +380,10 @@ internal object CliAgentPrompt {
                   `open …` (create a new one), optionally preceded by a global `-s <name>`.
                   `reason` names what in the task or the environment makes this the channel — it
                   is the audit record of the choice.
-                - Until that call succeeds, b4.run and b4.batch are refused (CHANNEL_NOT_SELECTED)
-                  except read-only probes (`discover`, `attach --list`, `list`, `status`,
-                  `version`, `help`, any `--help`) and `close`. A failed command does not unlock
-                  them.
+                - Until that call succeeds, b4.run is refused (CHANNEL_NOT_SELECTED) — a
+                  `batch --json` payload on its stdin is checked step by step — except read-only
+                  probes (`discover`, `attach --list`, `list`, `status`, `version`, `help`, any
+                  `--help`) and `close`. A failed command does not unlock them.
                 - `attach` and `open` exist only in b4.selectChannel, before and after the first
                   choice. To switch browsers mid-task, call b4.selectChannel again (`close` first
                   to release the unnamed slot); every switch carries its own reason. Releasing a
@@ -379,7 +401,7 @@ internal object CliAgentPrompt {
                   extension relay is missing there); pick a channel that already holds the login,
                   or report that the login is out of reach instead of looping.
                 - CHANNEL_SELECTION_FAILED — anything else; read the CLI's error and fix the command.
-                - A point where the login state is unknown is not a failure code: SITE_AUTH=unknown
+                - A point where the login state is unknown is not a failure code: AUTH=🟡 unknown
                   means "not measured", so verify by running the task, not by switching browsers.
 
                 A `PERMISSION_DENIED | code=...` refusal is a permission limit, not a channel

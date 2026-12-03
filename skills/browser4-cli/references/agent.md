@@ -146,12 +146,12 @@ depended on the model remembering to run `discover`. The engine now runs that st
 1. **The environment is collected first.** Before the first model round the backend runs
    `browser4-cli discover --no-recommend` (same backend/session namespace as `b4.run`; 30 s
    deadline, 45 s outer bound, 3 s sessions cap, 30 s listing reuse) and puts the listing — CDP-ready browsers,
-   managed sessions — into the system prompt. Each CDP browser reports `CDP: connected|unreachable`
-   and `PROFILE` / `OWNERSHIP` / `MUTABILITY` plus a host-scoped `SITE_AUTH` line (the hosts it has
-   a page open on). Those are separate facts: `CDP: connected` says the endpoint answers, not that
-   any site is logged in; `unreachable` is a process that outlived its debug listener (listed for
-   diagnosis, not attachable, not retryable); `SITE_AUTH: unknown` is not "logged out"; a failed
-   or timed-out listing becomes one `environment unavailable: …` line; the task is not stopped.
+   managed sessions — into the system prompt. Each CDP browser reports `PROFILE`, `AUTH` and
+   `SESSION`: `PROFILE` is the profile it runs (`default profile` = the user's daily browser,
+   `dedicated (custom)` = an automation profile), `AUTH` is the tier (`🟢 ok` / `🟡 risky` /
+   `🟡 unknown`), and `SESSION` names the CLI session(s) already bound to that port — re-attach
+   that name instead of creating a second session. A failed or timed-out listing becomes one
+   `environment unavailable: …` line; the task is not stopped.
 2. **The model picks the channel in one call:** `b4.selectChannel(command, reason)`.
 
    | `command` | Use it when |
@@ -162,9 +162,8 @@ depended on the model remembering to run `discover`. The engine now runs that st
 
    **A channel the task text names wins.** When the task says which browser, port, session or
    window to use (`use 9222`, "the Chrome I'm logged into", a visible window, `-s work`), the
-   command must be exactly that; the recommendation at the end of the listing is a fallback for
-   a task that names none. When the task and the listing disagree, `reason` quotes the user's
-   own words.
+   command must be exactly that; the recommendation at the end of the listing is a fallback for a
+   task that names none. On a conflict, `reason` quotes the user's own words.
 
    The rest of the choice follows a fixed precedence — a later rule never overrides an earlier
    one, and efficiency never buys away authorization:
@@ -172,24 +171,24 @@ depended on the model remembering to run `discover`. The engine now runs that st
    | # | Rule | Effect |
    |---|---|---|
    | 1 | Explicit user instruction | use that channel exactly, or report why it failed |
-   | 2 | Authorization | never take over a `OWNERSHIP=user` browser for a task that does not need its logins |
+   | 2 | Authorization | never take over a daily browser (`AUTH=🟡 risky`, `PROFILE=default profile`) for a task that does not need its logins |
    | 3 | Task requirements | existing login, page state that must survive, profile isolation, capabilities |
    | 4 | Resource reuse | an authorized dedicated browser or a healthy managed session that satisfies 1–3 |
    | 5 | Cost | processes and connections, only once 1–4 are satisfied |
 
-   Authentication is verified with low interference: read the `SITE_AUTH` hosts and the open
-   pages instead of navigating, refreshing or submitting a form to find out whether a site is
-   logged in. A dedicated browser whose login state is merely unknown is not a reason to switch
-   to the user's daily browser.
+   Authentication is verified with low interference: a `SESSION` already bound to a port (and its
+   current page) is evidence the browser was used there, not proof of a login. Do not navigate,
+   refresh or submit a form to find out; run the task and observe the redirect. A dedicated
+   browser with an unknown login state is not a reason to switch to the user's daily browser.
 
    A global `-s <name>` may precede the command. `reason` names what in the task or the
    listing makes this the channel; it is the audit record of the choice. The command is awaited to
    the end of its timeout and never handed back as a job.
-3. **Only a successful command unlocks the gate.** Until then `b4.run` and `b4.batch` answer
+3. **Only a successful command unlocks the gate.** Until then `b4.run` answers
    `PERMISSION_DENIED | code=CHANNEL_NOT_SELECTED` for everything except read-only probes
-   (`discover`, `attach --list`, `list`, `status`, `version`, `help`, any `--help`) and `close`. A
-   failed `attach` (slot taken, port closed) keeps the gate closed and returns the CLI's error
-   plus one typed `[channel-failure code=…]` line:
+   (`discover`, `attach --list`, `list`, `status`, `version`, `help`, any `--help`) and `close` — a
+   `batch --json` payload on its stdin is checked step by step. A failed `attach` (slot taken, port
+   closed) keeps the gate closed and returns the CLI's error plus one typed `[channel-failure code=…]` line:
 
    | Code | Means | What to do |
    |---|---|---|
@@ -203,7 +202,8 @@ depended on the model remembering to run `discover`. The engine now runs that st
    routed around by picking another browser. A command chain (`;`, `&&`, `|`) or
    a parenthesised command (`eval (browser4-cli open …)`) counts as one command per separator: it
    is refused until the channel is selected, because its later commands would otherwise hide
-   behind the first one — `b4.batch` is the way to run several commands.
+   behind the first one — pass a `batch --json` command list on `b4.run`'s stdin to run several
+   commands in one call.
 4. **`attach` and `open` exist only in `b4.selectChannel`** — for the first choice and for every
    later switch; `b4.run` refuses them with `code=COMMAND_NOT_ALLOWED` before and after a
    selection. To switch browsers mid-task, `close` first (it releases the unnamed slot), then call

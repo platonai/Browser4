@@ -152,6 +152,91 @@ class Browser4WebDriverTest {
         assertTrue(js.contains("new Event('change'"), "expected change event")
     }
 
+    @Test
+    @DisplayName("fillValueJs writes through the prototype value setter (framework value trackers)")
+    fun fillValueJsBypassesFrameworkValueTrackers() {
+        // React (and copies of its inputValueTracking) redefine `value` on the
+        // ELEMENT so a programmatic assignment updates the tracker; the following
+        // input event then looks like "nothing changed" and the framework state —
+        // e.g. the send button bound to a composer — never updates.  Measured on
+        // the 2026-12-03 run, where the agent had to hand-write this in page JS.
+        val js = Browser4WebDriver.fillValueJs("hello")
+        assertTrue(
+            js.contains("Object.getOwnPropertyDescriptor(proto, 'value')"),
+            "expected a native value-setter lookup: $js",
+        )
+        assertTrue(js.contains("desc.set.call(el, val)"), "expected the prototype setter call: $js")
+        assertTrue(
+            js.contains("window.HTMLTextAreaElement.prototype"),
+            "expected the textarea prototype: $js",
+        )
+        assertTrue(
+            js.contains("window.HTMLInputElement.prototype"),
+            "expected the input prototype: $js",
+        )
+    }
+
+    @Test
+    @DisplayName("fillValueJs replaces contenteditable content in one editor transaction")
+    fun fillValueJsReplacesContenteditableInOneTransaction() {
+        // textContent replacement destroys a rich editor's internal model
+        // (Draft.js/ProseMirror/Lexical) and produces no edit the framework sees.
+        val js = Browser4WebDriver.fillValueJs("hello")
+        assertTrue(js.contains("document.execCommand('insertText', false, val)"), "expected execCommand: $js")
+        assertTrue(js.contains("range.selectNodeContents(el)"), "expected the content selection: $js")
+        // textContent remains only as the fallback when the editor refuses the command.
+        assertTrue(js.contains("if (!inserted) { el.textContent = val; }"), "expected a fallback: $js")
+    }
+
+    @Test
+    @DisplayName("fillValueJs returns the content read back from the page")
+    fun fillValueJsReturnsReadBack() {
+        val js = Browser4WebDriver.fillValueJs("hello")
+        assertTrue(js.contains("return { ok: true"), "expected an ok result: $js")
+        assertTrue(js.contains("text: actual"), "expected the read-back in the result: $js")
+        assertTrue(js.contains("maxLength: maxLen > 0 ? maxLen : -1"), "expected maxlength in the result: $js")
+    }
+
+    // -------------------------------------------------------------------------
+    // fill read-back verification
+    // -------------------------------------------------------------------------
+
+    @Test
+    @DisplayName("fillVerificationError accepts a matching write")
+    fun fillVerificationErrorAcceptsAMatchingWrite() {
+        assertNull(Browser4WebDriver.fillVerificationError("#e", "hello", "hello", true))
+    }
+
+    @Test
+    @DisplayName("fillVerificationError ignores the editor's trailing newline")
+    fun fillVerificationErrorIgnoresTrailingWhitespace() {
+        // Rich editors append a newline/zero-width space; that is not a mismatch.
+        assertNull(Browser4WebDriver.fillVerificationError("#e", "hello", "hello\n", true))
+        assertNull(Browser4WebDriver.fillVerificationError("#e", "a\r\nb", "a\nb\n", true))
+    }
+
+    @Test
+    @DisplayName("fillVerificationError reports a write the page dropped, even without verify")
+    fun fillVerificationErrorReportsADroppedWrite() {
+        val error = Browser4WebDriver.fillVerificationError("#composer", "hello", "", false)
+
+        assertNotNull(error)
+        assertTrue(error!!.startsWith("fill: [#composer] is still empty after writing 5 character(s)"), error)
+        assertTrue(error.contains("snapshot"), "the remedy must point at re-reading the page: $error")
+    }
+
+    @Test
+    @DisplayName("fillVerificationError only compares the whole content when verify is set")
+    fun fillVerificationErrorComparesOnlyWhenVerifyIsSet() {
+        assertNull(Browser4WebDriver.fillVerificationError("#e", "hello", "hell", false))
+
+        val error = Browser4WebDriver.fillVerificationError("#e", "hello", "hell", true)
+        assertNotNull(error)
+        assertTrue(error!!.startsWith("fill: verification failed"), error)
+        assertTrue(error.contains("expected (suffix): ...hello"), error)
+        assertTrue(error.contains("actual   (suffix): ...hell"), error)
+    }
+
     // -------------------------------------------------------------------------
     // selectOption target probe
     // -------------------------------------------------------------------------

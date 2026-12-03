@@ -600,6 +600,27 @@ function cmdSync(args) {
   }
 
   // ── 1. Maven pom.xml files ──────────────────────────────────────────
+  // The PDK BOM property is repaired *before* Maven runs: versions:set must
+  // be able to build the model, and a stale pin makes the PDK's own
+  // dependencyManagement import an unresolvable BOM, so the whole reactor
+  // fails to load (`Non-resolvable import POM: browser4-pdk-bom:...`).
+  if (!checkOnly) {
+    if (dryRun) {
+      for (const pomPath of findFiles(REPO_ROOT, "pom.xml", 8)) {
+        const match = readFileSync(pomPath, "utf-8").match(
+          /<browser4\.pdk\.bom\.version>([^<]*)<\/browser4\.pdk\.bom\.version>/
+        );
+        if (match && match[1].trim() !== version) {
+          console.log(
+            `  [DRY-RUN] ${relative(REPO_ROOT, pomPath)} browser4.pdk.bom.version: ${match[1].trim()} -> ${version}`
+          );
+        }
+      }
+    } else {
+      setPdkBomVersionProperty(version);
+    }
+  }
+
   if (!checkOnly) {
     if (!dryRun) {
       const isWindows = process.platform === "win32";
@@ -732,6 +753,44 @@ function setPomTag(expectedTag) {
 }
 
 /**
+ * Rewrite the `<browser4.pdk.bom.version>` property in every pom that pins it.
+ *
+ * `mvn versions:set` rewrites <version> elements only, so this property kept
+ * the previous SNAPSHOT after a bump and the Docker build failed with
+ *   Non-resolvable import POM: ai.platon.pulsar:browser4-pdk-bom:pom:<old>-SNAPSHOT
+ * (v4.17.3, 2026-12-03; the same drift was patched by hand for v4.17.1 and
+ * v4.17.2).  Keeping the bump and the check in one tool is what stops a green
+ * `version.mjs check` from shipping a red release.
+ *
+ * Returns the list of rewritten files (empty when everything was current).
+ */
+function setPdkBomVersionProperty(newVersion) {
+  const pattern = /<browser4\.pdk\.bom\.version>([^<]*)<\/browser4\.pdk\.bom\.version>/;
+  const rewritten = [];
+  for (const pomPath of findFiles(REPO_ROOT, "pom.xml", 8)) {
+    const content = readFileSync(pomPath, "utf-8");
+    const match = content.match(pattern);
+    if (!match) continue;
+    const current = match[1].trim();
+    if (current === newVersion) continue;
+    writeFileSync(
+      pomPath,
+      content.replace(
+        pattern,
+        `<browser4.pdk.bom.version>${newVersion}</browser4.pdk.bom.version>`
+      )
+    );
+    const rel = relative(REPO_ROOT, pomPath);
+    console.log(`  Updated ${rel} browser4.pdk.bom.version: ${current} -> ${newVersion}`);
+    rewritten.push(rel);
+  }
+  if (rewritten.length === 0) {
+    console.log("  No pom pins browser4.pdk.bom.version; nothing to sync.");
+  }
+  return rewritten;
+}
+
+/**
  * Tags that end a pom's project header.  `<groupId>/<artifactId>/<version>`
  * must appear before the first of them; anything after is a dependency, a
  * plugin or a property whose `<version>` has nothing to do with the project
@@ -792,6 +851,16 @@ function readPomFacts(pomPath) {
         !d.version.includes("${")
     );
 
+  // The one <properties> entry that pins an in-repo artifact version.
+  // browser4-pdk's pom imports its own BOM through this property instead of
+  // ${project.version} (Maven interpolates that against the child plugin), and
+  // `mvn versions:set` rewrites <version> elements — never properties. Left
+  // stale it makes the Docker build import a BOM coordinate that does not
+  // exist; that is how the v4.17.3 release died on 2026-12-03, and the same
+  // drift had to be patched by hand for v4.17.1 and v4.17.2.
+  const propertiesBlock = (content.match(/<properties>([\s\S]*?)<\/properties>/) || ["", ""])[1];
+  const pdkBomVersion = first(propertiesBlock, "browser4.pdk.bom.version");
+
   return {
     relPath: relative(REPO_ROOT, pomPath),
     artifactId: first(header, "artifactId"),
@@ -799,6 +868,7 @@ function readPomFacts(pomPath) {
     parent,
     modules,
     dependencyVersions,
+    pdkBomVersion,
   };
 }
 
@@ -855,6 +925,10 @@ function collectReactorPoms() {
  *      same drift reached the Docker build this way: browser4-pdk-bom still
  *      pinned the behavior artifacts at 4.16.1-SNAPSHOT, and every plugin
  *      inheriting that BOM resolved the old version.
+ *   4. a <properties> entry that pins the PDK BOM version
+ *      (browser4.pdk.bom.version) must equal expectedVersion — `mvn
+ *      versions:set` does not rewrite properties, so it is the one version
+ *      that survives a bump unchanged.
  *
  * External parents (e.g. the upstream pulsar parent) are not versioned here —
  * they follow the parent BOM.
@@ -921,6 +995,19 @@ function checkPomVersions(expectedVersion) {
       problems.push({
         relPath: f.relPath,
         message: `in-repo dependency pinned to ${[...new Set(stalePins)].join(", ")} (expected ${expectedVersion})`,
+      });
+    }
+    // 4. a <properties> entry pinning the PDK BOM version.  It is invisible to
+    //    every <version> check above, and a stale value fails the Docker build
+    //    late — after the artifact jobs — with "Non-resolvable import POM".
+    if (
+      f.pdkBomVersion &&
+      !f.pdkBomVersion.includes("${") &&
+      f.pdkBomVersion !== expectedVersion
+    ) {
+      problems.push({
+        relPath: f.relPath,
+        message: `property browser4.pdk.bom.version is ${f.pdkBomVersion} (expected ${expectedVersion})`,
       });
     }
   }
@@ -1123,14 +1210,16 @@ async function cmdBump(args) {
     console.log(`  1. Update VERSION file: '${snapshotVersion}' -> '${nextSnapshot}'`);
     console.log(`  2. Run Maven versions:set -DnewVersion=${nextSnapshot} on all modules`);
     console.log(`  3. Update root pom.xml <tag>: 'v${version}' -> 'v${nextVersion}'`);
-    console.log("  4. git add .");
-    console.log(`  5. git commit -m 'Bump version to v${nextVersion}'`);
-    console.log("  6. git push");
+    console.log(`  4. Update <browser4.pdk.bom.version> in browser4-pdk/pom.xml; '${snapshotVersion}' -> '${nextSnapshot}'`);
+    console.log("  5. git add .");
+    console.log(`  6. git commit -m 'Bump version to v${nextVersion}'`);
+    console.log("  7. git push");
     console.log("");
     console.log("Files that would be modified:");
     console.log("  - VERSION");
     console.log("  - pom.xml (root: <tag> update)");
     console.log("  - pom.xml (all modules: <version> update via Maven)");
+    console.log("  - browser4-pdk/pom.xml (<browser4.pdk.bom.version> property)");
     console.log("==================================");
     process.exit(0);
   }
@@ -1183,6 +1272,10 @@ async function cmdBump(args) {
   // Update root pom.xml <tag> (read actual value first so a drifted tag
   // cannot silently fail to update).
   setPomTag(`v${nextVersion}`);
+
+  // mvn versions:set leaves <properties> alone — sync the PDK BOM pin here or
+  // the Docker build imports a BOM that was never published.
+  setPdkBomVersionProperty(nextSnapshot);
 
   // Confirm and commit
   const comment = `Bump version to v${nextVersion}`;

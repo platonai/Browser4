@@ -54,7 +54,7 @@ class B4CliToolExecutor(
     private val backendBaseUrl: String? = null,
     private val cliProcessManager: CliProcessManager = CliProcessManager(CliBinaryResolver()),
     /** Yield window before a long command escalates to a background job. */
-    private val jobYieldMs: Long = 10_000,
+    private val jobYieldMs: Long = 30_000,
     /**
      * The access policy in force for the current task, used to decide whether `b4.run`
      * may reach outside the agent workspace (D4). A supplier because the policy is
@@ -135,7 +135,7 @@ class B4CliToolExecutor(
                 ToolSpec.Arg(
                     "stdin", "String", "null",
                     "Payload for a command that reads stdin (`eval --stdin`, " +
-                        "`htmlsnapshot inspect --stdin`, `fs write --stdin`, `batch --json`).",
+                        "`htmlsnapshot inspect --stdin`, `fs write --stdin`).",
                 ),
                 ToolSpec.Arg("timeoutSeconds", "Long", "300"),
                 ToolSpec.Arg("workingDir", "String", "null"),
@@ -163,8 +163,7 @@ class B4CliToolExecutor(
                 "text is still PowerShell syntax — quote @file references ('@query.sql' — an " +
                 "unquoted @file is PowerShell splatting) and do not use cmd.exe syntax " +
                 "(dir /b, %VAR%). " +
-                "Several commands in one call: see `b4.batch`, which saves one process and one " +
-                "MCP round trip per command. " +
+                "Several commands in one call: write a script (see MULTI-STEP). " +
                 "Keep one round to roughly 8 tool calls: a round that runs past the per-round cap " +
                 "is cut mid-flight, everything that lived only in the conversation is lost, and " +
                 "the continuation only sees a summary — write collected rows to .b4scratch/ as " +
@@ -178,57 +177,29 @@ class B4CliToolExecutor(
                 "`wait --selector <css> --timeout <ms>`, `wait --fn '<expr>' --timeout <ms>`, or " +
                 "poll with short evals. Pass timeoutSeconds for longer non-eval commands, or " +
                 "split a long batch (20 pages in 4 batches of 5). " +
-                "BATCH MODE: `b4.run` supports the CLI's `batch` command for chaining multiple " +
-                "DOM operations in one call — e.g. `b4.run(args=\"batch 'goto https://example.com' " +
-                "'eval --file .b4scratch/extract.js'\")`. " +
-                "Batch subcommands MUST NOT include --server, -s/--session, or nested batch. " +
-                "For multi-step workflows spanning many pages (e.g. scrape 20 product detail pages), " +
-                "prefer writing a short Python driver script in .b4scratch/ that calls browser4-cli " +
-                "via subprocess, rather than 20 separate b4.run invocations. " +
+                "MULTI-STEP: a repeatable sequence belongs in a script — write one into the " +
+                "workspace (`.b4scratch/run.ps1` / `.sh`) with coding.write, run it once with " +
+                "coding.shell, and it can branch on an earlier step's output and retry; a fixed " +
+                "command list cannot. The CLI's `batch` subcommand is deprecated (it still runs, " +
+                "but is no longer advertised and says so on stderr). " +
+                "BULK COLLECTION: for more than a page or two of the same shape, use ONE `crawl` " +
+                "(`crawl --seed-file urls.txt -d 0 --sql @q.sql --format csv -o rows.csv --refresh`) " +
+                "or `swarm` call — the engine loads the pages in parallel and returns the rows " +
+                "directly. Do NOT collect page by page: one `eval` per page, and a Python driver " +
+                "that shells out to browser4-cli per page, are both far slower and lose everything " +
+                "at the next round cap. " +
+                "PUBLISHING: `snapshot -v 0` → `fill <ref> <text>` → `click <submit-ref>`, then read " +
+                "the resulting page URL immediately — the permalink is the success signal, not a " +
+                "toast scan and not a re-opened profile page. Do not hand-write framework state with " +
+                "`eval`: `fill` already writes through a React value tracker and rich-text editors. " +
                 "Commands that finish quickly return their result directly; commands still " +
-                "running after ~10s return a '[job: <id>]' handle — poll with b4.status(id=...), " +
+                "running after ~30s return a '[job: <id>]' handle — poll with b4.status(id=...), " +
                 "wait with b4.wait(id=..., timeoutSeconds=...), or cancel with b4.kill(id=...). " +
                 "NOTE: 'agent run', 'agent-run', and 'act' subcommands are blocked " +
                 "to prevent nested agent spawning. " +
                 "CHANNEL SELECTION: in a browsing task b4.run is refused (CHANNEL_NOT_SELECTED) " +
                 "until b4.selectChannel(command=..., reason=...) has chosen the browser channel; " +
                 "`attach` and `open` are reachable only through b4.selectChannel, never from here."
-        )
-        toolSpec["batch"] = ToolSpec(
-            domain = domain, method = "batch",
-            arguments = listOf(
-                ToolSpec.Arg(
-                    name = "commands", type = "String",
-                    description = "Commands separated by newlines, one CLI command per line " +
-                        "(same syntax as b4.run's args).",
-                ),
-                ToolSpec.Arg("bail", "Boolean", "false", "Stop at the first failing command."),
-                ToolSpec.Arg("timeoutSeconds", "Long", "300"),
-                ToolSpec.Arg("workingDir", "String", "null"),
-            ),
-            returnType = "String",
-            description = "Run SEVERAL browser4-cli commands in ONE call — the cheap way to do " +
-                "a short scripted sequence (`click`, `type`, `snapshot`, …). Each command costs a " +
-                "process start plus an MCP round trip (~0.2-0.5 s); a batch pays that once. " +
-                "Example: b4.batch(commands=\"goto https://example.com\\nsnapshot -v 0\\n" +
-                "click e12\"). Commands run in order on the client, one backend call per step; " +
-                "every step's output is returned, a failing step is reported as " +
-                "`Batch command N failed (<command>): <reason>`, the batch then continues unless " +
-                "bail=true, and the exit code is 5 when at least one step failed. " +
-                "STEPS ARE PAGE/DOM ACTIONS plus `goto`. Session and harness commands are refused " +
-                "by the CLI in batch mode (`open`, `close`, `attach`, cookie/storage/state, " +
-                "snapshot-file, network, crawl/agent/…), so a batch cannot start a browser: bind " +
-                "one first with b4.selectChannel(command=\"open …\" or \"attach …\", reason=...), " +
-                "then batch the actions on it (or make `goto <url>` the first step when a page is " +
-                "already up). Like b4.run, a batch is refused (CHANNEL_NOT_SELECTED) until the " +
-                "task's browser channel is selected. " +
-                "TRADE-OFF: you get every step's output, but you cannot adapt between steps — " +
-                "a command whose arguments depend on what an earlier command returned must stay " +
-                "a separate b4.run call. A step cannot use `--stdin` (stdin carries the command " +
-                "list): put step payloads in a file (`eval --file x.js`) or quote them inline. " +
-                "The same refusals as b4.run apply, per step: lifecycle/installation commands, " +
-                "`code`/`tool call`/`plugin` under a narrowed preset, and paths outside the " +
-                "workspace are rejected before any step runs, and the message names the step."
         )
         toolSpec["status"] = ToolSpec(
             domain = domain, method = "status",
@@ -242,7 +213,7 @@ class B4CliToolExecutor(
             domain = domain, method = "wait",
             arguments = listOf(
                 ToolSpec.Arg("id", "String"),
-                ToolSpec.Arg("timeoutSeconds", "Long", "60"),
+                ToolSpec.Arg("timeoutSeconds", "Long", "120"),
             ),
             returnType = "String",
             description = "Block (up to timeoutSeconds) for a cli job to finish; returns the job's " +
@@ -290,7 +261,7 @@ class B4CliToolExecutor(
                 "with the task and pick the channel that meets the task's login needs at the lowest " +
                 "effective interference level. `command` is `reuse` (stay on the session the task " +
                 "was given — no browser is attached or opened), `attach …` or `open …`; `reason` is " +
-                "the audit record of the choice. Until a call succeeds, b4.run and b4.batch are " +
+                "the audit record of the choice. Until a call succeeds, b4.run is " +
                 "refused (CHANNEL_NOT_SELECTED) except read-only probes and `close`. A failed " +
                 "command does not unlock them and its error is returned as is: fix the command and " +
                 "call again. `attach` and `open` run ONLY through this tool — for the first choice " +
@@ -347,33 +318,6 @@ class B4CliToolExecutor(
                     invalidateChannelEnvironmentCache()
                 }
                 result
-            }
-            "batch" -> {
-                validateArgs(
-                    args,
-                    allowed = setOf("commands", "bail", "timeoutSeconds", "workingDir"),
-                    required = setOf("commands"),
-                    functionName,
-                )
-                val commands = batchCommandLines(paramString(args, "commands", functionName)!!)
-                require(commands.isNotEmpty()) {
-                    "Parameter 'commands' for batch must contain at least one command line"
-                }
-                val bail = paramBool(args, "bail", functionName, required = false, default = false) ?: false
-                val shell = receiver as CodingAgentShell
-                // Same guards as b4.run, one step at a time: a batch must not become a way
-                // to reach a command the single-command path refuses. The refusal names the
-                // step, and nothing runs when one is refused.
-                commands.forEachIndexed { index, commandLine ->
-                    batchStepRefusal(index, commandLine, shell)?.let { return it }
-                }
-                val timeout = paramLong(args, "timeoutSeconds", functionName, required = false, default = 300L) ?: 300L
-                val explicitWorkingDir = paramString(args, "workingDir", functionName, required = false, default = null)
-                val cliArgs = if (bail) "batch --json --bail" else "batch --json"
-                // E-2: the command list travels on stdin, so the command line stays the
-                // constant `batch --json` — no per-step quoting, no shell, and one process
-                // for the whole sequence.
-                launch(shell, cliArgs, commandsAsBatchJson(commands), timeout, explicitWorkingDir, "batch")
             }
             "selectChannel" -> {
                 validateArgs(
@@ -434,7 +378,7 @@ class B4CliToolExecutor(
             "wait" -> {
                 validateArgs(args, allowed = setOf("id", "timeoutSeconds"), required = setOf("id"), functionName)
                 val id = paramString(args, "id", functionName)!!
-                val timeout = paramLong(args, "timeoutSeconds", functionName, required = false, default = 60L) ?: 60L
+                val timeout = paramLong(args, "timeoutSeconds", functionName, required = false, default = 120L) ?: 120L
                 val result = jobRegistry.await(id, timeout * 1000)
                 if (result != null) {
                     // The terminal state decides how to read the text: a COMPLETED job's
@@ -495,12 +439,13 @@ class B4CliToolExecutor(
     /**
      * Resolve the working directory and run one CLI invocation with job escalation.
      *
-     * Shared by `run` and `batch` so both get the same cwd binding, the same
-     * long-command behaviour and the same failure classification — a second copy
-     * of this logic is how the cwd note below stops being true for one of them.
+     * Every `b4.run` goes through here — including a `batch --json` whose command list
+     * arrived on stdin — so all of them get the same cwd binding, the same long-command
+     * behaviour and the same failure classification; a second copy of this logic is how
+     * the cwd note below stops being true for one of them.
      *
      * @param stdin payload for the child's stdin, or null to close it (EOF)
-     * @param method `run` / `batch`, used for the `b4.<method> [fail]` first line
+     * @param method the b4 method name, used for the `b4.<method> [fail]` first line
      * @param awaitFully wait for the command's whole timeout instead of escalating to a job
      *   after the yield window (the channel-selection call: its outcome must be known before
      *   the gate can open, so a `[job: …]` handle is of no use there)
@@ -578,7 +523,7 @@ class B4CliToolExecutor(
     }
 
     /**
-     * Show the CLI's `[timing]` line in `b4.run`/`b4.batch` output.
+     * Show the CLI's `[timing]` line in `b4.run` output.
      *
      * Off by default: it is three numbers about the harness, not about the page,
      * and it would ride along in every result. `-Dbrowser4.agent.b4.timing=true`
@@ -588,7 +533,12 @@ class B4CliToolExecutor(
         System.getProperty(B4_TIMING_PROPERTY)?.trim().equals("true", ignoreCase = true)
 
     /**
-     * Refusal for a step of a batch — same guards as `b4.run`, naming the step.
+     * Refusal for a step of a `batch --json` payload — same guards as `b4.run`, naming the step.
+     *
+     * The CLI's `batch` command is deprecated (it still runs, but it is not advertised in
+     * `--help`, the quick reference, the skill docs or the agent prompt), so this guard is
+     * what keeps the still-supported shape from becoming a way around the single-command
+     * refusals. It stays until the command itself is removed.
      *
      * The result carries [PermissionAudit]'s own envelope, because that is what makes
      * a refusal render as `[fail]` (`ToolOutcome.isRefusal` matches the *leading*
@@ -605,7 +555,7 @@ class B4CliToolExecutor(
             ?: return null
         val reason = stepRefusal.lineSequence().firstOrNull { it.isNotBlank() } ?: stepRefusal
         return PermissionAudit.format(
-            tool = "b4.batch",
+            tool = "b4.run",
             code = PermissionAudit.CODE_COMMAND_NOT_ALLOWED,
             detail = "command ${index + 1} ($commandLine) was refused: $reason",
             hint = "nothing ran: fix or drop that command and re-send the batch",
@@ -613,11 +563,10 @@ class B4CliToolExecutor(
     }
 
     /**
-     * Guard a `b4.run` whose payload is on stdin.
+     * Guard the steps of a `batch --json` payload carried on `b4.run`'s stdin.
      *
-     * `b4.run(args="batch --json", stdin="…")` is the same capability as
-     * `b4.batch`, so the steps it carries must pass the same checks: without this,
-     * moving a command list from `args` to `stdin` would hide `stop` or `install`
+     * The command line is always the constant `batch --json`, so nothing else can see
+     * the steps: without this, a command list on `stdin` would hide `stop` or `install`
      * from [b4CliLifecycleRefusal]. A payload that is not a command list cannot run
      * anything (the CLI rejects it), so it is left to the CLI's own error.
      */
@@ -685,7 +634,8 @@ class B4CliToolExecutor(
     }
 
     /**
-     * The channel-selection gate for one `b4.run` / `b4.batch` command of the current task.
+     * The channel-selection gate for one `b4.run` command (including a `batch --json` payload
+     * on its stdin) of the current task.
      *
      * Decides only when a task has the gate armed: without one (a coding task, the switch
      * turned off, a chat session) nothing is refused, which is why the armed state — not the
@@ -848,30 +798,8 @@ internal fun b4FailureText(method: String, reason: String, detail: String = ""):
     if (detail.isNotBlank()) append('\n').append(detail.trim())
 }
 
-/** System property that puts the CLI's `[timing]` line into `b4.run`/`b4.batch` output. */
+/** System property that puts the CLI's `[timing]` line into `b4.run` output. */
 internal const val B4_TIMING_PROPERTY = "browser4.agent.b4.timing"
-
-/**
- * Split `b4.batch`'s `commands` argument into one command line per step.
- *
- * Newline-separated is the whole format — the model writes a short sequence, not
- * a serialization. Empty lines are dropped, and a leading list marker (`- `, `* `,
- * `1. `) is stripped because models routinely bullet a list they were asked to
- * write as lines; without this, `- goto https://x` would reach the CLI and fail on
- * an unknown command name.
- */
-internal fun batchCommandLines(raw: String): List<String> =
-    raw.lines()
-        .map { it.trim() }
-        .map { it.replace(LEADING_LIST_MARKER, "") }
-        .filter { it.isNotEmpty() }
-
-/** `- `, `* `, `• ` or `1. ` in front of a bulleted command line. */
-private val LEADING_LIST_MARKER = Regex("""^(?:[-*•]|\d+[.)])\s+""")
-
-/** Encode [commands] as the JSON array `batch --json` reads from stdin. */
-internal fun commandsAsBatchJson(commands: List<String>): String =
-    pulsarObjectMapper().writeValueAsString(commands)
 
 /**
  * The command lines of a `batch --json` payload, or null when [payload] is not one.
@@ -965,8 +893,8 @@ internal fun classifyCliResult(
         if (result.timedOut) {
             add(
                 "the command did not finish in ${result.durationMs}ms: raise timeoutSeconds " +
-                    "(max 600), or use `batch` to chain DOM operations in fewer calls " +
-                    "(e.g. `batch 'goto ...' 'eval --file ...'`)"
+                    "(max 600), or split the work into shorter commands (or one script) that " +
+                    "each finish sooner"
             )
         }
         if (result.exitCode != null && result.exitCode != 0 && looksLikeMissingPath(text)) {
@@ -1281,7 +1209,7 @@ internal fun b4CliPolicyRefusal(args: String, policy: AgentAccessPolicy): String
  * Per-task state of the browser channel-selection gate.
  *
  * A browsing task picks the browser channel it drives with `b4.selectChannel` before
- * `b4.run` / `b4.batch` may run anything but read-only probes ([b4CliChannelRefusal]). The
+ * `b4.run` may run anything but read-only probes ([b4CliChannelRefusal]). The
  * task runner arms one instance when the task starts and clears it when the task ends: the
  * companion agent is shared, so a previous task's choice must never unlock the next one.
  *
@@ -1491,7 +1419,8 @@ internal fun channelSelectionFailureAnnotation(failureText: String): String {
 private val B4_PROGRAM_NAMES = setOf("browser4-cli", "b4w", "b4")
 
 /**
- * Refuse a `b4.run` / `b4.batch` step that must not run before the task selected its browser
+ * Refuse a `b4.run` step (or a step of the `batch --json` payload on its stdin) that must not
+ * run before the task selected its browser
  * channel.
  *
  * Why: the first `b4.run("goto …")` of a task used to launch a fresh headless Chrome on the
@@ -1574,7 +1503,7 @@ internal fun b4CliChannelRefusal(args: String, selection: ChannelSelection?): St
             "'${invocations.firstOrNull()?.command ?: args.trim()}' … cannot run yet",
         hint = "call b4.selectChannel(command=…, reason=…) first, then one command per b4.run call — " +
             "a chain (`;`, `&`, `|` or `( … )`) hides its later commands from the gate, so it is " +
-            "refused until the channel is selected; b4.batch is the way to run several commands",
+            "refused until the channel is selected; a `batch --json` command list on b4.run's stdin runs several commands",
     )
 }
 

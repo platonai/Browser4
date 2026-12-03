@@ -71,9 +71,6 @@ class B4CliChannelGuardTest {
         return h.executor.callFunctionOn("b4", "run", arguments, shell) as String
     }
 
-    private suspend fun batch(h: Harness, commands: String): String =
-        h.executor.callFunctionOn("b4", "batch", mapOf("commands" to commands), shell) as String
-
     private suspend fun select(h: Harness, command: String, reason: String = "why this channel"): String =
         h.executor.callFunctionOn("b4", "selectChannel", mapOf("command" to command, "reason" to reason), shell) as String
 
@@ -239,14 +236,19 @@ class B4CliChannelGuardTest {
     }
 
     @Test
-    @DisplayName("a batch is refused before a selection, naming the step")
-    fun batchIsRefusedBeforeSelection() = runBlocking {
+    @DisplayName("a stdin batch is refused before a selection, naming the step")
+    fun stdinBatchIsRefusedBeforeSelection() = runBlocking {
         val h = harness()
         try {
-            val r = batch(h, "goto https://example.com\nsnapshot -v 0")
-            assertTrue(r.contains("command 1 (goto https://example.com)"), r)
+            val r = run(
+                h,
+                "batch --json",
+                stdin = """["goto https://example.com","snapshot -v 0"]""",
+            )
+            // Before a selection the whole `batch` command is refused by the command gate, so
+            // the step list is never parsed; the refusal names the command that must wait.
+            assertTrue(r.contains("'batch' cannot run yet"), r)
             assertTrue(r.contains(PermissionAudit.CODE_CHANNEL_NOT_SELECTED), r)
-            assertTrue(r.contains("nothing ran"), r)
             coVerify(exactly = 0) { h.manager.run(any(), any(), any()) }
         } finally {
             h.close()
@@ -254,14 +256,18 @@ class B4CliChannelGuardTest {
     }
 
     @Test
-    @DisplayName("a batch step that binds a browser is refused after a selection too")
-    fun batchStepBindingIsRefusedAfterSelection() = runBlocking {
+    @DisplayName("a stdin batch step that binds a browser is refused after a selection too")
+    fun stdinBatchStepBindingIsRefusedAfterSelection() = runBlocking {
         val state = ChannelSelectionState().apply { selection = selected }
         val h = harness(state)
         try {
-            val r = batch(h, "goto https://example.com\nopen --headless https://example.com")
+            val r = run(
+                h,
+                "batch --json",
+                stdin = """["goto https://example.com","open --headless https://example.com"]""",
+            )
             assertTrue(r.contains("command 2 (open --headless https://example.com)"), r)
-            assertTrue(r.contains("b4.selectChannel"), r)
+            assertTrue(r.contains(PermissionAudit.CODE_COMMAND_NOT_ALLOWED), r)
             coVerify(exactly = 0) { h.manager.run(any(), any(), any()) }
         } finally {
             h.close()

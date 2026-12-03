@@ -74,6 +74,9 @@
           <code>pwsh ./b4w.ps1 open https://example.com</code><span data-i18n="backend.reason3">）即可拉起默认的</span>
           <code>18182</code><span data-i18n="backend.reason4">端口。</span>
         </div>
+        <!-- The settings dialog no longer carries a backend-address field, so an address
+             that is up but wrong is fixed in the address bar, where the failure is visible. -->
+        <div class="hint" data-i18n-html="true" data-i18n="backend.address_hint">地址不对？在地址栏后面加上 <code>?backend=http://主机:端口</code> 再打开本页。</div>
         <div class="actions">
           <button id="retryBackendBtn" type="button" class="btn small" data-i18n="backend.retry">重新检测</button>
           <button id="closeBannerBtn" type="button" class="btn small ghost" data-i18n="backend.ignore">先不管</button>
@@ -105,7 +108,10 @@
         <div id="liveNote" class="live-note" aria-live="polite" data-i18n="run.live_note.no_task">还没有任务。在下面写一句话就开始。</div>
         <div id="heartbeat" class="heartbeat"></div>
 
-        <div id="steps" class="steps" role="log" data-i18n-aria="run.steps.aria">
+        <!-- The log reads intent-first, and that is now the only view: the `hide-toolcalls`
+             class is permanent, so each intent card folds its own tool calls and one group
+             can be opened at a time (see `attachToGroup` in agent.js). -->
+        <div id="steps" class="steps hide-toolcalls" role="log" data-i18n-aria="run.steps.aria">
           <div id="stepsEmpty" class="empty">
             <div class="empty-icon" aria-hidden="true">🤖</div>
             <p><b data-i18n="run.empty.title">它会在浏览器里替你做。</b></p>
@@ -254,41 +260,17 @@
   </div>
 </div>
 
+<!-- Settings: exactly the three picks that outlive one submission — the model a task runs
+     on, how hard it may think, and how this page looks.  Everything else is reachable
+     without a dialog: the session from the sidebar (or `?session=`), the backend address
+     from the origin the page is served from (or `?backend=`), an earlier task from
+     `?task=`, and the run view is fixed at the intent-first default. -->
 <dialog id="settingsDialog" class="settings" aria-labelledby="settingsTitle">
   <div class="settings-head">
     <h2 id="settingsTitle" data-i18n="settings.title">设置</h2>
     <button id="closeSettingsBtn" type="button" class="btn small ghost" data-i18n="settings.close">关闭</button>
   </div>
   <div class="adv-grid">
-    <label><span data-i18n="settings.current_session">当前会话：</span><span id="sessionLabel" class="mono"></span>
-      <span class="hint" data-i18n-html="true" data-i18n="settings.session_hint">同一会话会记住上文；终端里可以用 <code>-s &lt;会话&gt;</code> 复用</span>
-      <div class="input-row">
-        <input id="sessionInput" type="text" class="mono" autocomplete="off" spellcheck="false">
-        <button id="copySessionBtn" type="button" class="btn small ghost" data-i18n="settings.copy">复制</button>
-        <button id="newSessionBtn" type="button" class="btn small ghost" data-i18n="settings.new_session">新会话</button>
-      </div>
-    </label>
-    <label><span data-i18n="settings.backend">后端地址：</span><span class="hint" data-i18n-html="true" data-i18n="settings.backend_hint">默认本机 <code>18182</code>；用 <code>file://</code> 打开本页时才需要改</span>
-      <div class="input-row">
-        <input id="backendInput" type="url" class="mono" autocomplete="off" spellcheck="false">
-        <button id="saveBackendBtn" type="button" class="btn small ghost" data-i18n="settings.save">保存并检测</button>
-      </div>
-    </label>
-    <label><span data-i18n="settings.load_task">查看已有任务：</span><span class="hint" data-i18n-html="true" data-i18n="settings.load_task_hint">粘贴 <code>agent run</code> 打印的任务 ID，可以看它的实时步骤</span>
-      <div class="input-row">
-        <input id="taskIdInput" type="text" class="mono" data-i18n-placeholder="settings.task_placeholder" autocomplete="off" spellcheck="false">
-        <button id="loadTaskBtn" type="button" class="btn small ghost" data-i18n="settings.view">查看</button>
-      </div>
-    </label>
-    <label><span data-i18n="settings.theme">界面外观：</span><span class="hint" data-i18n="settings.theme_hint">跟随系统时，系统切换深浅色这里会立刻跟上；选择会记住</span>
-      <div class="input-row">
-        <select id="themeSelect" class="mono">
-          <option value="auto" data-i18n="settings.theme.auto">跟随系统</option>
-          <option value="light" data-i18n="settings.theme.light">浅色</option>
-          <option value="dark" data-i18n="settings.theme.dark">深色</option>
-        </select>
-      </div>
-    </label>
     <!-- Model / reasoning picks: the same pair the composer carries, repeated here because
          the composer hides its pickers while a task runs.  Both mirrors write the same
          storage keys, so whichever is used last wins for the next submission. -->
@@ -302,25 +284,19 @@
     <label><span data-i18n="settings.effort">推理强度：</span><span class="hint" data-i18n="settings.effort_hint">thinking 强度，仅支持的模型生效；不选则由模型决定</span>
       <div class="input-row">
         <select id="settingsEffortSelect" autocomplete="off"></select>
-        <button id="settingsLlmReset" type="button" class="btn small ghost" data-i18n-title="settings.effort.reset.title" data-i18n="settings.effort.reset">还原默认</button>
+        <button id="settingsLlmReset" type="button" class="btn small ghost" data-i18n-title="llm.resetall.title" data-i18n="llm.resetall">全部还原</button>
       </div>
     </label>
-    <div class="adv-group">
-      <div class="adv-group-title" data-i18n="settings.run_display">执行过程显示</div>
-      <label class="switch" data-i18n-title="settings.intent.title">
-        <input type="checkbox" id="intentToggle" checked> <span data-i18n="settings.intent">下一步意图</span>
-        <span class="toggle-hint" data-i18n="settings.intent.hint">(关闭省 token)</span>
-      </label>
-      <label class="switch" data-i18n-title="settings.tool.title"><input type="checkbox" id="toolToggle"> <span data-i18n="settings.tool">工具调用</span></label>
-      <label class="switch" data-i18n-title="settings.verbose.title"><input type="checkbox" id="verboseToggle"> <span data-i18n="settings.verbose">技术细节</span></label>
-      <label class="switch" data-i18n-title="settings.autoscroll.title"><input type="checkbox" id="autoScroll" checked> <span data-i18n="settings.autoscroll">自动滚动</span></label>
-    </div>
+    <label><span data-i18n="settings.theme">界面外观：</span><span class="hint" data-i18n="settings.theme_hint">跟随系统时，系统切换深浅色这里会立刻跟上；选择会记住</span>
+      <div class="input-row">
+        <select id="themeSelect" class="mono">
+          <option value="auto" data-i18n="settings.theme.auto">跟随系统</option>
+          <option value="light" data-i18n="settings.theme.light">浅色</option>
+          <option value="dark" data-i18n="settings.theme.dark">深色</option>
+        </select>
+      </div>
+    </label>
   </div>
-  <p class="note" data-i18n-html="true" data-i18n="settings.note_html">
-    <b>不会弹逐项审批。</b>这个页面按「无人值守」方式提交：写文件、跑命令会按后端的
-    <code>browser4.agent.access.unattended</code> 策略直接执行（默认 full，仍受工作区边界和受保护路径约束）。
-    想让每一步敏感操作都由你确认，请用终端 <code>agent run -i</code> 的 <code>/approve</code>。
-  </p>
 </dialog>
 
 <!-- Generic confirm dialog — replaces window.confirm. 2-second auto-cancel so a stray

@@ -42,7 +42,7 @@ const boot = () => {
       'top.showcase': '📚 案例',
       'top.status': '📊 状态',
       'top.pages': '📸 截图',
-      'top.settings.title': '会话、后端地址与已有任务',
+      'top.settings.title': '任务模型、推理强度与界面外观',
       'top.settings': '⚙ 设置',
       'lang.title': '切换语言',
       'lang.zh': '中文',
@@ -54,6 +54,7 @@ const boot = () => {
       'backend.reason2': '（源码树用',
       'backend.reason3': '）即可拉起默认的',
       'backend.reason4': '端口。',
+      'backend.address_hint': '地址不对？在地址栏后面加上 <code>?backend=http://主机:端口</code> 再打开本页。',
       'backend.retry': '重新检测',
       'backend.ignore': '先不管',
       'run.toggle.title': '收起 / 展开执行过程',
@@ -131,41 +132,18 @@ const boot = () => {
       'dock.settings.title': '设置',
       'fd.examples.title': '推荐案例',
       'fd.examples.more': '📚 更多案例 →',
-      'fd.close.aria': '关闭',      'settings.title': '设置',
+      'fd.close.aria': '关闭',
+      'settings.title': '设置',
       'settings.close': '关闭',
-      'settings.current_session': '当前会话：',
-      'settings.session_hint': '同一会话会记住上文；终端里可以用 <code>-s &lt;会话&gt;</code> 复用',
-      'settings.copy': '复制',
-      'settings.new_session': '新会话',
-      'settings.backend': '后端地址：',
-      'settings.backend_hint': '默认本机 <code>18182</code>；用 <code>file://</code> 打开本页时才需要改',
-      'settings.save': '保存并检测',
-      'settings.load_task': '查看已有任务：',
-      'settings.load_task_hint': '粘贴 <code>agent run</code> 打印的任务 ID，可以看它的实时步骤',
-      'settings.task_placeholder': '例如 5b0c3f2a-…',
-      'settings.view': '查看',
+      'settings.model': '任务模型：',
+      'settings.model_hint': '选模型就确定了提供商；不选则跟随后端默认。只影响之后提交的任务',
+      'settings.effort': '推理强度：',
+      'settings.effort_hint': 'thinking 强度，仅支持的模型生效；不选则由模型决定',
       'settings.theme': '界面外观：',
       'settings.theme_hint': '跟随系统时，系统切换深浅色这里会立刻跟上；选择会记住',
       'settings.theme.auto': '跟随系统',
       'settings.theme.light': '浅色',
       'settings.theme.dark': '深色',
-      'settings.model': '任务模型：',
-      'settings.model_hint': '选模型就确定了提供商；不选则跟随后端默认。只影响之后提交的任务',
-      'settings.effort': '推理强度：',
-      'settings.effort_hint': 'thinking 强度，仅支持的模型生效；不选则由模型决定',
-      'settings.effort.reset': '还原默认',
-      'settings.effort.reset.title': '模型与推理强度一次性还原为后端默认',
-      'settings.run_display': '执行过程显示',
-      'settings.intent.title': '显示模型为下一步写的目的与动机；关闭可以节省 ~20% token 和步骤数',
-      'settings.intent': '下一步意图',
-      'settings.intent.hint': '(关闭省 token)',
-      'settings.tool.title': '展开每一次工具调用的参数与结果；默认折叠，只看意图，点意图卡片可以单独展开',
-      'settings.tool': '工具调用',
-      'settings.verbose.title': '显示步骤的原始技术细节（引擎事件、耗时等）',
-      'settings.verbose': '技术细节',
-      'settings.autoscroll.title': '出现新步骤时自动滚到底部',
-      'settings.autoscroll': '自动滚动',
-      'settings.note_html': '<b>不会弹逐项审批。</b>这个页面按「无人值守」方式提交：写文件、跑命令会按后端的 <code>browser4.agent.access.unattended</code> 策略直接执行（默认 full，仍受工作区边界和受保护路径约束）。想让每一步敏感操作都由你确认，请用终端 <code>agent run -i</code> 的 <code>/approve</code>。',
       'confirm.title': '确认',
       'confirm.cancel': '取消',
       'confirm.ok': '确认',
@@ -247,9 +225,6 @@ const boot = () => {
       'error.no_backend': '连不上后端 ',
       'error.task_no_result': '这个任务还没有结果（可能刚跑完或已过期）',
       'error.task_jump_failed': '切不到那个任务：',
-      'error.address_format': '后端地址要以 http:// 或 https:// 开头',
-      'error.no_task_id': '先粘贴 agent run 打印的任务 ID',
-      'error.busy_session': '运行中的任务属于旧会话；结束后再切换',
       'running': '正在执行…',
       'finished.done': '已做完',
       'finished.notdone': '未完成',
@@ -492,12 +467,9 @@ const boot = () => {
       'copy.failed': '复制失败，请手动选中',
       'copy.json_done': '结果 JSON 已复制',
       'copy.text_done': '结果文本已复制',
-      'copy.session_done': '会话 ID 已复制',
       'download.done': '已下载 {name}',
       'retry.no_text': '没有记住上次的任务文本',
       'retry.toast': '重跑：{text}',
-      'backend.toast.connected': '已连接到 {url}',
-      'backend.toast.unreachable': '连不上 {url}',
       'backend.toast.still_down': '还是连不上：看看终端里的后端是否启动',
     },
     en: {
@@ -519,7 +491,7 @@ const boot = () => {
       'top.showcase': '📚 Showcase',
       'top.status': '📊 Status',
       'top.pages': '📸 Screenshots',
-      'top.settings.title': 'Session, backend URL, and saved tasks',
+      'top.settings.title': 'Task model, reasoning effort, and appearance',
       'top.settings': '⚙ Settings',
       'lang.title': 'Switch language',
       'lang.zh': '中文',
@@ -531,6 +503,7 @@ const boot = () => {
       'backend.reason2': ' (in source tree use',
       'backend.reason3': ') to start the default',
       'backend.reason4': ' port.',
+      'backend.address_hint': 'Wrong address? Add <code>?backend=http://host:port</code> to the address bar and reopen this page.',
       'backend.retry': 'Retry',
       'backend.ignore': 'Dismiss',
       'run.toggle.title': 'Collapse / expand execution log',
@@ -611,39 +584,15 @@ const boot = () => {
       'fd.close.aria': 'Close',
       'settings.title': 'Settings',
       'settings.close': 'Close',
-      'settings.current_session': 'Current session:',
-      'settings.session_hint': 'The same session remembers context; use <code>-s &lt;session&gt;</code> in the terminal to reuse',
-      'settings.copy': 'Copy',
-      'settings.new_session': 'New session',
-      'settings.backend': 'Backend URL:',
-      'settings.backend_hint': 'Default is localhost <code>18182</code>; only needed when opening this page via <code>file://</code>',
-      'settings.save': 'Save & test',
-      'settings.load_task': 'View an existing task:',
-      'settings.load_task_hint': 'Paste a task ID printed by <code>agent run</code> to watch its live steps',
-      'settings.task_placeholder': 'e.g. 5b0c3f2a-…',
-      'settings.view': 'View',
+      'settings.model': 'Task model:',
+      'settings.model_hint': 'Choosing a model sets the provider; leave blank to use backend default. Only affects tasks submitted after this',
+      'settings.effort': 'Reasoning effort:',
+      'settings.effort_hint': 'Thinking intensity; only works on supported models; leave blank to let the model decide',
       'settings.theme': 'Appearance:',
       'settings.theme_hint': 'When following system, switching light/dark here follows instantly; your choice is remembered',
       'settings.theme.auto': 'Follow system',
       'settings.theme.light': 'Light',
       'settings.theme.dark': 'Dark',
-      'settings.model': 'Task model:',
-      'settings.model_hint': 'Choosing a model sets the provider; leave blank to use backend default. Only affects tasks submitted after this',
-      'settings.effort': 'Reasoning effort:',
-      'settings.effort_hint': 'Thinking intensity; only works on supported models; leave blank to let the model decide',
-      'settings.effort.reset': 'Reset to default',
-      'settings.effort.reset.title': 'Reset model and reasoning to backend default',
-      'settings.run_display': 'Execution log display',
-      'settings.intent.title': "Show the model's stated purpose for each next step; turning off saves ~20% tokens and steps",
-      'settings.intent': 'Next intent',
-      'settings.intent.hint': '(off saves tokens)',
-      'settings.tool.title': "Expand each tool call's parameters and result; collapsed by default, only intents shown, click an intent card to expand just that group",
-      'settings.tool': 'Tool calls',
-      'settings.verbose.title': 'Show raw technical details of each step (engine events, timing, etc.)',
-      'settings.verbose': 'Technical detail',
-      'settings.autoscroll.title': 'Auto-scroll to bottom when new steps appear',
-      'settings.autoscroll': 'Auto-scroll',
-      'settings.note_html': '<b>No per-step approval prompts.</b> This page submits in "unattended" mode: file writes and commands execute directly per the backend\'s <code>browser4.agent.access.unattended</code> policy (default full, still bounded by workspace boundaries and protected paths). To confirm every sensitive step yourself, use <code>/approve</code> in the terminal <code>agent run -i</code>.',
       'confirm.title': 'Confirm',
       'confirm.cancel': 'Cancel',
       'confirm.ok': 'OK',
@@ -725,9 +674,6 @@ const boot = () => {
       'error.no_backend': 'Cannot reach backend ',
       'error.task_no_result': 'This task has no result yet (may have just finished or expired)',
       'error.task_jump_failed': 'Cannot switch to that task: ',
-      'error.address_format': 'Backend URL must start with http:// or https://',
-      'error.no_task_id': 'Paste a task ID from agent run first',
-      'error.busy_session': 'The running task belongs to the old session; wait for it to finish before switching',
       'running': 'Executing…',
       'finished.done': 'Done',
       'finished.notdone': 'Not done',
@@ -970,12 +916,9 @@ const boot = () => {
       'copy.failed': 'Copy failed; select it manually',
       'copy.json_done': 'Result JSON copied',
       'copy.text_done': 'Result text copied',
-      'copy.session_done': 'Session ID copied',
       'download.done': 'Downloaded {name}',
       'retry.no_text': 'No previous task text remembered',
       'retry.toast': 'Re-running: {text}',
-      'backend.toast.connected': 'Connected to {url}',
-      'backend.toast.unreachable': 'Cannot reach {url}',
       'backend.toast.still_down': 'Still unreachable: check that the backend is running in your terminal',
     },
   };
@@ -1046,18 +989,10 @@ const boot = () => {
   const STORE_SIDEBAR = 'b4.agent.web.sidebar';
   /** The workspace new tasks run in (`''` = per-task temporary directory). */
   const STORE_WORKSPACE = 'b4.agent.web.workspace';
-  /** Live-view switch: render the purpose the model states for each next step. */
-  const STORE_INTENT = 'b4.agent.web.intent';
   /** Durable preference for a shrunk composer dock while it is floating bottom-right. */
   const STORE_COMPOSER_MIN = 'b4.agent.web.composer.min';
   /** Auto-saved composer draft — survives reload so nothing is lost on a crash/refresh. */
   const STORE_COMPOSER_TEXT = 'b4.agent.web.composer.text';
-  /**
-   * Live-view switch: render the tool call/result rows. Off by default — the log then
-   * reads as the model's stated intents, with each intent's tool calls folded under it
-   * (see `attachToGroup`).
-   */
-  const STORE_TOOLCALLS = 'b4.agent.web.toolcalls';
   /** Per-session model override, stored as `provider|model` (`''` = backend default). */
   const STORE_MODEL = 'b4.agent.web.model';
   /** Per-session reasoning effort override (`''` = model default). */
@@ -1450,13 +1385,20 @@ const boot = () => {
     node.classList.toggle('hidden', !visible);
   }
 
-  function scrollToBottom(force) {
+  /**
+   * Pin the step log to its newest row and retire the jump button.
+   *
+   * There is no auto-scroll preference any more: the log follows the run only while the
+   * reader is already at the bottom (see `appendRow`), which needs no switch and never
+   * yanks the log away from someone reading an earlier step. The pin is a plain `scrollTop`
+   * write on purpose: a step stream arrives every few hundred milliseconds, so the log has
+   * to land on the newest row before the next step is measured.
+   */
+  function scrollToBottom() {
     const box = $('steps');
     if (!box) return;
-    if (force || $('autoScroll').checked) {
-      box.scrollTop = box.scrollHeight;
-      show($('jumpBtn'), false);
-    }
+    box.scrollTop = box.scrollHeight;
+    show($('jumpBtn'), false);
   }
 
   function atBottom() {
@@ -2088,36 +2030,21 @@ const boot = () => {
   }
 
   /**
-   * Apply the two live-view switches to the step list (the CSS `.hide-*` rules).
+   * Append one row to the log and keep the log pinned to it while the reader is following.
    *
-   * Rendering is unconditional so turning a switch back on shows the following steps
-   * immediately; the rows already displayed come back too, because they were never
-   * dropped.
+   * The "is the reader at the bottom?" measurement has to happen **before** the row is in
+   * the DOM: appending a tall card (an intent, a tool output) pushes the bottom away by
+   * itself, so measuring afterwards would read as "the reader scrolled up" every time and
+   * leave the log one card behind. Scrolling up means the jump button appears instead, and
+   * the log stays exactly where it was put.
    */
-  function applyViewSwitches() {
-    const steps = $('steps');
-    steps.classList.toggle('hide-intent', !$('intentToggle').checked);
-    steps.classList.toggle('hide-toolcalls', !$('toolToggle').checked);
-    // The run-head intent pill rides the same switch. When the user turns intent off while a
-    // task is running, the pill should disappear — and turning it back on should pick up
-    // the latest intent already in the log, so the row stays in sync without waiting for a
-    // new model.intent event.
-    const on = $('intentToggle').checked;
-    if (!on) {
-      updateRunIntentLine('');
-    } else {
-      const last = steps.querySelector('.step-intent .step-text:last-of-type');
-      if (last) updateRunIntentLine(last.textContent || '');
-    }
-  }
-
-  function afterAppend(row) {
+  function appendRow(row) {
+    const following = atBottom();
+    $('steps').appendChild(row);
+    hideEmptyState();
     trimSteps();
-    if (atBottom() || $('autoScroll').checked) {
-      scrollToBottom(true);
-    } else {
-      show($('jumpBtn'), true);
-    }
+    if (following) scrollToBottom();
+    else show($('jumpBtn'), true);
     state.lastEventAt = Date.now();
     updateStepCount();
   }
@@ -2149,9 +2076,7 @@ const boot = () => {
     if (options.detail) content.appendChild(el('div', 'step-detail mono', options.detail));
     row.appendChild(content);
     row.appendChild(el('time', 'step-time mono', fmtClock(options.timeMs)));
-    $('steps').appendChild(row);
-    hideEmptyState();
-    afterAppend(row);
+    appendRow(row);
     return { row, top, content, badges };
   }
 
@@ -2159,12 +2084,9 @@ const boot = () => {
     return el('span', 'badge ' + (kind || ''), text);
   }
 
-  /** A landmark in the log. `tech` ones (round dividers) show only with 技术细节 on. */
+  /** A landmark in the log. `tech` ones (round dividers) are never displayed. */
   function addDivider(text, tech) {
-    const row = el('div', 'step divider' + (tech ? ' tech' : ''), text);
-    $('steps').appendChild(row);
-    hideEmptyState();
-    afterAppend(row);
+    appendRow(el('div', 'step divider' + (tech ? ' tech' : ''), text));
   }
 
   // ---------------------------------------------------------------------------
@@ -2308,17 +2230,15 @@ const boot = () => {
 
   /**
    * One-line digest of the latest `model.intent`, living in the run head so the operator
-   * sees what is about to happen without opening the body. Hidden when the intent switch is
-   * off (or when there is no intent yet).
+   * sees what is about to happen without opening the body. Hidden until the first intent
+   * arrives (and cleared by resetTask()).
    *
-   * Called from three places: renderIntent() pushes new text, applyViewSwitches() reacts to
-   * the toggle being flipped, and resetTask() clears it.
+   * Called from two places: renderIntent() pushes new text, and resetTask() clears it.
    */
   function updateRunIntentLine(text) {
     const line = $('runIntentLine');
     if (!line) return;
-    const on = $('intentToggle').checked;
-    if (!on || !text) {
+    if (!text) {
       line.classList.add('hidden');
       line.textContent = '';
       line.removeAttribute('title');
@@ -2712,12 +2632,9 @@ const boot = () => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
 
     try {
-      // The workspace is chosen in the settings dialog (and follows the session that was
-      // switched to): it must be a query parameter because the body is the task text.
+      // The workspace is chosen in the composer (and follows the session that was switched
+      // to): it must be a query parameter because the body is the task text.
       const workspaceQuery = state.workspace ? '&workspace=' + enc(state.workspace) : '';
-      // The intent switch is a backend choice, not only a CSS one (see the toggle
-      // binding): `false` also drops the system-prompt instruction that asks for it.
-      const intentQuery = $('intentToggle').checked ? '' : '&intent=false';
       // Task-scoped LLM overrides.  The model dropdown is provider-grouped, so its value
       // is `provider|model` and the provider half is sent alongside the model name.
       // Blank values keep the backend's defaults — they are never forwarded (same
@@ -2729,7 +2646,7 @@ const boot = () => {
         (modelPick.model    ? '&modelName='    + enc(modelPick.model)    : '') +
         (effortQuery        ? '&reasoningEffort=' + enc(effortQuery)     : '');
       const response = await apiFetch(
-        '/api/commands/plain?async=true&sessionId=' + enc(state.session) + workspaceQuery + intentQuery + llmQuery,
+        '/api/commands/plain?async=true&sessionId=' + enc(state.session) + workspaceQuery + llmQuery,
         { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=UTF-8' }, body: task },
         180000,
       );
@@ -4342,8 +4259,6 @@ const boot = () => {
     // Switching to a listed session means it already exists: hide the picker immediately and
     // let the context load confirm it (an empty one flips back to "new" on its 404).
     setSessionNew(false);
-    $('sessionInput').value = sessionId;
-    $('sessionLabel').textContent = sessionId;
     syncComposerSession();
     resetRunUi();
     // A session view is a run view: the composer docks so the transcript gets the space.
@@ -4362,8 +4277,6 @@ const boot = () => {
     writeStore(STORE_SESSION, state.session);
     // A brand-new session is the one place a workspace can still be chosen.
     setSessionNew(true);
-    $('sessionInput').value = state.session;
-    $('sessionLabel').textContent = state.session;
     syncComposerSession();
     resetRunUi();
     // A brand-new session has no ManagedSession yet — no browser chip to show.
@@ -4572,8 +4485,7 @@ const boot = () => {
     content.appendChild(top);
     content.appendChild(el('div', 'turn-text', (turn && turn.text) || ''));
     row.appendChild(content);
-    $('steps').appendChild(row);
-    afterAppend(row);
+    appendRow(row);
   }
 
   function addTaskRow(task) {
@@ -4600,8 +4512,7 @@ const boot = () => {
     content.appendChild(el('div', 'step-detail mono', details.join(' · ')));
     row.appendChild(content);
     row.appendChild(el('time', 'step-time mono', fmtClock(task.lastActivity)));
-    $('steps').appendChild(row);
-    afterAppend(row);
+    appendRow(row);
   }
 
   // ---------------------------------------------------------------------------
@@ -4627,14 +4538,12 @@ const boot = () => {
     // The workspace the next task runs in: remembered across visits, `''` for the default.
     state.workspace = readStore(STORE_WORKSPACE) || '';
 
-    $('sessionInput').value = state.session;
-    $('sessionLabel').textContent = state.session;
     syncComposerSession();
-    $('backendInput').value = state.backend;
     $('taskInput').placeholder = t('task.placeholder');
     applyBackendLinks();
+    // `?task=` opens a task started elsewhere (the terminal prints it); the settings dialog
+    // no longer carries an input for it, so the URL is the one way in.
     const taskParam = params.get('task');
-    if (taskParam) $('taskIdInput').value = taskParam;
     // `?prompt=` carries a task text handed over from the showcase page: the composer is
     // prefilled instead of the reader copying the prompt by hand. Drop it from the address
     // bar afterwards so a refresh restores the (now editable) draft rather than resetting it.
@@ -4695,28 +4604,10 @@ const boot = () => {
       });
     }
 
-    $('autoScroll').addEventListener('change', () => {
-      if ($('autoScroll').checked) scrollToBottom(true);
-    });
-    $('verboseToggle').addEventListener('change', () => {
-      $('steps').classList.toggle('show-tech', $('verboseToggle').checked);
-    });
-    // The two live-view switches. They persist per browser, and the intent one also
-    // reaches the backend on submit (`intent=false`): the line exists only because the
-    // model is asked to write it, so hiding it must stop asking — otherwise the page
-    // would pay tokens for rows it never shows. Tool calls are off unless asked for: the
-    // default view is the intents, with each step's calls folded under it.
-    $('intentToggle').checked = readStore(STORE_INTENT) !== 'off';
-    $('toolToggle').checked = readStore(STORE_TOOLCALLS) === 'on';
-    applyViewSwitches();
-    $('intentToggle').addEventListener('change', () => {
-      writeStore(STORE_INTENT, $('intentToggle').checked ? 'on' : 'off');
-      applyViewSwitches();
-    });
-    $('toolToggle').addEventListener('change', () => {
-      writeStore(STORE_TOOLCALLS, $('toolToggle').checked ? 'on' : 'off');
-      applyViewSwitches();
-    });
+    // The live view is fixed: the intent lines are the story, each one folds its own tool
+    // calls, technical rows stay hidden and the log follows the run while the reader is at
+    // the bottom. The settings dialog therefore carries only the model, the reasoning
+    // effort and the appearance.
 
     // ---- task-scoped LLM overrides (model / effort) ----
     // There is no provider picker: each model lives in a `<optgroup>` labelled with its
@@ -4964,7 +4855,7 @@ const boot = () => {
     $('steps').addEventListener('scroll', () => {
       if (atBottom()) show($('jumpBtn'), false);
     });
-    $('jumpBtn').addEventListener('click', () => scrollToBottom(true));
+    $('jumpBtn').addEventListener('click', () => scrollToBottom());
 
     $('copyResultBtn').addEventListener('click', async () => {
       const raw = $('rawJson').textContent;
@@ -4993,10 +4884,6 @@ const boot = () => {
       toast(t('download.done', { name: fname }), 'ok');
     });
 
-    $('copySessionBtn').addEventListener('click', async () => {
-      toast((await copyText(state.session)) ? t('copy.session_done') : t('copy.failed'), 'ok');
-    });
-
     // ---- sidebar: workspace -> session tree ----
     $('sidebarToggle').addEventListener('click', () => setSidebarCollapsed(false));
     $('sidebarCollapse').addEventListener('click', () => setSidebarCollapsed(true));
@@ -5022,58 +4909,9 @@ const boot = () => {
       renderWorkspaceOptions();
     });
 
-    $('newSessionBtn').addEventListener('click', () => { void startNewSession(); });
-    $('sessionInput').addEventListener('change', () => {
-      const value = $('sessionInput').value.trim();
-      if (!value) { $('sessionInput').value = state.session; return; }
-      if (state.running) {
-        toast(t('error.busy_session'), 'warn');
-        $('sessionInput').value = state.session;
-        return;
-      }
-      const changed = value !== state.session;
-      state.session = value;
-      writeStore(STORE_SESSION, state.session);
-      $('sessionLabel').textContent = state.session;
-      syncComposerSession();
-      resetRunUi();
-      syncUrl();
-      probeBackend(true);
-      renderSessionTree();
-      if (changed) void loadSessionContext(state.session);
-      void loadSessions(false);
-    });
-    $('backendInput').addEventListener('keydown', (event) => {
-      if (event.key === 'Enter') $('saveBackendBtn').click();
-    });
-    $('saveBackendBtn').addEventListener('click', async () => {
-      const value = $('backendInput').value.trim().replace(/\/+$/, '');
-      if (!/^https?:\/\/[^\s]+$/i.test(value)) {
-        toast(t('error.address_format'), 'err');
-        return;
-      }
-      state.backend = value;
-      writeStore(STORE_BACKEND, value);
-      $('backendInput').value = value;
-      applyBackendLinks();
-      syncUrl();
-      const up = await probeBackend();
-      toast(up
-        ? t('backend.toast.connected', { url: value })
-        : t('backend.toast.unreachable', { url: value }), up ? 'ok' : 'err');
-    });
-    $('loadTaskBtn').addEventListener('click', () => {
-      const id = $('taskIdInput').value.trim();
-      if (!id) {
-        toast(t('error.no_task_id'), 'warn');
-        $('taskIdInput').focus();
-        return;
-      }
-      loadExistingTask(id);
-    });
-    $('taskIdInput').addEventListener('keydown', (event) => {
-      if (event.key === 'Enter') $('loadTaskBtn').click();
-    });
+    // The session, the backend address and a task id to reopen are not settings: the
+    // sidebar switches sessions, a served page talks to its own origin (`?backend=`
+    // overrides it) and `?task=` opens a run started elsewhere.
 
     $('retryBackendBtn').addEventListener('click', async () => {
       const up = await probeBackend();

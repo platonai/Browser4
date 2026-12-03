@@ -6498,6 +6498,17 @@ pub fn system_browser_process_names() -> Vec<&'static str> {
 /// [system_browser_process_names], and `debuggable` is what
 /// [discover_debuggable_browsers] returned.  Collecting either one here again
 /// is what made `discover` pay for three OS process queries.
+/// The system browser inventory for this machine: one row per family, built from one
+/// process scan and one debuggable-browser probe.
+///
+/// Blocking (process query + HTTP probes). Callers on the async runtime wrap it in
+/// `spawn_blocking`, exactly like `discover_debuggable_browsers` in `attach --list`.
+pub fn discover_system_browser_inventory() -> Vec<SystemBrowserRow> {
+    let process_lines = browser_processes_command_lines(&system_browser_process_names());
+    let debuggable = discover_debuggable_browsers();
+    system_browser_inventory_from(&process_lines, &debuggable)
+}
+
 pub fn system_browser_inventory_from(
     process_lines: &[String],
     debuggable: &[DiscoveredBrowser],

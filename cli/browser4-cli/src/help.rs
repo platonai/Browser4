@@ -1,6 +1,6 @@
 //! Help text generation for the Browser4 CLI.
 
-use crate::commands::{all_commands, CommandDef};
+use crate::commands::{all_commands, deprecation_notice, is_deprecated, CommandDef};
 
 /// CLI version, set at build time from git tags or Cargo.toml.
 const VERSION: &str = env!("BROWSER4_CLI_VERSION");
@@ -340,7 +340,7 @@ pub const GLOBAL_OPTIONS: &[GlobalOption] = &[
         flags: "--json",
         json_key: "--json",
         json_type: "bool",
-        description: "Emit JSON to stdout only (suppresses tips, hints, and human-readable text); after a command it belongs to that command (`batch --json` reads stdin)",
+        description: "Emit JSON to stdout only (suppresses tips, hints, and human-readable text); after a command it belongs to that command",
     },
     GlobalOption {
         flags: "-q, --quiet",
@@ -550,15 +550,24 @@ fn listing_sort_key(cmd: &CommandDef) -> (bool, String) {
     )
 }
 
-/// Return all non-hidden commands belonging to a category, in listing order.
+/// Return all advertised commands belonging to a category, in listing order.
+///
+/// "Advertised" excludes hidden commands and deprecated ones: a deprecated command still
+/// runs, but it must not appear in any discovery surface (see
+/// [`crate::commands::DEPRECATED_COMMANDS`]).
 pub fn commands_in_category(category_name: &str) -> Vec<CommandDef> {
     let cmds = all_commands();
     let mut matching: Vec<CommandDef> = cmds
         .into_iter()
-        .filter(|c| !c.hidden && c.category.as_str() == category_name)
+        .filter(|c| is_advertised(c) && c.category.as_str() == category_name)
         .collect();
     matching.sort_by_key(listing_sort_key);
     matching
+}
+
+/// True when [cmd] belongs in a discovery surface (not hidden, not deprecated).
+fn is_advertised(cmd: &CommandDef) -> bool {
+    !cmd.hidden && !is_deprecated(cmd.name)
 }
 
 /// One row of the Quick Start box: `║` + content padded to the box width + `║`.
@@ -861,7 +870,7 @@ pub fn generate_help() -> String {
     for (cat_name, cat_title) in CATEGORY_TITLES {
         let mut cat_cmds: Vec<&CommandDef> = cmds
             .iter()
-            .filter(|c| !c.hidden && c.category.as_str() == *cat_name)
+            .filter(|c| is_advertised(c) && c.category.as_str() == *cat_name)
             .collect();
         if cat_cmds.is_empty() {
             continue;
@@ -1181,7 +1190,6 @@ pub fn generate_quick_reference() -> String {
     // ── Automation ──
     lines.push(String::new());
     lines.push("── Automation ──────────────────────────────────────────────────────".to_string());
-    lines.push(fmt_cmd("batch \"cmd1\" \"cmd2\"", "Execute multiple commands in one call"));
     lines.push(fmt_cmd("agent run \"<task>\"", "Run autonomous AI agent task"));
     lines.push(fmt_cmd("swarm create|submit", "Create swarm session or submit scrape jobs"));
     lines.push(fmt_cmd("loop \"<task>\"", "Execute a task repeatedly on an interval"));
@@ -1271,7 +1279,7 @@ pub fn generate_help_json(sub_command: Option<&str>) -> String {
     for (cat_name, cat_title) in CATEGORY_TITLES {
         let cat_cmds: Vec<&CommandDef> = cmds
             .iter()
-            .filter(|c| !c.hidden && c.category.as_str() == *cat_name)
+            .filter(|c| is_advertised(c) && c.category.as_str() == *cat_name)
             .collect();
         if cat_cmds.is_empty() {
             continue;
@@ -1408,6 +1416,13 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
         wrap_text(cmd.description, "", 0),
         String::new(),
     ];
+
+    // A deprecated command's page is reachable only when someone already knows the name,
+    // so the banner is the one place that must say "use this instead".
+    if let Some(notice) = deprecation_notice(cmd.name) {
+        lines.push(wrap_text(&format!("DEPRECATED: {notice}."), "", 0));
+        lines.push(String::new());
+    }
 
     if !cmd.args.is_empty() {
         lines.push("Arguments:".to_string());
@@ -1989,12 +2004,12 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
             4,
         ));
         lines.push(wrap_text(
-            "--submit presses Enter once the text is in place — that is how a search box is normally driven. --verify reads the value back afterwards and reports a mismatch on stderr.",
+            "--submit presses Enter once the text is in place — that is how a search box is normally driven. A write the page drops entirely (read-only widget, re-render, wrong element) fails even without --verify; --verify also fails when the editor content does not match the text.",
             "  - ",
             4,
         ));
         lines.push(wrap_text(
-            "For long or multi-line text, `type --method exec` inserts the whole value in one step; `fill` writes the value as one field update.",
+            "Replaces the existing content and works on framework-controlled inputs (React/Vue value trackers) and rich-text composers (Draft.js/ProseMirror/Lexical) — use it for a long post; `type` inserts at the caret and appends.",
             "  - ",
             4,
         ));
@@ -2875,7 +2890,7 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
             4,
         ));
         lines.push(wrap_text(
-            "  - One unnamed session at a time: if the unnamed slot already drives a browser, attach refuses (for --cdp, --endpoint and --extension alike) and asks for `-s <name>`. Use `-s <name>` to attach a second browser under its own session name; closing one name never tears down another.",
+            "  - One unnamed session at a time: if the unnamed slot already drives a browser, attach refuses (for --cdp, --endpoint and --extension alike) and asks for `-s <name>`. For --cdp it also refuses when that endpoint is already attached under a named session, and names the session(s) with the exact `-s <name> attach --cdp <endpoint>` command — re-attaching that name also recovers a tab lost to ENDPOINT_NO_PAGE_TARGETS. Use `-s <name>` to attach a second browser under its own session name; closing one name never tears down another.",
             "  ",
             4,
         ));
@@ -4375,10 +4390,9 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
         lines.push("  # Browser4 CLI subcommand: everything after -- is one CLI invocation".to_string());
         lines.push("  browser4-cli loop -- eval \"document.title\" -i 300".to_string());
         lines.push("  browser4-cli loop --count 5 --interval 10 -- status".to_string());
-        lines.push("  # Multi-token subcommand, e.g. batch a sequence of browser operations".to_string());
+        lines.push("  # Multi-token subcommand: everything after -- is one CLI invocation".to_string());
         lines.push(
-            "  browser4-cli loop --count 3 --interval 30 -- batch \"goto https://example.com\" snapshot status"
-                .to_string(),
+            "  browser4-cli loop --count 3 --interval 30 -- snapshot -v 0".to_string(),
         );
         lines.push("  # Start a loop in paused state, then resume and stop it".to_string());
         lines.push("  browser4-cli loop --pause --shell \"echo hi\" -i 60".to_string());
@@ -5870,7 +5884,6 @@ const COMMAND_REFERENCES: &[(&str, &[&str])] = &[
     ("experience", &["agent.md"]),
     ("eval", &["eval.md", "power-dom.md", "shell-quoting.md"]),
     ("type", &["shell-quoting.md", "quick-patterns.md"]),
-    ("batch", &["shell-quoting.md"]),
     ("goto", &["quick-patterns.md"]),
     ("fill", &["quick-patterns.md"]),
     ("click", &["quick-patterns.md", "css-selector-bridge.md"]),
@@ -6410,7 +6423,8 @@ mod tests {
         assert!(help.contains("ArrowLeft"));
         assert!(help.contains("Evaluate JavaScript expression on page or element"));
         assert!(help.contains("[Core]"));
-        assert!(help.contains("batch"));
+        // `batch` is deprecated: it still runs, but no listing may advertise it.
+        assert!(!help.contains("batch"), "deprecated command must stay out of help");
         assert!(help.contains("console"));
         assert!(help.contains("extract"));
         assert!(help.contains("summarize"));
@@ -6432,6 +6446,68 @@ mod tests {
         assert!(help.contains("Environment variables"));
         assert!(help.contains("BROWSER4_CLI_STATE_DIR"));
         assert!(help.contains("BROWSER4_RUNTIME_DIR"));
+    }
+
+    /// A deprecated command keeps working but is no longer advertised anywhere; its own
+    /// `--help <command>` page is the only surface that still describes it, and that page
+    /// must say what to use instead.
+    #[test]
+    fn test_deprecated_command_is_hidden_from_discovery_but_still_documented() {
+        let help = generate_help();
+        let quick_reference = generate_quick_reference();
+        let core = commands_in_category("core");
+
+        for (surface, text) in [
+            ("generate_help", &help),
+            ("generate_quick_reference", &quick_reference),
+        ] {
+            assert!(
+                !text.contains("batch"),
+                "{surface} must not advertise the deprecated `batch` command"
+            );
+        }
+        assert!(
+            !core.iter().any(|c| c.name == "batch"),
+            "the category listing must not contain `batch`"
+        );
+
+        // `--help-json` is a machine-readable surface too: the command name must not appear in
+        // the categories (the per-command `batch_supported` capability flag is unrelated).
+        let catalog: serde_json::Value = serde_json::from_str(&generate_help_json(None)).unwrap();
+        let listed_names: Vec<String> = catalog["categories"]
+            .as_array()
+            .expect("categories array")
+            .iter()
+            .flat_map(|category| category["commands"].as_array().cloned().unwrap_or_default())
+            .filter_map(|command| command["name"].as_str().map(str::to_string))
+            .chain(
+                catalog["hidden_commands"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|command| command["name"].as_str().map(str::to_string)),
+            )
+            .collect();
+        assert!(
+            !listed_names.iter().any(|name| name == "batch"),
+            "--help-json must not list the deprecated `batch` command: {listed_names:?}"
+        );
+
+        // Still reachable by name (alias resolution and the per-command page keep working),
+        // because "deprecated" means "keep running", not "removed".
+        assert_eq!(resolve_command_name("batch"), Some("batch"));
+        let spec = all_commands().into_iter().find(|c| c.name == "batch").unwrap();
+        let page = generate_command_help(&spec);
+        assert!(page.contains("DEPRECATED"), "{page}");
+        assert!(page.contains("write a script"), "{page}");
+
+        // And the notice names the replacement, so a caller can act on the warning alone.
+        let notice = deprecation_notice("batch").unwrap();
+        assert!(notice.contains("deprecated"), "{notice}");
+        assert!(notice.contains("script"), "{notice}");
+        assert!(!crate::commands::is_deprecated("goto"));
+        assert!(deprecation_notice("goto").is_none());
     }
 
     /// Column (0-based, in display columns) where a listing row's description
@@ -6481,10 +6557,12 @@ mod tests {
             .expect("starred snapshot row");
         assert_eq!(description_column(snapshot_row), Some(32));
 
+        // A plain (unstarred) short row must land on the same gutter. `loop` stands in for
+        // the old `batch` row, which is no longer listed (deprecated).
         let plain_row = help
             .lines()
-            .find(|l| l.starts_with("  batch "))
-            .expect("plain batch row");
+            .find(|l| l.starts_with("  loop "))
+            .expect("plain loop row");
         assert_eq!(description_column(plain_row), Some(32));
     }
 
@@ -7893,6 +7971,10 @@ mod tests {
         let help = generate_command_help(batch);
         assert!(help.contains("browser4-cli batch [command...]"));
         assert!(help.contains("Execute multiple commands in one invocation"));
+        // The page is reachable only by name now, so it has to say the command is going away
+        // and what to write instead.
+        assert!(help.contains("DEPRECATED"), "{}", help);
+        assert!(help.contains("write a script"), "{}", help);
         assert!(help.contains("--bail"));
         assert!(help.contains("--json"));
         assert!(help.contains("Quote each subcommand"));
@@ -8124,6 +8206,7 @@ mod tests {
             "re-read and compared",
             "ownedBySessionId",
             "One unnamed session at a time",
+            "already attached under a named session",
         ] {
             assert!(attach.contains(needle), "attach help lacks '{needle}':\n{attach}");
         }
@@ -8683,7 +8766,8 @@ mod tests {
         assert!(qr.contains("close"));
         assert!(qr.contains("attach"));
         // Automation
-        assert!(qr.contains("batch"));
+        // `batch` is deprecated: the quick reference must not advertise it.
+        assert!(!qr.contains("batch"), "deprecated command must stay out of the quick reference");
         assert!(qr.contains("agent run"));
         assert!(qr.contains("swarm create|submit"));
         // Global flags

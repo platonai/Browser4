@@ -84,15 +84,15 @@ $BrowsingTaskCodingMethods = @(
 )
 
 # The recorded baseline (characters). -Check compares against these.
-# Measured 2026-11-20 on 4.16.x; see the doc for the methodology and for what to do
-# when a change here is intentional.
+# Measured 2026-12-03 on 4.17.x (b4.batch removed, #661); see the doc for the
+# methodology and for what to do when a change here is intentional.
 $Baseline = @{
     CodingPromptChars           = 5133   # role + hygiene + workspace-boundary block
     CodingPromptRestrictedChars = 6063   # role + hygiene + permissions block (write preset)
-    CodingTaskToolChars         = 23583  # 39 tools + the two disclosure meta tools
-    BrowsingTaskToolChars       = 17564  # 29 tools + the two disclosure meta tools
-    CodingTaskToolCount         = 39
-    BrowsingTaskToolCount       = 29
+    CodingTaskToolChars         = 22233  # 38 tools + the two disclosure meta tools
+    BrowsingTaskToolChars       = 16214  # 28 tools + the two disclosure meta tools
+    CodingTaskToolCount         = 38
+    BrowsingTaskToolCount       = 28
 }
 
 # ---------------------------------------------------------------- helpers

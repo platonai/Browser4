@@ -14,13 +14,13 @@
 | `/goal`、`/approve`、`/rewind`、`--resume` | ❌ | ✅ |
 | 逐项权限审批 | ❌（按无人值守策略提交） | ✅ |
 
-页面明确写出"不会弹逐项审批"：写文件/跑命令按 `browser4.agent.access.unattended` 执行（默认 full，工作区边界与受保护路径仍有效）；需要逐项确认时用终端 `agent run -i` 的 `/approve`。这样用户不会误以为网页在等自己批准。
+页面明确写出"不会弹逐项审批"：写文件/跑命令按 `browser4.agent.access.unattended` 执行（默认 full，工作区边界与受保护路径仍有效）；需要逐项确认时用终端 `agent run -i` 的 `/approve`。这样用户不会误以为网页在等自己批准。（这段说明原来整段写在设置弹窗里；2026-12-03 起弹窗只留三项设置，改由真正需要授权时出现的步骤内提示给出，见 4.3。）
 
 ## 2. 接口映射（与 CLI 同一套后端对象）
 
 | 动作 | 接口 | 说明 |
 |---|---|---|
-| 提交 | `POST /api/commands/plain?async=true&sessionId=…[&workspace=…]`（`text/plain`） | `UserCommandExecutor.submitPlainCommand` → 与 `command_run` 相同的 agent runner；返回 `{id}`。`workspace` 由设置弹窗的工作区下拉框给出，后端用 `TaskWorkspaceOverride.resolve` 在**提交前**校验（不存在/非法 → `400`，body 仍是 `CommandStatus`） |
+| 提交 | `POST /api/commands/plain?async=true&sessionId=…[&workspace=…]`（`text/plain`） | `UserCommandExecutor.submitPlainCommand` → 与 `command_run` 相同的 agent runner；返回 `{id}`。`workspace` 由 composer 的工作区下拉框给出，后端用 `TaskWorkspaceOverride.resolve` 在**提交前**校验（不存在/非法 → `400`，body 仍是 `CommandStatus`） |
 | 步骤 | `GET /api/commands/{id}/events/stream` | SSE；按事件名注册监听（`AgentTaskEvent` 的类型清单写在页面 `SSE_EVENT_TYPES`）。其中 `task.titled` 不是步骤：`text` 是模型给任务起的短标题，页面只把它写进任务面板的标题（`setTaskTitle`），不画行 |
 | 步骤兜底 | `GET /api/commands/{id}/events?after=…` | SSE 失败自动切换为游标轮询，界面显示"轮询"徽标 |
 | 插话 | `POST /api/commands/{id}/input` | 与提交共用同一个输入框：运行中按 Enter 发 `{text, deliverAs: steer|followUp}` |
@@ -44,10 +44,10 @@
 - **结果接管主区域**：任务结束后自动收起执行过程并显示 `#resultCard`——顶部是结论大字号 + 状态徽标 + 统计 chips（耗时/轮数/工具调用/tokens/缓存命中），下面是分卡片的关键发现、字段表、写出文件、链接、工作目录；原始 JSON 折叠在最后。
 - **建议下一步直接执行**：结果里的"接着做"按钮点击即用该文本 `POST /api/commands/plain`，不需要再复制到输入框确认；失败结果里的"重试这个任务"同样直接重跑。
 - **引导不固定在页面里**：原来占位的"第 1 步 / 第 2 步 / 第 3 步"和固定提示条已删除。新手指引放在输入框上方的一条 `#tips` 里，每 7 秒淡出换一条（空闲与运行中各一套文案），不占据布局。
-- **设置收进对话框**：会话、后端地址、查看已有任务从页面主体移到"⚙ 设置"弹窗（`<dialog>`），主区域只留任务相关内容；"不会逐项审批"的说明也放在弹窗里。
+- **设置收进对话框**：会话、后端地址、查看已有任务从页面主体移到"⚙ 设置"弹窗（`<dialog>`），主区域只留任务相关内容；"不会逐项审批"的说明也放在弹窗里。（弹窗此后一再收窄，2026-12-03 只剩三项，见 4.3。）
 - **左右结构 + 空闲居中/开始后下沉（2026-11-23 晚）**：`<body>` 直接是「左栏 + 右栏」。左侧 `#sidebar` 是 `position: fixed` 的整列（工作区 → 会话树、自己的头部与「＋ 新会话」、树内独立滚动）；右侧 `.wrap` 是内容列（页头 + `main`），而 **composer 在 `main` 内部**。空闲时 `body` 没有 `composer-docked` 类：`main` 竖直居中，显示 `#idleHero`（logo + 标题 + 一句说明）与居中的 composer（最大宽 780，参考截图的中置对话框）；`#runPanel`/`#resultCard` 由 CSS 隐藏。开始任务、加载 `?task=`、点击会话恢复上下文、切换会话时都会加 `composer-docked`：composer 变 `position: fixed` 停靠在**右栏**底部（`left: var(--sidebar-w)`），`#idleHero` 隐藏，执行过程/结果占据主区域；「＋ 新会话」回到空闲形态。因为 composer 在 `main` 里，两种形态只用切换 body 类，DOM 不移动。
-- **工作区下拉框在对话框（composer）里（2026-11-23 晚）**：composer 的控制行（`#composerControls`）左侧是「工作区」下拉（`#workspaceSelect`）+ 刷新按钮，右侧是提交按钮与 Ctrl+Enter 提示；选项来自 `/api/agent/sessions` 的 durable 工作区，「临时工作区」= 不传 `workspace`（每个任务自己的临时目录）。选择存 `b4.agent.web.workspace`，提交时作为 `&workspace=` 传给后端（后端提交前校验，不存在 → `400`）。点击会话时其上下文里的 `workspace` 被采纳为下一次提交的工作区（临时工作区则回到默认）。composer 底部另有一行小字显示当前会话（`#composerSession`），设置弹窗只保留会话/后端/已有任务三项。
-- **左侧栏：工作区 → 会话（2026-11-23）**：`#sidebar` 按任务**实际使用的目录**分组——带 `agent run --workspace` 的会话归到那个目录，没指定的归到 **临时工作区**（每任务一个临时目录）。整栏可用页头 `☰` 或栏内 `‹` 收起，每个工作区独立折叠；两者都存 `localStorage`（`b4.agent.web.sidebar`，窄屏（<940px）首次默认收起）。单击一个会话即**切换**到它：写回 URL/`localStorage`/设置里的会话输入框，并调 `/context` 把该会话的对话轮次与任务列表恢复进执行过程面板；其中若最新任务还在跑，给一个"跟随运行中的任务"按钮。运行中的任务自成一个会话，所以切换会先要求停止（与设置弹窗同一规则）。树每 15s 刷新一次（隐藏标签页跳过），提交成功与任务结束时也会刷新。会话归属规则：一个会话归到它**最新那个指定了工作区的任务**，不会散落在多个分组里。
+- **工作区下拉框在对话框（composer）里（2026-11-23 晚）**：composer 的控制行（`#composerControls`）左侧是「工作区」下拉（`#workspaceSelect`）+ 刷新按钮，右侧是提交按钮与 Ctrl+Enter 提示；选项来自 `/api/agent/sessions` 的 durable 工作区，「临时工作区」= 不传 `workspace`（每个任务自己的临时目录）。选择存 `b4.agent.web.workspace`，提交时作为 `&workspace=` 传给后端（后端提交前校验，不存在 → `400`）。点击会话时其上下文里的 `workspace` 被采纳为下一次提交的工作区（临时工作区则回到默认）。composer 底部另有一行小字显示当前会话（`#composerSession`），设置弹窗当时只保留会话/后端/已有任务三项（2026-12-03 起改为模型/推理强度/界面外观三项，见 4.3）。
+- **左侧栏：工作区 → 会话（2026-11-23）**：`#sidebar` 按任务**实际使用的目录**分组——带 `agent run --workspace` 的会话归到那个目录，没指定的归到 **临时工作区**（每任务一个临时目录）。整栏可用页头 `☰` 或栏内 `‹` 收起，每个工作区独立折叠；两者都存 `localStorage`（`b4.agent.web.sidebar`，窄屏（<940px）首次默认收起）。单击一个会话即**切换**到它：写回 URL 与 `localStorage`，并调 `/context` 把该会话的对话轮次与任务列表恢复进执行过程面板；其中若最新任务还在跑，给一个"跟随运行中的任务"按钮。运行中的任务自成一个会话，所以切换会先要求停止（与设置弹窗同一规则）。树每 15s 刷新一次（隐藏标签页跳过），提交成功与任务结束时也会刷新。会话归属规则：一个会话归到它**最新那个指定了工作区的任务**，不会散落在多个分组里。
 - 右侧"遇到问题"帮助面板整块删除；连接失败提示保留为顶部横幅（带"重新检测"）。
 - 所有后端文本通过 `textContent`/DOM API 渲染，**不用** `innerHTML` 拼模型输出（防 XSS）；无外部资源，`file://` 打开时也能跨域连本地后端（`@CrossOrigin`）。
 
@@ -56,9 +56,9 @@
 目标：运行中一眼看出"它现在打算做什么"，结束时一眼看出"做成了没有、结果是什么"，面板标题是人话而不是"执行过程"。
 
 - **任务面板的标题是模型起的短标题**。后端在任务开始后（`task.started` 之后）用一次独立的小请求让模型起名（`StatefulAgentRunner.titleTaskAsync`，提示词与归一化是纯函数 `buildTaskTitlePrompt` / `normalizeTaskTitle`），把结果写进 `AgentTaskStatus.title`、落一条 `task.titled` 步骤；`CommandStatus.title` 与会话任务行的 `AgentSessionTaskView.title` 原样透出。它是**尽力而为的装饰**：跑在任务旁边、20 秒放弃、失败只记 debug，永远不会阻塞或拖垮任务；标题没到之前面板显示截成一行的任务原文（`showPendingTitle`，带微光），到了以后同时改写面板标题、结果卡的大标题与浏览器标签页（`setTaskTitle`）。`browser4.agent.title.enabled=false` 关掉这次请求（见 `docs/config.md`）。
-- **执行过程默认只展示意图**：`工具调用` 开关默认关闭（`b4.agent.web.toolcalls` 只有显式存了 `on` 才开）。每条 `model.intent` 是一张卡片（左边框 + 较大字号 + "进行中 / 已做完 / 未完成"状态徽标），紧跟其后的 `tool.call` / `tool.result` 归入这张卡片名下并折叠：卡片底部一枚"▸ N 次工具调用"的折叠按钮，点开只展开这一组（`group-open`），其余组照旧收着；打开开关则一次全部展开，折叠按钮随之隐藏。没有意图可归属的工具调用（意图开关关着、或模型没写这一行）折在一个朴素的"工具调用"组头下，保证没有任何一行够不着。分组在新的意图、模型给出文字回答（`model.text`）、新一轮（`round.start`）、任务结束时关闭（`closeCurrentGroup`）。
-- **两个开关都关**时，意图卡片缩成只剩折叠按钮的一行（`.steps.hide-intent.hide-toolcalls`），它的工具调用仍然可达；一条都还没折叠东西的意图卡片此时不显示。
-- **轮次分隔线降为技术细节**：`round.start` 的"── 第 N 轮 ──"只在打开"技术细节"时出现，意图卡片自己带时间，故事由卡片讲。步数统计随之只数叙述行（意图 / 生命周期 / 模型文字），工具行与组头不算"步"。
+- **执行过程默认只展示意图**：`工具调用` 开关默认关闭（`b4.agent.web.toolcalls` 只有显式存了 `on` 才开）。每条 `model.intent` 是一张卡片（左边框 + 较大字号 + "进行中 / 已做完 / 未完成"状态徽标），紧跟其后的 `tool.call` / `tool.result` 归入这张卡片名下并折叠：卡片底部一枚"▸ N 次工具调用"的折叠按钮，点开只展开这一组（`group-open`），其余组照旧收着；打开开关则一次全部展开，折叠按钮随之隐藏。没有意图可归属的工具调用（意图开关关着、或模型没写这一行）折在一个朴素的"工具调用"组头下，保证没有任何一行够不着。分组在新的意图、模型给出文字回答（`model.text`）、新一轮（`round.start`）、任务结束时关闭（`closeCurrentGroup`）。（`工具调用` / `下一步意图` 两个开关 2026-12-03 删除：意图优先成为唯一视图，见 4.3。）
+- **两个开关都关**时，意图卡片缩成只剩折叠按钮的一行（`.steps.hide-intent.hide-toolcalls`），它的工具调用仍然可达；一条都还没折叠东西的意图卡片此时不显示。（此模式随两个开关一起删除，2026-12-03。）
+- **轮次分隔线降为技术细节**：`round.start` 的"── 第 N 轮 ──"只在打开"技术细节"时出现，意图卡片自己带时间，故事由卡片讲。步数统计随之只数叙述行（意图 / 生命周期 / 模型文字），工具行与组头不算"步"。（"技术细节"开关 2026-12-03 删除，这些行保持不显示。）
 - **结果卡以结局开头**（`renderResultHeading`）：左侧一个带颜色的大图标（✓ / ✕ / ⏹）+ 状态徽标 + **任务标题**（模型的短标题；没有时退回任务原文，颜色更淡），下面一行"任务：…"给出标题所指的原文；整张卡随结局变色（`is-failed` / `is-cancelled`）。操作按钮（再跑一次 / 复制文本 / 下载 .md / 复制 JSON）收到标题右侧。
 - **结论是主角，只讲一遍**：`结论` 分区用更大的字号渲染**一份**主文本——模型自己的收尾文字（最后一条 `model.text`）优先，没有时用引擎的 `summary`；两者都有且说的不是一回事时，`summary` 以折叠的"任务摘要"跟在后面（`sameAnswer` 判断是否重复）。失败时结论改名为"中断前的输出"，排在红色失败提示之后。
 - **失败提示先说原因**：标题"任务失败"+ 错误码 chip + 原因（可滚动）+ "可以这样处理：…" + "重试这个任务"。
@@ -75,6 +75,20 @@
 - **首屏不闪**：`agent.js` 从 `<head>` 同步加载，主题引导（文件开头那段 IIFE）在样式表解析前就把 `data-theme` 写好（读 `b4.agent.web.theme`，`auto` 时按 `prefers-color-scheme` 解析）；设置对话框的「界面外观」把选择写回 localStorage，`auto` 时监听系统切换并即时重解析，`data-theme-choice` 保留"跟随系统"这个状态给控件回填。
 - **对比度**：浅色下承载文字的颜色统一压暗（`--blue` `#58a6ff` → `#0969da` 等），正文、次要文字、状态标签、错误卡、危险按钮全部 ≥ 4.5:1；`--placeholder` 与 10.5px 的 tertiary 文字按 AA 下限重新取值。
 - 深色外观保持不变：同一个渲染结果，改动是"把字面量提取成令牌"，不是"重新配深色"。
+
+## 4.3 设置只留三项（2026-12-03）
+
+目标：设置弹窗只回答"这次任务用什么模型、想得多深、这个页面长什么样"，其余一切都不该出现在设置里。
+
+- **顺序即内容**：`任务模型`（`#settingsModelSelect`，`provider|model`，空 = 跟随后端默认）→ `推理强度`（`#settingsEffortSelect`，空 = 由模型决定）→ `界面外观`（`#themeSelect`，跟随系统 / 浅色 / 深色）。推理强度那行的「全部还原」与 composer 的 `#llmResetAll` 是同一个动作（模型 + 推理一起回到后端默认）。弹窗宽度从 640px 收到 520px：三行单列，不需要宽。
+- **删掉的东西与它们的去处**：
+  - `当前会话` 输入框与复制/新会话按钮 → 左侧栏切会话（`?session=` 仍可用），composer 底部小字持续显示当前会话。
+  - `后端地址` 输入框与「保存并检测」→ 页面由后端提供时就用它的 origin，`?backend=` 可覆盖；连不上时顶部横幅的「重新检测」仍在。
+  - `查看已有任务` 输入框 → `?task=<id>`（终端 `agent run` 打印的 ID 直接拼进地址）。
+  - `执行过程显示` 一组的四个开关（下一步意图 / 工具调用 / 技术细节 / 自动滚动）→ 见下条。
+  - "不会弹逐项审批"的整段说明 → 需要授权时由步骤内提示（`hint.needs_approval` / `step.auth.guidance`）指向终端 `agent run -i`。
+- **执行过程变成固定视图**（不再有开关）：意图行是主线；每条意图折叠自己那组工具调用（`#steps` 上的 `hide-toolcalls` 写在 HTML 里，不再是运行时类）；技术细节行保持隐藏；日志只在你已经贴到底部时跟着新步骤走，向上翻读不会被抢走视线，底部「有新步骤 · 跳到最新 ↓」按钮照旧可用。贴底后的滚动是立即落位（`#steps` 上的 `scroll-behavior: smooth` 一并去掉）——步骤每几百毫秒来一条，平滑动画会在下一次追加测量"是否贴底"时还在滑。提交时不再发送 `&intent=false`：意图行永远被请求、永远渲染。
+- **实现面**：`agent.html` 的弹窗只剩三个 `label`；`agent.js` 删掉四个开关、会话/后端/任务 ID 的绑定与相关 i18n 键（`STORE_INTENT` / `STORE_TOOLCALLS` 一并删除，`applyViewSwitches()` 不再存在）；`agent.css` 删掉 `hide-intent` 与 `show-tech` 规则、`.adv-group` 与 `.toggle-hint`。契约测试改为 `consolePageSettingsDialogCarriesOnlyTheThreePicks`（三项都在、顺序正确、被删的控件不得回潮）与重写后的 `consolePageFoldsToolCallsUnderTheIntent`（固定视图 + 折叠规则）。
 
 ## 5. 验证
 

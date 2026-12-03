@@ -56,6 +56,14 @@ Bumps the project version by the specified part (major, minor, or patch).
 - Runs `check-publish-status.ps1` as a precheck (verifies the current version is
   the latest GitHub release and that the `pulsar-bom` artifact is on Maven Central).
 - Updates `pom.xml`, `VERSION`, and commits the changes to Git.
+- Also rewrites `<browser4.pdk.bom.version>` in `browser4-pdk/pom.xml`:
+  `mvn versions:set` only touches `<version>` elements, so this property used to
+  keep the previous SNAPSHOT and the release's Docker build then failed with
+  `Non-resolvable import POM: browser4-pdk-bom:pom:<old>-SNAPSHOT` (v4.17.1,
+  v4.17.2 and v4.17.3). `node bin/version.mjs check` now fails on the same
+  drift, so it cannot reach a tag unnoticed.
+- `node bin/version.mjs sync` repairs the same property in place (before Maven
+  runs — a stale pin makes the whole reactor unresolvable).
 
 ```
 node bin/version.mjs bump patch         # patch bump

@@ -816,6 +816,16 @@ payload（JS、CSS、文件内容）**不做文本扫描**：它可能是任何�
 
 ### 14.4 E-2：一个 `b4.run` 跑多条命令 → `b4.batch`
 
+> **后续（2026-12-03，#661）**：`b4.batch` 工具已移除——它重复 `b4.run(args="batch --json",
+> stdin=…)`，却让每次请求多付 1,699 字符描述（净省 1,924 字符）。本节保留当时的测量与结论，
+> 接口说明按"`b4.run` + stdin"读即可；`batchCommandLines` / `commandsAsBatchJson` 一并删除，
+> 逐条守卫 `batchStepRefusal` / `stdinBatchRefusal` / `batchPayloadCommands` 保留。
+>
+> **同日随后**：CLI 的 `batch` 子命令也被**弃用**（模型写脚本已足够）——仍可运行、行为不变，
+> 但不再出现在 `--help` / `--help-json` / 快速参考 / tips / SKILL / README 中，调用时 stderr
+> 打印弃用提示，`b4.run` 的指路改为 MULTI-STEP（写脚本 + `coding.shell`）。因此"批处理比脚本快
+> 0.09–0.18 s"这个结论仍然成立，只是不再值得为它维护第二条命令方言。
+
 **接口**：`b4.batch(commands="goto https://x\nsnapshot -v 0\nclick e12", bail=false)`。
 换行分隔就够了——模型写的是短序列，不是序列化格式；行首的 `- ` / `* ` / `1. ` 会被剥掉
 （模型爱把"每行一条"写成项目符号）。

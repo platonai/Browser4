@@ -57,7 +57,7 @@ source: ../SKILL.md
 
 **Headless default:** unless the user explicitly asks for a visible window ("show me the browser" / "open visibly"), always use `--headless`. `goto` inherits the display mode set by `open`.
 
-**Bot-detection escalation:** if the site blocks the headless browser (CAPTCHA, challenge/interstitial, "unusual traffic", or an empty body where content was expected), `close` then `open --headed` with the same `-s <name>` and retry **once** — and tell the user that anti-bot protection forced the switch. If the headed retry is blocked too, stop: prefer `attach` over more retries. See [browser-modes.md](browser-modes.md#2-axis-2--display-mode).
+**Bot-detection escalation:** if the site blocks the headless browser (CAPTCHA, challenge/interstitial, "unusual traffic", or an empty body where content was expected), `close` then `open --headed` with the same `-s <name>` and retry **once** — and tell the user that anti-bot protection forced the switch. If the headed retry is blocked too, give up on fresh launches (do not run `browser4-cli stop`): prefer `attach` over more retries. See [browser-modes.md](browser-modes.md#2-axis-2--display-mode).
 
 **Bulk / throughput:** `crawl <url> --depth N` for one-site many-pages; `swarm create → swarm query` for parallel across several contexts. SWARM always launches its own browsers (no attach).
 
@@ -99,24 +99,14 @@ browser4-cli htmlsnapshot get all text "<css-selector>"   # all matches
 | Refs → selectors | `generate-locator <ref\|css>` (best CSS selector — id, class, or nth-of-type path — for a snapshot ref, when a script or report needs a selector that outlives the ref) |
 | Interact | `click` / `dblclick` / `hover` / `drag` / `fill` / `type` / `press` / `select` / `check` / `focus` / `key` |
 | Extract | `htmlsnapshot get text\|attr\|html "<css>"` (first match) / `get all ... "<css>"` (all matches); `query --sql @f.sql` (X-SQL multi-field); `eval --json` (live DOM); `extract` (natural language, needs LLM key) |
-| Bulk / structured | `batch "goto …" "click …"` (multi-step, one client-side loop); `crawl <url> --depth N --sql @f.sql`; `swarm create/query` (parallel); `loop` (scheduled repeats) |
+| Bulk / structured | `crawl <url> --depth N --sql @f.sql`; `swarm create/query` (parallel); `loop` (scheduled repeats) |
 | State | `state save` / `state load` / `cookie-*`; `attach` (connect to existing Chrome) |
 | Tabs | `tab list` / `tab new <url>` / `tab select <index>` (re-snapshot after switching) |
 | Diagnostics | `status` / `doctor`; `errors` (page JS errors); `vitals` (performance) |
 
-## Batch: One Step at a Time, on the Client
+## Multi-step sequences
 
-`batch` runs quoted commands sequentially **on the client**: each step is compiled and executed through the same path as the standalone command it mirrors, so each step is its own backend call and behaves exactly like that command (session bootstrap, snapshot after the step, focus/mouse-position restore, per-step `--timeout`).
-
-```bash
-browser4-cli batch "goto https://example.com" "snapshot" "click e3"
-browser4-cli batch --bail "goto https://example.com" "fill e1 'hi'" "press Enter"
-```
-
-- A failing step is reported on stderr as `Batch command N failed (<command>): <reason>`; the batch **continues** with the next step unless `--bail` was given.
-- Exit code **5** means at least one step failed; **0** means every step succeeded.
-- `--json` reads the command array from stdin, so stdin is then taken by the command list — `eval --stdin` is not available inside a `--json` batch; use an inline expression instead.
-- Session lifecycle (`open`, `close`) is not a batch step; run it separately. A step cannot override `--server` or `-s/--session`.
+Each command is its own invocation — `goto`, `snapshot`, `click` are separate calls — and the page state lives in the session, not in a process. For a repeatable sequence, put the commands in a script and run that script once: a script can also branch on what the previous step returned and retry a failed step, which a fixed command list cannot express.
 
 ## snapshot vs htmlsnapshot (Key Decision)
 

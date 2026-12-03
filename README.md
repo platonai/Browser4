@@ -60,7 +60,7 @@ English | [简体中文](README.zh.md) | [中国镜像](https://gitee.com/platon
 
 ### ✨ Key Capabilities
 
-* 🤖 **Agent Browser** — AI agents and humans drive real browsers via a Rust CLI, MCP, and an agentic backend: navigate, click, fill, snapshot, batch, and loop.
+* 🤖 **Agent Browser** — AI agents and humans drive real browsers via a Rust CLI, MCP, and an agentic backend: navigate, click, fill, snapshot, crawl, and loop.
 * 🧬 **Zero-Token Extraction** — X-SQL + CSS selectors for deterministic extraction from live pages or stored HTML snapshots; WebMiner ML clustering turns HTML corpora into spreadsheet and report views with no LLM tokens.
 * 🧠 **Hybrid Intelligence** — Combine LLM extraction, ML clustering, X-SQL, and a progressive experience store that reuses learned selectors and blockers.
 * ⚡ **High-Performance Runtime** — Coroutine-safe, CDP-native engine designed for 100k–200k complex page visits per machine per day via swarm/crawl scale-out.
@@ -131,7 +131,7 @@ Choosing the right tool for your task:
 
 ### How to Interact with a Page
 
-Use `snapshot -i --boxes` to see clickable/typeable elements with refs like `e15`, then `click <ref>`, `fill <ref> "<text>"`, `type`/`press`, `select`, `hover`/`drag`/`scroll`, and `wait` to drive the page. All interaction commands accept CSS selectors too. Chain multiple steps with `batch` — every step runs on the client through the same path as the equivalent standalone command.
+Use `snapshot -i --boxes` to see clickable/typeable elements with refs like `e15`, then `click <ref>`, `fill <ref> "<text>"`, `type`/`press`, `select`, `hover`/`drag`/`scroll`, and `wait` to drive the page. All interaction commands accept CSS selectors too. For a repeatable sequence, write the steps into a script and run it once — each step is still its own invocation, and the script can branch on what an earlier step returned.
 
 Content embedded in `<iframe>`s (payment forms, editors, widgets) is reached with the built-in frame switching: `frames` lists the frame tree, `frame "<iframe selector>"` scopes subsequent element commands into that frame (same-origin iframes fully supported), and `frame main` returns to the main document — no manual `contentDocument` eval needed.
 
@@ -345,7 +345,7 @@ command, option and platform note. This table is the day-to-day subset.
 | Inspection & extraction | `get`, `eval`, `console`, `cdp`, `screenshot`, `pdf`, `htmlsnapshot`, `generate locator`, `resize`, `dialog accept`, `dialog dismiss` |
 | Tabs & storage | `tab list`, `tab new`, `tab close`, `tab select`, `state save`, `state load`, `cookie`, `localstorage`, `sessionstorage`, `webdb` |
 | AI (needs an LLM key) | `extract`, `summarize`, `chat`, `chat result`, `agent run`, `agent status`, `agent result`, `agent list` |
-| Automation at scale | `batch`, `loop`, `swarm`, `crawl`, `webminer` |
+| Automation at scale | `loop`, `swarm`, `crawl`, `webminer` |
 | Network | `network requests`, `network request`, `network har`, `network route`, `network unroute` |
 | Plugins, tools & skills | `plugin`, `tool list`, `tool call`, `skills`, `skill-*` |
 | Experience memory | `experience save`, `experience query`, `experience list`, `experience deep learn` |
@@ -358,7 +358,6 @@ browser4-cli open --headed https://example.com     # headless is the default
 browser4-cli snapshot -i --boxes                   # refs for the next steps
 browser4-cli fill e4 "john@example.com" --submit
 browser4-cli htmlsnapshot query --sql @query.sql
-browser4-cli batch --bail "goto https://example.com" "snapshot" "screenshot"
 browser4-cli crawl "https://example.com" --depth 2 --out-link-selector "a[href]"
 browser4-cli agent run "compare the first 3 keyboards" --wait
 ```
@@ -368,9 +367,9 @@ Four rules that catch most people out:
 - **`htmlsnapshot` reads the live tab.** Every read captures the active tab first, so
   rerunning a read sees the page as it is now; add `--expires 1d` to read the stored
   copy instead and leave the tab untouched.
-- **`batch` runs on the client.** Each step is its own backend call that behaves like
-  the standalone command; a failed step is reported and the batch continues unless
-  `--bail`, and the exit code is `5` when any step failed.
+- **Multi-step sequences belong in a script.** Every command is its own invocation and
+  the page state lives in the session, so a repeatable sequence is a file of
+  `browser4-cli …` lines run once — which can also branch and retry.
 - **`networkidle` is not "results rendered".** It only proves the network went quiet —
   poll the element (`wait "<result-selector>"`) for late-rendered content.
 - **`--proxy` is a download proxy.** It covers install/upgrade only and never routes

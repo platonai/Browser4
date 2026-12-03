@@ -232,6 +232,36 @@ h1 { font-size: 17px; line-height: 1.25; margin: 0; font-weight: 650; }
 .hero p { margin: 0 auto; color: var(--muted); font-size: 14.5px; line-height: 1.7; max-width: 620px; }
 .hero-actions { display: flex; gap: 10px; justify-content: center; margin-top: 20px; flex-wrap: wrap; }
 
+/* the plain-language-prompts notice: the claim the whole page rests on */
+.hero-notice {
+  display: flex; gap: 14px; text-align: left;
+  max-width: 640px; margin: 22px auto 0; padding: 16px 18px;
+  border: 1px solid color-mix(in srgb, var(--blue) 30%, transparent);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--blue) 7%, transparent);
+}
+.hero-notice-icon {
+  flex: none; width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center;
+  font-size: 18px; line-height: 1;
+  background: color-mix(in srgb, var(--blue) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--blue) 26%, transparent);
+}
+.hero-notice-body { flex: 1 1 auto; min-width: 0; }
+/* `.hero p` is centred and narrow; the notice copy reads as a left-aligned block instead. */
+.hero-notice .hero-notice-title {
+  margin: 0; max-width: none; font-size: 15px; font-weight: 650; line-height: 1.45;
+  letter-spacing: .2px; color: var(--text-strong);
+}
+.hero-notice .hero-notice-desc {
+  margin: 5px 0 0; max-width: none; font-size: 13px; line-height: 1.7; color: var(--text-soft);
+}
+.hero-notice-points {
+  list-style: none; display: flex; flex-wrap: wrap; gap: 6px 18px;
+  margin: 10px 0 0; padding: 0; font-size: 11.5px; line-height: 1.5; color: var(--muted);
+}
+.hero-notice-points li { display: inline-flex; align-items: flex-start; gap: 6px; }
+.hero-notice-points li::before { content: "✓"; color: var(--green); font-weight: 700; line-height: 1.5; }
+
 /* ---------- quick nav ---------- */
 .quick-nav {
   position: sticky; top: 64px; z-index: 49;
@@ -341,7 +371,7 @@ main { padding: 0 28px 80px; max-width: 1200px; margin: 0 auto; }
   background: var(--surface-code); border: 1px solid var(--border-soft); border-radius: 8px;
   padding: 10px 12px; font-size: 12px; line-height: 1.55; color: var(--text-code);
   font-family: var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
-  max-height: 120px; overflow: auto;
+  max-height: 120px; overflow: auto; cursor: zoom-in;
   flex: 1 1 auto;
 }
 
@@ -359,6 +389,59 @@ main { padding: 0 28px 80px; max-width: 1200px; margin: 0 auto; }
 
 .example-actions { display: flex; gap: 6px; }
 .example-actions .btn { flex: 1; }
+
+/* ---------- full-prompt dialog ---------- */
+.prompt-dialog {
+  width: min(880px, calc(100vw - 32px));
+  max-height: 86vh;
+  margin: auto;
+  padding: 22px 24px;
+  border: 1px solid var(--border-strong); border-radius: 14px;
+  background: var(--panel); color: var(--text);
+  box-shadow: var(--shadow-toast);
+  overflow: hidden;
+}
+.prompt-dialog[open] { display: flex; flex-direction: column; gap: 14px; }
+.prompt-dialog::backdrop {
+  background: rgba(4, 8, 12, .62);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+}
+:root[data-theme="light"] .prompt-dialog::backdrop { background: rgba(15, 23, 32, .32); }
+
+.prompt-dialog-head { display: flex; align-items: flex-start; gap: 12px; }
+.prompt-dialog-emoji { font-size: 22px; line-height: 1.3; flex: none; }
+.prompt-dialog-heading { flex: 1 1 auto; min-width: 0; }
+.prompt-dialog-title { margin: 0; font-size: 18px; font-weight: 700; line-height: 1.35; }
+.prompt-dialog-desc { margin: 4px 0 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
+.prompt-dialog-close {
+  flex: none; width: 30px; height: 30px; padding: 0; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--panel2); color: var(--text);
+  font: inherit; font-size: 13px; cursor: pointer;
+}
+.prompt-dialog-close:hover { background: var(--panel3); border-color: var(--border-strong); }
+.prompt-dialog-close:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+
+.prompt-dialog-meta {
+  display: flex; gap: 8px; flex-wrap: wrap; align-items: center;
+  font-size: 11.5px; color: var(--muted2);
+}
+.prompt-dialog-label {
+  margin: 0; font-size: 11px; font-weight: 600; letter-spacing: .08em;
+  text-transform: uppercase; color: var(--muted2);
+}
+.prompt-dialog-body {
+  flex: 1 1 auto; min-height: 0; margin: 0;
+  padding: 16px 18px; border: 1px solid var(--border-soft); border-radius: 10px;
+  background: var(--surface-code); color: var(--text-code);
+  font-family: var(--mono); font-size: 15px; line-height: 1.85;
+  white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; tab-size: 2;
+}
+.prompt-dialog-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.prompt-dialog-actions .btn { min-width: 110px; }
+
+/* off-screen buffer used by the clipboard fallback */
+.copy-buffer { position: fixed; top: 0; left: 0; opacity: 0; pointer-events: none; }
 
 .outcome {
   display: flex; gap: 8px; padding: 8px 10px; border-radius: 8px;
@@ -412,8 +495,14 @@ footer.page-foot p.note { margin-top: 8px; font-size: 11px; }
   header.top { padding: 12px 16px; }
   .hero { padding: 36px 20px 24px; }
   .hero h2 { font-size: 24px; }
+  .hero-notice { gap: 11px; padding: 14px; border-radius: 12px; }
+  .hero-notice-icon { width: 32px; height: 32px; border-radius: 9px; font-size: 16px; }
+  .hero-notice-points { gap: 5px 14px; }
   main { padding: 0 16px 60px; }
   .examples { grid-template-columns: 1fr; }
   .linkbar { display: none; }
   .category { margin-bottom: 36px; }
+  .prompt-dialog { width: calc(100vw - 20px); max-height: 90vh; padding: 16px; gap: 12px; }
+  .prompt-dialog-body { font-size: 13.5px; line-height: 1.75; padding: 12px 14px; }
+  .prompt-dialog-actions .btn { flex: 1; min-width: 0; }
 }
