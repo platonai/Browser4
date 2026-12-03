@@ -196,7 +196,7 @@ all, so it skips the shell entirely (~200 ms per call on Windows):
 
 ```text
 ✓ b4.run(args="eval --stdin --json", stdin="[document.title, ...document.querySelectorAll('h2')]")
-✓ b4.batch(commands="goto <url>\nsnapshot -v 0\nclick e12")   # one process for the sequence
+✓ b4.run(args="batch --json", stdin='["goto <url>","snapshot -v 0","click e12"]')   # one process for the sequence
 ```
 
 ## Flags

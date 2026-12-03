@@ -539,7 +539,7 @@ takeown /f '<ws>' /r /d y     # 需要提升的 SeTakeOwnership（管理员）
 | 仍可用（后端进程内，不经过 `prepare()`） | 不可用（都要过 `prepare()`） |
 |---|---|
 | `coding.read` / `readLines` / `readFiles` / `grep` / `glob` / `listDir` / `stat` / `changeSummary` | `coding.write` / `append` / `replace` / `editLines` / `insertAfter` / `mkdir` / `delete` / `copy` / `move` / `revert` |
-| `coding.permissions` / `coding.explain`、`coding.validate(type=repo-consistency)`、`coding.verify(checks=repo-consistency)` | `coding.shell` / `runCode` / `mvnBuild`、`coding.verify(checks=compile\|test)`、`skill.run` / `runScript`、`b4.run` / `b4.batch` |
+| `coding.permissions` / `coding.explain`、`coding.validate(type=repo-consistency)`、`coding.verify(checks=repo-consistency)` | `coding.shell` / `runCode` / `mvnBuild`、`coding.verify(checks=compile\|test)`、`skill.run` / `runScript`、`b4.run` |
 | `memory.*`、`system.*`、浏览器 / 页面工具 | — |
 
 浏览器 / 页面工具本身不经这条通道（它们走 driver，不是 `coding` 沙箱）；若看到它们失败，先确认那一步是不是
