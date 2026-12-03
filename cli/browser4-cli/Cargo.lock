@@ -90,7 +90,7 @@ dependencies = [
 
 [[package]]
 name = "browser4-cli"
-version = "4.17.3"
+version = "4.17.4"
 dependencies = [
  "base64 0.22.1",
  "chrono",
