@@ -4384,6 +4384,8 @@ pub fn all_commands() -> Vec<CommandDef> {
                 OptionDef { name: "provider", description: "Override the LLM provider for this task (e.g. `deepseek`, `openrouter`, `openai`, `anthropic`, `moonshot`). Omit to use the server's default provider (browser4.agent.llm.defaultProvider, or the first provider with an API key). In -i mode: every task of the session uses this provider until changed with /provider or reset", is_bool: false, short: None },
                 OptionDef { name: "model", description: "Override the LLM model name for this task (e.g. `deepseek-v4-flash`, `gpt-5.6-sol`, `claude-sonnet-4-6`). Omit to use the selected provider's defaultModel. In -i mode: every task uses this model until changed with /model or reset", is_bool: false, short: None },
                 OptionDef { name: "effort", description: "Reasoning effort / thinking intensity for this task: `low`, `medium`, `high`, or `off`. Only affects models that support it; unsupported values are ignored silently. Controls how much hidden reasoning the provider performs (and charges for). In -i mode: every task uses this until changed with /effort or reset", is_bool: false, short: None },
+                OptionDef { name: "require-login <url>", description: "Declare that this task depends on an existing login on <url>. The channel-selection step runs one read-only `auth check` after binding and reports AUTH_UNVERIFIED (not measured) or AUTH_INSUFFICIENT (confirmed absent). It never logs in or types credentials", is_bool: false, short: None },
+                OptionDef { name: "strict-login", description: "With --require-login: refuse to unlock the browser-channel gate unless the login is verified. A warning-free verified state is required; unknown/absent keeps the gate closed", is_bool: true, short: None },
             ],
             e2e_coverage: E2eCoverage::Tested,
             tool_name_fn: |_| "command_run".to_string(),
@@ -4490,6 +4492,14 @@ pub fn all_commands() -> Vec<CommandDef> {
                 }
                 if let Some(v) = get_opt_str(args, "effort").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
                     p["reasoningEffort"] = json!(v);
+                }
+                // Task-level login requirement: the backend applies it when the model calls
+                // selectChannel without its own requireLogin. Forward only when named.
+                if let Some(v) = get_opt_str(args, "require-login").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                    p["requireLogin"] = json!(v);
+                }
+                if get_bool(args, "strict-login").unwrap_or(false) {
+                    p["strictLogin"] = json!(true);
                 }
                 p["engine"] = json!(get_opt_str(args, "engine").unwrap_or("cli"));
                 p
@@ -6520,8 +6530,22 @@ mod tests {
     }
 
     #[test]
-    fn auth_check_maps_to_the_dispatcher_alias() {
+    fn agent_run_forwards_the_task_level_login_requirement() {
         let cmd = commands_map()
+            .remove("agent-run")
+            .expect("agent-run command must be registered");
+        let args = HashMap::from([
+            ("task".to_string(), json!("open the account page")),
+            ("require-login".to_string(), json!("https://x.com/home")),
+            ("strict-login".to_string(), json!(true)),
+        ]);
+        let params = (cmd.tool_params_fn)(&args);
+        assert_eq!(params["requireLogin"], json!("https://x.com/home"));
+        assert_eq!(params["strictLogin"], json!(true));
+    }
+
+    #[test]
+    fn auth_check_maps_to_the_dispatcher_alias() {        let cmd = commands_map()
             .remove("auth-check")
             .expect("auth-check command must be registered");
         let args = HashMap::from([

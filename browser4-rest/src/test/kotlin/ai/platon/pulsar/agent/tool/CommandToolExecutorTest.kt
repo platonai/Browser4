@@ -271,6 +271,53 @@ class CommandToolExecutorTest {
     }
 
     @Test
+    @DisplayName("run forwards the task-level login requirement")
+    fun runForwardsTaskLevelLoginRequirement() {
+        runBlocking {
+            `when`(
+                runner.submitPlainCommand(
+                    "s1", "task",
+                    requireLogin = "https://x.com/home",
+                    strictLogin = true,
+                ),
+            ).thenReturn("t-login")
+
+            val taskId = call(
+                "run",
+                mapOf(
+                    "command" to "task",
+                    "sessionId" to "s1",
+                    "requireLogin" to "https://x.com/home",
+                    "strictLogin" to true,
+                ),
+            )
+
+            assertEquals("t-login", taskId)
+            Mockito.verify(runner).submitPlainCommand(
+                "s1", "task",
+                requireLogin = "https://x.com/home",
+                strictLogin = true,
+            )
+        }
+    }
+
+    @Test
+    @DisplayName("strictLogin is rejected without a requireLogin URL")
+    fun strictLoginWithoutRequirementIsRejected() {
+        assertThrows<IllegalArgumentException> {
+            call("run", mapOf("command" to "task", "sessionId" to "s1", "strictLogin" to true))
+        }
+    }
+
+    @Test
+    @DisplayName("requireLogin rejects a URL that is not absolute http(s)")
+    fun requireLoginRejectsANonHttpUrl() {
+        assertThrows<IllegalArgumentException> {
+            call("run", mapOf("command" to "task", "sessionId" to "s1", "requireLogin" to "x.com/home"))
+        }
+    }
+
+    @Test
     @DisplayName("run declares the coding argument so clients can discover it")
     fun runDeclaresTheCodingArgument() {
         val coding = executor.getToolSpecs().getValue("run").arguments.first { it.name == "coding" }

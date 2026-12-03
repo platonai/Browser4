@@ -1131,12 +1131,14 @@ open class StatefulAgentRunner(
         providerName: String? = null,
         modelName: String? = null,
         reasoningEffort: String? = null,
+        requireLogin: String? = null,
+        strictLogin: Boolean = false,
     ): AgentTaskStatus {
         val status = create()
         execute(
             plainCommand, status, noopLimit, coding, freshWorkspace, sharedWorkspace, access, unattended, resumeTaskId,
             tokenBudget, addDirs, unrestricted, rewindTaskId, workspace, intent,
-            providerName, modelName, reasoningEffort,
+            providerName, modelName, reasoningEffort, requireLogin, strictLogin,
         )
         return status
     }
@@ -1169,12 +1171,14 @@ open class StatefulAgentRunner(
         providerName: String? = null,
         modelName: String? = null,
         reasoningEffort: String? = null,
+        requireLogin: String? = null,
+        strictLogin: Boolean = false,
     ): Job {
         val job = taskScope.launch(start = CoroutineStart.LAZY) {
             execute(
                 plainCommand, status, noopLimit, coding, freshWorkspace, sharedWorkspace, access, unattended,
                 resumeTaskId, tokenBudget, addDirs, unrestricted, rewindTaskId, workspace, intent,
-                providerName, modelName, reasoningEffort,
+                providerName, modelName, reasoningEffort, requireLogin, strictLogin,
             )
         }
         runningJobs[status.id] = job
@@ -1255,6 +1259,8 @@ open class StatefulAgentRunner(
         providerName: String? = null,
         modelName: String? = null,
         reasoningEffort: String? = null,
+        requireLogin: String? = null,
+        strictLogin: Boolean = false,
     ) {
         // Attribute the row to its session before the task is queued: the console's
         // sidebar must show a freshly submitted task under its conversation (and under the
@@ -1267,7 +1273,7 @@ open class StatefulAgentRunner(
                 executeSerialized(
                     plainCommand, status, noopLimit, coding, freshWorkspace, sharedWorkspace, access, unattended,
                     resumeTaskId, tokenBudget, addDirs, unrestricted, rewindTaskId, workspace, intent,
-                    providerName, modelName, reasoningEffort,
+                    providerName, modelName, reasoningEffort, requireLogin, strictLogin,
                 )
             }
         } catch (e: CancellationException) {
@@ -1543,6 +1549,8 @@ open class StatefulAgentRunner(
         providerName: String? = null,
         modelName: String? = null,
         reasoningEffort: String? = null,
+        requireLogin: String? = null,
+        strictLogin: Boolean = false,
     ) {
         val agent = session.companionAgent
 
@@ -1900,9 +1908,12 @@ open class StatefulAgentRunner(
                     // The second argument puts the decision on THIS task's step log: the
                     // executor cannot reach the runner's log, and the log is where a supervisor
                     // or `agent trace` reads the channel next to the commands it explains.
-                    it.agentToolManager.armChannelSelection(status.id) { selection ->
-                        recordChannelSelectionEvent(status, selection)
-                    }
+                    it.agentToolManager.armChannelSelection(
+                        status.id,
+                        { selection -> recordChannelSelectionEvent(status, selection) },
+                        requiredLoginUrl = requireLogin,
+                        strictLogin = strictLogin,
+                    )
                 } else {
                     it.agentToolManager.clearChannelSelection()
                 }

@@ -1,8 +1,9 @@
 # 登录验证 L0–L2 设计（#14）
 
-> 状态：**P1+P2+P3（部分）已实现**（L0/L1/L2 判定器、`auth check` CLI/MCP、controller no-launch、
-> `selectChannel(requireLogin=…)` 产出 `AUTH_UNVERIFIED`/`AUTH_INSUFFICIENT` 警告、门禁/缓存/测试）；
-> L2 默认关闭且必须显式 `--probe-url`；任务级 strict 拒绝、配置项与夹具/e2e 待补。日期：2026-12-03；
+> 状态：**P1+P2+P3 已实现**（L0/L1/L2 判定器、`auth check` CLI/MCP、controller no-launch、
+> `selectChannel(requireLogin=…)` 与任务级 `agent run --require-login` 产出
+> `AUTH_UNVERIFIED`/`AUTH_INSUFFICIENT`，`--strict-login` 拒绝未验证的解锁；门禁/缓存/测试）。
+> L2 默认关闭且必须显式 `--probe-url`；配置项与夹具/e2e 待补。日期：2026-12-03；
 > 范围：`auth check` 与登录态判定引擎。
 > 前作：`docs-dev/copilot/agent-browser-channel-selection.md` §6（旧版 L0–L3 方案，字段与接口已随 4.17.x 合并变化）。
 > 本文取代其实现细节，保留“低干扰优先、证据分级、unknown 不折叠”的原则。
@@ -268,15 +269,15 @@ Login: unknown (L1, low) — x.com
 1. **顺序：绑定 → 验证 → 决策。** `b4.selectChannel(command=…, reason=…, requireLogin="<task-url>")` 在绑定成功后自动跑一次只读 `auth check`，把 `[login-check code=…]` 附在结果里；未声明时 agent 仍可手动 `b4.run("auth check --url …")`。`absent` 才考虑 `close` + 换通道，`unknown` 不自动升级到更重的通道。
 2. **门禁白名单**：`b4CliChannelRefusal` 里加 `(command == "auth" && rest.firstOrNull() == "check")` 只读分支；不要加 `auth` 前缀白名单。提示词/refusal hint 里的 probe 列表加 `auth check`。
 3. **选择前调用**：允许，但通常返回 `unknown / no-browser-bound`；这是明确结果，不是错误。真正有意义的验证在绑定之后。
-4. **决策记录**：`selectChannel.requireLogin` 的结果写入 `ChannelSelection.login`（`host/verdict/confidence/level`），并进入 `browser.channel.selection` JSON 行与任务 step log；没有声明时该字段缺省。**任务级"必须登录"的严格拒绝**（`--strict-login`/`agent run --require-login`）仍待 #11 的任务需求模式。
+4. **决策记录**：`selectChannel.requireLogin` 的结果写入 `ChannelSelection.login`（`host/verdict/confidence/level`），并进入 `browser.channel.selection` JSON 行与任务 step log；没有声明时该字段缺省。任务级 `agent run --require-login <url>` 会在工具未传时自动应用该 URL；`--strict-login` 在未验证（`verified` 以外）时拒绝记录选择并保持门禁关闭。
 5. **提示词**（`CliAgentPrompt.channelSelection`）：
    - 任务依赖既有登录时，选定通道后运行一次 `auth check --url <task url>`；
    - `unknown` 不是 “logged out”，不要为了让 unknown 变 verified 而导航/刷新/提表单；
    - `absent` 且任务确实需要登录时，不要静默换浏览器：报告或 `close` 后换通道，并说明证据；
    - 不在 `discover` 阶段为每个浏览器跑登录检查（保护 2 s 预算）。
-6. **`AUTH_INSUFFICIENT` / `AUTH_UNVERIFIED`**（已接 `selectChannel.requireLogin`）：
+6. **`AUTH_INSUFFICIENT` / `AUTH_UNVERIFIED`**（已接 `selectChannel.requireLogin` 与 `agent run --require-login`）：
    - `AUTH_INSUFFICIENT`：extension relay 缺失等“没有到达登录的路径”，或 `absent` + `high` + 任务明确需要登录；
-   - `AUTH_UNVERIFIED`：任务需要登录，但验证为 `unknown`（或低置信度 absent）；附加为 `[login-check code=…]` 警告，默认不拒绝、不重复上锁；
+   - `AUTH_UNVERIFIED`：任务需要登录，但验证为 `unknown`（或低置信度 absent）；默认附加 `[login-check code=…]` 警告、不重复上锁；`--strict-login` 时改为拒绝并保持门禁关闭；
    - 不要把“还没绑定浏览器”误报成 `AUTH_UNVERIFIED`（那是顺序问题，提示词应先 selectChannel）。
 
 ## 8. 缓存、失效与并发
@@ -327,7 +328,7 @@ Login: unknown (L1, low) — x.com
 |---|---|---|
 | P1 | L0+L1 纯分类器 + `LoginStateVerifier` + 控制器 no-launch 路径 + `auth check` CLI/MCP + 门禁白名单 + 缓存 + 单测 | 低：零网络、不导航 |
 | P2 | L2 opt-in + 缓存（已完成）；配置 + 夹具/e2e + 每 host 限流待补 | 中：站点侧一次 GET |
-| P3 | `selectChannel.requireLogin` + login 证据写入决策记录 + `AUTH_UNVERIFIED`/`AUTH_INSUFFICIENT` 警告（已完成）；任务级 strict 需求/拒绝待 #11 | 中：需要任务需求输入 |
+| P3 | `selectChannel.requireLogin` + 任务级 `agent run --require-login` + `--strict-login` 拒绝 + login 证据写入决策记录 + `AUTH_UNVERIFIED`/`AUTH_INSUFFICIENT`（已完成） | 中：需要任务需求输入 |
 | P4 | L3 任务内 `landed_on_login_wall` 回写；按 host 适配器 | 低 |
 
 ### 验收标准（P1）
@@ -345,7 +346,7 @@ Login: unknown (L1, low) — x.com
 3. **L1 无 cookie 的结论**：本文给 `absent medium`，因为 localStorage/JWT 可能承载登录。是否更保守地给 `unknown`（即只有 L2 能判 absent）？
 4. **L2 默认关闭**：需要 `--probe-url` 或显式配置；是否接受“默认永远不发请求”？
 5. **选择前验证**：本文允许但通常无 driver → unknown；是否只允许绑定后验证，选择前直接报错？
-6. **`AUTH_UNVERIFIED`**：已通过 `selectChannel.requireLogin` 产出（警告）；是否要升级为严格拒绝，等 #11 的任务需求模式再定。
+6. **`AUTH_UNVERIFIED`**：默认通过 `selectChannel.requireLogin` / `agent run --require-login` 产出警告；`--strict-login` 已实现拒绝。是否把 strict 作为任务默认值，仍需产品决策。
 
 ## 14. 代码落点
 

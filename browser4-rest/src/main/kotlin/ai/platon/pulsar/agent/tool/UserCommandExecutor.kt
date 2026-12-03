@@ -236,6 +236,8 @@ class UserCommandExecutor(
         providerName: String? = null,
         modelName: String? = null,
         reasoningEffort: String? = null,
+        requireLogin: String? = null,
+        strictLogin: Boolean = false,
     ): CommandStatus {
         // A resume may omit the task text entirely: the instruction comes from the
         // interrupted task's checkpoint on the backend.
@@ -252,6 +254,7 @@ class UserCommandExecutor(
                 unrestricted = unrestricted, rewindTaskId = rewindTaskId, workspace = workspace,
                 intent = intent,
                 providerName = providerName, modelName = modelName, reasoningEffort = reasoningEffort,
+                requireLogin = requireLogin, strictLogin = strictLogin,
             )
             .toCommandStatus()
     }
@@ -286,6 +289,8 @@ class UserCommandExecutor(
         providerName: String? = null,
         modelName: String? = null,
         reasoningEffort: String? = null,
+        requireLogin: String? = null,
+        strictLogin: Boolean = false,
     ): String {
         val command = plainCommand.trim()
 
@@ -302,6 +307,7 @@ class UserCommandExecutor(
             sessionId, command, noopLimit, coding, freshWorkspace, sharedWorkspace, access, unattended, resumeTaskId,
             tokenBudget, addDirs, unrestricted, rewindTaskId, workspace, intent,
             providerName, modelName, reasoningEffort,
+            requireLogin = requireLogin, strictLogin = strictLogin,
         )
     }
 
@@ -341,6 +347,8 @@ class UserCommandExecutor(
         providerName: String? = null,
         modelName: String? = null,
         reasoningEffort: String? = null,
+        requireLogin: String? = null,
+        strictLogin: Boolean = false,
     ): String {
         val runner = ensureAgentRunner(sessionId)
         val status = runner.create()
@@ -361,6 +369,7 @@ class UserCommandExecutor(
             plainCommand, status, noopLimit, coding, freshWorkspace, sharedWorkspace, access, unattended, resumeTaskId,
             tokenBudget, addDirs, unrestricted, rewindTaskId, workspace, intent,
             providerName, modelName, reasoningEffort,
+            requireLogin = requireLogin, strictLogin = strictLogin,
         )
         return status.id
     }

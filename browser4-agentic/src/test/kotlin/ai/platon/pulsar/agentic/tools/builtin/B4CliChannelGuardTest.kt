@@ -443,6 +443,128 @@ class B4CliChannelGuardTest {
     }
 
     @Test
+    @DisplayName("a task-level requireLogin is applied when the tool call omits it")
+    fun taskLevelRequireLoginIsApplied() = runBlocking {
+        val state = ChannelSelectionState(
+            requiredLoginUrl = "https://x.com/home",
+            strictLogin = false,
+        )
+        val h = Harness(
+            state,
+            result = { CliResult(exitCode = 0, stdout = "ok", stderr = "", durationMs = 1) },
+            resultFor = { request ->
+                val stdout = if (request.args.contains("auth check")) {
+                    authJson("unknown", "medium")
+                } else {
+                    "ok"
+                }
+                CliResult(exitCode = 0, stdout = stdout, stderr = "", durationMs = 1)
+            },
+        )
+        try {
+            val r = h.executor.callFunctionOn(
+                "b4",
+                "selectChannel",
+                mapOf(
+                    "command" to "attach --cdp 9222",
+                    "reason" to "the task declared a login",
+                ),
+                shell,
+            ) as String
+
+            assertTrue(r.contains(PermissionAudit.CODE_AUTH_UNVERIFIED), r)
+            assertEquals("https://x.com/home", state.requiredLoginUrl)
+            assertEquals("unknown", state.selection!!.login!!.verdict)
+            assertEquals(2, h.requests.size)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    @DisplayName("strict login refuses to unlock on unknown and keeps the gate closed")
+    fun strictLoginKeepsTheGateClosedOnUnknown() = runBlocking {
+        val state = ChannelSelectionState(
+            requiredLoginUrl = "https://x.com/home",
+            strictLogin = true,
+        )
+        val h = Harness(
+            state,
+            result = { CliResult(exitCode = 0, stdout = "ok", stderr = "", durationMs = 1) },
+            resultFor = { request ->
+                val stdout = if (request.args.contains("auth check")) {
+                    authJson("unknown", "medium")
+                } else {
+                    "ok"
+                }
+                CliResult(exitCode = 0, stdout = stdout, stderr = "", durationMs = 1)
+            },
+        )
+        try {
+            val r = h.executor.callFunctionOn(
+                "b4",
+                "selectChannel",
+                mapOf(
+                    "command" to "attach --cdp 9222",
+                    "reason" to "the task requires a login",
+                ),
+                shell,
+            ) as String
+
+            assertTrue(r.startsWith(PermissionAudit.DENIED), r)
+            assertTrue(r.contains(PermissionAudit.CODE_AUTH_UNVERIFIED), r)
+            assertNull(state.selection)
+            // The gate is still closed: the next browsing command is refused.
+            val run = h.executor.callFunctionOn(
+                "b4",
+                "run",
+                mapOf("args" to "goto https://x.com/home"),
+                shell,
+            ) as String
+            assertTrue(run.contains(PermissionAudit.CODE_CHANNEL_NOT_SELECTED), run)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    @DisplayName("strict login accepts a verified state")
+    fun strictLoginAcceptsVerified() = runBlocking {
+        val state = ChannelSelectionState(
+            requiredLoginUrl = "https://x.com/home",
+            strictLogin = true,
+        )
+        val h = Harness(
+            state,
+            result = { CliResult(exitCode = 0, stdout = "ok", stderr = "", durationMs = 1) },
+            resultFor = { request ->
+                val stdout = if (request.args.contains("auth check")) {
+                    authJson("verified", "high", "L2")
+                } else {
+                    "ok"
+                }
+                CliResult(exitCode = 0, stdout = stdout, stderr = "", durationMs = 1)
+            },
+        )
+        try {
+            val r = h.executor.callFunctionOn(
+                "b4",
+                "selectChannel",
+                mapOf(
+                    "command" to "attach --cdp 9222",
+                    "reason" to "the task requires a login",
+                ),
+                shell,
+            ) as String
+
+            assertFalse(r.startsWith(PermissionAudit.DENIED), r)
+            assertEquals("verified", state.selection!!.login!!.verdict)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
     @DisplayName("without an armed gate nothing is refused")
     fun noGateNoRefusal() = runBlocking {        val h = harness(state = null)
         try {

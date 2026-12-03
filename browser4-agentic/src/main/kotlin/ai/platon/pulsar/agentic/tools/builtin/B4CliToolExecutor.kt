@@ -338,10 +338,17 @@ class B4CliToolExecutor(
                 )
                 val command = paramString(args, "command", functionName)!!
                 val reason = paramString(args, "reason", functionName)!!
-                val requireLogin = paramString(args, "requireLogin", functionName, required = false, default = null)
+                val state = runCatching { channelState() }.getOrNull()
+                val toolRequireLogin = paramString(args, "requireLogin", functionName, required = false, default = null)
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                // The task-level requirement (agent run --require-login) is the user's
+                // declaration, so it wins over a per-call value the model may have picked.
+                val requireLogin = (state?.requiredLoginUrl ?: toolRequireLogin)
                     ?.trim()
                     ?.takeIf { it.isNotEmpty() }
                     ?.let(::validateRequireLoginUrl)
+                val strictLogin = state?.strictLogin == true && requireLogin != null
                 channelSelectionCommandRefusal(command, reason)?.let { return it }
                 val shell = receiver as CodingAgentShell
                 // Same guards as b4.run: selecting a channel must not become a way to run a
@@ -357,6 +364,9 @@ class B4CliToolExecutor(
                     // No browser is bound by the selection, but a task that declared a login still
                     // gets an honest measurement on the session it keeps.
                     val login = requireLogin?.let { verifyLogin(shell, it, timeout, explicitWorkingDir) }
+                    if (strictLogin && login != null && login.verdict != "verified") {
+                        return strictLoginRefusal(login)
+                    }
                     recordChannelSelection(command, reason, elapsedMs = 0, login = login)
                     "Browser channel selected: `reuse` — the task keeps the session it was given; " +
                         "no browser is attached or opened." + loginCheckAnnotation(login)
@@ -371,6 +381,9 @@ class B4CliToolExecutor(
                     // browsers to "get past" an authorization failure.
                     if (b4FailureReason(result) == null) {
                         val login = requireLogin?.let { verifyLogin(shell, it, timeout, explicitWorkingDir) }
+                        if (strictLogin && login != null && login.verdict != "verified") {
+                            return strictLoginRefusal(login)
+                        }
                         recordChannelSelection(command, reason, elapsedMs, login)
                         result + loginCheckAnnotation(login)
                     } else {
@@ -1301,6 +1314,10 @@ internal fun b4CliPolicyRefusal(args: String, policy: AgentAccessPolicy): String
 class ChannelSelectionState(
     val taskId: String? = null,
     val onRecorded: ((ChannelSelection) -> Unit)? = null,
+    /** Task-level login requirement (`agent run --require-login`), applied when selectChannel omits one. */
+    val requiredLoginUrl: String? = null,
+    /** With [requiredLoginUrl]: refuse to unlock the gate unless the login is verified. */
+    val strictLogin: Boolean = false,
 ) {
     @Volatile
     var environment: String? = null
@@ -1550,6 +1567,36 @@ internal fun loginCheckAnnotation(login: LoginSelection?): String {
     }
     return "\n[login-check code=$code host=${login.host} verdict=${login.verdict} " +
         "confidence=${login.confidence}$level]$cause $guidance"
+}
+
+/**
+ * The strict-mode refusal for a selection whose declared login is not verified.
+ *
+ * The bind command itself succeeded, but the task declared that it cannot run without a
+ * login; recording the selection would open the gate. The gate therefore stays closed until
+ * the caller chooses a channel that holds the login (or explicitly changes the requirement).
+ */
+internal fun strictLoginRefusal(login: LoginSelection): String {
+    val insufficient = login.verdict == "absent" && login.confidence == "high"
+    val code = if (insufficient) {
+        PermissionAudit.CODE_AUTH_INSUFFICIENT
+    } else {
+        PermissionAudit.CODE_AUTH_UNVERIFIED
+    }
+    val cause = login.error?.takeIf { it.isNotBlank() }
+        ?.let { " cause=${SecretRedactor.redactProse(it)}" }
+        .orEmpty()
+    return PermissionAudit.format(
+        tool = "b4.selectChannel",
+        code = code,
+        detail = "the task requires a verified login on ${login.host}, but the selected browser " +
+            "reports ${login.verdict}/${login.confidence}$cause. The selection was not recorded, " +
+            "so the channel gate stays closed.",
+        hint = "close the browser just bound if you do not need it, then choose a channel that " +
+            "already holds the login with a new reason; or verify this one with " +
+            "`b4.run(\"auth check --url ... --probe-url ...\")` before retrying. Do not proceed " +
+            "as if it were authenticated.",
+    )
 }
 
 /**

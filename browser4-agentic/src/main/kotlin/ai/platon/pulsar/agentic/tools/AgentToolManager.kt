@@ -637,12 +637,24 @@ class AgentToolManager constructor(
      * @param onRecorded called once per successful selection with the decision, so the caller
      *   that owns the task can put it on the task's own step log. `null` (a caller with no
      *   task log) keeps the JSON log line only.
+     * @param requiredLoginUrl task-level login requirement (`agent run --require-login`); a
+     *   `selectChannel` without its own value runs one read-only `auth check` against it after
+     *   binding. The task requirement is authoritative over a per-call value.
+     * @param strictLogin with [requiredLoginUrl], refuse to unlock the gate unless the login is
+     *   verified (`AUTH_UNVERIFIED`/`AUTH_INSUFFICIENT`); the selection is not recorded.
      */
     fun armChannelSelection(
         taskId: String? = null,
         onRecorded: ((ChannelSelection) -> Unit)? = null,
+        requiredLoginUrl: String? = null,
+        strictLogin: Boolean = false,
     ) {
-        channelSelection = ChannelSelectionState(taskId, onRecorded)
+        channelSelection = ChannelSelectionState(
+            taskId = taskId,
+            onRecorded = onRecorded,
+            requiredLoginUrl = requiredLoginUrl,
+            strictLogin = strictLogin,
+        )
     }
 
     /** Drop the channel-selection state of the task that ended, so the next task starts ungated. */

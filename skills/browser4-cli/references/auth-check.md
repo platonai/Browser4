@@ -120,6 +120,20 @@ after the bind succeeds (and for `reuse` on the session it keeps). It appends:
 Neither line unlocks or re-locks anything by itself; they give the model the evidence it needs
 before claiming the session is authenticated.
 
+A task can declare the requirement once:
+
+```bash
+browser4-cli agent run --require-login https://example.com/account --strict-login "do the task"
+```
+
+The runtime applies that URL when the model calls `selectChannel`; a task-level requirement is
+authoritative, so a different per-call `requireLogin` is ignored. Without `--strict-login` a
+non-verified state is the same warning; with it the selection is refused
+(`AUTH_UNVERIFIED`/`AUTH_INSUFFICIENT`), not recorded, and the browser-channel gate stays closed.
+A strict binding has already happened, so `close` before choosing another channel.
+
+Task-level equivalents: `agent run --require-login <url>` and `--strict-login`.
+
 ## Flags
 
 | Flag | Meaning |

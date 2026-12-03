@@ -13,6 +13,7 @@ import ai.platon.pulsar.common.serialize.json.pulsarObjectMapper
 import ai.platon.pulsar.rest.api.entities.CommandEvents
 import ai.platon.pulsar.rest.api.entities.CommandStatus
 import ai.platon.pulsar.rest.api.entities.statusWord
+import java.net.URI
 import java.time.Duration
 import java.time.Instant
 import kotlin.reflect.KClass
@@ -551,6 +552,7 @@ class CommandToolExecutor(
                         "access", "unattended", "resumeTaskId", "rewindTaskId", "tokenBudget", "addDirs",
                         "unrestricted", "workspace", "intent",
                         "providerName", "modelName", "reasoningEffort",
+                        "requireLogin", "strictLogin",
                     ) + SESSION_ARG,
                     // `agent run --resume <id>` may omit the task text: the instruction
                     // comes from the interrupted task's checkpoint. Validated below.
@@ -641,17 +643,35 @@ class CommandToolExecutor(
                     ?.trim()?.takeIf { it.isNotEmpty() }
                 val reasoningEffort = paramString(args, "reasoningEffort", functionName, required = false, default = null)
                     ?.trim()?.takeIf { it.isNotEmpty() }
+                // Task-level login requirement: the channel-selection gate runs one read-only
+                // auth check after binding. `--strict-login` refuses to unlock unless verified.
+                val requireLogin = paramString(args, "requireLogin", functionName, required = false, default = null)
+                    ?.trim()?.takeIf { it.isNotEmpty() }
+                    ?.also { raw ->
+                        require(raw.matches(Regex("""^https?://[^\s"'`$]+$"""))) {
+                            "requireLogin must be an absolute http(s) URL without spaces or quotes"
+                        }
+                        require(!runCatching { URI(raw).host }.getOrNull().isNullOrBlank()) {
+                            "requireLogin has no host"
+                        }
+                    }
+                val strictLogin = paramBool(args, "strictLogin", functionName, required = false, default = false) ?: false
+                require(!strictLogin || requireLogin != null) {
+                    "strictLogin requires requireLogin (agent run --strict-login needs --require-login <url>)"
+                }
                 if (isAsync) {
                     service.submitPlainCommand(
                         sessionId, command, noopLimit, coding, freshWorkspace, sharedWorkspace, access, unattended,
                         resumeTaskId, tokenBudget, addDirs, unrestricted, rewindTaskId, workspace, intent,
                         providerName, modelName, reasoningEffort,
+                        requireLogin = requireLogin, strictLogin = strictLogin,
                     )
                 } else {
                     val status = service.executePlainCommand(
                         sessionId, command, noopLimit, coding, freshWorkspace, sharedWorkspace, access, unattended,
                         resumeTaskId, tokenBudget, addDirs, unrestricted, rewindTaskId, workspace, intent,
                         providerName, modelName, reasoningEffort,
+                        requireLogin = requireLogin, strictLogin = strictLogin,
                     )
                     pulsarObjectMapper().writeValueAsString(status)
                 }
