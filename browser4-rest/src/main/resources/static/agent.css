@@ -653,7 +653,6 @@ body.run-minimal .run-body { display: none; }
 
 .switch { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 12px; cursor: pointer; user-select: none; }
 .switch input { accent-color: var(--primary); }
-.toggle-hint { color: var(--muted2); font-size: 10.5px; opacity: .75; }
 .taskchip {
   display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 7px;
   border: 1px solid var(--border); background: var(--panel2); color: var(--muted);
@@ -674,7 +673,9 @@ body.run-minimal .run-body { display: none; }
   flex: 1 1 auto; position: relative;
   border: 1px solid var(--border); border-radius: 11px; background: var(--surface-code);
   max-height: none;          /* 外层 run-body 已经限制 */
-  min-height: 120px; overflow: auto; padding: 4px 2px; scroll-behavior: smooth;
+  /* No `scroll-behavior: smooth`: the log is pinned to its newest row on every step, and an
+     animated scroll would still be gliding when the next step is measured. */
+  min-height: 120px; overflow: auto; padding: 4px 2px;
 }
 .empty {
   position: absolute; inset: 0;
@@ -691,27 +692,13 @@ body.run-minimal .run-body { display: none; }
 }
 .step:last-child { border-bottom: 0; }
 .step.tech { display: none; }
-.steps.show-tech .step.tech { display: grid; }
-/* Live-view switches: each hides one family of rows, without dropping anything from
-   the log — turning it back on shows every later step of those kinds. The purpose
-   line ("下一步") and the tool rows are the two a reader may want apart. */
-.steps.hide-intent .step-intent { display: none; }
+/* Live view: intent-first, and that is the only view — the shell sets `.hide-toolcalls`
+   for good, so the tool rows ride inside their intent card instead of standing beside it.
+   Each intent row is the head of a group and the calls that follow fold underneath: they
+   stay hidden with every other tool row until that one group is opened (`group-open`).
+   Nothing is ever dropped from the log, so a fold can be reopened at any time. */
 .steps.hide-toolcalls .step-tool { display: none; }
-/* Intent-first reading (the default: tool calls off). Each intent row is the head of a
-   group, and the tool calls that follow it fold underneath: they stay hidden with every
-   other tool row until that one group is opened (`group-open`). */
 .steps.hide-toolcalls .step-tool.group-open { display: grid; box-shadow: inset 3px 0 0 var(--border-soft); background: var(--surface-deep); }
-/* With every tool row shown the per-group fold says nothing new. */
-.steps:not(.hide-toolcalls) .group-toggle { display: none; }
-.steps:not(.hide-toolcalls) .step-group { display: none; }
-/* Both switches off: the intent row shrinks to its fold, so its tool calls stay reachable. */
-.steps.hide-intent.hide-toolcalls .step-intent { display: grid; padding-top: 3px; padding-bottom: 3px; background: none; border-left-color: transparent; }
-.steps.hide-intent.hide-toolcalls .step-intent > .step-icon,
-.steps.hide-intent.hide-toolcalls .step-intent > .step-time,
-.steps.hide-intent.hide-toolcalls .step-intent .step-top,
-.steps.hide-intent.hide-toolcalls .step-intent .step-text { display: none; }
-/* …and an intent that has folded nothing yet is not shown at all in that mode. */
-.steps.hide-intent.hide-toolcalls .step-intent:not(:has(.group-toggle)) { display: none; }
 .step-icon { text-align: center; font-size: 13px; line-height: 1.5; opacity: .95; }
 .step-content { min-width: 0; }
 .step-top { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
@@ -763,7 +750,6 @@ body.run-minimal .run-body { display: none; }
 }
 /* A round divider is a technical landmark; the intent cards already tell the story. */
 .step.divider.tech { display: none; }
-.steps.show-tech .step.divider.tech { display: block; }
 details.more { margin-top: 4px; }
 details.more > summary { cursor: pointer; color: var(--blue); font-size: 11.5px; list-style: none; }
 details.more > summary::-webkit-details-marker { display: none; }
@@ -1151,8 +1137,10 @@ body:not(.session-new) .composer-controls #refreshWorkspacesBtn { display: none;
 .composer-actions .hint b { color: var(--muted); }
 
 /* ---------- settings dialog ---------- */
+/* Three picks in one short column — the dialog is deliberately narrower than the browser
+   and folder dialogs, which need room for lists. */
 dialog.settings {
-  width: min(640px, calc(100vw - 32px)); margin: 9vh auto auto;
+  width: min(520px, calc(100vw - 32px)); margin: 9vh auto auto;
   background: var(--panel); color: var(--text); border: 1px solid var(--border);
   border-radius: 16px; padding: 18px 20px; box-shadow: var(--shadow-dialog);
 }
@@ -1267,14 +1255,8 @@ pre.file-text {
 }
 .adv-grid { display: grid; gap: 14px; }
 .adv-grid label { font-size: 12px; color: var(--muted); display: block; }
-.adv-grid label > .mono { color: var(--text); }
 .adv-grid .hint { font-size: 11.5px; color: var(--muted2); }
-/* The run panel's view switches live here now: one titled row of checkboxes. */
-.adv-group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
-.adv-group label { display: inline-flex; }
-.adv-group-title { flex: 1 0 100%; font-size: 12px; color: var(--muted); }
 .input-row { display: flex; gap: 6px; margin-top: 6px; }
-.input-row input { flex: 1; min-width: 0; padding: 7px 10px; font-size: 12.5px; }
 .input-row select {
   flex: 1; min-width: 0; padding: 7px 10px; font-size: 12.5px; font-family: var(--mono);
   background: var(--surface-input); color: var(--text); border: 1px solid var(--border); border-radius: 9px;
