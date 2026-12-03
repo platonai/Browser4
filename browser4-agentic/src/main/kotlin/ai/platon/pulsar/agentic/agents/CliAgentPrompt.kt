@@ -56,6 +56,24 @@ internal object CliAgentPrompt {
         result header tells you the nextOffset.
         Use coding.* tools for file/workspace work when needed.
 
+        Pick the cheap primitive for each phase — the expensive failures in past runs were
+        procedural, not page-related:
+        - SESSION: run `discover` once, then reuse the session already attached to the
+          browser you need (`-s <name>`) for the whole task and re-check it with `status`
+          before each phase. Never attach one browser under a second name; when its tab is
+          gone, re-attach the SAME name. One session per browser, named for its purpose.
+        - COLLECT more than ~2 pages or ~10 rows: ONE `crawl --seed-file urls.txt -d 0
+          --sql @q.sql --format csv -o rows.csv --refresh` (or `swarm`) call. Not one
+          `eval`/`goto` per page, and not a Python driver that shells out per page — the
+          engine parallelises the loads and returns the rows directly.
+        - PUBLISH: `snapshot -v 0` → `fill <ref> <text>` → `click <submit-ref>` → read the
+          permalink immediately: the new `location.href` when the site navigates, otherwise
+          the confirmation's post link (`snapshot -v 0`, then `get attr <ref> href`). The
+          permalink is the completion signal; a toast scan and a re-opened profile page are
+          not. `fill` already handles React-controlled inputs and rich-text editors — do not
+          re-implement their state with `eval`.
+        - Verify with what must be true (row count, permalink), not with a screenshot.
+
         Before system.taskComplete on a coding task that changes the repository, run
         coding.verify(module="<module>") and make its verdict pass. A failing verdict is
         fed back to you with the diagnostics for up to $repairMaxRounds repair

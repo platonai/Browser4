@@ -65,6 +65,56 @@ internal fun inputTargetError(action: String, selector: String, probe: Any?): St
 }
 
 /**
+ * Interpret the [Browser4WebDriverScripts.fillValueJs] result after a fill.
+ *
+ * The write is only half of a fill: a framework-controlled editor, a hidden
+ * element or a widget that re-renders can drop it, and the old implementation
+ * had no way to tell — it "succeeded" whenever the JS ran.  Every fill now
+ * reads the element back (the JS returns it), so:
+ *
+ * - an element that is still **empty** after a non-empty write always fails,
+ *   whether or not the caller asked for verification.  A silent no-op is the
+ *   exact failure that made a composer look filled while the site posted
+ *   nothing.
+ * - `verify=true` additionally compares the whole content (after the same
+ *   NBSP/CRLF normalization `type --verify` uses) and fails on any rewrite,
+ *   truncation or dropped character.
+ *
+ * Trailing whitespace is ignored on both sides: rich editors append a newline,
+ * and that is not a content mismatch.
+ *
+ * @param selector the selector as the caller typed it
+ * @param expected the text that was written (already truncated to `maxlength`)
+ * @param actual the element's content read back from the page
+ * @param verify whether the full content must match, not just "not empty"
+ * @return null when the write landed, otherwise the message to throw
+ */
+internal fun fillVerificationError(
+    selector: String,
+    expected: String,
+    actual: String,
+    verify: Boolean,
+): String? {
+    val wanted = Browser4WebDriverScripts.normalizeEditorText(expected).trimEnd()
+    val got = Browser4WebDriverScripts.normalizeEditorText(actual).trimEnd()
+    if (wanted.isNotEmpty() && got.isEmpty()) {
+        return "fill: [$selector] is still empty after writing ${expected.length} character(s) — " +
+            "the page dropped the write. The target may be a hidden/disabled widget, a framework " +
+            "editor that re-rendered, or a selector that matched the wrong element; the command " +
+            "must not report success. Re-run `snapshot -v 0` to find the real editor."
+    }
+    if (verify && got != wanted) {
+        return "fill: verification failed — the editor content does not match what was written.\n" +
+            "  expected (suffix): ...${wanted.takeLast(120)}\n" +
+            "  actual   (suffix): ...${got.takeLast(120)}\n" +
+            "The page may have rewritten, truncated, or dropped characters. If the editor is a " +
+            "rich-text composer, retry with `type <text> <ref> --method chars` (per-character input) " +
+            "or check the element's own constraints."
+    }
+    return null
+}
+
+/**
  * Interpret the `evaluateValue(selector, "function(){ return this != null; }")`
  * probe used by the click-family overrides ([Browser4WebDriver.click],
  * [Browser4WebDriver.dblclick], [Browser4WebDriver.hover]) before they

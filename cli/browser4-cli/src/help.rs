@@ -1999,12 +1999,12 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
             4,
         ));
         lines.push(wrap_text(
-            "--submit presses Enter once the text is in place — that is how a search box is normally driven. --verify reads the value back afterwards and reports a mismatch on stderr.",
+            "--submit presses Enter once the text is in place — that is how a search box is normally driven. A write the page drops entirely (read-only widget, re-render, wrong element) fails even without --verify; --verify also fails when the editor content does not match the text.",
             "  - ",
             4,
         ));
         lines.push(wrap_text(
-            "For long or multi-line text, `type --method exec` inserts the whole value in one step; `fill` writes the value as one field update.",
+            "Replaces the existing content and works on framework-controlled inputs (React/Vue value trackers) and rich-text composers (Draft.js/ProseMirror/Lexical) — use it for a long post; `type` inserts at the caret and appends.",
             "  - ",
             4,
         ));
@@ -2885,7 +2885,7 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
             4,
         ));
         lines.push(wrap_text(
-            "  - One unnamed session at a time: if the unnamed slot already drives a browser, attach refuses (for --cdp, --endpoint and --extension alike) and asks for `-s <name>`. Use `-s <name>` to attach a second browser under its own session name; closing one name never tears down another.",
+            "  - One unnamed session at a time: if the unnamed slot already drives a browser, attach refuses (for --cdp, --endpoint and --extension alike) and asks for `-s <name>`. For --cdp it also refuses when that endpoint is already attached under a named session, and names the session(s) with the exact `-s <name> attach --cdp <endpoint>` command — re-attaching that name also recovers a tab lost to ENDPOINT_NO_PAGE_TARGETS. Use `-s <name>` to attach a second browser under its own session name; closing one name never tears down another.",
             "  ",
             4,
         ));
@@ -8201,6 +8201,7 @@ mod tests {
             "re-read and compared",
             "ownedBySessionId",
             "One unnamed session at a time",
+            "already attached under a named session",
         ] {
             assert!(attach.contains(needle), "attach help lacks '{needle}':\n{attach}");
         }

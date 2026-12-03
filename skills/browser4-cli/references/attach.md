@@ -146,6 +146,22 @@ reported rather than silent: a warning names the owning session, the attach resp
 `ownedBySessionId`, and `list` shows it on the row. Two sessions driving one browser share its tabs
 and profile, so closing one must not be expected to shut the other's browser down.
 
+**One browser, one name.** An *unnamed* CDP attach (`attach --cdp <endpoint>` without `-s`) checks
+the local session records for a name already bound to that endpoint before creating anything:
+
+- the unnamed slot already drives that very session → the attach re-uses that name and rebinds a
+  live tab, which is the recovery path after `ENDPOINT_NO_PAGE_TARGETS` (its tab was closed);
+- any other name is bound to the endpoint → the attach **fails** and names the session(s) with the
+  exact command to run (`browser4-cli -s ego attach --cdp http://localhost:9222`). It does not add a
+  second session for the same browser: the old refusal said `-s <name>` *with a placeholder*, and a
+  live agent answered it by inventing `ego2` — one browser, several names, and commands driving the
+  wrong tab for half an hour;
+- nothing is bound → the normal unnamed attach runs (the unnamed-slot guard still applies: an
+  already-live unnamed session must be reused with `-s` or closed first).
+
+The same names appear in `discover`'s SESSION column, so the reuse decision does not need a
+second command.
+
 The attach response is JSON, so scripts can branch on the observed facts instead of parsing prose:
 `{sessionId, browser, browserFamily, browserVersion, endpoint, port, pageTargets, pageTargetUrls,
 ownedBySessionId, reboundFromPort, warning?}`.
@@ -237,10 +253,14 @@ Then verify the connection shows the browser you expect (use `browser4-cli list`
 ```bash
 browser4-cli discover
 #   == CDP-ready browsers ==
-#     PORT  FAMILY  PAGES  PROFILE            AUTH  ATTACH-VIA
-#     9222  chrome  3      dedicated (custom)  🟢 ok  attach --cdp 9222
+#     PORT  FAMILY  PAGES  PROFILE            AUTH  SESSION  ATTACH-VIA
+#     9222  chrome  3      dedicated (custom)  🟢 ok  ego      attach --cdp 9222
 #   ... (browser inventory + managed sessions + P7 recommendation) ...
 ```
+
+The **SESSION** column lists the CLI session(s) already bound to that port. Re-attach that
+name (`-s ego attach --cdp 9222`) rather than creating a second session for the same browser —
+see *One browser, one name* under [How It Works](#how-it-works).
 
 For only the raw CDP scan, use `attach --list` — the client-side probe that `discover` calls internally:
 

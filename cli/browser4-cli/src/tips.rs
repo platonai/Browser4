@@ -111,7 +111,7 @@ const TIPS_INTERACTION: &[Tip] = &[
         text: "Use `snapshot --auto-diff` after this interaction to verify the page changed as expected",
     },
     Tip {
-        text: "Use `fill` instead of `click` + `type` — it clears the field first, avoiding appended text",
+        text: "Use `fill` instead of `click` + `type` — it replaces the field content (React-controlled inputs and contenteditable composers included), avoiding appended text; a write the page drops fails loudly",
     },
     Tip {
         text: "If 'fill' fails with 'not focusable', try 'click <ref>' first then 'type <text>' — some elements need a click to gain focus",
@@ -381,7 +381,7 @@ const TIPS_WEBMINER: &[Tip] = &[
 
 const TIPS_ATTACH: &[Tip] = &[
     Tip {
-        text: "Before any attach/open/goto, run `browser4-cli discover` once — it prints every CDP browser (with profile + auth tier), every managed session, and a P7 recommendation that tells you whether attach --extension would be hijacking the user's daily browser for zero benefit",
+        text: "Before any attach/open/goto, run `browser4-cli discover` once — it prints every CDP browser (with profile + auth tier + the CLI session already bound to each port), every managed session, and a P7 recommendation that tells you whether attach --extension would be hijacking the user's daily browser for zero benefit. Re-attach a bound session by name (`-s <name> attach --cdp <port>`) instead of creating a second one for the same browser",
     },
     Tip {
         text: "Use `attach --extension edge` (or chrome) to drive the browser you already have open — no CDP port, no second browser",

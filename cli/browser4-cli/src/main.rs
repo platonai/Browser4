@@ -902,6 +902,162 @@ fn check_unnamed_slot_free(
     Ok(())
 }
 
+/// Normalize a CDP HTTP endpoint for comparison: case, a trailing slash, or the
+/// `localhost` / `127.0.0.1` spelling all name the same browser.
+fn normalize_endpoint_for_match(endpoint: &str) -> String {
+    endpoint
+        .trim()
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
+        .replace("://127.0.0.1", "://localhost")
+}
+
+/// Named sessions already bound to [endpoint], newest first, as (name, session_id).
+///
+/// `attach --cdp <endpoint>` consults this before creating a session: attaching a
+/// browser under a second name when it already has one is how the 2026-12-03 run
+/// accumulated 8 sessions over 2 CDP ports plus one extension, and lost track of
+/// which tab each name drove.
+fn named_sessions_on_endpoint(endpoint: &str) -> Vec<(String, String)> {
+    let normalized = normalize_endpoint_for_match(endpoint);
+    crate::state::named_sessions(None)
+        .into_iter()
+        .filter(|(_, state)| {
+            state
+                .cdp_endpoint
+                .as_deref()
+                .map(normalize_endpoint_for_match)
+                .as_deref()
+                == Some(normalized.as_str())
+        })
+        .filter_map(|(name, state)| state.session_id.map(|id| (name, id)))
+        .collect()
+}
+
+/// What an unnamed CDP attach should do about the sessions already bound to the
+/// endpoint.
+///
+/// Split out of `handle_attach` as a pure decision so the three outcomes — plain
+/// unnamed attach, re-attach the session the unnamed slot already drives, refuse
+/// and name the others — are unit-tested without a browser or a server.
+#[derive(Debug, PartialEq, Eq)]
+enum CdpAttachPlan {
+    /// Nothing is bound: continue as an ordinary unnamed attach.
+    Unnamed,
+    /// The unnamed slot already drives this very session: re-attach it by name,
+    /// which also recovers a tab lost to `ENDPOINT_NO_PAGE_TARGETS`.
+    Reuse(String),
+    /// Some other session(s) drive this browser: refuse and name them.
+    Refuse,
+}
+
+fn plan_cdp_attach(bound: &[(String, String)], unnamed_session_id: Option<&str>) -> CdpAttachPlan {
+    if bound.is_empty() {
+        return CdpAttachPlan::Unnamed;
+    }
+    bound
+        .iter()
+        .find(|(_, id)| unnamed_session_id == Some(id.as_str()))
+        .map(|(name, _)| CdpAttachPlan::Reuse(name.clone()))
+        .unwrap_or(CdpAttachPlan::Refuse)
+}
+
+/// What a bare `attach --cdp <endpoint>` will say, given the names already bound.
+///
+/// Printed next to the `discover` suggestion so the caller can pick the existing
+/// session instead of creating a second one: the attach refuses with these names
+/// (and the exact re-attach command) when the browser is already bound.
+fn attach_reuse_note(endpoint: &str) -> String {
+    attach_reuse_note_for_bound(&named_sessions_on_endpoint(endpoint))
+}
+
+/// The note for an already-resolved binding list — pure, so it is unit-tested
+/// without a state directory.
+fn attach_reuse_note_for_bound(bound: &[(String, String)]) -> String {
+    if bound.is_empty() {
+        return String::new();
+    }
+    let names = bound
+        .iter()
+        .map(|(name, _)| format!("'{name}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("  (already attached as {names} — re-attach with `-s <name> attach --cdp <port>`)")
+}
+
+/// The refusal an unnamed attach gets when its browser is already attached under
+/// one or more names.
+///
+/// Naming the sessions is the whole point: "use -s <name>" without a name made a
+/// live agent invent `ego2`, a second session for the same browser, instead of
+/// re-attaching `ego` (which also picks up a fresh tab after
+/// `ENDPOINT_NO_PAGE_TARGETS`).
+fn already_attached_hint(endpoint: &str, bound: &[(String, String)]) -> String {
+    let names = bound
+        .iter()
+        .map(|(name, id)| format!("'{name}' ({id})"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let example = bound
+        .first()
+        .map(|(name, _)| name.as_str())
+        .unwrap_or("<name>");
+    format!(
+        "This browser is already attached: {endpoint}\n\
+         Session(s): {names}\n\
+         Re-attach the one you mean instead of creating a second session for the same browser:\n  \
+         browser4-cli -s {example} attach --cdp {endpoint}\n\
+         `browser4-cli list` shows each session's current URL; `browser4-cli discover` shows the \
+         ports with their bound sessions."
+    )
+}
+
+/// Refuse an unnamed attach while another unnamed session is live.
+///
+/// A stale unnamed session is evicted automatically, so a dead session never has
+/// to be `close`d just to reclaim the slot. The refusal hint repeats the
+/// transport the caller just used: a repeat `attach --extension msedge` used to
+/// be answered with a `--cdp chrome` example, i.e. a debug-port path an
+/// extension user deliberately avoided.
+///
+/// Defined once and called from the transport-specific early check (extension /
+/// endpoint-only) and from the CDP path *after* endpoint resolution, so a named
+/// session bound to that endpoint can be reused before this guard fires.
+async fn ensure_unnamed_slot_free(
+    client: &Client,
+    base_url: &str,
+    session_name: Option<&str>,
+    requested_extension_channel: Option<&str>,
+    parsed_args: &HashMap<String, Value>,
+) -> Result<(), String> {
+    let Err(e) = check_unnamed_slot_free(None, session_name) else {
+        return Ok(());
+    };
+    let existing_state = read_state(None, None);
+    let existing_is_stale = if let Some(ref existing_id) = existing_state.session_id {
+        !session_is_active_in_state(client, base_url, existing_id).await
+    } else {
+        false
+    };
+    if existing_is_stale {
+        // Auto-evict the stale unnamed session so the new attach can proceed.
+        invalidate_session(&existing_state, base_url, None);
+        cli_println!(
+            "Replaced stale unnamed session {}. Creating new session.",
+            existing_state.session_id.as_deref().unwrap_or("?")
+        );
+        return Ok(());
+    }
+    let hint = if let Some(channel) = requested_extension_channel {
+        format!("browser4-cli -s <name> attach --extension {channel}")
+    } else if parsed_args.get("extension").is_some() {
+        "browser4-cli -s <name> attach --extension".to_string()
+    } else {
+        "browser4-cli -s <name> attach --cdp <url|channel>".to_string()
+    };
+    Err(format!("{e}\nHint: {hint}"))
+}
+
 async fn restore_active_selector(
     client: &Client,
     base_url: &str,
@@ -2865,34 +3021,20 @@ async fn handle_attach(
     // Block creation of a second unnamed session, unless the existing unnamed
     // session is stale — in that case auto-evict it so the user doesn't have
     // to manually `close` a dead session just to reclaim the unnamed slot.
-    if let Err(e) = check_unnamed_slot_free(None, session_name) {
-        let existing_state = read_state(None, None);
-        let existing_is_stale = if let Some(ref existing_id) = existing_state.session_id {
-            !session_is_active_in_state(client, &effective_base_url, existing_id).await
-        } else {
-            false
-        };
-        if existing_is_stale {
-            // Auto-evict the stale unnamed session so the new attach can proceed.
-            invalidate_session(&existing_state, &effective_base_url, None);
-            cli_println!(
-                "Replaced stale unnamed session {}. Creating new session.",
-                existing_state.session_id.as_deref().unwrap_or("?")
-            );
-        } else {
-            // The example must repeat the transport the user just tried: a
-            // repeat `attach --extension msedge` used to be answered with a
-            // `--cdp chrome` example, i.e. a debug-port path an extension user
-            // deliberately avoided (and one their browser does not serve).
-            let hint = if let Some(channel) = requested_extension_channel.as_deref() {
-                format!("browser4-cli -s <name> attach --extension {channel}")
-            } else if parsed_args.get("extension").is_some() {
-                "browser4-cli -s <name> attach --extension".to_string()
-            } else {
-                "browser4-cli -s <name> attach --cdp <url|channel>".to_string()
-            };
-            return Err(format!("{e}\nHint: {hint}"));
-        }
+    //
+    // A CDP attach defers this check until the endpoint is resolved: a browser
+    // that already has a named session should re-attach THAT session (keeping
+    // one name per browser) instead of failing here and making the caller
+    // invent another name for the same browser.
+    if cdp_raw.is_none() {
+        ensure_unnamed_slot_free(
+            client,
+            &effective_base_url,
+            session_name,
+            requested_extension_channel.as_deref(),
+            parsed_args,
+        )
+        .await?;
     }
 
     // =========================================================================
@@ -3247,6 +3389,47 @@ async fn handle_attach(
                 .to_string(),
         );
     };
+
+    // An unnamed attach must not create a second session for a browser that is
+    // already attached under a name.
+    //
+    // The fix is explicit re-attach, not a silent second name: `-s <name>
+    // attach --cdp <endpoint>` keeps one name per browser and rebinds a live tab,
+    // which is also what recovers an `ENDPOINT_NO_PAGE_TARGETS` session whose tab
+    // was closed. The old refusal said "use -s <name>" *without a name*, so a
+    // live agent invented `ego2` — a second session for the same Chrome — and
+    // then drove the wrong tab for half an hour (2026-12-03 run: 8 sessions over
+    // 2 CDP ports + 1 extension).
+    let mut reused_session: Option<String> = None;
+    if session_name.is_none() {
+        let bound = named_sessions_on_endpoint(&cdp_endpoint);
+        let unnamed = read_state(None, None);
+        match plan_cdp_attach(&bound, unnamed.session_id.as_deref()) {
+            // The unnamed slot already points at this session; re-attach it by
+            // name so a lost tab is recovered instead of refused.
+            CdpAttachPlan::Reuse(name) => {
+                cli_println!(
+                    "Reusing existing session '{name}' for {cdp_endpoint} (the unnamed slot already \
+                     drives it)."
+                );
+                reused_session = Some(name);
+            }
+            // Name every session bound to this browser plus the exact command: a
+            // placeholder name is what produced the duplicate sessions.
+            CdpAttachPlan::Refuse => return Err(already_attached_hint(&cdp_endpoint, &bound)),
+            CdpAttachPlan::Unnamed => {
+                ensure_unnamed_slot_free(
+                    client,
+                    &effective_base_url,
+                    None,
+                    requested_extension_channel.as_deref(),
+                    parsed_args,
+                )
+                .await?;
+            }
+        }
+    }
+    let session_name = reused_session.as_deref().or(session_name);
 
     // Call the backend attach_browser MCP tool.
     //
@@ -30057,8 +30240,8 @@ async fn handle_discover(
         cli_println!("  None. Start a browser with --remote-debugging-port=<port> to attach to it.");
     } else {
         cli_println!(
-            "  {:<6} {:<9} {:<6} {:<44} {:<11} {}",
-            "PORT", "FAMILY", "PAGES", "PROFILE", "AUTH", "ATTACH-VIA"
+            "  {:<6} {:<9} {:<6} {:<44} {:<11} {:<16} {}",
+            "PORT", "FAMILY", "PAGES", "PROFILE", "AUTH", "SESSION", "ATTACH-VIA"
         );
         for b in &cdp_browsers {
             let pages = b
@@ -30071,9 +30254,23 @@ async fn handle_discover(
             } else {
                 &format!("attach --cdp {}", b.port)
             };
+            // The CLI sessions already bound to this port.  Without this column
+            // "which session am I driving?" costs a `list` + a `status` + a guess
+            // per phase; a live run re-derived it 12 times and still drove a TV
+            // page it had not meant to open.
+            let bound = named_sessions_on_endpoint(&format!("http://localhost:{}", b.port));
+            let bound_label = if bound.is_empty() {
+                "-".to_string()
+            } else {
+                bound
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            };
             cli_println!(
-                "  {:<6} {:<9} {:<6} {:<44} {:<11} {}",
-                b.port, b.family, pages, profile_label, auth_label, attach_via
+                "  {:<6} {:<9} {:<6} {:<44} {:<11} {:<16} {}",
+                b.port, b.family, pages, profile_label, auth_label, bound_label, attach_via
             );
         }
     }
@@ -30236,8 +30433,9 @@ fn emit_p7_recommendation(
     if !dedicated_cdp.is_empty() {
         let first = dedicated_cdp[0];
         cli_println!(
-            "  🟢 attach --cdp {}  (dedicated automation browser already running)",
-            first.port
+            "  🟢 attach --cdp {}  (dedicated automation browser already running){}",
+            first.port,
+            attach_reuse_note(&format!("http://localhost:{}", first.port))
         );
     }
     if !healthy_managed.is_empty() {
@@ -30260,8 +30458,9 @@ fn emit_p7_recommendation(
     if !dedicated_cdp.is_empty() {
         let first = dedicated_cdp[0];
         cli_println!(
-            "  🟢 attach --cdp {}  (dedicated browser may already hold this site's login)",
-            first.port
+            "  🟢 attach --cdp {}  (dedicated browser may already hold this site's login){}",
+            first.port,
+            attach_reuse_note(&format!("http://localhost:{}", first.port))
         );
         had_something = true;
     }
@@ -52887,6 +53086,90 @@ linkGroups:
         // Named sessions should always be allowed
         assert!(check_unnamed_slot_free(Some(dir), Some("auth")).is_ok());
         assert!(check_unnamed_slot_free(Some(dir), Some("scraper")).is_ok());
+    }
+
+    // -----------------------------------------------------------------------
+    // attach re-use tests: a browser already attached under a name
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn endpoint_matching_tolerates_slash_case_and_localhost_spelling() {
+        assert_eq!(
+            normalize_endpoint_for_match("HTTP://LocalHost:9222/"),
+            "http://localhost:9222"
+        );
+        assert_eq!(
+            normalize_endpoint_for_match("http://127.0.0.1:9222"),
+            "http://localhost:9222"
+        );
+        assert_eq!(
+            normalize_endpoint_for_match("http://localhost:9222"),
+            "http://localhost:9222"
+        );
+    }
+
+    #[test]
+    fn already_attached_hint_names_every_session_and_one_exact_command() {
+        // The run that motivated this refused the unnamed attach with
+        // "use -s <name>" and no name; the agent invented `ego2` — a second
+        // session for the same Chrome — instead of re-attaching `ego`.
+        let bound = vec![
+            ("ego".to_string(), "s-ego".to_string()),
+            ("social".to_string(), "s-social".to_string()),
+        ];
+
+        let hint = already_attached_hint("http://localhost:9222", &bound);
+
+        assert!(hint.contains("already attached"), "{hint}");
+        assert!(hint.contains("'ego' (s-ego)"), "{hint}");
+        assert!(hint.contains("'social' (s-social)"), "{hint}");
+        assert!(
+            hint.contains("browser4-cli -s ego attach --cdp http://localhost:9222"),
+            "the hint must be a copy-pasteable re-attach command: {hint}"
+        );
+        assert!(hint.contains("discover"), "the inventory command must be named: {hint}");
+    }
+
+    #[test]
+    fn already_attached_hint_names_a_placeholder_when_nothing_is_bound() {
+        // Defensive: an empty binding list still has to produce a readable hint.
+        let hint = already_attached_hint("http://localhost:9222", &[]);
+        assert!(hint.contains("browser4-cli -s <name> attach --cdp http://localhost:9222"), "{hint}");
+    }
+
+    #[test]
+    fn discover_reuse_note_names_the_sessions_bound_to_a_port() {
+        // `discover`'s SESSION column answers "which session do I reuse?"; the P7
+        // recommendation repeats the names so a bare `attach --cdp <port>` (which
+        // refuses when the browser is already bound) is not the first surprise.
+        assert_eq!(attach_reuse_note_for_bound(&[]), "");
+
+        let note = attach_reuse_note_for_bound(&[
+            ("ego".to_string(), "s-ego".to_string()),
+            ("social".to_string(), "s-social".to_string()),
+        ]);
+
+        assert!(note.contains("already attached as 'ego', 'social'"), "{note}");
+        assert!(note.contains("re-attach with `-s <name> attach --cdp <port>`"), "{note}");
+    }
+
+    #[test]
+    fn cdp_attach_plan_reuses_the_session_the_unnamed_slot_drives() {
+        let bound = vec![("ego".to_string(), "s-ego".to_string())];
+
+        // The unnamed slot drives this very session: re-attach it by name (the
+        // recovery path after ENDPOINT_NO_PAGE_TARGETS).
+        assert_eq!(
+            plan_cdp_attach(&bound, Some("s-ego")),
+            CdpAttachPlan::Reuse("ego".to_string())
+        );
+        // Another browser owns the unnamed slot: refuse and let the hint name the
+        // sessions instead of silently adding a second one.
+        assert_eq!(plan_cdp_attach(&bound, Some("s-other")), CdpAttachPlan::Refuse);
+        assert_eq!(plan_cdp_attach(&bound, None), CdpAttachPlan::Refuse);
+        // Nothing bound: the ordinary unnamed attach path.
+        assert_eq!(plan_cdp_attach(&[], Some("s-ego")), CdpAttachPlan::Unnamed);
+        assert_eq!(plan_cdp_attach(&[], None), CdpAttachPlan::Unnamed);
     }
 
     // =====================================================================

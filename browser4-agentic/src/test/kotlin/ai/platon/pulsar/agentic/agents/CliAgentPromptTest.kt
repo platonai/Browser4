@@ -97,6 +97,32 @@ class CliAgentPromptTest {
     }
 
     @Test
+    @DisplayName("a browsing run is told which primitive carries each phase")
+    fun browsingRoleNamesTheCheapPrimitivePerPhase() {
+        // The 2026-12-03 Amazon→briefing→Weibo/X run spent half its wall clock
+        // publishing two posts: it hand-wrote page JS, re-typed a contenteditable
+        // draft, and verified by scanning toast text. It also collected 6 pages
+        // with 155 raw `eval`s and zero `crawl`s. The prompt names the primitive
+        // for each phase because the reference docs alone did not change behaviour.
+        val prompt = CliAgentPrompt.role(
+            codingMode = false, repairMaxRounds = 3, workspaceDir = workspace, windows = true,
+        )
+
+        // One session per browser, reused by name — 8 sessions over 3 browsers was
+        // the second-largest time sink (wrong-URL detours, attach failures).
+        assertTrue(prompt.contains("`discover`"), prompt)
+        assertTrue(prompt.contains("reuse the session"), prompt)
+        assertTrue(prompt.contains("One session per browser"), prompt)
+        // Bulk collection: crawl/swarm in one call, not per-page eval / python driver.
+        assertTrue(prompt.contains("ONE `crawl"), prompt)
+        assertTrue(prompt.contains("not a Python driver that shells out per page"), prompt)
+        // Publishing: fill → click → read the permalink; fill handles the editor.
+        assertTrue(prompt.contains("`fill <ref> <text>`"), prompt)
+        assertTrue(prompt.contains("permalink is the completion signal"), prompt)
+        assertTrue(prompt.contains("React-controlled"), prompt)
+    }
+
+    @Test
     @DisplayName("hygiene block follows the mode")
     fun hygieneFollowsMode() {
         val coding = CliAgentPrompt.hygiene(codingMode = true, workspaceDir = workspace)

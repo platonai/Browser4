@@ -55,7 +55,7 @@ Browser automation CLI for AI agents — Chrome/Chromium via CDP with accessibil
                        (-s <name> keeps the profile; state save captures cookies for later)
 2. SNAPSHOT    browser4-cli snapshot -v 0           # capture accessibility tree (viewport 0 = visible screen)
 3. INTERACT    browser4-cli click <ref>             # use refs from the snapshot
-              browser4-cli fill <ref> <value>
+              browser4-cli fill <ref> <value>       # replaces content; works on React inputs and contenteditable composers
               browser4-cli press Enter
 4. RE-SNAPSHOT browser4-cli snapshot -v 0 --auto-diff # verify what changed (diff vs previous)
 5. EXTRACT     browser4-cli htmlsnapshot get ...      # or eval, or X-SQL (see §4)
@@ -63,7 +63,7 @@ Browser automation CLI for AI agents — Chrome/Chromium via CDP with accessibil
 
 > **§1 CHOOSE is a two-dimension decision, not a preference order.** Resource creation asks "does this path spawn a process/window?"; authorization asks "is the target the user's own daily browser?" The effective tier is the worse of the two, so no amount of resource savings upgrades a 🟡 authorization path to 🟢. This is why login and no-login tasks diverge: `attach --extension` is resource 🟢 but authorization 🟡 — correct only when the login lives nowhere else, wrong when a public page would do. `--profile-mode SYSTEM_DEFAULT` is **deprecated** (Chrome ≥143), so an `open` session can never borrow the everyday profile; logins reach a managed session only through a warmed named session or `state save` / `state load`. Full table: [§2 Browser Source & Connection](#browser-source--connection).
 
-> **§0 DISCOVER is not an optional warm-up — it is how you honour the top rule.** Every new browser task should start with these three lightweight commands — they launch no browser, create no session, and return in seconds. Skipping them has real costs: you may `open` a brand-new anonymous browser in front of a site where someone is already logged in (disturbance + login wall), or launch a fourth Browser4 session when three are already running (resource waste + later management pain). The only way to know whether an attachment or session already exists is to run DISCOVER first. Full decision flow at [§2 Browser Source & Connection](#browser-source--connection).
+> **§0 DISCOVER is not an optional warm-up — it is how you honour the top rule.** Every new browser task should start with these three lightweight commands — they launch no browser, create no session, and return in seconds. Skipping them has real costs: you may `open` a brand-new anonymous browser in front of a site where someone is already logged in (disturbance + login wall), or launch a fourth Browser4 session when three are already running (resource waste + later management pain). The only way to know whether an attachment or session already exists is to run DISCOVER first. `discover` also prints the **SESSION** column — the CLI session(s) already bound to each CDP port. Re-attach that name (`-s <name> attach --cdp <port>`) instead of creating a second session for the same browser: an unnamed attach to an already-bound browser refuses and names the existing sessions rather than silently adding one. Full decision flow at [§2 Browser Source & Connection](#browser-source--connection).
 
 ### Copy-Paste Template
 

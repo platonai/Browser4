@@ -245,6 +245,61 @@ class BrowserTabToolExecutorTest {
     }
 
     @Test
+    fun `fill fallback fails when the page dropped the write`() {
+        runBlocking {
+            // The fallback gets the shared fill JS back with the element read-back.
+            // An editor that stayed empty after a non-empty write is the silent
+            // no-op this contract exists to catch (2026-12-03 run: a composer
+            // looked filled while the site posted nothing).
+            val driver = Mockito.mock(PulsarWebDriver::class.java)
+            Mockito.doAnswer { inv ->
+                val js = inv.getArgument<String>(1)
+                if (js == Browser4WebDriver.inputTargetProbeJs()) {
+                    mapOf("found" to true, "kind" to "input", "disabled" to false, "readOnly" to false, "text" to "")
+                } else {
+                    mapOf("ok" to true, "kind" to "input", "text" to "", "maxLength" to -1)
+                }
+            }.`when`(driver).evaluateValue(Mockito.anyString(), Mockito.anyString())
+
+            val result = executor.callFunctionOn(
+                ToolCall("tab", "fill", mutableMapOf<String, Any?>("selector" to "#composer", "text" to "hello")),
+                driver
+            )
+
+            val message = result.exception?.cause?.message
+            assertNotNull(message)
+            assertTrue(message!!.startsWith("fill: [#composer] is still empty after writing 5 character(s)"), message)
+        }
+    }
+
+    @Test
+    fun `fill fallback compares the read-back when verify is requested`() {
+        runBlocking {
+            val driver = Mockito.mock(PulsarWebDriver::class.java)
+            Mockito.doAnswer { inv ->
+                val js = inv.getArgument<String>(1)
+                if (js == Browser4WebDriver.inputTargetProbeJs()) {
+                    mapOf("found" to true, "kind" to "input", "disabled" to false, "readOnly" to false, "text" to "")
+                } else {
+                    mapOf("ok" to true, "kind" to "input", "text" to "hell", "maxLength" to -1)
+                }
+            }.`when`(driver).evaluateValue(Mockito.anyString(), Mockito.anyString())
+
+            val result = executor.callFunctionOn(
+                ToolCall(
+                    "tab", "fill",
+                    mutableMapOf<String, Any?>("selector" to "#composer", "text" to "hello", "verify" to true)
+                ),
+                driver
+            )
+
+            val message = result.exception?.cause?.message
+            assertNotNull(message)
+            assertTrue(message!!.startsWith("fill: verification failed"), message)
+        }
+    }
+
+    @Test
     fun `isEnabled routes selector through evaluateValue`() {
         runBlocking {
             val driver = Mockito.mock(WebDriver::class.java)

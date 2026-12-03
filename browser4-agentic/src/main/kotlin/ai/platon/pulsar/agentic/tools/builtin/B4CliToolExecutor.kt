@@ -51,7 +51,7 @@ class B4CliToolExecutor(
     private val backendBaseUrl: String? = null,
     private val cliProcessManager: CliProcessManager = CliProcessManager(CliBinaryResolver()),
     /** Yield window before a long command escalates to a background job. */
-    private val jobYieldMs: Long = 10_000,
+    private val jobYieldMs: Long = 30_000,
     /**
      * The access policy in force for the current task, used to decide whether `b4.run`
      * may reach outside the agent workspace (D4). A supplier because the policy is
@@ -135,11 +135,18 @@ class B4CliToolExecutor(
                 "coding.shell, and it can branch on an earlier step's output and retry; a fixed " +
                 "command list cannot. The CLI's `batch` subcommand is deprecated (it still runs, " +
                 "but is no longer advertised and says so on stderr). " +
-                "For multi-step workflows spanning many pages (e.g. scrape 20 product detail pages), " +
-                "prefer writing a short Python driver script in .b4scratch/ that calls browser4-cli " +
-                "via subprocess, rather than 20 separate b4.run invocations. " +
+                "BULK COLLECTION: for more than a page or two of the same shape, use ONE `crawl` " +
+                "(`crawl --seed-file urls.txt -d 0 --sql @q.sql --format csv -o rows.csv --refresh`) " +
+                "or `swarm` call — the engine loads the pages in parallel and returns the rows " +
+                "directly. Do NOT collect page by page: one `eval` per page, and a Python driver " +
+                "that shells out to browser4-cli per page, are both far slower and lose everything " +
+                "at the next round cap. " +
+                "PUBLISHING: `snapshot -v 0` → `fill <ref> <text>` → `click <submit-ref>`, then read " +
+                "the resulting page URL immediately — the permalink is the success signal, not a " +
+                "toast scan and not a re-opened profile page. Do not hand-write framework state with " +
+                "`eval`: `fill` already writes through a React value tracker and rich-text editors. " +
                 "Commands that finish quickly return their result directly; commands still " +
-                "running after ~10s return a '[job: <id>]' handle — poll with b4.status(id=...), " +
+                "running after ~30s return a '[job: <id>]' handle — poll with b4.status(id=...), " +
                 "wait with b4.wait(id=..., timeoutSeconds=...), or cancel with b4.kill(id=...). " +
                 "NOTE: 'agent run', 'agent-run', and 'act' subcommands are blocked " +
                 "to prevent nested agent spawning."
@@ -156,7 +163,7 @@ class B4CliToolExecutor(
             domain = domain, method = "wait",
             arguments = listOf(
                 ToolSpec.Arg("id", "String"),
-                ToolSpec.Arg("timeoutSeconds", "Long", "60"),
+                ToolSpec.Arg("timeoutSeconds", "Long", "120"),
             ),
             returnType = "String",
             description = "Block (up to timeoutSeconds) for a cli job to finish; returns the job's " +
@@ -240,7 +247,7 @@ class B4CliToolExecutor(
             "wait" -> {
                 validateArgs(args, allowed = setOf("id", "timeoutSeconds"), required = setOf("id"), functionName)
                 val id = paramString(args, "id", functionName)!!
-                val timeout = paramLong(args, "timeoutSeconds", functionName, required = false, default = 60L) ?: 60L
+                val timeout = paramLong(args, "timeoutSeconds", functionName, required = false, default = 120L) ?: 120L
                 val result = jobRegistry.await(id, timeout * 1000)
                 if (result != null) {
                     // The terminal state decides how to read the text: a COMPLETED job's

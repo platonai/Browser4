@@ -334,6 +334,21 @@ open class Browser4WebDriver(
         probe: Any?,
     ): String? = Browser4WebDriverParsers.inputTargetError(action, selector, probe)
 
+    /**
+     * Interpret a completed fill's read-back; `null` when the write landed.
+     * See [Browser4WebDriverParsers.fillVerificationError].
+     *
+     * Public because the tool layer's non-Browser4 driver fallback performs the
+     * same read-back check (browser4-agentic is a different module, so
+     * `internal` would not be visible there).
+     */
+    fun fillVerificationError(
+        selector: String,
+        expected: String,
+        actual: String,
+        verify: Boolean,
+    ): String? = Browser4WebDriverParsers.fillVerificationError(selector, expected, actual, verify)
+
     internal fun pointerTargetError(
         action: String,
         selector: String,
@@ -2177,14 +2192,37 @@ internal enum class DragDropPosition(val key: String) {
      * JS cannot tell the difference from inside the page, and the CLI prints
      * "✓ Filled ..." for any successful call.
      *
+     * The write is then **read back** from the page.  An element that is still
+     * empty after a non-empty write always fails (the page dropped it), and
+     * [verify] additionally fails when the content does not match — a framework
+     * editor can truncate or rewrite what it was given, and "the JS ran" is not
+     * evidence that the site received the text.  See
+     * [Browser4WebDriverParsers.fillVerificationError] for the rules.
+     *
+     * @param verify fail when the read-back differs from the written text, not
+     *   only when the write vanished entirely
      * @throws IllegalArgumentException when the locator resolves to nothing, or
-     *   to an element whose user input is blocked (disabled / read-only).
+     *   to an element whose user input is blocked (disabled / read-only), or the
+     *   page rejects the write
+     * @throws IllegalStateException when the write did not land (see above)
      */
     @Throws(WebDriverException::class)
-    suspend fun fillSafe(selector: String, text: String) {
+    suspend fun fillSafe(selector: String, text: String, verify: Boolean = false) {
         inputTargetError("fill", selector, evaluateValue(selector, inputTargetProbeJs()))
             ?.let { throw IllegalArgumentException(it) }
-        evaluateValue(selector, fillValueJs(text))
+        val result = evaluateValue(selector, fillValueJs(text)) as? Map<*, *>
+            ?: throw IllegalStateException(
+                "fill: the page returned no result for [$selector] — the write cannot be confirmed. " +
+                    "Re-run `snapshot -v 0` to refresh the ref."
+            )
+        if (result["ok"] != true) {
+            val reason = result["reason"] as? String ?: "the page rejected the write"
+            throw IllegalArgumentException("fill: cannot write into [$selector]: $reason")
+        }
+        val maxLength = (result["maxLength"] as? Number)?.toInt() ?: -1
+        val expected = if (maxLength > 0) text.take(maxLength) else text
+        val actual = result["text"] as? String ?: ""
+        fillVerificationError(selector, expected, actual, verify)?.let { throw IllegalStateException(it) }
     }
 
     // ---------------------------------------------------------------------------

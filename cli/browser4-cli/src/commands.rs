@@ -1933,7 +1933,7 @@ pub fn all_commands() -> Vec<CommandDef> {
         },
         CommandDef {
             name: "fill",
-            description: "Fill text into editable element",
+            description: "Fill text into editable element, replacing its content. Works on framework-controlled inputs (React/Vue value trackers) and rich-text contenteditable editors (Draft.js/ProseMirror/Lexical): the write goes through the native value setter / one editor insert transaction and is read back, so a page that drops it fails loudly instead of reporting success.",
             category: Category::Keyboard,
             hidden: false,
             batch_supported: true,
@@ -1943,7 +1943,7 @@ pub fn all_commands() -> Vec<CommandDef> {
             ],
             options: &[
                 OptionDef { name: "submit", description: "Whether to submit entered text (press Enter after)", is_bool: true, short: None },
-                OptionDef { name: "verify", description: "Verify text was correctly typed after completion", is_bool: true, short: None },
+                OptionDef { name: "verify", description: "Fail when the element's content after the write does not match the text (otherwise only a write the page dropped entirely fails)", is_bool: true, short: None },
                 OptionDef { name: "timeout", description: "Max seconds to wait for the element to become interactable (default: 30)", is_bool: false, short: None },
                 OptionDef { name: "no-snapshot", description: "Skip the automatic post-command accessibility tree snapshot", is_bool: true, short: None },
             ],
@@ -1959,6 +1959,12 @@ pub fn all_commands() -> Vec<CommandDef> {
                 });
                 if let Some(submit) = get_bool(args, "submit") {
                     p["submit"] = json!(submit);
+                }
+                // `--verify` used to document a read-back that was never wired
+                // through: the tool call carried no verify argument, so the
+                // option exited 0 without checking anything. Forward it.
+                if let Some(verify) = get_bool(args, "verify") {
+                    p["verify"] = json!(verify);
                 }
                 if let Some(timeout) = get_opt_str(args, "timeout") {
                     if let Ok(secs) = timeout.parse::<u64>() {
@@ -11680,6 +11686,37 @@ mod tests {
 
         let params = (cmd.tool_params_fn)(&args);
         assert!(params.get("submit").is_none());
+    }
+
+    #[test]
+    fn test_fill_params_forward_verify_option() {
+        // `fill --verify` used to be documented and then dropped: the tool call
+        // carried no `verify` argument, so the option exited 0 without checking
+        // anything.  The read-back contract only works if the flag reaches the
+        // driver.
+        let map = commands_map();
+        let cmd = map.get("fill").unwrap();
+        let mut args = HashMap::new();
+        args.insert("ref".to_string(), json!("#editor"));
+        args.insert("text".to_string(), json!("post body"));
+        args.insert("verify".to_string(), json!(true));
+
+        let params = (cmd.tool_params_fn)(&args);
+        assert_eq!(params["verify"], json!(true));
+    }
+
+    #[test]
+    fn test_fill_params_without_verify_omits_flag() {
+        // The default (no flag) must stay absent, so the driver's cheap
+        // "the write is not empty" check applies without the strict comparison.
+        let map = commands_map();
+        let cmd = map.get("fill").unwrap();
+        let mut args = HashMap::new();
+        args.insert("ref".to_string(), json!("#editor"));
+        args.insert("text".to_string(), json!("post body"));
+
+        let params = (cmd.tool_params_fn)(&args);
+        assert!(params.get("verify").is_none());
     }
 
     #[test]

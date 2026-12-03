@@ -1853,16 +1853,24 @@ class BrowserTabToolExecutor : AbstractToolExecutor() {
             }
 
             "fill" -> {
-                validateArgs(args, allowed("selector", "text", "submit", "timeoutMillis"), setOf("selector", "text"), functionName)
+                validateArgs(
+                    args,
+                    allowed("selector", "text", "submit", "timeoutMillis", "verify"),
+                    setOf("selector", "text"),
+                    functionName
+                )
                 val selector = paramString(args, "selector", functionName)!!
                 val timeoutMillis = paramLong(args, "timeoutMillis", functionName, required = false)
+                val verify = paramBool(args, "verify", functionName, required = false) ?: false
                 val fillBlock: suspend () -> Unit = {
                     val text = paramString(args, "text", functionName)!!
                     val b4Driver = driver as? Browser4WebDriver
                     if (b4Driver != null) {
-                        // Use Browser4WebDriver.fillSafe — maxlength-aware
-                        // fill that respects HTMLInputElement.maxLength
-                        b4Driver.fillSafe(selector, text)
+                        // fillSafe replaces the content with a framework-compatible
+                        // write (prototype `value` setter / one editor transaction)
+                        // and reads the result back: a write the page dropped fails
+                        // loudly instead of printing "✓ Filled" for a no-op.
+                        b4Driver.fillSafe(selector, text, verify)
                     } else {
                         // Fallback: same constraint-aware fill as Browser4WebDriver.fillSafe,
                         // via the shared probe/fill helpers.  evaluateValue resolves
@@ -1876,7 +1884,18 @@ class BrowserTabToolExecutor : AbstractToolExecutor() {
                             val probe = driver.evaluateValue(selector, Browser4WebDriver.inputTargetProbeJs())
                             Browser4WebDriver.inputTargetError("fill", selector, probe)
                                 ?.let { throw IllegalArgumentException(it) }
-                            driver.evaluateValue(selector, Browser4WebDriver.fillValueJs(text))
+                            val result = driver.evaluateValue(selector, Browser4WebDriver.fillValueJs(text))
+                            // A driver that returns the shared JS's payload can be held to
+                            // the same "the page actually kept it" contract; one that does
+                            // not (older/custom drivers) keeps its previous behaviour.
+                            val readBack = result as? Map<*, *>
+                            if (readBack != null && readBack["ok"] == true) {
+                                val maxLength = (readBack["maxLength"] as? Number)?.toInt() ?: -1
+                                val expected = if (maxLength > 0) text.take(maxLength) else text
+                                val actual = readBack["text"] as? String ?: ""
+                                Browser4WebDriver.fillVerificationError(selector, expected, actual, verify)
+                                    ?.let { throw IllegalStateException(it) }
+                            }
                         } else {
                             driver.fill(selector, text)
                         }

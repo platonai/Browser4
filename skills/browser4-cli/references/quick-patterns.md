@@ -247,6 +247,34 @@ agent's `keyFindings`, `filesChanged` and the `workspace` its deliverables live 
 
 See **[agent.md](agent.md)** for full details including LLM key configuration, error recovery, and `extract`/`summarize` synchronous variants.
 
+### 12. Publish into a SPA composer (fill → click → permalink)
+
+Posting a comment / post / message is the interaction where "it looked like it worked" is
+most expensive: the editor is a framework component (a React textarea or a Draft.js /
+ProseMirror `contenteditable`), and the completion signal is the post's URL — not a toast.
+
+```bash
+browser4-cli snapshot -v 0                    # find the composer and the submit button
+browser4-cli fill <composer-ref> "<text>"     # replaces content; React + rich-text aware
+browser4-cli click <submit-ref>               # add --auto-dismiss-dialogs if it alerts
+
+# Read the permalink immediately. The site either navigates:
+browser4-cli eval "location.href"
+# ...or keeps the URL and shows the new post in the feed/confirmation — read its own link:
+browser4-cli snapshot -v 0
+browser4-cli get attr <post-link-ref> href
+```
+
+- `fill` replaces the content and reads it back: a write the page drops fails loudly even
+  without `--verify`; `--verify` also fails when the editor rewrote the text. Do **not**
+  hand-write `Object.getOwnPropertyDescriptor(...).set.call(...)` or `execCommand`
+  sequences — `fill` already performs the framework-compatible write.
+- `type` inserts at the caret and appends; use it only when continuing existing content.
+- Do not verify by scanning toast/localized success text, and do not re-open the profile
+  page hoping to spot the item: the post's URL (or its own link) is the completion signal.
+- Block until a navigation commits with `wait --url "<glob>"`; `wait --text` is a hint,
+  not the permalink.
+
 ## Flags / Options
 
 | Flag | Used in | Description |
