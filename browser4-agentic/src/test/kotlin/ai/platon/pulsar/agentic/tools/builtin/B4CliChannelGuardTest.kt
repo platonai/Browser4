@@ -44,15 +44,20 @@ class B4CliChannelGuardTest {
         b4CliChannelRefusal(args, selection)
 
     /** An executor whose gate reads [state], backed by a manager that records every request. */
-    private class Harness(state: ChannelSelectionState?, result: () -> CliResult) {
+    private class Harness(
+        state: ChannelSelectionState?,
+        result: () -> CliResult,
+        private val resultFor: ((CliRunRequest) -> CliResult)? = null,
+    ) {
         val requests = mutableListOf<CliRunRequest>()
         val manager = mockk<CliProcessManager>(relaxed = true)
         val executor: B4CliToolExecutor
 
         init {
             coEvery { manager.run(any(), any(), any()) } coAnswers {
-                requests += firstArg<CliRunRequest>()
-                result()
+                val request = firstArg<CliRunRequest>()
+                requests += request
+                resultFor?.invoke(request) ?: result()
             }
             executor = B4CliToolExecutor(cliProcessManager = manager, channelState = { state })
         }
@@ -292,10 +297,154 @@ class B4CliChannelGuardTest {
         }
     }
 
+    private fun authJson(verdict: String, confidence: String, level: String? = "L1"): String {
+        val levelJson = if (level == null) "null" else "\"$level\""
+        return """{"url":"https://x.com/home","host":"x.com","verdict":"$verdict","confidence":"$confidence","level":$levelJson,"levels_run":["L0","L1"]}"""
+    }
+
+    @Test
+    @DisplayName("requireLogin appends AUTH_UNVERIFIED for an unknown login, without re-locking")
+    fun requireLoginUnknownAppendsAuthUnverified() = runBlocking {
+        val state = ChannelSelectionState()
+        val h = Harness(
+            state,
+            result = { CliResult(exitCode = 0, stdout = "ok", stderr = "", durationMs = 1) },
+            resultFor = { request ->
+                if (request.args.contains("auth check")) {
+                    CliResult(exitCode = 0, stdout = authJson("unknown", "medium"), stderr = "", durationMs = 1)
+                } else {
+                    CliResult(exitCode = 0, stdout = "ok", stderr = "", durationMs = 1)
+                }
+            },
+        )
+        try {
+            val r = h.executor.callFunctionOn(
+                "b4",
+                "selectChannel",
+                mapOf(
+                    "command" to "attach --cdp 9222",
+                    "reason" to "the login lives there",
+                    "requireLogin" to "https://x.com/home",
+                ),
+                shell,
+            ) as String
+
+            assertTrue(r.contains(PermissionAudit.CODE_AUTH_UNVERIFIED), r)
+            assertTrue(r.contains("host=x.com"), r)
+            assertEquals("unknown", state.selection!!.login!!.verdict)
+            assertEquals("medium", state.selection!!.login!!.confidence)
+            assertEquals(2, h.requests.size)
+            assertTrue(h.requests[1].args.contains("auth check --url"), h.requests[1].args)
+            // The gate still opened: AUTH_UNVERIFIED is a warning, not a refusal.
+            assertNotNull(state.selection)
+            val record = channelSelectionRecord("task-1", state.selection!!)
+            val selection = record["selection"] as Map<*, *>
+            assertTrue(selection.containsKey("login"), record.toString())
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    @DisplayName("requireLogin appends AUTH_INSUFFICIENT only for confirmed absent/high")
+    fun requireLoginAbsentHighIsAuthInsufficient() = runBlocking {
+        val state = ChannelSelectionState()
+        val h = Harness(
+            state,
+            result = { CliResult(exitCode = 0, stdout = "ok", stderr = "", durationMs = 1) },
+            resultFor = { request ->
+                val stdout = if (request.args.contains("auth check")) {
+                    authJson("absent", "high")
+                } else {
+                    "ok"
+                }
+                CliResult(exitCode = 0, stdout = stdout, stderr = "", durationMs = 1)
+            },
+        )
+        try {
+            val r = h.executor.callFunctionOn(
+                "b4",
+                "selectChannel",
+                mapOf(
+                    "command" to "attach --cdp 9222",
+                    "reason" to "the login lives there",
+                    "requireLogin" to "https://x.com/home",
+                ),
+                shell,
+            ) as String
+
+            assertTrue(r.contains(PermissionAudit.CODE_AUTH_INSUFFICIENT), r)
+            assertFalse(r.contains(PermissionAudit.CODE_AUTH_UNVERIFIED), r)
+            assertEquals("absent", state.selection!!.login!!.verdict)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    @DisplayName("a verified requireLogin result adds no warning")
+    fun requireLoginVerifiedAddsNoWarning() = runBlocking {
+        val state = ChannelSelectionState()
+        val h = Harness(
+            state,
+            result = { CliResult(exitCode = 0, stdout = "ok", stderr = "", durationMs = 1) },
+            resultFor = { request ->
+                val stdout = if (request.args.contains("auth check")) {
+                    authJson("verified", "high", "L2")
+                } else {
+                    "ok"
+                }
+                CliResult(exitCode = 0, stdout = stdout, stderr = "", durationMs = 1)
+            },
+        )
+        try {
+            val r = h.executor.callFunctionOn(
+                "b4",
+                "selectChannel",
+                mapOf(
+                    "command" to "attach --cdp 9222",
+                    "reason" to "the login lives there",
+                    "requireLogin" to "https://x.com/home",
+                ),
+                shell,
+            ) as String
+
+            assertFalse(r.contains("AUTH_"), r)
+            assertEquals("verified", state.selection!!.login!!.verdict)
+            assertEquals("L2", state.selection!!.login!!.level)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    @DisplayName("requireLogin rejects a URL that is not absolute http(s)")
+    fun requireLoginRejectsANonHttpUrl() = runBlocking {
+        val h = harness()
+        try {
+            assertFails {
+                runBlocking {
+                    h.executor.callFunctionOn(
+                        "b4",
+                        "selectChannel",
+                        mapOf(
+                            "command" to "attach --cdp 9222",
+                            "reason" to "the login lives there",
+                            "requireLogin" to "x.com/home",
+                        ),
+                        shell,
+                    )
+                }
+            }
+        } finally {
+            h.close()
+        }
+        Unit
+    }
+
     @Test
     @DisplayName("without an armed gate nothing is refused")
-    fun noGateNoRefusal() = runBlocking {
-        val h = harness(state = null)
+    fun noGateNoRefusal() = runBlocking {        val h = harness(state = null)
         try {
             assertEquals("ok", run(h, "goto https://example.com"))
             assertEquals("ok", run(h, "open --headless https://example.com"))

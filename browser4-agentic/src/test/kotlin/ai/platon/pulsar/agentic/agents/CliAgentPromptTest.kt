@@ -415,7 +415,7 @@ class CliAgentPromptTest {
         assertTrue(block.contains("CDP browsers:"), block)
 
         // Rules guide and point at the policy instead of restating it.
-        assertTrue(block.contains("b4.selectChannel(command=..., reason=...)"), block)
+        assertTrue(block.contains("b4.selectChannel(command=..., reason=..., requireLogin=...)"), block)
         // A precedence list, not one blended tier: efficiency must not outrank authorization.
         assertTrue(block.contains("Decide in this order"), block)
         assertTrue(block.contains("never buys away authorization"), block)
@@ -427,6 +427,9 @@ class CliAgentPromptTest {
         assertTrue(block.contains("AUTH=🟡 unknown"), block)
         // Login state is verified after binding, with the read-only probe, not by navigating.
         assertTrue(block.contains("auth check --url"), block)
+        // A declared login requirement turns a selection into a measurable decision.
+        assertTrue(block.contains("requireLogin"), block)
+        assertTrue(block.contains("AUTH_UNVERIFIED"), block)
         // b4.batch is gone; a batch payload rides on b4.run and is checked step by step.
         assertTrue(block.contains("b4.run is refused"), block)
         assertFalse(block.contains("b4.batch"), block)

@@ -75,6 +75,17 @@ object PermissionAudit {
      */
     const val CODE_CHANNEL_NOT_SELECTED = "CHANNEL_NOT_SELECTED"
 
+    /**
+     * A login was required, but the selected browser's login state could not be verified.
+     *
+     * A warning, not a denial: `unknown` is not "logged out", and the selection stays bound.
+     * The caller must not claim the browser is authenticated without further evidence.
+     */
+    const val CODE_AUTH_UNVERIFIED = "AUTH_UNVERIFIED"
+
+    /** A login was required and the selected browser is confirmed not logged in (absent/high). */
+    const val CODE_AUTH_INSUFFICIENT = "AUTH_INSUFFICIENT"
+
     /** An argument of the command names a credential location. */
     const val CODE_COMMAND_PATH_DENIED = "COMMAND_PATH_DENIED"
 

@@ -378,12 +378,19 @@ internal object CliAgentPrompt {
                   whether a site is logged in; read the session's current page, or run the task and
                   observe where it redirects.
 
-                - Express the choice in ONE call: b4.selectChannel(command=..., reason=...).
+                - Express the choice in ONE call:
+                  b4.selectChannel(command=..., reason=..., requireLogin=...).
                   `command` is `reuse` (keep the channel this task is bound to — no attach, no
                   open, no switch), `attach …` (connect to an existing browser instance) or
                   `open …` (create a new one), optionally preceded by a global `-s <name>`.
                   `reason` names what in the task or the environment makes this the channel — it
                   is the audit record of the choice.
+                - When the task depends on an existing login, pass `requireLogin="<task-url>"`.
+                  The call then runs one read-only `auth check` after binding. `AUTH_UNVERIFIED`
+                  is a warning (the state is unknown, not "logged out"): verify with
+                  `auth check --probe-url` or the task, and do not swap browsers over it.
+                  `AUTH_INSUFFICIENT` means confirmed absent: choose a channel that holds the
+                  login, with a new reason, or report it.
                 - Until that call succeeds, b4.run is refused (CHANNEL_NOT_SELECTED) — a
                   `batch --json` payload on its stdin is checked step by step — except read-only
                   probes (`discover`, `attach --list`, `list`, `status`, `version`, `help`, any

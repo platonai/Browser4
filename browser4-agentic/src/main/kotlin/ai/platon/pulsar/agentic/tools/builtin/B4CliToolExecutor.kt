@@ -21,6 +21,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.nio.file.Path
@@ -252,6 +253,12 @@ class B4CliToolExecutor(
                     name = "reason", type = "String",
                     description = "What in the task or the discovered environment makes this the channel.",
                 ),
+                ToolSpec.Arg(
+                    "requireLogin", "String", "null",
+                    "Optional task URL whose login the task depends on. After a successful bind, the " +
+                        "tool runs one read-only `auth check` and appends AUTH_UNVERIFIED (not measured) " +
+                        "or AUTH_INSUFFICIENT (confirmed absent) when the login is not verified.",
+                ),
                 ToolSpec.Arg("timeoutSeconds", "Long", "300"),
                 ToolSpec.Arg("workingDir", "String", "null"),
             ),
@@ -261,7 +268,10 @@ class B4CliToolExecutor(
                 "with the task and pick the channel that meets the task's login needs at the lowest " +
                 "effective interference level. `command` is `reuse` (stay on the session the task " +
                 "was given — no browser is attached or opened), `attach …` or `open …`; `reason` is " +
-                "the audit record of the choice. Until a call succeeds, b4.run is " +
+                "the audit record of the choice. When the task depends on an existing login, pass its " +
+                "URL as `requireLogin`: after a successful bind the tool verifies the login with one " +
+                "read-only `auth check` and appends `AUTH_UNVERIFIED` (unmeasured; a warning, not a " +
+                "denial) or `AUTH_INSUFFICIENT` (confirmed absent). Until a call succeeds, b4.run is " +
                 "refused (CHANNEL_NOT_SELECTED) except read-only probes and `close`. A failed " +
                 "command does not unlock them and its error is returned as is: fix the command and " +
                 "call again. `attach` and `open` run ONLY through this tool — for the first choice " +
@@ -322,12 +332,16 @@ class B4CliToolExecutor(
             "selectChannel" -> {
                 validateArgs(
                     args,
-                    allowed = setOf("command", "reason", "timeoutSeconds", "workingDir"),
+                    allowed = setOf("command", "reason", "requireLogin", "timeoutSeconds", "workingDir"),
                     required = setOf("command", "reason"),
                     functionName,
                 )
                 val command = paramString(args, "command", functionName)!!
                 val reason = paramString(args, "reason", functionName)!!
+                val requireLogin = paramString(args, "requireLogin", functionName, required = false, default = null)
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let(::validateRequireLoginUrl)
                 channelSelectionCommandRefusal(command, reason)?.let { return it }
                 val shell = receiver as CodingAgentShell
                 // Same guards as b4.run: selecting a channel must not become a way to run a
@@ -340,11 +354,12 @@ class B4CliToolExecutor(
                 val explicitWorkingDir = paramString(args, "workingDir", functionName, required = false, default = null)
                 val startedAtNanos = System.nanoTime()
                 if (parseB4Invocation(command)?.command == "reuse") {
-                    // No browser is bound: the task keeps the session it was given, so there is
-                    // nothing to run and nothing that can fail.
-                    recordChannelSelection(command, reason, elapsedMs = 0)
+                    // No browser is bound by the selection, but a task that declared a login still
+                    // gets an honest measurement on the session it keeps.
+                    val login = requireLogin?.let { verifyLogin(shell, it, timeout, explicitWorkingDir) }
+                    recordChannelSelection(command, reason, elapsedMs = 0, login = login)
                     "Browser channel selected: `reuse` — the task keeps the session it was given; " +
-                        "no browser is attached or opened."
+                        "no browser is attached or opened." + loginCheckAnnotation(login)
                 } else {
                     // Awaited to the end of its timeout: a `[job: …]` handle could never unlock
                     // the gate, because only the command's own outcome decides the selection.
@@ -355,8 +370,9 @@ class B4CliToolExecutor(
                     // plus one typed line, so the model retries the cause instead of swapping
                     // browsers to "get past" an authorization failure.
                     if (b4FailureReason(result) == null) {
-                        recordChannelSelection(command, reason, elapsedMs)
-                        result
+                        val login = requireLogin?.let { verifyLogin(shell, it, timeout, explicitWorkingDir) }
+                        recordChannelSelection(command, reason, elapsedMs, login)
+                        result + loginCheckAnnotation(login)
                     } else {
                         result + channelSelectionFailureAnnotation(result)
                     }
@@ -656,13 +672,19 @@ class B4CliToolExecutor(
      * `reason` is model prose and may quote the user, a URL parameter or a credential line, so
      * it is redacted before either sink sees it (the JSON line and the task's step log).
      */
-    private fun recordChannelSelection(command: String, reason: String, elapsedMs: Long) {
+    private fun recordChannelSelection(
+        command: String,
+        reason: String,
+        elapsedMs: Long,
+        login: LoginSelection? = null,
+    ) {
         val state = runCatching { channelState() }.getOrNull()
         val selection = ChannelSelection(
             command = command,
             reason = SecretRedactor.redactProse(reason),
             durationMs = elapsedMs,
             discoverMs = state?.environmentDurationMs,
+            login = login,
         )
         state?.selection = selection
         // Binding a browser changes what a later task's listing would say; a `reuse` selection
@@ -686,9 +708,60 @@ class B4CliToolExecutor(
     }
 
     /**
-     * The browser environment of the current task: the `browser4-cli discover` listing.
+     * Validate the optional `requireLogin` URL before it becomes part of a CLI command line.
      *
-     * Cached twice, for two different reasons:
+     * Spaces/quotes would let the URL change the command (the arguments are forwarded to the
+     * CLI), so they are rejected rather than escaped; a query string is fine.
+     */
+    private fun validateRequireLoginUrl(raw: String): String {
+        require(raw.matches(Regex("""^https?://[^\s"'`$]+$"""))) {
+            "requireLogin must be an absolute http(s) URL without spaces or quotes"
+        }
+        require(!runCatching { URI(raw).host }.getOrNull().isNullOrBlank()) {
+            "requireLogin has no host"
+        }
+        return raw
+    }
+
+    /**
+     * Run one read-only `auth check` on the browser the selection just bound.
+     *
+     * Runs through the same process manager as the selecting command, on the same session. A
+     * failed/timed-out check is not a selection failure: it becomes `unknown` + a cause, so the
+     * caller gets `AUTH_UNVERIFIED` instead of a silent claim that the login is fine.
+     */
+    private suspend fun verifyLogin(
+        shell: CodingAgentShell,
+        url: String,
+        timeout: Long,
+        explicitWorkingDir: String?,
+    ): LoginSelection {
+        val host = runCatching { URI(url).host }.getOrNull().orEmpty()
+        val loginTimeout = timeout.coerceIn(5L, 30L)
+        val result = launch(
+            shell,
+            "auth check --url \"$url\"",
+            null,
+            loginTimeout,
+            explicitWorkingDir,
+            "authCheck",
+            awaitFully = true,
+        )
+        val verdict = LOGIN_VERDICT_RE.find(result)?.groupValues?.get(1)
+        val confidence = LOGIN_CONFIDENCE_RE.find(result)?.groupValues?.get(1) ?: "low"
+        val level = LOGIN_LEVEL_RE.find(result)?.groupValues?.get(1)
+        val error = if (verdict == null) {
+            "auth check did not return a verdict: " +
+                result.lineSequence().firstOrNull { it.isNotBlank() }?.take(160)
+        } else {
+            null
+        }
+        return LoginSelection(host, verdict ?: "unknown", confidence, level, error)
+    }
+
+    /**
+     * The browser environment of the current task: the `browser4-cli discover` listing.
+     *     * Cached twice, for two different reasons:
      *  - per task ([ChannelSelectionState.environment]): the retries inside one run reuse it,
      *    including an `environment unavailable: …` line, so a hung `discover` is not repeated;
      *  - across tasks ([channelEnvironmentCache]): the listing costs ~1.7 s and is collected
@@ -1245,6 +1318,20 @@ class ChannelSelectionState(
 }
 
 /**
+ * The login measurement attached to a channel selection made with `requireLogin`.
+ *
+ * `verdict`/`confidence`/`level` are copied from `auth check`; `error` explains a measurement
+ * that never produced a JSON verdict, so the model is not told "unknown" without a cause.
+ */
+data class LoginSelection(
+    val host: String,
+    val verdict: String,
+    val confidence: String,
+    val level: String? = null,
+    val error: String? = null,
+)
+
+/**
  * A browser channel the model selected for a task.
  *
  * @property command the selecting command as given to `b4.selectChannel`
@@ -1263,6 +1350,8 @@ class ChannelSelectionState(
  *   nothing). Measured around the command, not reported by the model.
  * @property discoverMs time the task spent collecting the environment before the decision, ms;
  *   0 on a cache hit, null when it was not collected (e.g. a chat session)
+ * @property login the read-only login measurement when the task declared `requireLogin`; null
+ *   when it did not
  */
 data class ChannelSelection(
     val command: String,
@@ -1273,6 +1362,7 @@ data class ChannelSelection(
     val policyVersion: String = CHANNEL_POLICY_VERSION,
     val durationMs: Long = 0,
     val discoverMs: Long? = null,
+    val login: LoginSelection? = null,
 )
 
 /** Version of the channel-selection policy a decision was made under. */
@@ -1323,12 +1413,24 @@ internal fun channelSelectionRecord(
 ): Map<String, Any> = linkedMapOf(
     "policyVersion" to selection.policyVersion,
     "taskId" to (taskId ?: ""),
-    "selection" to linkedMapOf(
+    "selection" to linkedMapOf<String, Any>(
         "action" to selection.action,
         "target" to (selection.target ?: ""),
         "command" to selection.command,
         "durationMs" to selection.durationMs,
-    ),
+    ).apply {
+        selection.login?.let { login ->
+            put(
+                "login",
+                linkedMapOf<String, Any>(
+                    "host" to login.host,
+                    "verdict" to login.verdict,
+                    "confidence" to login.confidence,
+                    "level" to (login.level ?: ""),
+                ),
+            )
+        }
+    },
     "reason" to selection.reason,
     "at" to selection.at.toString(),
     "discoverMs" to (selection.discoverMs ?: 0L),
@@ -1375,6 +1477,11 @@ internal const val CHANNEL_ENVIRONMENT_CACHE_TTL_MS = 30_000L
 /** Read-only CLI probes a task may run before it has selected its browser channel. */
 private val B4_CHANNEL_PROBE_COMMANDS = setOf("discover", "list", "status", "version", "help")
 
+/** `auth check` prints JSON; these read only the three fields the selection record needs. */
+private val LOGIN_VERDICT_RE = Regex("\"verdict\"\\s*:\\s*\"(verified|absent|unknown)\"")
+private val LOGIN_CONFIDENCE_RE = Regex("\"confidence\"\\s*:\\s*\"(high|medium|low)\"")
+private val LOGIN_LEVEL_RE = Regex("\"level\"\\s*:\\s*\"(L0|L1|L2)\"")
+
 /**
  * The typed `[channel-failure code=…]` line appended to a failed `b4.selectChannel` result.
  *
@@ -1410,6 +1517,39 @@ internal fun channelSelectionFailureAnnotation(failureText: String): String {
             "stays closed until a selection succeeds"
     }
     return "\n[channel-failure code=$code] $guidance. The gate stays closed until this call succeeds."
+}
+
+/**
+ * The typed `[login-check code=…]` line appended to a successful selection made with
+ * `requireLogin`.
+ *
+ * `AUTH_UNVERIFIED` is a warning: the browser was bound, but the login state was not measured
+ * (or was ambiguous). It must not be read as "logged out", and it must not make the model swap
+ * browsers to make the warning go away. `AUTH_INSUFFICIENT` is the confirmed-absent case.
+ */
+internal fun loginCheckAnnotation(login: LoginSelection?): String {
+    if (login == null || login.verdict == "verified") return ""
+    val insufficient = login.verdict == "absent" && login.confidence == "high"
+    val code = if (insufficient) {
+        PermissionAudit.CODE_AUTH_INSUFFICIENT
+    } else {
+        PermissionAudit.CODE_AUTH_UNVERIFIED
+    }
+    val level = login.level?.let { " level=$it" }.orEmpty()
+    val cause = login.error?.takeIf { it.isNotBlank() }
+        ?.let { " cause=${SecretRedactor.redactProse(it)}" }
+        .orEmpty()
+    val guidance = if (insufficient) {
+        "the browser is confirmed not logged in; choose a channel that already holds the login " +
+            "(with a new reason) or report it. Do not drive this one as authenticated."
+    } else {
+        "the task declared a login on ${login.host}, but the state is " +
+            "${login.verdict}/${login.confidence}. This is a warning, not a denial: do not claim " +
+            "the browser is logged in; verify with `b4.run(\"auth check --url ... --probe-url ...\")` " +
+            "or by running the task; do not silently swap browsers."
+    }
+    return "\n[login-check code=$code host=${login.host} verdict=${login.verdict} " +
+        "confidence=${login.confidence}$level]$cause $guidance"
 }
 
 /**

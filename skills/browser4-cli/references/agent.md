@@ -176,10 +176,10 @@ depended on the model remembering to run `discover`. The engine now runs that st
    | 4 | Resource reuse | an authorized dedicated browser or a healthy managed session that satisfies 1–3 |
    | 5 | Cost | processes and connections, only once 1–4 are satisfied |
 
-   Authentication is verified with low interference: after binding, run `auth check --url <url>`
-   (L0 page signals + L1 cookie metadata; no navigation, no cookie values). `unknown` is not
-   "logged out"; do not navigate/refresh/submit just to find out. A dedicated browser with an
-   unknown login state is not a reason to switch to the user's daily browser.
+   Authentication is verified with low interference: pass `requireLogin=<task-url>` to
+   `b4.selectChannel`, which runs `auth check` after binding. `AUTH_UNVERIFIED` is a warning
+   (`unknown`), not "logged out"; `AUTH_INSUFFICIENT` is confirmed absent. Do not navigate or
+   swap browsers just to make an unknown state go away.
 
    A global `-s <name>` may precede the command. `reason` names what in the task or the
    listing makes this the channel; it is the audit record of the choice. The command is awaited to

@@ -107,6 +107,19 @@ auth check --url https://example.com/account --probe-url /api/me   # 3b. confirm
   evidence in the next `selectChannel` reason.
 - Never swap browsers merely because the state is `unknown`.
 
+### With channel selection
+
+`b4.selectChannel(command=..., reason=..., requireLogin="<task-url>")` runs this probe once
+after the bind succeeds (and for `reuse` on the session it keeps). It appends:
+
+- `[login-check code=AUTH_UNVERIFIED ...]` when the state is `unknown` or an unconfirmed
+  `absent` — a warning, not a denial; the gate stays open.
+- `[login-check code=AUTH_INSUFFICIENT ...]` when the state is `absent/high` — the browser is
+  confirmed not logged in.
+
+Neither line unlocks or re-locks anything by itself; they give the model the evidence it needs
+before claiming the session is authenticated.
+
 ## Flags
 
 | Flag | Meaning |
@@ -131,6 +144,8 @@ when you want L2 to confirm (or override) a page/cookie verdict.
 | `unknown / no-browser-bound` | The session exists but has no bound driver | `selectChannel`/`attach` first; this is not a login failure. |
 | `unknown / cookie-read-failed` | The browser could not answer the cookie read | Treat as unmeasured; do not claim "logged out". |
 | `unknown / probe-failed` | L2 could not complete (timeout, CSP, network) | Treat as unmeasured; do not claim "logged out". |
+| `AUTH_UNVERIFIED` (from `selectChannel`) | `requireLogin` was declared, but the login state is unknown or unconfirmed | A warning, not a refusal: verify with `--probe-url` or by running the task; do not silently swap browsers. |
+| `AUTH_INSUFFICIENT` (from `selectChannel`) | `requireLogin` was declared and the browser is `absent/high` | Choose a channel that already holds the login, with a new reason, or report it. |
 | `absent` | Login wall, no cookie evidence, or a rejected/redirected probe | If the task needs a login, choose another channel rather than silently swapping. |
 
 Exit codes: `0` for a completed measurement (`verified`/`absent`/`unknown`), `2` usage,

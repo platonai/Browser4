@@ -605,6 +605,16 @@ open class StatefulAgentRunner(
                 // backend JSON line carries the same two facts for cross-session analysis.
                 "durationMs" to selection.durationMs,
                 "discoverMs" to (selection.discoverMs ?: 0L),
+                // Present only when the task declared requireLogin; the step log then carries the
+                // same login evidence as the backend JSON line (no cookie values).
+                "login" to selection.login?.let { login ->
+                    linkedMapOf(
+                        "host" to login.host,
+                        "verdict" to login.verdict,
+                        "confidence" to login.confidence,
+                        "level" to login.level,
+                    )
+                },
             ),
             text = "browser channel: ${selection.action}$target — ${selection.reason}",
         )
