@@ -15,7 +15,7 @@
     <parent>
         <groupId>ai.platon.pulsar</groupId>
         <artifactId>browser4</artifactId>
-        <version>4.17.3-SNAPSHOT</version>
+        <version>4.17.4-SNAPSHOT</version>
         <relativePath>../../pom.xml</relativePath>
     </parent>
 
@@ -59,7 +59,7 @@
         <dependency>
             <groupId>ai.platon.pulsar</groupId>
             <artifactId>browser4-swarm</artifactId>
-            <version>4.17.3-SNAPSHOT</version>
+            <version>4.17.4-SNAPSHOT</version>
             <scope>test</scope>
         </dependency>
         <dependency>
