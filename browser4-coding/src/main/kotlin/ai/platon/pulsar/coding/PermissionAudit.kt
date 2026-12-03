@@ -69,9 +69,9 @@ object PermissionAudit {
     /**
      * A `b4` command was refused because the task has not selected its browser channel yet.
      *
-     * A browsing task picks the browser channel with `b4.selectChannel` before `b4.run` /
-     * `b4.batch` may drive one; until that call succeeds everything but read-only probes is
-     * refused under this code.
+     * A browsing task picks the browser channel with `b4.selectChannel` before `b4.run`
+     * (including a `batch --json` payload on its stdin) may drive one; until that call
+     * succeeds everything but read-only probes is refused under this code.
      */
     const val CODE_CHANNEL_NOT_SELECTED = "CHANNEL_NOT_SELECTED"
 

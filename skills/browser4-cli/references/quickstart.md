@@ -25,13 +25,13 @@ source: ../SKILL.md
               1. the channel the task names  2. authorization  3. task needs  4. reuse  5. cost
               │
               ├─ NO logins needed (public pages, docs, prices, search results)
-              │   ├─ discover shows OWNERSHIP=automation browser → attach --cdp <port>     (rule 4: reuse)
+              │   ├─ discover shows a dedicated browser (AUTH=🟢 ok) → attach --cdp <port>     (rule 4: reuse)
               │   ├─ healthy Browser4 session already drove this site → -s <name> goto <url>
               │   ├─ nothing reusable → open --headless <url>                              (rule 5: cost)
               │   └─ ✗ NEVER attach --extension here — rule 2 forbids driving the user's daily browser for nothing
               │
               └─ YES logins needed (dashboards, mail, authenticated pages)
-                  ├─ SITE_AUTH shows the host on a dedicated CDP browser → attach --cdp <port>
+                  ├─ a bound SESSION or dedicated CDP browser already drove that host → attach --cdp <port> / -s <name> goto <url>
                   ├─ named managed session was logged in here before → -s <name> goto <url>
                   ├─ login lives in user's daily browser ONLY → attach --extension [channel]
                   └─ ✗ no login anywhere → open --headed, let human log in once, persist it
