@@ -312,6 +312,42 @@ try {
     Remove-Item -Recurse -Force $fixtureRoot -ErrorAction SilentlyContinue
 }
 
+# ---------------------------------------------------------------------------
+# The post-release bump must also sync the CLI version track.
+#
+# `mvn versions:set` only rewrites <version> elements, and the CLI derives its
+# version from VERSION minus -SNAPSHOT, so a bump that only touches the backend
+# track leaves cli/package.json and cli/browser4-cli/Cargo.toml on the version
+# that was just released.  `node bin/version.mjs check` (and the CI lint built
+# on it) then fails right after every bump — v4.17.4 -> v4.17.5 needed a
+# hand-written follow-up commit because of it.
+# ---------------------------------------------------------------------------
+Write-Host "`n=== bump: the CLI track is synced ===" -ForegroundColor Cyan
+
+$versionScriptText = Get-Content -Path $VersionScript -Raw
+Write-Check -Name 'bump calls the CLI sync before committing' `
+    -Ok ($versionScriptText -match '(?s)setPdkBomVersionProperty\(nextSnapshot\);.*?cmdCliSync\(\s*\[\s*\]\s*\)') `
+    -Detail 'cmdCliSync([]) must run after the pom updates and before the commit'
+
+Write-Check -Name 'bump dry-run lists the CLI sync step' `
+    -Ok ($versionScriptText -match 'Sync the CLI track') `
+    -Detail 'the dry-run plan has to name the CLI files it will touch'
+
+# Behavioural: the dry-run plan is what an operator reads before bumping.
+# Skipped on main/master — cmdBump refuses to run there by design.
+$currentBranch = (& git -C (Split-Path -Parent (Split-Path -Parent $ScriptDir)) rev-parse --abbrev-ref HEAD 2>$null)
+if ($currentBranch -eq 'main' -or $currentBranch -eq 'master') {
+    Write-Host "  SKIP: on '$currentBranch' — bump refuses to run there." -ForegroundColor Yellow
+} else {
+    $planOutput = & node $VersionScript bump patch --dry-run 2>&1 | ForEach-Object { "$_" }
+    $planText = $planOutput -join "`n"
+    Write-Check -Name 'bump --dry-run plan names the CLI track' `
+        -Ok ($planText -match 'Sync the CLI track') -Detail $planText
+    Write-Check -Name 'bump --dry-run plan names the CLI files' `
+        -Ok ($planText -match 'cli/package\.json' -and $planText -match 'cli/browser4-cli/Cargo\.toml') `
+        -Detail $planText
+}
+
 Write-Host ''
 if ($script:Failures -gt 0) {
     Write-Host "FAILED: $($script:Failures) check(s)" -ForegroundColor Red

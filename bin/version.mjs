@@ -1211,15 +1211,17 @@ async function cmdBump(args) {
     console.log(`  2. Run Maven versions:set -DnewVersion=${nextSnapshot} on all modules`);
     console.log(`  3. Update root pom.xml <tag>: 'v${version}' -> 'v${nextVersion}'`);
     console.log(`  4. Update <browser4.pdk.bom.version> in browser4-pdk/pom.xml; '${snapshotVersion}' -> '${nextSnapshot}'`);
-    console.log("  5. git add .");
-    console.log(`  6. git commit -m 'Bump version to v${nextVersion}'`);
-    console.log("  7. git push");
+    console.log("  5. Sync the CLI track (cli/package.json, cli/browser4-cli/Cargo.toml, Cargo.lock)");
+    console.log("  6. git add .");
+    console.log(`  7. git commit -m 'Bump version to v${nextVersion}'`);
+    console.log("  8. git push");
     console.log("");
     console.log("Files that would be modified:");
     console.log("  - VERSION");
     console.log("  - pom.xml (root: <tag> update)");
     console.log("  - pom.xml (all modules: <version> update via Maven)");
     console.log("  - browser4-pdk/pom.xml (<browser4.pdk.bom.version> property)");
+    console.log("  - cli/package.json, cli/browser4-cli/Cargo.toml, cli/browser4-cli/Cargo.lock");
     console.log("==================================");
     process.exit(0);
   }
@@ -1276,6 +1278,16 @@ async function cmdBump(args) {
   // mvn versions:set leaves <properties> alone — sync the PDK BOM pin here or
   // the Docker build imports a BOM that was never published.
   setPdkBomVersionProperty(nextSnapshot);
+
+  // The CLI track derives its version from VERSION minus -SNAPSHOT, and
+  // versions:set cannot touch it. Without this step the post-release bump
+  // leaves cli/package.json and cli/browser4-cli/Cargo.toml on the version that
+  // was just released, so `node bin/version.mjs check` (and the CI lint built on
+  // it) fails right after every bump — which is exactly what happened to
+  // v4.17.4 → v4.17.5 and needed a hand-written follow-up commit.
+  console.log("");
+  console.log("Syncing the CLI version track...");
+  cmdCliSync([]);
 
   // Confirm and commit
   const comment = `Bump version to v${nextVersion}`;
