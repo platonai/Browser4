@@ -652,7 +652,7 @@ class B4CliChannelGuardTest {
     }
 
     @Test
-    @DisplayName("reuse selects the task's own session without starting a process")
+    @DisplayName("reuse probes the binding with a read-only session-info call")
     fun reuseSelectsWithoutStartingAProcess() = runBlocking {
         val state = ChannelSelectionState()
         val h = harness(state)
@@ -660,8 +660,67 @@ class B4CliChannelGuardTest {
             val r = select(h, "reuse", "the task needs no login")
             assertTrue(r.contains("reuse"), r)
             assertEquals("reuse", state.selection?.command)
-            coVerify(exactly = 0) { h.manager.run(any(), any(), any()) }
+            // The probe is a CLI call, but a read-only one; the old behavior started a browser
+            // only on the first goto, which is what this mode must prevent.
+            coVerify(exactly = 1) { h.manager.run(any(), any(), any()) }
             assertEquals("ok", run(h, "goto https://example.com"))
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    @DisplayName("reuse of a session with no browser refuses browser commands before launch")
+    fun reuseWithoutBrowserRefusesBrowserCommands() = runBlocking {
+        val state = ChannelSelectionState()
+        val h = Harness(
+            state,
+            result = { CliResult(exitCode = 0, stdout = "ok", stderr = "", durationMs = 1) },
+            resultFor = { request ->
+                val stdout = if (request.args.contains("session info")) {
+                    """{"sessionId":"s","hasBoundDriver":false}"""
+                } else {
+                    "ok"
+                }
+                CliResult(exitCode = 0, stdout = stdout, stderr = "", durationMs = 1)
+            },
+        )
+        try {
+            val selected = select(h, "reuse", "the task needs no browser of its own")
+            assertTrue(selected.contains("[no-browser reuse]"), selected)
+            assertTrue(state.reuseWithoutBrowser, "reuse must record the no-browser state")
+
+            val blocked = run(h, "goto https://example.com")
+            assertTrue(blocked.contains(PermissionAudit.CODE_NO_BROWSER_REUSE), blocked)
+            assertEquals(1, h.requests.size, "the goto must never reach a CLI process")
+            assertTrue(h.requests.single().args.contains("session info"), h.requests.toString())
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    @DisplayName("reuse of a session that already has a browser keeps browser commands working")
+    fun reuseWithBoundBrowserKeepsBrowserCommands() = runBlocking {
+        val state = ChannelSelectionState()
+        val h = Harness(
+            state,
+            result = { CliResult(exitCode = 0, stdout = "ok", stderr = "", durationMs = 1) },
+            resultFor = { request ->
+                val stdout = if (request.args.contains("session info")) {
+                    """{"sessionId":"s","hasBoundDriver":true}"""
+                } else {
+                    "ok"
+                }
+                CliResult(exitCode = 0, stdout = stdout, stderr = "", durationMs = 1)
+            },
+        )
+        try {
+            val selected = select(h, "reuse", "the task's session is already bound")
+            assertFalse(selected.contains("[no-browser reuse]"), selected)
+            assertFalse(state.reuseWithoutBrowser)
+            assertEquals("ok", run(h, "goto https://example.com"))
+            assertEquals(2, h.requests.size)
         } finally {
             h.close()
         }

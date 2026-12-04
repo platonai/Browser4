@@ -146,6 +146,16 @@
 
 用途：事后审计、按通道统计成功率、策略回归测试。`reason` 保留自由文本，但不再作为唯一可分析字段；两个落点写入前都过 `SecretRedactor.redactProse`（模型可能转述用户原话里的 URL 参数或口令），事件流那一条由 runner 通过 `armChannelSelection` 的回调写入，因此 `agent trace` / 控制台能把它排在它所解释的浏览器命令旁边。
 
+### 4.3 `reuse` 的无浏览器模式
+
+`reuse` 不再是一个纯文本短路：它先执行只读 `session info`（后端只读
+`agenticSession.boundDriver`，绝不调用 `getOrCreateBoundDriver()`）。若会话没有绑定浏览器，
+任务进入 no-browser 模式，后续 `b4.run` 的浏览器命令在 CLI 子进程启动前就返回
+`PERMISSION_DENIED | code=NO_BROWSER_REUSE`，不会惰性地拉起 headless Chrome。修复路径是重新
+`b4.selectChannel(command="open …" / "attach …", reason=…)`；coding/file/webdb/swarm 与只读探针
+仍可用。若探测不可用（旧 backend/CLI 或后端不可达），保持旧行为而不是把所有 `reuse` 都当成
+无浏览器。
+
 ## 5. 常见任务的正确选择
 
 | 常见任务 | 正确选择 | 理由 |
@@ -405,7 +415,7 @@ b4.run("-s weibo fill e12 '…'")
 | P1 | 门禁作用域改为 run 级 | ✅ 已实现：`ChannelRunToken` 随任务 run 的协程上下文进入 `AgentToolCallLoop`，`ToolExecutionCoordinator` 传给 `AgentToolManager.execute`，`B4CliToolExecutor` 从协程上下文解析本 run 的状态；`AgentToolManager` 按 token 存 Map（无 token 的 chat/外部调用不受任务门禁影响）。`coding.shell` 的 CLI veto 也在 arming/clearing 时用该任务的 gate 重建并捕获，不再读共享 live 字段 |
 | P1 | 授权规则的运行时校验 | `AUTH_UNVERIFIED`/`AUTH_INSUFFICIENT` 已可产出（`requireLogin`/`--require-login`，strict 拒绝）；「任务不需要登录却选 `AUTH=🟡` 浏览器」的 ownership 运行时拒绝仍需任务需求输入 |
 | P1 | 跨任务按通道统计 | ✅ 已实现 `agent channels`（`browser_channel_stats`）：只读扫描 `<data>/agent/events/*.jsonl` 的 `browser.channel.selected`，按 action/target 聚合选择次数、登录 verdict 与平均 duration/discover；缺目录/坏行容错，不需要浏览器 |
-| P1 | `reuse` 的「无浏览器执行模式」 | `reuse` 解锁后首条 `goto` 仍会惰性拉起 headless Chrome |
+| P1 | `reuse` 的「无浏览器执行模式」 | ✅ 已实现：`selectChannel(reuse)` 先跑只读 `session info`（只读 `boundDriver`，不 launch）；无绑定浏览器时任务进入 no-browser 模式，`b4.run` 的浏览器命令返回 `NO_BROWSER_REUSE` 且不启动 CLI/Chrome；`open`/`attach` 成功后清除该状态。coding/file/webdb/swarm 与只读探针不受影响 |
 | P1 | 域名级登录验证引擎（L0–L2） | ✅ L0/L1/L2 已实现（`auth check`、`selectChannel.requireLogin`、strict）；核心/CLI/agent 真实浏览器 e2e 通过；`browser.login.probe.*` 配置与每 host 限流已实现 |
 | P2 | Lease / 并发控制、多 Session（Browser Resource Set） | 策略 §5 / §8，尚未实现 |
 | — | 其它 | `AUTH_UNVERIFIED` 已产出；`skill.summarize` 永远不在 SSE 白名单内（终态后产生，设计使然） |

@@ -894,6 +894,18 @@ pub fn all_commands() -> Vec<CommandDef> {
             },
         },
         CommandDef {
+            name: "session-info",
+            description: "Report whether the active session already has a bound browser (read-only; never launches one)",
+            category: Category::Browsers,
+            hidden: false,
+            batch_supported: false,
+            args: &[],
+            options: &[],
+            e2e_coverage: E2eCoverage::Excluded,
+            tool_name_fn: |_| "browser_session_info".to_string(),
+            tool_params_fn: |_| json!({}),
+        },
+        CommandDef {
             name: "attach",
             description: "Attach to an existing browser via CDP endpoint, channel name, or Browser4 Extension",
             category: Category::Browsers,
@@ -6554,6 +6566,15 @@ mod tests {
         let params = (cmd.tool_params_fn)(&args);
         assert_eq!(params["requireLogin"], json!("https://x.com/home"));
         assert_eq!(params["strictLogin"], json!(true));
+    }
+
+    #[test]
+    fn session_info_maps_to_browser_session_info() {
+        let cmd = commands_map()
+            .remove("session-info")
+            .expect("session-info command must be registered");
+        assert_eq!((cmd.tool_name_fn)(&HashMap::new()), "browser_session_info");
+        assert_eq!((cmd.tool_params_fn)(&HashMap::new()), json!({}));
     }
 
     #[test]

@@ -147,6 +147,26 @@ class MCPToolControllerTest {
     }
 
     @Test
+    fun sessionInfoReportsBoundBrowserWithoutLaunching() {
+        runBlocking {
+            `when`(agenticSession.boundDriver).thenReturn(null)
+
+            val result = controller.callTool(
+                MCPToolCallRequest(
+                    tool = "browser_session_info",
+                    arguments = mapOf("sessionId" to sessionId),
+                ),
+                response
+            )
+
+            assertEquals(HttpStatus.OK, result.statusCode)
+            val payload = objectMapper.readValue(result.body!!.content[0].text, Map::class.java)
+            assertEquals(false, payload["hasBoundDriver"])
+            Mockito.verify(agenticSession, Mockito.never()).getOrCreateBoundDriver()
+        }
+    }
+
+    @Test
     fun channelStatsIsAReadOnlyAggregate() = runBlocking {
         val result = controller.callTool(
             MCPToolCallRequest(tool = "browser_channel_stats", arguments = emptyMap()),

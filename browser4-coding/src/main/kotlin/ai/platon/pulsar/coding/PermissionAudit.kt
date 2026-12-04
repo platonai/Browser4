@@ -76,6 +76,15 @@ object PermissionAudit {
     const val CODE_CHANNEL_NOT_SELECTED = "CHANNEL_NOT_SELECTED"
 
     /**
+     * `reuse` was selected, but the session has no bound browser.
+     *
+     * A browser command would lazily launch headless Chrome, which is exactly what `reuse`
+     * promises not to do. The command is refused until the model selects `open …` or
+     * `attach …`; browser-free work and read-only probes still run.
+     */
+    const val CODE_NO_BROWSER_REUSE = "NO_BROWSER_REUSE"
+
+    /**
      * A login was required, but the selected browser's login state could not be verified.
      *
      * A warning, not a denial: `unknown` is not "logged out", and the selection stays bound.

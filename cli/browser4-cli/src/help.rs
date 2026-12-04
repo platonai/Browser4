@@ -100,6 +100,7 @@ pub fn public_command_name(name: &str) -> &str {
         "agent-result" => "agent result",
         "agent-list" => "agent list",
         "agent-channels" => "agent channels",
+        "session-info" => "session info",
         "swarm-create" => "swarm create",
         "swarm-submit" => "swarm submit",
         "swarm-query" => "swarm query",
@@ -2779,6 +2780,15 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
         lines.push("  browser4-cli agent list --clear".to_string());
     }
 
+
+    if cmd.name == "session-info" {
+        lines.push("Notes:".to_string());
+        lines.push("  - Read-only probe: it reports whether the active session already has a browser.".to_string());
+        lines.push("  - It never creates or launches a browser.".to_string());
+        lines.push(String::new());
+        lines.push("Examples:".to_string());
+        lines.push("  browser4-cli session info".to_string());
+    }
 
     if cmd.name == "agent-channels" {
         lines.push("Notes:".to_string());

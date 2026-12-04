@@ -643,6 +643,8 @@ class MCPToolController(
                 // answers whether the bound browser appears logged in on the target host.
                 "auth_check", "browser_auth_check" -> handleAuthCheck(request)
                 "channel_stats", "browser_channel_stats" -> handleChannelStats()
+                // Read-only session/browser binding probe used by `b4.selectChannel(reuse)`.
+                "session_info", "browser_session_info" -> handleSessionInfo(request)
                 "command_batch" -> handleCommandBatch(request)
                 // All other tools → dynamic dispatch through CustomToolRegistry or AgentToolManager
                 else -> dispatchToToolExecutor(request)
@@ -1037,6 +1039,26 @@ class MCPToolController(
     private fun handleChannelStats(): ResponseEntity<MCPToolCallResponse> {
         val report = ChannelSelectionStatsReader.read(StatefulAgentRunner.agentEventDir())
         return ResponseEntity.ok(textResponse(pulsarObjectMapper().writeValueAsString(report.toMap())))
+    }
+
+    /**
+     * Whether the active session already has a bound browser.
+     *
+     * Reads `agenticSession.boundDriver` only, never `getOrCreateBoundDriver()`: this is the
+     * probe that lets `reuse` distinguish "keep this browser" from "no browser at all" without
+     * starting one. A client that does not need this distinction can ignore the tool.
+     */
+    private fun handleSessionInfo(request: MCPToolCallRequest): ResponseEntity<MCPToolCallResponse> {
+        val sessionId = requireSessionId(request)
+        val session = sessionManager.getSession(sessionId)
+            ?: return ResponseEntity.ok(errorResponse("Session not found: $sessionId"))
+        val driver = session.agenticSession.boundDriver
+        val payload = linkedMapOf<String, Any?>(
+            "sessionId" to sessionId,
+            "hasBoundDriver" to (driver != null),
+            "driver" to driver?.javaClass?.simpleName,
+        )
+        return ResponseEntity.ok(textResponse(pulsarObjectMapper().writeValueAsString(payload)))
     }
 
     /** The JSON contract the CLI renders from: session id plus the full verdict. */

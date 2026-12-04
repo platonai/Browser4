@@ -323,6 +323,7 @@ class B4CliToolExecutor(
                 // the channel with b4.selectChannel. Until then only read-only probes pass, and
                 // `attach`/`open` never pass here — they are what b4.selectChannel is for.
                 channelRefusal(cliArgs)?.let { return it }
+                noBrowserReuseRefusal(cliArgs)?.let { return it }
                 // The payload is invisible to the guards above: when the command is a
                 // batch, its steps are commands too and must pass the same checks.
                 stdinBatchRefusal(cliArgs, payload, shell)?.let { return it }
@@ -369,14 +370,28 @@ class B4CliToolExecutor(
                 val startedAtNanos = System.nanoTime()
                 if (parseB4Invocation(command)?.command == "reuse") {
                     // No browser is bound by the selection, but a task that declared a login still
-                    // gets an honest measurement on the session it keeps.
+                    // gets an honest measurement on the session it keeps. First ask the read-only
+                    // session probe whether a browser is already bound: if not, this task is in
+                    // no-browser reuse mode, and a later `goto` must not lazily launch Chrome.
+                    val hasBoundBrowser = state?.let {
+                        runCatching { sessionHasBoundBrowser(shell, timeout, explicitWorkingDir) }
+                            .getOrNull()
+                    }
+                    state?.reuseWithoutBrowser = hasBoundBrowser == false
                     val login = requireLogin?.let { verifyLogin(shell, it, timeout, explicitWorkingDir) }
                     if (strictLogin && login != null && login.verdict != "verified") {
                         return strictLoginRefusal(login)
                     }
                     recordChannelSelection(state, command, reason, elapsedMs = 0, login = login)
+                    val noBrowserNote = if (hasBoundBrowser == false) {
+                        "\n[no-browser reuse] no browser is bound; browser commands are refused " +
+                            "until you select `open …` or `attach …` with b4.selectChannel. " +
+                            "Browser-free tools (coding, file, webdb, swarm) keep working."
+                    } else {
+                        ""
+                    }
                     "Browser channel selected: `reuse` — the task keeps the session it was given; " +
-                        "no browser is attached or opened." + loginCheckAnnotation(login)
+                        "no browser is attached or opened." + loginCheckAnnotation(login) + noBrowserNote
                 } else {
                     // Awaited to the end of its timeout: a `[job: …]` handle could never unlock
                     // the gate, because only the command's own outcome decides the selection.
@@ -391,6 +406,8 @@ class B4CliToolExecutor(
                         if (strictLogin && login != null && login.verdict != "verified") {
                             return strictLoginRefusal(login)
                         }
+                        // A successful open/attach binds a browser; leave no-browser reuse mode.
+                        state?.reuseWithoutBrowser = false
                         recordChannelSelection(state, command, reason, elapsedMs, login)
                         result + loginCheckAnnotation(login)
                     } else {
@@ -688,6 +705,59 @@ class B4CliToolExecutor(
     private suspend fun channelRefusal(cliArgs: String): String? {
         val state = runCatching { resolveChannelState() }.getOrNull() ?: return null
         return b4CliChannelRefusal(cliArgs, state.selection)
+    }
+
+    /**
+     * Ask the backend whether the active session already has a browser.
+     *
+     * `session info` reads `agenticSession.boundDriver` and never calls
+     * `getOrCreateBoundDriver()`, so it cannot start Chrome. Returns null when the probe is
+     * unavailable (an older CLI, an unreachable backend): "unknown" must not be treated as
+     * "no browser", or an upgrade would turn every `reuse` into a refusal.
+     */
+    private suspend fun sessionHasBoundBrowser(
+        shell: CodingAgentShell,
+        timeout: Long,
+        workingDir: String?,
+    ): Boolean? {
+        val result = runCatching {
+            launch(
+                shell, "session info", null, timeout.coerceIn(5L, 15L), workingDir,
+                "sessionInfo", awaitFully = true,
+            )
+        }.getOrNull() ?: return null
+        val text = result
+        return when {
+            Regex("\"hasBoundDriver\"\\s*:\\s*false").containsMatchIn(text) -> false
+            Regex("\"hasBoundDriver\"\\s*:\\s*true").containsMatchIn(text) -> true
+            else -> null
+        }
+    }
+
+    /**
+     * Refuse a browser command after `reuse` selected a session with no bound browser.
+     *
+     * The alternative is a lazy headless-Chrome launch on the first `goto`, which is the exact
+     * side effect `reuse` promises to avoid. Browser-free work (coding/file tools), probes and
+     * self-managed `swarm` / `webdb` stay available; the repair is a new `selectChannel` with
+     * `open …` or `attach …`.
+     */
+    private suspend fun noBrowserReuseRefusal(cliArgs: String): String? {
+        val state = runCatching { resolveChannelState() }.getOrNull() ?: return null
+        if (!state.reuseWithoutBrowser) return null
+        val command = parseB4Invocation(cliArgs)?.command ?: return null
+        val browserFree = command in B4_CHANNEL_PROBE_COMMANDS ||
+            command in setOf("close", "session", "swarm", "webdb", "auth", "auth-check")
+        if (browserFree) return null
+        return PermissionAudit.format(
+            tool = "b4.run",
+            code = PermissionAudit.CODE_NO_BROWSER_REUSE,
+            detail = "reuse was selected for a session with no bound browser; '$command' would " +
+                "lazily launch a browser, so it was refused before any process started.",
+            hint = "choose a real channel with b4.selectChannel(command=\"open …\" or " +
+                "\"attach …\", reason=…) before running browser commands. Browser-free tools " +
+                "(coding, file, webdb, swarm) remain available.",
+        )
     }
 
     /**
@@ -1347,6 +1417,17 @@ class ChannelSelectionState(
 
     @Volatile
     var selection: ChannelSelection? = null
+
+    /**
+     * True when this task selected `reuse` on a session with no bound browser.
+     *
+     * In that state a browser command would lazily launch headless Chrome, exactly what
+     * `reuse` promises not to do; [B4CliToolExecutor] refuses those commands until the model
+     * selects `open …` / `attach …`. Set by `selectChannel(reuse)` from the read-only
+     * `session info` probe; cleared by any later successful `open`/`attach` selection.
+     */
+    @Volatile
+    var reuseWithoutBrowser: Boolean = false
 }
 
 /**
@@ -1507,7 +1588,7 @@ internal const val CHANNEL_ENVIRONMENT_MAX_CHARS = 6_000
 internal const val CHANNEL_ENVIRONMENT_CACHE_TTL_MS = 30_000L
 
 /** Read-only CLI probes a task may run before it has selected its browser channel. */
-private val B4_CHANNEL_PROBE_COMMANDS = setOf("discover", "list", "status", "version", "help")
+private val B4_CHANNEL_PROBE_COMMANDS = setOf("discover", "list", "status", "version", "help", "session")
 
 /** `auth check` prints JSON; these read only the three fields the selection record needs. */
 private val LOGIN_VERDICT_RE = Regex("\"verdict\"\\s*:\\s*\"(verified|absent|unknown)\"")
