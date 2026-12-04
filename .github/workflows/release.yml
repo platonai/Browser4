@@ -1819,6 +1819,11 @@ jobs:
             find release-assets -maxdepth 1 -type f \( -name 'browser4-bundle-runtime-*.zip' -o -name 'browser4-bundle-runtime-*.tar.gz' \) | sort
             if [ "${{ needs.build-windows-installer.result }}" = "success" ]; then
               find release-assets -maxdepth 1 -type f -name 'Browser4-Setup-*.exe' | sort
+              # The stamp step also ships a zip of the winget manifests with the
+              # freshly computed InstallerSha256. It used to stay behind as a
+              # workflow artifact, so a submitter had to recompute the hash by
+              # hand — the exact mistake the stamp step exists to prevent.
+              find release-assets -maxdepth 1 -type f -name 'Browser4-*-winget-manifests.zip' | sort
             fi
             echo 'EOF'
           } >> "$GITHUB_OUTPUT"
