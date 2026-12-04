@@ -245,31 +245,33 @@ class CrawlToolExecutorTest {
 
     @Test
     @DisplayName("fetchSession and profile together are refused before a task is created")
-    fun submitRefusesBothSessionAndProfile() = runBlocking {
-        // One Chrome user-data directory can only be used by one browser process, so
-        // "borrow session X's browser AND launch on directory Y" has no meaning: it is
-        // refused rather than silently resolved to one of the two.
-        val service = Mockito.mock(CrawlService::class.java)
+    fun submitRefusesBothSessionAndProfile() {
+        runBlocking {
+            // One Chrome user-data directory can only be used by one browser process, so
+            // "borrow session X's browser AND launch on directory Y" has no meaning: it is
+            // refused rather than silently resolved to one of the two.
+            val service = Mockito.mock(CrawlService::class.java)
 
-        val failure = runCatching {
-            executor(service).callFunctionOn(
-                "crawl",
-                "submit",
-                mapOf(
-                    "url" to "https://example.com",
-                    "fetchSession" to "amazon-us",
-                    "profile" to "C:/profiles/us",
-                ),
-                service
+            val failure = runCatching {
+                executor(service).callFunctionOn(
+                    "crawl",
+                    "submit",
+                    mapOf(
+                        "url" to "https://example.com",
+                        "fetchSession" to "amazon-us",
+                        "profile" to "C:/profiles/us",
+                    ),
+                    service
+                )
+            }.exceptionOrNull()
+
+            assertNotNull(failure)
+            assertTrue(
+                failure!!.message!!.contains("mutually exclusive"),
+                "expected a mutual-exclusion message, got: ${failure.message}"
             )
-        }.exceptionOrNull()
-
-        assertNotNull(failure)
-        assertTrue(
-            failure!!.message!!.contains("mutually exclusive"),
-            "expected a mutual-exclusion message, got: ${failure.message}"
-        )
-        Mockito.verify(service, Mockito.never()).submit(any<CrawlRequest>())
+            Mockito.verify(service, Mockito.never()).submit(any<CrawlRequest>())
+        }
     }
 
     @Test

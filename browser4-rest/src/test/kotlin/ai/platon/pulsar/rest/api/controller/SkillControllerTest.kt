@@ -270,18 +270,20 @@ class SkillControllerTest {
 
     @Test
     @DisplayName("promoteDraft returns 200 and forwards to service on success")
-    fun testPromoteDraftReturns200OnSuccess() = kotlinx.coroutines.runBlocking {
-        val service = Mockito.mock(SkillService::class.java)
-        Mockito.`when`(service.promoteDraft(any(), any())).thenReturn(sampleInstallResult)
-        val controller = SkillController(service)
+    fun testPromoteDraftReturns200OnSuccess() {
+        kotlinx.coroutines.runBlocking {
+            val service = Mockito.mock(SkillService::class.java)
+            Mockito.`when`(service.promoteDraft(any(), any())).thenReturn(sampleInstallResult)
+            val controller = SkillController(service)
 
-        val response = controller.promoteDraft("refactor-auth-1732456789012", overwrite = false)
+            val response = controller.promoteDraft("refactor-auth-1732456789012", overwrite = false)
 
-        assertEquals(HttpStatus.OK, response.statusCode)
-        val body = response.body!!
-        assertEquals(true, body["success"])
-        assertEquals("web-scraping", body["skillId"])
-        Mockito.verify(service).promoteDraft("refactor-auth-1732456789012", false)
+            assertEquals(HttpStatus.OK, response.statusCode)
+            val body = response.body!!
+            assertEquals(true, body["success"])
+            assertEquals("web-scraping", body["skillId"])
+            Mockito.verify(service).promoteDraft("refactor-auth-1732456789012", false)
+        }
     }
 
     @Test
