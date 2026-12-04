@@ -1142,7 +1142,13 @@ jobs:
       needs.prepare.result == 'success' &&
       needs.build-runtime-bundles.result == 'success'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    # A cancelled job cancels the whole release run, and the publish gate below
+    # tolerates a failed smoke test but not a cancelled one — a smoke test that
+    # merely ran out of time used to block the release entirely (v4.17.4). The
+    # script now bails out after the navigation gates instead of timing out one
+    # command at a time, so this is headroom rather than the failure budget: a
+    # slow runner must still finish and report `failure` on its own.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
