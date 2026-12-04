@@ -369,6 +369,10 @@ internal object CliAgentPrompt {
                 - SESSION lists the CLI session(s) already bound to that port. Re-attach that name
                   (`-s <name> attach --cdp <port>`) instead of creating a second session for the
                   same browser.
+                - A browser slot or endpoint another LIVE task is driving is leased to that task:
+                  selecting it is refused with RESOURCE_BUSY. That browser is not yours to take —
+                  wait for the other task, use `close` on a slot you own, or pick a different named
+                  session; never swap to an unrelated browser to get around it.
                 - When the task relies on an existing login, run
                   `b4.run("auth check --url <task-url>")` after selecting a channel; it reports
                   verified/absent/unknown without navigating. `unknown` is not "logged out" —
@@ -407,7 +411,12 @@ internal object CliAgentPrompt {
                 - CDP_CONNECTION_FAILED — technical: re-probe with `discover`, then retry the same
                   channel. Never substitute another browser for one the task or the user named.
                 - CHANNEL_NOT_FOUND — re-probe, then choose from what the new listing shows.
-                - RESOURCE_BUSY — release the slot (`close`) or bind a named session (`-s <name>`).
+                - RESOURCE_BUSY — another live task holds that session slot or endpoint. Wait for it
+                  (or use `close` on a slot you own), then retry; a named session nobody holds is
+                  the way to work in parallel. Do not take a different browser instead.
+                - ENDPOINT_NO_PAGE_TARGETS from an attach — the browser is running but has no tab.
+                  Retry the SAME channel once with `--create-tab` (Browser4 opens exactly one blank
+                  tab there) or ask the user to open one; do not open a replacement browser.
                 - AUTH_INSUFFICIENT — this browser has no route to the login (for example the
                   extension relay is missing there); pick a channel that already holds the login,
                   or report that the login is out of reach instead of looping.

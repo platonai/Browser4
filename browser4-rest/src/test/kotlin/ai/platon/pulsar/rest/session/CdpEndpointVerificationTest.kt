@@ -5,6 +5,8 @@ import com.sun.net.httpserver.HttpServer
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.DisplayName
@@ -167,6 +169,36 @@ class CdpEndpointVerificationTest {
         assertTrue(failure.contains("has no page targets"), failure)
         assertTrue(failure.contains("Open a tab in the target browser"), failure)
         assertTrue(failure.contains("attach --extension"), failure)
+    }
+
+    @Test
+    @DisplayName("--create-tab turns the page-less refusal into 'proceed and create one'")
+    fun describeAttachFailureAllowsPageLessEndpointWhenCreateTabIsGiven() {
+        stubCdpEndpoints("Chrome/151.0.0.0", emptyList())
+        val endpoint = "http://127.0.0.1:$port"
+        val result = PulsarSessionManager.verifyCdpEndpoint(endpoint)
+        assertEquals(0, result.pageTargetCount)
+
+        // Without the flag the attach is still refused (the default, and the safe choice for a
+        // browser Browser4 does not own).
+        assertNotNull(PulsarSessionManager.describeAttachFailure(endpoint, result))
+        // With it, the caller explicitly authorized the one visible side effect.
+        assertNull(PulsarSessionManager.describeAttachFailure(endpoint, result, createTab = true))
+    }
+
+    @Test
+    @DisplayName("a first tab is created only for a page-less endpoint, and only when asked")
+    fun shouldCreateFirstTabNeedsBothTheFlagAndAnEmptyEndpoint() {
+        assertTrue(PulsarSessionManager.shouldCreateFirstTab(createTab = true, observedPageTargets = 0))
+        assertFalse(
+            PulsarSessionManager.shouldCreateFirstTab(createTab = false, observedPageTargets = 0),
+            "without the flag a page-less endpoint stays a loud refusal"
+        )
+        assertFalse(
+            PulsarSessionManager.shouldCreateFirstTab(createTab = true, observedPageTargets = 1),
+            "an endpoint that already has a page must not get an extra tab"
+        )
+        assertFalse(PulsarSessionManager.shouldCreateFirstTab(createTab = false, observedPageTargets = 1))
     }
 
     @Test

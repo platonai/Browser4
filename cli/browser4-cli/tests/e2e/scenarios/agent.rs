@@ -212,8 +212,15 @@ pub(super) fn test_agent_run_mock_llm_async_then_result(ctx: &mut E2ECtx) {
     loop {
         let status_result = run_command(ctx, &["agent", "status", &task_id]);
         let status = strip_snapshot_output(&status_result.stdout);
+        // The real backend's `/api/agent/{id}/status` reports a lowercase
+        // terminal `status` ("done"/"failed"/"cancelled"); the mock server's
+        // shape uses `processState`. Accept both so the poll observes the
+        // backend this scenario actually talks to.
         if status.contains("\"processState\":\"done\"")
             || status.contains("\"processState\":\"completed\"")
+            || status.contains("\"status\":\"done\"")
+            || status.contains("\"status\":\"failed\"")
+            || status.contains("\"status\":\"cancelled\"")
             || status.contains("\"status\":\"COMPLETED\"")
         {
             break;

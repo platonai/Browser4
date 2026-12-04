@@ -98,6 +98,11 @@ data class ManagedSession(
  *   there is one — the observed conflict, not a guess
  * @property reboundFromPort the port this session was bound to before this
  *   attach, when the attach moved it
+ * @property createdTab true when Browser4 created the first page tab because the
+ *   endpoint advertised none and the caller passed `--create-tab`. The page
+ *   counts above stay the OBSERVED pre-attach values, so a caller can tell "the
+ *   browser had nothing to drive and we opened one blank tab" apart from "the
+ *   browser already had a page".
  */
 data class AttachEvidence(
     val endpoint: String,
@@ -107,6 +112,7 @@ data class AttachEvidence(
     val pageTargetUrls: List<String> = emptyList(),
     val ownedBySessionId: String? = null,
     val reboundFromPort: Int? = null,
+    val createdTab: Boolean = false,
 )
 
 /**

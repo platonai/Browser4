@@ -777,6 +777,11 @@ class PulsarSessionManager(
      *   channel's family BEFORE anything is bound — a wrong-family endpoint
      *   ([ToolErrorCode.ENDPOINT_WRONG_BROWSER]) leaves no session, driver or
      *   tab behind.
+     * @param createTab When the endpoint advertises no page target, create ONE
+     *   blank tab in it instead of refusing the attach. This is the explicit
+     *   authorization for a visible side effect in a browser Browser4 does not
+     *   own (`attach --create-tab`); the default is to refuse with
+     *   [ToolErrorCode.ENDPOINT_NO_PAGE_TARGETS] and touch nothing.
      * @return The created managed session with the external browser bound.
      * @throws AttachFailureException when the endpoint cannot host a session, or
      *   reports a browser family other than the requested channel's.
@@ -786,6 +791,7 @@ class PulsarSessionManager(
         cdpPort: Int? = null,
         capabilities: Map<String, String?>? = null,
         expectedChannel: String? = null,
+        createTab: Boolean = false,
     ): ManagedSession {
         require(cdpEndpoint != null || cdpPort != null) {
             "attach_browser requires either 'cdpEndpoint' (URL) or 'cdpPort' (number)"
@@ -812,6 +818,7 @@ class PulsarSessionManager(
                 port = port,
                 browserWebSocketUrl = browserWebSocketUrl,
                 expectedChannel = expectedChannel,
+                createTab = createTab,
             )
         }
 
@@ -824,7 +831,7 @@ class PulsarSessionManager(
         val normalizedEndpoint = cdpEndpoint?.let { normalizeCdpEndpoint(it, port) }
             ?: "http://127.0.0.1:$port"
         val verification = verifyCdpEndpoint(normalizedEndpoint)
-        describeAttachFailure(normalizedEndpoint, verification)?.let { failure ->
+        describeAttachFailure(normalizedEndpoint, verification, createTab = createTab)?.let { failure ->
             // The code travels with the failure so the client branches on the
             // OBSERVED condition instead of inferring it from prose: "nothing is
             // listening" and "no page target" need different fixes, and neither
@@ -922,11 +929,43 @@ class PulsarSessionManager(
             )
         }
 
+        // `--create-tab` is the caller's explicit authorization to touch the
+        // user's browser: the endpoint verified reachable but advertised no page
+        // target, so the attach would otherwise be refused (see
+        // [describeAttachFailure]). Create the tab BEFORE the session is bound:
+        // a browser that cannot create targets must fail the attach, not leave a
+        // half-bound session behind. A stale driver from an earlier binding does
+        // not change the decision — with no page target it cannot be healthy, and
+        // it is replaced below.
+        val createdDriver = if (shouldCreateFirstTab(createTab, verification.pageTargetCount)) {
+            createFirstPageTab(browser, normalizedEndpoint)
+        } else {
+            null
+        }
+
         session.agenticSession.bindBrowser(browser)
         // A re-attach binds a NEW browser wrapper, so the driver left over from
         // the previous binding must be replaced with it here — while attach can
-        // still see and report what happened (attach-remote-debug#1).
-        if (existingDriver != null) {
+        // still see and report what happened (attach-remote-debug#1). A driver
+        // created for the first page is bound instead of the re-bind attempt.
+        if (createdDriver != null) {
+            if (existingDriver != null) {
+                runCatching { session.agenticSession.unbindDriver(existingDriver) }
+                    .onFailure {
+                        logger.warn(
+                            "attach: could not unbind the stale driver of session {} ({}); " +
+                                "the created-tab driver is bound next",
+                            sessionId, it.message
+                        )
+                    }
+            }
+            session.agenticSession.bindDriver(createdDriver)
+            (browser as? AbstractBrowser)?.frontDriver = createdDriver
+            logger.info(
+                "Attach: {} advertised no page target; created one blank tab for session {}",
+                normalizedEndpoint, sessionId
+            )
+        } else if (existingDriver != null) {
             rebuildDriverAfterReattach(session, browser, existingDriver)
         }
         session.attachEvidence = AttachEvidence(
@@ -937,6 +976,7 @@ class PulsarSessionManager(
             pageTargetUrls = verification.pageTargetUrls,
             ownedBySessionId = foreignOwnerSessionId,
             reboundFromPort = previousPort?.takeIf { it != port },
+            createdTab = createdDriver != null,
         )
 
         logger.info(
@@ -1002,6 +1042,7 @@ class PulsarSessionManager(
         port: Int,
         browserWebSocketUrl: String,
         expectedChannel: String? = null,
+        createTab: Boolean = false,
     ): ManagedSession {
         // Constructing the wrapper must not leak a raw platform exception: the
         // caller needs the endpoint and what to do about it.
@@ -1026,12 +1067,13 @@ class PulsarSessionManager(
                 ToolErrorCode.ENDPOINT_UNREACHABLE,
             )
         }
-        if (tabs.isEmpty()) {
+        if (tabs.isEmpty() && !shouldCreateFirstTab(createTab, tabs.size)) {
             runCatching { browser.close() }
             throw AttachFailureException(
                 "CDP endpoint $browserWebSocketUrl is reachable but lists no page target. " +
                     "Open a tab in that browser, then retry attach — or attach through the extension: " +
-                    "browser4-cli attach --extension",
+                    "browser4-cli attach --extension. Pass `--create-tab` to have Browser4 open one " +
+                    "blank tab instead",
                 ToolErrorCode.ENDPOINT_NO_PAGE_TARGETS,
             )
         }
@@ -1081,11 +1123,40 @@ class PulsarSessionManager(
             return session
         }
 
+        // Same explicit-authorization rule as the HTTP path: create the first
+        // page tab only when `--create-tab` was given and the socket listed none,
+        // and do it before the session is bound so a browser that cannot create
+        // targets fails the attach instead of leaving a half-bound session. A
+        // stale driver does not change the decision: with no page target it
+        // cannot be healthy, and it is replaced below.
+        val createdDriver = if (shouldCreateFirstTab(createTab, tabs.size)) {
+            createFirstPageTab(browser, browserWebSocketUrl)
+        } else {
+            null
+        }
+
         session.agenticSession.bindBrowser(browser)
         // Same rule as the HTTP path: a stale driver would keep driving the
         // previous wrapper and every later command would fail on it
         // (attach-remote-debug#1).
-        if (existingDriver != null) {
+        if (createdDriver != null) {
+            if (existingDriver != null) {
+                runCatching { session.agenticSession.unbindDriver(existingDriver) }
+                    .onFailure {
+                        logger.warn(
+                            "attach: could not unbind the stale driver of session {} ({}); " +
+                                "the created-tab driver is bound next",
+                            sessionId, it.message
+                        )
+                    }
+            }
+            session.agenticSession.bindDriver(createdDriver)
+            (browser as? AbstractBrowser)?.frontDriver = createdDriver
+            logger.info(
+                "Attach: {} listed no page target; created one blank tab for session {}",
+                browserWebSocketUrl, sessionId
+            )
+        } else if (existingDriver != null) {
             rebuildDriverAfterReattach(session, browser, existingDriver)
         } else {
             runCatching { bindToExistingPageTab(browser, session.agenticSession) }
@@ -1093,6 +1164,19 @@ class PulsarSessionManager(
                     logger.warn("attach --cdp: no existing page tab bound for {}; {}", sessionId, it.message)
                 }
         }
+
+        // Evidence mirrors the HTTP path, including `createdTab`, so the attach
+        // report never has to guess what the endpoint looked like before the
+        // bind. The HTTP path records the observed page URLs; a socket probe only
+        // has the target list, whose URLs it keeps in discovery order.
+        session.attachEvidence = AttachEvidence(
+            endpoint = browserWebSocketUrl,
+            port = port,
+            verifiedBrowser = browserIdentity,
+            pageTargetCount = tabs.size,
+            pageTargetUrls = tabs.mapNotNull { it.url },
+            createdTab = createdDriver != null,
+        )
 
         logger.info(
             "Attached session {} to the browser WebSocket {} (port {})",
@@ -1302,6 +1386,7 @@ class PulsarSessionManager(
         fun describeAttachFailure(
             normalizedEndpoint: String,
             verification: CdpEndpointVerification,
+            createTab: Boolean = false,
         ): String? {
             if (!verification.reachable) {
                 // An HTTP 404 means SOMETHING answered HTTP, just not on the
@@ -1323,13 +1408,31 @@ class PulsarSessionManager(
                 return "CDP endpoint $normalizedEndpoint is not reachable: $cause. " +
                     "Start the target browser with --remote-debugging-port and retry attach."
             }
+            if (shouldCreateFirstTab(createTab, verification.pageTargetCount)) {
+                // The caller explicitly allowed the visible side effect: the bind
+                // path creates exactly one blank tab. Not a failure.
+                return null
+            }
             if (verification.pageTargetCount == 0) {
                 return "CDP endpoint $normalizedEndpoint is reachable but has no page targets " +
                     "(${verification.detail}). Open a tab in the target browser, then retry attach — " +
-                    "or attach through the extension: browser4-cli attach --extension"
+                    "or attach through the extension: browser4-cli attach --extension. Pass " +
+                    "`--create-tab` to have Browser4 open one blank tab instead"
             }
             return null
         }
+
+        /**
+         * Whether an attach must create the first page tab.
+         *
+         * Deliberately small and unit-testable, because it is the whole decision
+         * behind `--create-tab`: Browser4 mutates a browser it does NOT own only
+         * when the caller said so (`createTab`), and only when the verified
+         * endpoint really advertised nothing to drive. A browser that already
+         * has a page never gets another one from this flag.
+         */
+        fun shouldCreateFirstTab(createTab: Boolean, observedPageTargets: Int): Boolean =
+            createTab && observedPageTargets == 0
 
         /**
          * The code for the condition [describeAttachFailure] just described.
@@ -2593,6 +2696,33 @@ class PulsarSessionManager(
         is Browser4WebDriver -> rawDriver
         is PulsarWebDriver -> Browser4WebDriver.from(rawDriver)
         else -> rawDriver
+    }
+
+    /**
+     * Create exactly one blank page tab in an attached browser that advertises
+     * none, and return a driver for it.
+     *
+     * Only called when [shouldCreateFirstTab] is true — that is, the caller
+     * passed `--create-tab` and the verified endpoint had no page target. The
+     * tab is created over the browser's own target-management channel
+     * (`Target.createTarget`, or Chrome's `PUT /json/new` over HTTP), so no
+     * navigation and no other state change is involved.
+     *
+     * Fails loudly: a caller that explicitly asked for a drivable browser must
+     * not be handed a bound-but-undrivable session.
+     */
+    private fun createFirstPageTab(browser: PulsarBrowser, endpointDescription: String): WebDriver {
+        return try {
+            toBrowser4Driver(browser.newDriver("about:blank"))
+        } catch (e: Exception) {
+            runCatching { browser.close() }
+            throw AttachFailureException(
+                "Attach to $endpointDescription was given --create-tab, but the browser refused to " +
+                    "create a tab: ${e.message ?: e.javaClass.simpleName}. Open a tab in that browser " +
+                    "and retry attach without --create-tab, or use a browser that allows target creation.",
+                ToolErrorCode.ENDPOINT_NO_PAGE_TARGETS,
+            )
+        }
     }
 
     /**

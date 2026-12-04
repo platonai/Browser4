@@ -138,10 +138,9 @@ fails with a clear message if that tree is gone — it never silently starts a f
 
 ### Browser channel selection (mandatory)
 
-Which browser a browsing task drives is a decision the task makes explicitly, before it drives
-anything. Left to itself, the first `b4.run("goto …")` of a task launched a fresh headless Chrome
-on the unnamed session slot — whether to attach first, and which session already held the login,
-depended on the model remembering to run `discover`. The engine now runs that step itself:
+Which browser a browsing task drives is decided explicitly before it drives anything: without
+this, the first `b4.run("goto …")` launched a fresh headless Chrome, and which session held the
+login depended on the model remembering `discover`. The engine now runs that step itself:
 
 1. **The environment is collected first.** Before the first model round the backend runs
    `browser4-cli discover --no-recommend` (same backend/session namespace as `b4.run`; 30 s
@@ -176,14 +175,16 @@ depended on the model remembering to run `discover`. The engine now runs that st
    | 4 | Resource reuse | an authorized dedicated browser or a healthy managed session that satisfies 1–3 |
    | 5 | Cost | processes and connections, only once 1–4 are satisfied |
 
-   Authentication is verified with low interference. A task-level `--require-login <url>` (or
-   `requireLogin`) runs `auth check` after binding; `AUTH_UNVERIFIED` is a warning (not logged
-   out), `AUTH_INSUFFICIENT` is confirmed absent, `--strict-login` refuses until verified, and
-   `reuse` without a browser refuses browser commands (`NO_BROWSER_REUSE`) until open/attach.
+   Authentication is low-interference: `--require-login <url>` runs `auth check` after binding;
+   `AUTH_UNVERIFIED` warns (not logged out), `AUTH_INSUFFICIENT` is confirmed absent,
+   `--strict-login` refuses until verified; `reuse` without a browser refuses commands.
 
-   A global `-s <name>` may precede the command. `reason` names what in the task or the
-   listing makes this the channel; it is the audit record of the choice. The command is awaited to
-   the end of its timeout and never handed back as a job.
+   A global `-s <name>` may precede the command. `reason` names what in the task or the listing
+   makes this the channel (the audit record); the command is awaited to its timeout, never a job.
+
+   **Resources are leased per run.** A slot or endpoint another live run drives is refused with
+   `RESOURCE_BUSY` (released at task end, on `close`, or after 30 min); parallel tasks use `-s <name>`.
+   A zero-page attach (`ENDPOINT_NO_PAGE_TARGETS`) retries the SAME channel once with `--create-tab`.
 3. **Only a successful command unlocks the gate.** Until then `b4.run` answers
    `PERMISSION_DENIED | code=CHANNEL_NOT_SELECTED` for everything except read-only probes
    (`discover`, `attach --list`, `list`, `status`, `version`, `help`, any `--help`) and `close` — a
@@ -194,16 +195,15 @@ depended on the model remembering to run `discover`. The engine now runs that st
    |---|---|---|
    | `CDP_CONNECTION_FAILED` | port closed, refused, timed out | re-probe with `discover`, retry **the same** channel |
    | `CHANNEL_NOT_FOUND` | unknown/unsupported channel | re-probe, pick from the new listing |
-   | `RESOURCE_BUSY` | unnamed slot taken | `close` first, or bind a named session (`-s <name>`) |
+   | `RESOURCE_BUSY` | the slot/endpoint is leased to another live run (or the unnamed slot is taken) | wait for that task or `close` a slot you own; give each parallel task its own `-s <name>` |
    | `AUTH_INSUFFICIENT` | this browser has no route to the login (e.g. the extension relay is not installed there) | pick a channel that already holds the login, or report it as out of reach |
    | `CHANNEL_SELECTION_FAILED` | anything else | read the error and fix the command |
 
    A technical failure may be retried on the same channel; an authorization failure may not be
-   routed around by picking another browser. A command chain (`;`, `&&`, `|`) or
-   a parenthesised command (`eval (browser4-cli open …)`) counts as one command per separator: it
-   is refused until the channel is selected, because its later commands would otherwise hide
-   behind the first one — pass a `batch --json` command list on `b4.run`'s stdin to run several
-   commands in one call.
+   routed around by picking another browser. A command chain (`;`, `&&`, `|`) or a parenthesised
+   command counts as one command per separator: it is refused until the channel is selected,
+   because its later commands would otherwise hide behind the first — pass a `batch --json`
+   command list on `b4.run`'s stdin to run several commands in one call.
 4. **`attach` and `open` exist only in `b4.selectChannel`** — for the first choice and for every
    later switch; `b4.run` refuses them with `code=COMMAND_NOT_ALLOWED` before and after a
    selection. To switch browsers mid-task, `close` first (it releases the unnamed slot), then call

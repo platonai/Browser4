@@ -1136,6 +1136,16 @@ class MCPToolController(
         // asked for something else down the extension path.
         val isExtension = isExtensionTransportFlag(args["extension"])
 
+        // The caller's explicit authorization to open the first page tab on an
+        // endpoint that advertises none. Parsed like `extension`: a boolean (or
+        // its string spelling) only, so a typo cannot silently mean "false".
+        val createTab = parseAttachCreateTabFlag(args["createTab"])
+
+        require(!(isExtension && createTab)) {
+            "attach_browser: 'createTab' applies to a CDP attach only — the extension transport " +
+                "opens its own session tab (newTab=true), so there is nothing for it to create"
+        }
+
         if (isExtension) {
             // One transport per call: an extension relay session cannot also be
             // bound to a CDP endpoint, and silently preferring one of them is
@@ -1182,9 +1192,10 @@ class MCPToolController(
             // every attach onto the single DEFAULT slot, so a second named attach
             // silently rebound the first name's browser.
             capabilities = args.filterKeys {
-                it != "cdpEndpoint" && it != "cdpPort" && it != "channel"
+                it != "cdpEndpoint" && it != "cdpPort" && it != "channel" && it != "createTab"
             }.mapValues { it.value?.toString() },
             expectedChannel = requestedChannel,
+            createTab = createTab,
         )
 
         logger.info(
@@ -1217,6 +1228,11 @@ class MCPToolController(
             // point the user at `-s <owner>` or an explicit --cdp endpoint.
             "ownedBySessionId" to (evidence?.ownedBySessionId ?: ""),
             "reboundFromPort" to (evidence?.reboundFromPort ?: 0),
+            // True when the endpoint had no page target and --create-tab opened
+            // one. `pageTargets` above is the count OBSERVED at verification, so
+            // this flag is what distinguishes "nothing was there, we created
+            // one" from "the browser already had a page".
+            "createdTab" to (evidence?.createdTab ?: false),
         )
         if (evidence?.ownedBySessionId != null) {
             payload["warning"] = "attached to the browser of session '${evidence.ownedBySessionId}' " +
@@ -3743,6 +3759,32 @@ internal fun isExtensionTransportFlag(extensionArg: Any?): Boolean = when (exten
         else -> throw IllegalArgumentException(
             "attach_browser: 'extension' is a boolean transport switch — pass extension=true " +
                 "together with channel=\"$extensionArg\" to select a browser channel"
+        )
+    }
+}
+
+/**
+ * Parse the `createTab` switch of `attach_browser` (`attach --create-tab`).
+ *
+ * This switch authorizes a visible side effect in a browser Browser4 does not
+ * own: with it, an endpoint that advertises no page target gets exactly one
+ * blank tab so the session is drivable. Only a boolean (or its string spelling)
+ * selects it — any other value is a mistake that must not silently read as
+ * `false`, because the difference is "attach refused" versus "attach changed
+ * your browser".
+ *
+ * @throws IllegalArgumentException when the value is neither a boolean nor its
+ *   string spelling
+ */
+internal fun parseAttachCreateTabFlag(createTabArg: Any?): Boolean = when (createTabArg) {
+    null -> false
+    is Boolean -> createTabArg
+    else -> when (createTabArg.toString().trim().lowercase()) {
+        "true" -> true
+        "false", "" -> false
+        else -> throw IllegalArgumentException(
+            "attach_browser: 'createTab' is a boolean switch — pass createTab=true to open one " +
+                "blank tab in an endpoint that advertises no page target"
         )
     }
 }

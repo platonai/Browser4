@@ -937,8 +937,14 @@ pub fn all_commands() -> Vec<CommandDef> {
                     is_bool: false,
                     short: None,
                 },
+                OptionDef {
+                    name: "create-tab",
+                    description: "When the CDP endpoint is reachable but has no page target, open exactly one blank tab in it and attach instead of refusing. This is an explicit, visible change to a browser Browser4 does not own, so it is never implicit; ignored for --extension, which already opens its own session tab",
+                    is_bool: true,
+                    short: None,
+                },
             ],
-            e2e_coverage: E2eCoverage::Excluded,
+            e2e_coverage: E2eCoverage::Tested,
             tool_name_fn: |_| "attach_browser".to_string(),
             tool_params_fn: |args| {
                 let mut params = json!({});
@@ -11393,6 +11399,27 @@ mod tests {
         assert!(
             has_extension,
             "attach command should have --extension option"
+        );
+    }
+
+    #[test]
+    fn test_attach_command_has_create_tab_option() {
+        // `--create-tab` authorizes opening the first page tab on a zero-page
+        // endpoint. Without a declared boolean option the parser would treat it
+        // as a stray flag and the attach would run as if the caller had not
+        // asked for the tab at all.
+        let cmds = commands_map();
+        let cmd = cmds.get("attach").unwrap();
+        let option = cmd
+            .options
+            .iter()
+            .find(|o| o.key() == "create-tab")
+            .expect("attach should have a --create-tab option");
+        assert!(option.is_bool, "--create-tab takes no value");
+        assert!(
+            option.description.contains("no page target"),
+            "the option must explain when it applies: {}",
+            option.description
         );
     }
 

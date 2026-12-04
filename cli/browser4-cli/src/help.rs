@@ -2898,6 +2898,11 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
             4,
         ));
         lines.push(wrap_text(
+            "  - Zero-page endpoint: `--create-tab` opens exactly one blank tab in a reachable `--cdp` endpoint that advertises no page target, then attaches (the response reports `createdTab: true`). It is opt-in because it changes a browser Browser4 does not own; without it the attach is refused with ENDPOINT_NO_PAGE_TARGETS. `--extension` already opens its own session tab, so the flag is rejected there.",
+            "  ",
+            4,
+        ));
+        lines.push(wrap_text(
             "  - After binding, the browser's product is re-read and compared with the probe: if the debugging port changed hands (another instance grabbed it) the attach fails naming both products and every observed page target, instead of silently driving a different browser.",
             "  ",
             4,
@@ -2934,7 +2939,8 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
         lines.push(String::new());
         lines.push("  # Failure example — a reachable endpoint with no page target".to_string());
         lines.push("  #   Error: [ENDPOINT_NO_PAGE_TARGETS] attach_browser failed: ... has no page target".to_string());
-        lines.push("  #   Fix: open a tab in that browser (or use --cdp <url> naming the right instance)".to_string());
+        lines.push("  #   Fix: open a tab in that browser, or let Browser4 open one:".to_string());
+        lines.push("  browser4-cli attach --cdp http://localhost:9222 --create-tab".to_string());
     }
 
     if cmd.name == "open" {

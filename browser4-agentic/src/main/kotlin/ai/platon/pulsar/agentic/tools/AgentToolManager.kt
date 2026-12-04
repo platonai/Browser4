@@ -679,13 +679,19 @@ class AgentToolManager constructor(
      */
     fun clearChannelSelection(taskId: String? = null) {
         if (taskId == null) {
+            // Every run this manager knows about ends its lease with its gate. Without this the
+            // browser resources of a finished task stay "busy" for the next task in the same
+            // backend until the stale timeout, which is a self-inflicted RESOURCE_BUSY.
+            val ending = channelSelections.keys.toList()
             channelSelections.clear()
             channelSelection = null
+            ending.forEach { ai.platon.pulsar.agentic.tools.builtin.BrowserResourceLeases.release(it) }
         } else {
             channelSelections.remove(taskId)
             if (channelSelection?.taskId == taskId) {
                 channelSelection = channelSelections.values.lastOrNull()
             }
+            ai.platon.pulsar.agentic.tools.builtin.BrowserResourceLeases.release(taskId)
         }
         rebuildCodingGate(channelSelection)
     }

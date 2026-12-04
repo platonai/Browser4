@@ -5952,6 +5952,9 @@ fn tested_commands(include_batch_command: bool) -> HashSet<&'static str> {
         "open",
         "list",
         "close",
+        // test_attach_tab_self_heal_and_create_tab — attach to an external
+        // Chrome, survive its driven tab being closed, and `--create-tab`
+        "attach",
         // test_close_active_session — the documented alias of close
         "disconnect",
         // test_session_default_*
@@ -6427,6 +6430,28 @@ fn apply_scenario_server_env(name: &str, ctx: &mut E2ECtx) {
     // provider path.
     ctx.set_env("BROWSER4_TEST_LLM_RESPONSE_FILE", "");
     ctx.set_env("BROWSER4_TEST_LLM_RESPONSE_DIR", "");
+
+    // The file-backed model is a fixed script consumed one file per chat call.
+    // The task title (`browser4.agent.title.enabled`, default on) is a second,
+    // ASYNC consumer of the same model: it races the loop for the next file, so
+    // a scripted conversation cannot be deterministic while it is enabled — the
+    // loop then gets a response meant for the titler (or exhausts the script,
+    // which is what "consumed 3 of 3 file(s)" reported). The title is decoration
+    // (unit-covered by `task title: ...`), so mock-LLM scenarios turn it off and
+    // every other scenario restores the normal setting.
+    const TITLE_OFF: &str = " -Dbrowser4.agent.title.enabled=false";
+    if let Some((_, opts)) = ctx
+        .extra_env
+        .iter_mut()
+        .find(|(key, _)| key == "BROWSER4_SERVER_OPTS")
+    {
+        if let Some(restored) = opts.strip_suffix(TITLE_OFF) {
+            *opts = restored.to_string();
+        }
+        if name.starts_with("test_e2e_agent_run_mock_llm_") {
+            opts.push_str(TITLE_OFF);
+        }
+    }
 
     if name.starts_with("test_e2e_agent_run_mock_llm_") {
         let dir = file_backed_llm_response_dir(ctx);

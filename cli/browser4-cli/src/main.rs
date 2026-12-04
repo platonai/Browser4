@@ -1416,6 +1416,7 @@ fn build_attach_browser_params(
     cdp_endpoint: &str,
     session_id: Option<&str>,
     channel: Option<&str>,
+    create_tab: bool,
 ) -> Value {
     let requested = session_id
         .map(str::trim)
@@ -1427,6 +1428,9 @@ fn build_attach_browser_params(
     });
     if let Some(ch) = channel.map(str::trim).filter(|ch| !ch.is_empty()) {
         params["channel"] = json!(ch);
+    }
+    if create_tab {
+        params["createTab"] = json!(true);
     }
     params
 }
@@ -2847,6 +2851,38 @@ fn validate_attach_flags(
     Ok(())
 }
 
+/// Reject `attach --create-tab` where it cannot mean what it says.
+///
+/// The flag authorizes Browser4 to open ONE blank tab in a CDP endpoint that
+/// advertises no page target. It is meaningless for the extension transport
+/// (which already opens its own session tab) and for a bare `--endpoint`
+/// (which only switches the CLI to another server) — silently accepting it
+/// there would imply a side effect that never happens.
+fn validate_create_tab_flag(
+    create_tab: bool,
+    cdp_raw: Option<&str>,
+    ext_raw: Option<&str>,
+) -> Result<(), String> {
+    if !create_tab {
+        return Ok(());
+    }
+    if ext_raw.is_some() {
+        return Err(
+            "--create-tab applies to --cdp only: an extension attach already opens its own session \
+             tab (newTab=true), so there is nothing for it to create."
+                .to_string(),
+        );
+    }
+    if cdp_raw.is_none() {
+        return Err(
+            "--create-tab requires --cdp <url|channel>: it controls how a CDP attach handles an \
+             endpoint that advertises no page target."
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
 /// `attach --list`: enumerate the local browsers started with
 /// `--remote-debugging-port`.
 ///
@@ -2974,6 +3010,15 @@ async fn handle_attach(
     // --extension value (optional channel name; bare --extension → "true")
     let ext_raw = attach_extension_value(parsed_args);
 
+    // --create-tab: the caller's explicit authorization for Browser4 to open
+    // ONE blank tab when the verified CDP endpoint advertises no page target.
+    // Never implicit: without it such an attach stays a loud
+    // ENDPOINT_NO_PAGE_TARGETS refusal that touches nothing.
+    let create_tab = parsed_args
+        .get("create-tab")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
+
     // The channel explicitly named by `--extension <channel>` (bare
     // `--extension` names none). Validated right here so a typo cannot silently
     // behave like a chrome request.
@@ -3004,6 +3049,13 @@ async fn handle_attach(
         endpoint_override,
         ext_raw.as_deref(),
     )?;
+
+    // `--create-tab` only means something for a CDP attach: it is the explicit
+    // "touch the target browser" authorization for an endpoint with no page
+    // target. An extension attach opens its own session tab, and `--endpoint`
+    // alone only switches servers — accepting the flag there would look like it
+    // did something.
+    validate_create_tab_flag(create_tab, cdp_raw, ext_raw.as_deref())?;
 
     let effective_base_url = if let Some(endpoint) = endpoint_override {
         if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
@@ -3449,12 +3501,13 @@ async fn handle_attach(
         &cdp_endpoint,
         Some(requested_session_id),
         requested_cdp_channel.as_deref(),
+        create_tab,
     );
 
     let result = call_tool(client, &effective_base_url, "attach_browser", attach_params).await?;
 
     // Extract session ID from the response
-    let (session_id, browser_name, browser_version, browser_family) =
+    let (session_id, browser_name, browser_version, browser_family, created_tab) =
         if let Ok(parsed) = serde_json::from_str::<Value>(&result) {
             let sid = parsed
                 .get("sessionId")
@@ -3476,9 +3529,16 @@ async fn handle_attach(
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
                 .map(String::from);
-            (sid, name, version, family)
+            // Reported by the backend, which observed the endpoint before the
+            // bind: a zero-page endpoint plus --create-tab means Browser4 opened
+            // the first page itself and the user must be told.
+            let created = parsed
+                .get("createdTab")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            (sid, name, version, family, created)
         } else {
-            (result.clone(), None, None, None)
+            (result.clone(), None, None, None, false)
         };
 
     let actual_browser_label = attach_browser_label(
@@ -3569,6 +3629,12 @@ async fn handle_attach(
         cli_println!("Attached to {} at {}", browser_label, cdp_endpoint);
     } else {
         cli_println!("Attached to browser at {}", cdp_endpoint);
+    }
+    if created_tab {
+        cli_println!(
+            "Created a new tab: the endpoint had no page target, so --create-tab opened one blank tab."
+        );
+        json_field("created_tab", json!(true));
     }
     cli_println!(
         "{}",
@@ -41446,8 +41512,8 @@ mod tests {
     fn build_attach_browser_params_threads_named_session_id() {
         // Two named attaches must carry distinct session ids so the backend gives
         // them distinct sessions instead of one shared DEFAULT slot.
-        let good = build_attach_browser_params("http://127.0.0.1:2512", Some("good"), None);
-        let ch = build_attach_browser_params("http://127.0.0.1:1576", Some("ch"), None);
+        let good = build_attach_browser_params("http://127.0.0.1:2512", Some("good"), None, false);
+        let ch = build_attach_browser_params("http://127.0.0.1:1576", Some("ch"), None, false);
         assert_eq!(good["cdpEndpoint"], json!("http://127.0.0.1:2512"));
         assert_eq!(good["sessionId"], json!("good"));
         assert_eq!(ch["sessionId"], json!("ch"));
@@ -41456,11 +41522,11 @@ mod tests {
 
     #[test]
     fn build_attach_browser_params_defaults_to_default_session_id() {
-        let params = build_attach_browser_params("http://127.0.0.1:9222", None, None);
+        let params = build_attach_browser_params("http://127.0.0.1:9222", None, None, false);
         assert_eq!(params["sessionId"], json!("default"));
 
         // Blank/whitespace names must not create an oddly-named session.
-        let blank = build_attach_browser_params("http://127.0.0.1:9222", Some("   "), None);
+        let blank = build_attach_browser_params("http://127.0.0.1:9222", Some("   "), None, false);
         assert_eq!(blank["sessionId"], json!("default"));
     }
 
@@ -41474,19 +41540,32 @@ mod tests {
             "http://127.0.0.1:9222",
             Some("work"),
             Some("msedge"),
+            false,
         );
         assert_eq!(channel["channel"], json!("msedge"));
         assert_eq!(channel["cdpEndpoint"], json!("http://127.0.0.1:9222"));
         assert_eq!(channel["sessionId"], json!("work"));
 
-        let explicit = build_attach_browser_params("http://127.0.0.1:9222", None, None);
+        let explicit = build_attach_browser_params("http://127.0.0.1:9222", None, None, false);
         assert!(explicit.get("channel").is_none());
 
         // A padded channel is sent trimmed; a blank one is omitted entirely.
-        let padded = build_attach_browser_params("http://127.0.0.1:9222", None, Some(" edge "));
+        let padded = build_attach_browser_params("http://127.0.0.1:9222", None, Some(" edge "), false);
         assert_eq!(padded["channel"], json!("edge"));
-        let blank = build_attach_browser_params("http://127.0.0.1:9222", None, Some("  "));
+        let blank = build_attach_browser_params("http://127.0.0.1:9222", None, Some("  "), false);
         assert!(blank.get("channel").is_none());
+    }
+
+    #[test]
+    fn build_attach_browser_params_threads_create_tab_only_when_requested() {
+        // `--create-tab` is the explicit authorization to open the first page
+        // tab; an attach that did not pass it must not gain that ability.
+        let with_flag = build_attach_browser_params("http://127.0.0.1:9222", None, None, true);
+        assert_eq!(with_flag["createTab"], json!(true));
+        assert_eq!(with_flag["cdpEndpoint"], json!("http://127.0.0.1:9222"));
+
+        let without = build_attach_browser_params("http://127.0.0.1:9222", None, None, false);
+        assert!(without.get("createTab").is_none());
     }
 
     #[test]
@@ -45328,6 +45407,28 @@ linkGroups:
             None
         )
         .is_ok());
+    }
+
+    #[test]
+    fn create_tab_flag_is_refused_where_it_cannot_mean_what_it_says() {
+        // The one form where it applies: a CDP attach to an endpoint that may
+        // have no page target.
+        assert!(validate_create_tab_flag(true, Some("http://127.0.0.1:9222"), None).is_ok());
+        assert!(validate_create_tab_flag(true, Some("chrome"), None).is_ok());
+
+        // The flag is meaningless without --cdp (a bare --endpoint only switches
+        // servers) and for the extension transport (which opens its own tab).
+        let err = validate_create_tab_flag(true, None, None)
+            .expect_err("--create-tab without --cdp must be refused");
+        assert!(err.contains("requires --cdp"), "{err}");
+
+        let err = validate_create_tab_flag(true, None, Some("chrome"))
+            .expect_err("--create-tab with --extension must be refused");
+        assert!(err.contains("--cdp only"), "{err}");
+
+        // Absent flag: nothing to validate, every transport stays valid.
+        assert!(validate_create_tab_flag(false, None, None).is_ok());
+        assert!(validate_create_tab_flag(false, None, Some("chrome")).is_ok());
     }
 
     #[test]

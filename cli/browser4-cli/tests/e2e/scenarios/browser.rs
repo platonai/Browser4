@@ -6214,3 +6214,316 @@ pub(super) fn test_auth_check_login_verification(ctx: &mut E2ECtx) {
         "the result must name L2:\n{l2_text}"
     );
 }
+
+// ===========================================================================
+// External CDP browser: attach, tab self-healing and --create-tab
+// ===========================================================================
+
+/// A headless Chrome the *test* starts and owns, with a CDP port.
+///
+/// The attach scenarios need a browser Browser4 does not own, because the
+/// behavior under test is "the user (or another tool) closed the tab this
+/// session was driving". Closing it through the CLI would exercise a different
+/// path (`tab close` on our own driver); closing it over the DevTools HTTP
+/// endpoint is the external action the product promises to survive.
+struct ExternalCdpChrome {
+    child: std::process::Child,
+    port: u16,
+    profile_dir: std::path::PathBuf,
+}
+
+#[derive(Debug, Clone)]
+struct CdpPageTarget {
+    id: String,
+    url: String,
+}
+
+impl ExternalCdpChrome {
+    fn launch(workspace_dir: &std::path::Path, start_url: &str) -> Self {
+        let chrome = browser4_cli::daemon::find_chrome_executable()
+            .expect("the attach e2e scenario needs a local Chrome/Chromium executable");
+        let port = find_free_port();
+        let profile_dir = workspace_dir.join(format!("external-cdp-chrome-{port}"));
+        std::fs::create_dir_all(&profile_dir).expect("create the external Chrome profile dir");
+        let child = Command::new(&chrome)
+            .args([
+                "--headless=new",
+                "--disable-gpu",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-background-networking",
+                "--disable-sync",
+                "--disable-extensions",
+                "--disable-component-update",
+                &format!("--remote-debugging-port={port}"),
+                &format!("--user-data-dir={}", profile_dir.display()),
+                start_url,
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap_or_else(|error| panic!("failed to launch the external Chrome: {error}"));
+        let chrome = ExternalCdpChrome { child, port, profile_dir };
+        chrome.wait_until_ready();
+        chrome
+    }
+
+    fn base_url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    fn http(&self) -> reqwest::blocking::Client {
+        reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .expect("build the external Chrome HTTP client")
+    }
+
+    /// The `page` targets the endpoint advertises, or `None` while the endpoint
+    /// does not answer yet.
+    fn page_targets(&self) -> Option<Vec<CdpPageTarget>> {
+        let body = self
+            .http()
+            .get(format!("{}/json", self.base_url()))
+            .send()
+            .ok()?
+            .text()
+            .ok()?;
+        let value: serde_json::Value = serde_json::from_str(&body).ok()?;
+        let mut targets = Vec::new();
+        for node in value.as_array()? {
+            if node.get("type").and_then(|value| value.as_str()) != Some("page") {
+                continue;
+            }
+            let id = node.get("id").and_then(|value| value.as_str()).unwrap_or_default();
+            if id.is_empty() {
+                continue;
+            }
+            let url = node.get("url").and_then(|value| value.as_str()).unwrap_or_default();
+            targets.push(CdpPageTarget { id: id.to_string(), url: url.to_string() });
+        }
+        Some(targets)
+    }
+
+    fn wait_until_ready(&self) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
+            if self.page_targets().map(|targets| !targets.is_empty()).unwrap_or(false) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(200));
+        }
+        panic!(
+            "the external Chrome at {} never advertised a page target",
+            self.base_url()
+        );
+    }
+
+    /// Open a tab the way another actor would: `PUT /json/new`.
+    fn create_tab(&self, url: &str) -> bool {
+        let endpoint = format!("{}/json/new?{}", self.base_url(), url);
+        let response = self.http().put(endpoint).send();
+        response.map(|response| response.status().is_success()).unwrap_or(false)
+    }
+
+    /// Close a tab the way the user would (the DevTools discovery endpoint), so
+    /// Browser4 never sees the close as its own action.
+    fn close_tab(&self, target_id: &str) -> bool {
+        let endpoint = format!("{}/json/close/{}", self.base_url(), target_id);
+        let client = self.http();
+        let mut closed = client
+            .put(&endpoint)
+            .send()
+            .map(|response| response.status().is_success())
+            .unwrap_or(false);
+        if !closed {
+            // Chrome has required PUT for the mutating /json endpoints since
+            // M111; accept GET so an older build still reports the close.
+            closed = client
+                .get(&endpoint)
+                .send()
+                .map(|response| response.status().is_success())
+                .unwrap_or(false);
+        }
+        closed
+    }
+
+    /// Poll until the endpoint advertises exactly [expected] page targets.
+    fn wait_for_page_targets(&self, expected: usize) -> Vec<CdpPageTarget> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut last = self.page_targets().unwrap_or_default();
+        while Instant::now() < deadline {
+            if last.len() == expected {
+                return last;
+            }
+            thread::sleep(Duration::from_millis(200));
+            last = self.page_targets().unwrap_or_default();
+        }
+        last
+    }
+
+    fn alive(&self) -> bool {
+        self.http()
+            .get(format!("{}/json/version", self.base_url()))
+            .send()
+            .map(|response| response.status().is_success())
+            .unwrap_or(false)
+    }
+}
+
+impl Drop for ExternalCdpChrome {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.profile_dir);
+    }
+}
+
+/// The driven tab's page disappears while the browser keeps running; the session
+/// must rebind to a surviving tab of the SAME browser. When no tab is left, the
+/// failure must blame the tab (not the browser) and `attach --create-tab` is the
+/// explicit way out.
+pub(super) fn test_attach_tab_self_heal_and_create_tab(ctx: &mut E2ECtx) {
+    reset_cli_artifacts(ctx);
+    run_command(ctx, &["close-all"]);
+
+    let session = "attach-selfheal";
+    let interactive_url = ctx.interactive_url();
+    let other_url = ctx.other_url();
+    let chrome = ExternalCdpChrome::launch(&ctx.workspace_dir, &interactive_url);
+    let endpoint = chrome.base_url();
+
+    // 1. Attach to the browser another actor (the test) owns.
+    let attach = run_command(ctx, &["-s", session, "attach", "--cdp", &endpoint]);
+    let attach_text = format!("{}\n{}", attach.stdout, attach.stderr);
+    assert!(
+        attach_text.contains("Session opened:"),
+        "attach to the external Chrome must open the named session:\n{attach_text}"
+    );
+    assert!(
+        !attach_text.to_lowercase().contains("created a new tab"),
+        "a browser that already has a page must not get another one:\n{attach_text}"
+    );
+
+    run_command(ctx, &["-s", session, "goto", &interactive_url]);
+
+    // 2. A second tab appears without Browser4's help (another tool / the user).
+    assert!(
+        chrome.create_tab(&other_url),
+        "could not open the second tab over the DevTools endpoint"
+    );
+    let two_tabs = chrome.wait_for_page_targets(2);
+    assert_eq!(
+        2,
+        two_tabs.len(),
+        "expected two page targets in the external Chrome, got: {two_tabs:?}"
+    );
+    let driven = two_tabs
+        .iter()
+        .find(|target| target.url.contains("/interactive"))
+        .cloned()
+        .unwrap_or_else(|| panic!("no /interactive page target in {two_tabs:?}"));
+
+    // 3. The user closes the tab the session is driving.
+    assert!(
+        chrome.close_tab(&driven.id),
+        "could not close the driven tab {} over the DevTools endpoint",
+        driven.id
+    );
+    let remaining = chrome.wait_for_page_targets(1);
+    assert_eq!(
+        1,
+        remaining.len(),
+        "the surviving tab must be the only page target, got: {remaining:?}"
+    );
+    assert!(
+        remaining[0].url.contains("/other"),
+        "the surviving tab should be the /other fixture, got: {remaining:?}"
+    );
+
+    // 4. The very next command must rebind to the surviving tab, on the same
+    //    browser, without launching anything.
+    let healed = run_command(ctx, &["-s", session, "eval", "document.title"]);
+    let healed_text = format!("{}\n{}", healed.stdout, healed.stderr);
+    assert!(
+        healed_text.contains("Browser4 CLI Other Fixture"),
+        "the next command must run on the surviving tab of the same browser:\n{healed_text}"
+    );
+    let healed_url = run_command(ctx, &["-s", session, "eval", "location.href"]);
+    let healed_url_text = format!("{}\n{}", healed_url.stdout, healed_url.stderr);
+    assert!(
+        healed_url_text.contains(&other_url),
+        "the rebind must land on the surviving tab's URL:\n{healed_url_text}"
+    );
+    assert!(chrome.alive(), "the browser itself was never at risk");
+
+    // 5. Close the last page. The browser is alive but nothing can be driven.
+    for target in chrome.wait_for_page_targets(1) {
+        assert!(
+            chrome.close_tab(&target.id),
+            "could not close the last page target {}",
+            target.id
+        );
+    }
+    assert!(
+        chrome.wait_for_page_targets(0).is_empty(),
+        "the external Chrome must advertise no page target now"
+    );
+
+    let no_tab = run_command_expecting_failure(
+        ctx,
+        &["-s", session, "eval", "document.title"],
+        "ENDPOINT_NO_PAGE_TARGETS",
+    );
+    let no_tab_text = format!("{}\n{}", no_tab.stdout, no_tab.stderr);
+    assert!(
+        no_tab_text.contains("still running"),
+        "the failure must blame the missing tab, not a dead browser:\n{no_tab_text}"
+    );
+    assert!(chrome.alive(), "a zero-page browser is not a dead browser");
+
+    // 6. Without the explicit flag, a re-attach refuses and names the way out.
+    let refusal = run_command_expecting_failure(
+        ctx,
+        &["-s", session, "attach", "--cdp", &endpoint],
+        "no page targets",
+    );
+    let refusal_text = format!("{}\n{}", refusal.stdout, refusal.stderr);
+    assert!(
+        refusal_text.contains("--create-tab"),
+        "the zero-page refusal must name `--create-tab` as the remedy:\n{refusal_text}"
+    );
+
+    // 7. With the explicit flag, Browser4 opens exactly one blank tab and the
+    //    session is drivable immediately.
+    let created = run_command(
+        ctx,
+        &["-s", session, "attach", "--cdp", &endpoint, "--create-tab"],
+    );
+    let created_text = format!("{}\n{}", created.stdout, created.stderr);
+    assert!(
+        created_text.contains("Created a new tab"),
+        "`attach --create-tab` must report the tab it opened:\n{created_text}"
+    );
+    let created_targets = chrome.wait_for_page_targets(1);
+    assert_eq!(
+        1,
+        created_targets.len(),
+        "exactly one blank tab must be created, not one per probe: {created_targets:?}"
+    );
+    assert!(
+        created_targets[0].url == "about:blank" || created_targets[0].url.is_empty(),
+        "the created tab should be blank, got: {created_targets:?}"
+    );
+
+    run_command(ctx, &["-s", session, "goto", &other_url]);
+    let after_create = run_command(ctx, &["-s", session, "eval", "document.title"]);
+    let after_create_text = format!("{}\n{}", after_create.stdout, after_create.stderr);
+    assert!(
+        after_create_text.contains("Browser4 CLI Other Fixture"),
+        "the session must drive the tab `--create-tab` opened:\n{after_create_text}"
+    );
+
+    run_command(ctx, &["close-all"]);
+}

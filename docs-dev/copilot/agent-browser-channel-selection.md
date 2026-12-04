@@ -417,5 +417,41 @@ b4.run("-s weibo fill e12 '…'")
 | P1 | 跨任务按通道统计 | ✅ 已实现 `agent channels`（`browser_channel_stats`）：只读扫描 `<data>/agent/events/*.jsonl` 的 `browser.channel.selected`，按 action/target 聚合选择次数、登录 verdict 与平均 duration/discover；缺目录/坏行容错，不需要浏览器 |
 | P1 | `reuse` 的「无浏览器执行模式」 | ✅ 已实现：`selectChannel(reuse)` 先跑只读 `session info`（只读 `boundDriver`，不 launch）；无绑定浏览器时任务进入 no-browser 模式，`b4.run` 的浏览器命令返回 `NO_BROWSER_REUSE` 且不启动 CLI/Chrome；`open`/`attach` 成功后清除该状态。coding/file/webdb/swarm 与只读探针不受影响 |
 | P1 | 域名级登录验证引擎（L0–L2） | ✅ L0/L1/L2 已实现（`auth check`、`selectChannel.requireLogin`、strict）；核心/CLI/agent 真实浏览器 e2e 通过；`browser.login.probe.*` 配置与每 host 限流已实现 |
-| P2 | Lease / 并发控制、多 Session（Browser Resource Set） | 策略 §5 / §8，尚未实现 |
+| P2 | Lease / 并发控制（Browser Resource Set） | ✅ 2026-12-04：`BrowserResourceLeaseRegistry` + `BrowserResourceLeases`（进程级）。每个 run 在选择时租用 `slot:<name>` 与 `attach` 的 `cdp:<host:port>` / `extension:<channel>` / `server:<url>`；另一 live run 持有同名资源时在**执行命令前**返回 `RESOURCE_BUSY` 并点名持有者。任务结束（`clearChannelSelection`）、成功 `close`、或 30 分钟无心跳（每工具调用续租）时释放。限制：租约只在同一个后端进程内生效，跨后端（多 JVM / 远程）无法协调 |
+| P2 | 零页面 target 决策 | ✅ 2026-12-04：默认保持 `ENDPOINT_NO_PAGE_TARGETS` 拒绝（不静默改动用户的浏览器）；显式 `attach --create-tab` 才在端点里创建**唯一**一个空白页并绑定，`--extension`/裸 `--endpoint` 拒绝该 flag；响应新增 `createdTab`，`pageTargets` 仍是 attach 前的观测值 |
+| P2 | tab 自愈真实链路 e2e | ✅ 2026-12-04：`test_e2e_attach_tab_self_heal_and_create_tab`（真 Chrome + 真后端）：外部关闭被驱动的 tab → 下一条命令自动重绑到同一浏览器的存活 tab；全部页面关闭 → `ENDPOINT_NO_PAGE_TARGETS` 且浏览器仍在；`attach --create-tab` 建页后可立即驱动 |
 | — | 其它 | `AUTH_UNVERIFIED` 已产出；`skill.summarize` 永远不在 SSE 白名单内（终态后产生，设计使然） |
+
+### 8.4 2026-12-04 补充（#15/#16/#18）
+
+- **租约只保护选择点之后的资源**：`selectChannel`（含 `reuse`）在**命令执行前**获取租约，失败/`strictLogin` 拒绝/命令失败时只释放本次新租的资源，保留已记录选择仍持有的资源；`releaseExcept` 处理换绑。
+- **心跳点**：`B4CliToolExecutor.callFunctionOn` 入口按 `ChannelRunToken` 续租（覆盖 `b4.wait` 这类不读门禁的调用），`resolveChannelState` 再按 state 续租一次（无 token 的直接调用路径）。
+- **释放点**：`AgentToolManager.clearChannelSelection(taskId)`（任务 finally）、`b4.run("close")` 成功、陈旧回收（`CHANNEL_LEASE_STALE_AFTER_MS = 30 min`）。
+- **为什么不做默认建页**：attach 的目标可能是用户的日常浏览器；创建可见 tab 是未请求的状态改动。`--create-tab` 把授权交还调用方，同时给 agent 一条不会再走进死路的恢复路径（拒绝文本里点名该 flag）。
+- **e2e 夹具**：场景自己以 `--remote-debugging-port=<free>` 启动 headless Chrome（`external-cdp-chrome-<port>` profile），用 `PUT /json/new` / `/json/close/<id>` 扮演“另一个操作者”，因此关闭 tab 不经过 Browser4 自己的 `tab close`。
+
+### 8.5 验证（2026-12-04，本机 Windows 工具宿主）
+
+| 范围 | 结果 |
+|---|---|
+| Kotlin 定向（agentic） | 60/60（含 `BrowserResourceLeaseRegistryTest` 8、`B4CliChannelLeaseTest` 3、`B4CliChannelGuardTest` 46、`AgentToolManagerChannelSelectionTest` 3） |
+| Kotlin 定向（rest） | 186/186（`CdpEndpointVerificationTest` 17、`PulsarSessionManagerTest` 55、`MCPToolControllerTest` 111、`AttachCreateTabFlagTest` 3） |
+| 默认全量 JVM（根 pom 门禁范围） | 4581 tests, 0 failures / 0 errors |
+| CI 等价 profile（`all-main-modules,all-test-modules`） | 4432 通过；另 11 个 `browser4-tests/browser4-rest-tests` 集成类因本机未启动 Docker 应用而报 Spring 上下文错误（`Ambiguous mapping: mockSiteController`），属于 TESTING.md 已注明的 “excludedGroups 是替换不是追加” 环境问题，与本次改动无关 |
+| Rust 单测 | `cargo test --bin browser4-cli`：2484 passed / 4 ignored |
+| 完整 CLI e2e | 256/260（98.1%）。通过项包含本轮新增的 `test_e2e_attach_tab_self_heal_and_create_tab`（真 Chrome/真后端，30/30 项步骤）以及 reuse/session-info、login 全链路 |
+| skill-doc-lint `-Strict` | 62 files, 0 issues |
+| 版本一致性（`node bin/version.mjs check`） | 全通过 |
+
+e2e 的 4 个失败逐条定性（均与本次改动无关，且单独运行全部通过）：
+
+1. `test_e2e_kill_all_no_running_processes`：该场景假定机器上没有 Browser4 后端，但全量运行中共享后端由本工具宿主的 `Win32_Process.Create`（高完整性）拉起，中完整性 CLI 无法停止它 → 退出 1。单独运行（无共享后端）通过。
+2. `test_e2e_experience_web_roundtrip` / 3. `test_e2e_experience_real_web_smoke`：第 1 条的后遗症——共享后端已不可达，重建后端时 `Win32_Process.Create` 返回 8（资源不足）。两者单独运行分别 36 s / 26 s 通过。
+4. `test_e2e_upgrade_shows_rc_hint`：顺序/状态相关的偶发失败（第一轮全量通过、第二轮失败、单独运行 0.6 s 通过）。
+
+另外修掉一个真实的 e2e 断言缺陷：`test_agent_run_mock_llm_async_then_result` 轮询 `processState`/`STATUS=COMPLETED`，而真实后端返回小写 `"status":"done"`（任务实际 7 s 已完成）。已改为接受真实 schema。
+
+两个测试基础设施修正（仅测试代码）：
+
+- 文件式 mock LLM 场景通过 `BROWSER4_SERVER_OPTS` 关闭异步任务标题（`browser4.agent.title.enabled=false`）：标题调用与主循环共享同一个“每调用消费一个文件”的脚本，属于第二个消费者，会让脚本错位/耗尽（`consumed 3 of 3 file(s)`）。标题是装饰性功能，副作用仅为任务行少一个标题。
+- 上述 e2e 场景增加 `location.href` 断言（标题断言无法证明 rebind 落在存活 tab 的 URL 上）。

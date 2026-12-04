@@ -483,6 +483,21 @@ pub(crate) const SCENARIOS: &[ScenarioDef] = &[
         estimated_duration_ms: None,
     },
     ScenarioDef {
+        name: "test_e2e_attach_tab_self_heal_and_create_tab",
+        short_name: "test_attach_tab_self_heal_and_create_tab",
+        requires_browser4: true,
+        restart_browser4: false,
+        test_count: 1,
+        test_fn: browser::test_attach_tab_self_heal_and_create_tab,
+        group: Some("attach"),
+        // Launches its own external Chrome and walks the attach/rebind/refusal
+        // paths end to end; longer than a basic navigation scenario.
+        level: ScenarioLevel::Basic,
+        exclude_by_default: false,
+        exclusion_reason: None,
+        estimated_duration_ms: Some(45_000),
+    },
+    ScenarioDef {
         name: "test_e2e_htmlsnapshot_capture_after_tab_new",
         short_name: "test_htmlsnapshot_capture_after_tab_new",
         requires_browser4: true,

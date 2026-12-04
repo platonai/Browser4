@@ -119,6 +119,10 @@ when it is a browser-level WebSocket:
 
 Both failures produce a loud error (naming the endpoint and how to fix it) instead of a silent success. After a successful attach, the CLI prints the target browser's real current page URL so you can confirm it is driving the browser you intended.
 
+### Zero-page endpoint: refuse by default, create on request
+
+A reachable browser with **no page target** (every tab closed, or a headless instance started without a URL) cannot be driven, so `attach` **refuses** it by default (`ENDPOINT_NO_PAGE_TARGETS`) and touches nothing — opening a visible tab in a browser Browser4 does not own is a state change the user must authorize. `--create-tab` opens exactly one blank tab there and continues (`--cdp` only: `--extension` already opens its own session tab, and a bare `--endpoint` only switches servers). A browser that already has a page gets no extra tab, a failed creation fails the attach loudly before the session is bound, and the response reports `createdTab: true` while `pageTargets`/`pageTargetUrls` stay the targets observed **before** the attach.
+
 **The endpoint is verified again after binding.** A debugging port can change hands between the
 probe and the actual attach (another Chrome instance grabs it, or the first one exits), which used to
 mean the session silently drove a different browser. The bound browser's product is therefore re-read
@@ -130,7 +134,7 @@ retry loop cannot spin on them:
 |---|---|---|
 | `ENDPOINT_UNREACHABLE` | 502 | nothing answered at the endpoint (connection refused/reset) |
 | `ENDPOINT_NOT_CDP` | 502 | something answered, but it is not a CDP/DevTools endpoint |
-| `ENDPOINT_NO_PAGE_TARGETS` | 409 | a CDP endpoint with no `page` target to drive |
+| `ENDPOINT_NO_PAGE_TARGETS` | 409 | a CDP endpoint with no `page` target to drive; retry with `--create-tab` to open one, or open a tab in that browser yourself |
 | `ENDPOINT_WRONG_BROWSER` | 409 | the endpoint answered as a different browser family than the requested `channel` (e.g. `--cdp msedge` → Chrome); nothing was bound |
 
 **An attached session never launches a browser of its own.** While the attached browser is not
@@ -162,9 +166,7 @@ the local session records for a name already bound to that endpoint before creat
 The same names appear in `discover`'s SESSION column, so the reuse decision does not need a
 second command.
 
-The attach response is JSON, so scripts can branch on the observed facts instead of parsing prose:
-`{sessionId, browser, browserFamily, browserVersion, endpoint, port, pageTargets, pageTargetUrls,
-ownedBySessionId, reboundFromPort, warning?}`.
+The attach response is JSON, so scripts can branch on the observed facts instead of parsing prose: `{sessionId, browser, browserFamily, browserVersion, endpoint, port, pageTargets, pageTargetUrls, ownedBySessionId, reboundFromPort, createdTab, warning?}` (`createdTab` is true when `--create-tab` opened the first page).
 
 ### Verify the Actual Browser After Attach
 
@@ -221,7 +223,7 @@ Re-attach to the same browser explicitly: `browser4-cli attach --extension msedg
 Then verify the connection shows the browser you expect (use `browser4-cli list`).
 ```
 
-**The error says WHICH link died.** Two failures look alike and are not: the browser process is gone, or the browser is fine and only the tab/driver link died (the tab was closed, the page crashed, or another session detached it). The first reads *"… is no longer reachable — it was closed or crashed"* (`ENDPOINT_UNREACHABLE`); the second reads *"… is still running — only the tab this session was driving is gone"* (`ENDPOINT_NO_PAGE_TARGETS`). Never start hunting for a crashed browser on the second message: `curl http://localhost:<port>/json/version` answers 200 and the browser is untouched. A closed driven tab is not a dead session either: when the browser still offers a page tab, the next command rebinds the session's driver to it automatically (the same rebind `attach` performs, preferring the tab at the session's last URL), so `tab list` / `tab select` keep working; `ENDPOINT_NO_PAGE_TARGETS` remains only when no page tab could be bound — open one there, then re-attach.
+**The error says WHICH link died.** Two failures look alike and are not: the browser process is gone, or the browser is fine and only the tab/driver link died (the tab was closed, the page crashed, or another session detached it). The first reads *"… is no longer reachable — it was closed or crashed"* (`ENDPOINT_UNREACHABLE`); the second reads *"… is still running — only the tab this session was driving is gone"* (`ENDPOINT_NO_PAGE_TARGETS`). Never start hunting for a crashed browser on the second message: `curl http://localhost:<port>/json/version` answers 200 and the browser is untouched. A closed driven tab is not a dead session either: when the browser still offers a page tab, the next command rebinds the session's driver to it automatically (the same rebind `attach` performs, preferring the tab at the session's last URL), so `tab list` / `tab select` keep working; `ENDPOINT_NO_PAGE_TARGETS` remains only when no page tab could be bound — open one there and re-attach, or re-run the attach with `--create-tab` to have Browser4 open one blank tab.
 
 **Re-attach IS the recovery.** `attach` rebuilds an unhealthy bound driver on the browser it binds, so re-running the same attach command restores a session whose driven tab was lost — no `close` needed first; the tab at the session's last URL is preferred, so confirm the bound page with `list` / `page info`. If the post-attach page read still fails, the browser itself is gone (or the port now answers as a different browser) and the failure says so.
 

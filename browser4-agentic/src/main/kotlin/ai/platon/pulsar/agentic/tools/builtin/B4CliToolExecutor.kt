@@ -283,7 +283,11 @@ class B4CliToolExecutor(
                 "command does not unlock them and its error is returned as is: fix the command and " +
                 "call again. `attach` and `open` run ONLY through this tool — for the first choice " +
                 "and for every later switch. The command is awaited to the end of its timeout, " +
-                "never handed back as a job."
+                "never handed back as a job. The session slot and endpoint a selection binds are " +
+                "leased to this run: another live run holding them makes the call fail with " +
+                "RESOURCE_BUSY before anything runs. When an attach reports " +
+                "ENDPOINT_NO_PAGE_TARGETS (the browser is alive but has no tab), retry the same " +
+                "channel once with `--create-tab` to have Browser4 open one blank tab there."
         )
     }
 
@@ -294,6 +298,10 @@ class B4CliToolExecutor(
     ): Any? {
         require(domain == this.domain) { "Unsupported domain: $domain" }
         require(receiver is CodingAgentShell) { "Target must be a CodingAgentShell" }
+        // Every tool call of a live run is a browser-resource lease heartbeat, including the ones
+        // that never read the gate (`b4.wait` on a long crawl): a task that is still working must
+        // not lose the browser it selected to stale reclamation.
+        coroutineContext[ChannelRunToken]?.runId?.let { BrowserResourceLeases.touch(it) }
 
         return when (functionName) {
             "run" -> {
@@ -334,6 +342,10 @@ class B4CliToolExecutor(
                 // not claim it still exists; a failed close changed nothing and keeps the cache.
                 if (parseB4Invocation(cliArgs)?.command == "close" && b4FailureReason(result) == null) {
                     invalidateChannelEnvironmentCache()
+                    // The resource is free now: holding its lease until task end would block
+                    // another task from binding the slot this task just released.
+                    channelLeaseOwner(runCatching { resolveChannelState() }.getOrNull())
+                        ?.let { BrowserResourceLeases.release(it) }
                 }
                 result
             }
@@ -367,6 +379,25 @@ class B4CliToolExecutor(
                 policyRefusal(command)?.let { return it }
                 val timeout = paramLong(args, "timeoutSeconds", functionName, required = false, default = 300L) ?: 300L
                 val explicitWorkingDir = paramString(args, "workingDir", functionName, required = false, default = null)
+                // Run-level lease over the browser resource this selection binds (the session
+                // slot, plus the endpoint for `attach`). Acquired BEFORE the command runs: a
+                // second task selecting the same slot must be refused before it can bind the
+                // same tab, not after both navigated it. A caller without a run identity is not
+                // leased, exactly like the channel gate.
+                val leaseOwner = channelLeaseOwner(state)
+                val leaseKeys = channelResourceKeys(command)
+                if (leaseOwner != null) {
+                    when (val acquired = BrowserResourceLeases.acquire(leaseOwner, leaseKeys)) {
+                        is BrowserResourceLeaseRegistry.AcquireResult.Busy -> return resourceBusyRefusal(acquired)
+                        is BrowserResourceLeaseRegistry.AcquireResult.Acquired -> Unit
+                    }
+                }
+                // A selection that did not succeed must not keep the new resources: the gate
+                // stays closed, and the run keeps the leases of the selection that is still
+                // recorded (if any).
+                fun releaseNewLeases() {
+                    leaseOwner?.let { BrowserResourceLeases.release(it, leaseKeys) }
+                }
                 val startedAtNanos = System.nanoTime()
                 if (parseB4Invocation(command)?.command == "reuse") {
                     // No browser is bound by the selection, but a task that declared a login still
@@ -380,9 +411,11 @@ class B4CliToolExecutor(
                     state?.reuseWithoutBrowser = hasBoundBrowser == false
                     val login = requireLogin?.let { verifyLogin(shell, it, timeout, explicitWorkingDir) }
                     if (strictLogin && login != null && login.verdict != "verified") {
+                        releaseNewLeases()
                         return strictLoginRefusal(login)
                     }
                     recordChannelSelection(state, command, reason, elapsedMs = 0, login = login)
+                    leaseOwner?.let { BrowserResourceLeases.releaseExcept(it, leaseKeys) }
                     val noBrowserNote = if (hasBoundBrowser == false) {
                         "\n[no-browser reuse] no browser is bound; browser commands are refused " +
                             "until you select `open …` or `attach …` with b4.selectChannel. " +
@@ -404,13 +437,17 @@ class B4CliToolExecutor(
                     if (b4FailureReason(result) == null) {
                         val login = requireLogin?.let { verifyLogin(shell, it, timeout, explicitWorkingDir) }
                         if (strictLogin && login != null && login.verdict != "verified") {
+                            releaseNewLeases()
                             return strictLoginRefusal(login)
                         }
                         // A successful open/attach binds a browser; leave no-browser reuse mode.
                         state?.reuseWithoutBrowser = false
                         recordChannelSelection(state, command, reason, elapsedMs, login)
+                        // The new binding replaces whatever the previous selection held.
+                        leaseOwner?.let { BrowserResourceLeases.releaseExcept(it, leaseKeys) }
                         result + loginCheckAnnotation(login)
                     } else {
+                        releaseNewLeases()
                         result + channelSelectionFailureAnnotation(result)
                     }
                 }
@@ -696,11 +733,24 @@ class B4CliToolExecutor(
      */
     private suspend fun resolveChannelState(): ChannelSelectionState? {
         val token = coroutineContext[ChannelRunToken]?.runId
-        if (token != null && channelStateForRun != null) {
-            return channelStateForRun.invoke(token)
+        val state = if (token != null && channelStateForRun != null) {
+            channelStateForRun.invoke(token)
+        } else {
+            channelState()
         }
-        return channelState()
+        // Every tool call of a live run refreshes its resource leases. Stale reclamation only
+        // exists to unblock a run that stopped calling tools (crashed, killed); a task that keeps
+        // working must never lose the browser it is driving to a timeout.
+        channelLeaseOwner(state)?.let { BrowserResourceLeases.touch(it) }
+        return state
     }
+
+    /**
+     * The run id that owns this run's browser-resource leases, or null when the caller has no
+     * run identity (a direct/chat call): those are not leased, exactly like the channel gate.
+     */
+    private suspend fun channelLeaseOwner(state: ChannelSelectionState?): String? =
+        coroutineContext[ChannelRunToken]?.runId ?: state?.taskId
 
     private suspend fun channelRefusal(cliArgs: String): String? {
         val state = runCatching { resolveChannelState() }.getOrNull() ?: return null
@@ -1221,7 +1271,7 @@ private val B4_OPERATOR_MCP_TOOLS = setOf("skill_install", "skill_uninstall", "s
 private val B4_DIRECT_MCP_COMMANDS = setOf("code", "tool", "tool-call", "plugin")
 
 /** Global CLI flags that consume the next token, so it is not mistaken for the subcommand. */
-private val B4_GLOBAL_FLAGS_WITH_VALUE = setOf("-s", "--session", "--server", "--timeout", "--proxy")
+internal val B4_GLOBAL_FLAGS_WITH_VALUE = setOf("-s", "--session", "--server", "--timeout", "--proxy")
 
 /** `tool call` flags that consume the next token, so the tool name is not mistaken for a flag. */
 private val B4_TOOL_CALL_VALUE_FLAGS = setOf("--json")
@@ -1235,7 +1285,7 @@ private data class B4Invocation(val command: String, val rest: List<String>)
  * A quoted payload stays one token — `type e5 "see --help"` holds no `--help` token, the same
  * argv the CLI itself sees — and a value with spaces stays one too (`-s "my session"`).
  */
-private fun shellTokens(text: String): List<String> {
+internal fun shellTokens(text: String): List<String> {
     val tokens = mutableListOf<String>()
     val current = StringBuilder()
     var quote: Char? = null

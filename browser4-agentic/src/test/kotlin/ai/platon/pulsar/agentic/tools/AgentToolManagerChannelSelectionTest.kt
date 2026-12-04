@@ -1,6 +1,8 @@
 package ai.platon.pulsar.agentic.tools
 
 import ai.platon.pulsar.agentic.agents.BasicBrowserAgent
+import ai.platon.pulsar.agentic.tools.builtin.BrowserResourceLeaseRegistry
+import ai.platon.pulsar.agentic.tools.builtin.BrowserResourceLeases
 import ai.platon.pulsar.agentic.tools.builtin.ChannelSelection
 import ai.platon.pulsar.coding.PermissionAudit
 import io.mockk.mockk
@@ -46,6 +48,36 @@ class AgentToolManagerChannelSelectionTest {
             manager.clearChannelSelection("run-b")
             assertNull(manager.channelSelectionForRun("run-b"))
         } finally {
+            manager.clearChannelSelection()
+        }
+    }
+
+    @Test
+    @DisplayName("ending a task releases the browser resources its run leased")
+    fun endingATaskReleasesItsBrowserLeases() {
+        val manager = AgentToolManager(
+            Files.createTempDirectory("agent-tool-channel-lease"),
+            mockk<BasicBrowserAgent>(relaxed = true),
+        )
+        try {
+            manager.armChannelSelection("run-lease")
+            assertTrue(
+                BrowserResourceLeases.acquire(
+                    "run-lease",
+                    listOf("slot:work", "cdp:127.0.0.1:9222"),
+                ) is BrowserResourceLeaseRegistry.AcquireResult.Acquired
+            )
+            assertNotNull(BrowserResourceLeases.holder("slot:work"))
+
+            manager.clearChannelSelection("run-lease")
+
+            assertNull(
+                BrowserResourceLeases.holder("slot:work"),
+                "a finished task must not keep the next task's slot busy"
+            )
+            assertNull(BrowserResourceLeases.holder("cdp:127.0.0.1:9222"))
+        } finally {
+            BrowserResourceLeases.resetForTests()
             manager.clearChannelSelection()
         }
     }
