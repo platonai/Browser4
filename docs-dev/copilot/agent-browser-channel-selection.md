@@ -404,7 +404,7 @@ b4.run("-s weibo fill e12 '…'")
 |---|---|---|
 | P1 | 门禁作用域改为 run 级 | ✅ 已实现：`ChannelRunToken` 随任务 run 的协程上下文进入 `AgentToolCallLoop`，`ToolExecutionCoordinator` 传给 `AgentToolManager.execute`，`B4CliToolExecutor` 从协程上下文解析本 run 的状态；`AgentToolManager` 按 token 存 Map（无 token 的 chat/外部调用不受任务门禁影响）。`coding.shell` 的 CLI veto 也在 arming/clearing 时用该任务的 gate 重建并捕获，不再读共享 live 字段 |
 | P1 | 授权规则的运行时校验 | `AUTH_UNVERIFIED`/`AUTH_INSUFFICIENT` 已可产出（`requireLogin`/`--require-login`，strict 拒绝）；「任务不需要登录却选 `AUTH=🟡` 浏览器」的 ownership 运行时拒绝仍需任务需求输入 |
-| P1 | 跨任务按通道统计 | 事件已落分片，但无聚合查询；要新接口或离线 rollup |
+| P1 | 跨任务按通道统计 | ✅ 已实现 `agent channels`（`browser_channel_stats`）：只读扫描 `<data>/agent/events/*.jsonl` 的 `browser.channel.selected`，按 action/target 聚合选择次数、登录 verdict 与平均 duration/discover；缺目录/坏行容错，不需要浏览器 |
 | P1 | `reuse` 的「无浏览器执行模式」 | `reuse` 解锁后首条 `goto` 仍会惰性拉起 headless Chrome |
 | P1 | 域名级登录验证引擎（L0–L2） | ✅ L0/L1/L2 已实现（`auth check`、`selectChannel.requireLogin`、strict）；核心/CLI/agent 真实浏览器 e2e 通过；`browser.login.probe.*` 配置与每 host 限流已实现 |
 | P2 | Lease / 并发控制、多 Session（Browser Resource Set） | 策略 §5 / §8，尚未实现 |

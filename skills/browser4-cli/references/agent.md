@@ -340,7 +340,7 @@ Returns the **shared task envelope** — the same shape every long-running tool 
 
 An unknown id answers `{"status":"failed","statusCode":404,...}` with the reason in `error`, which `agent status`/`agent result` report as `No agent task found with id '…'` and exit non-zero.
 
-`agent list` renders the same knowledge as local labels — `queued`, `processing`, `completed`, `failed (<code>)`, `cancelled` — refreshed from the backend on every call, so its STATUS never contradicts `agent status`.
+`agent list` renders the same knowledge as local labels — `queued`, `processing`, `completed`, `failed (<code>)`, `cancelled` — refreshed from the backend on every call, so its STATUS never contradicts `agent status`. `agent channels` aggregates the persisted `browser.channel.selected` steps (action/target, login verdict, measured duration) without needing a browser.
 
 ### 4. Fetch Results
 

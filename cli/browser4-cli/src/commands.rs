@@ -4623,6 +4623,18 @@ pub fn all_commands() -> Vec<CommandDef> {
             },
         },
         CommandDef {
+            name: "agent-channels",
+            description: "Aggregate browser channel selections and login verdicts across tracked agent tasks (read-only)",
+            category: Category::Agent,
+            hidden: false,
+            batch_supported: false,
+            args: &[],
+            options: &[],
+            e2e_coverage: E2eCoverage::Excluded,
+            tool_name_fn: |_| "browser_channel_stats".to_string(),
+            tool_params_fn: |_| json!({}),
+        },
+        CommandDef {
             name: "agent-cancel",
             description: "Cancel a running or queued agent task (interrupts the agent loop and marks the task failed)",
             category: Category::Agent,
@@ -6542,6 +6554,15 @@ mod tests {
         let params = (cmd.tool_params_fn)(&args);
         assert_eq!(params["requireLogin"], json!("https://x.com/home"));
         assert_eq!(params["strictLogin"], json!(true));
+    }
+
+    #[test]
+    fn agent_channels_maps_to_browser_channel_stats() {
+        let cmd = commands_map()
+            .remove("agent-channels")
+            .expect("agent-channels command must be registered");
+        assert_eq!((cmd.tool_name_fn)(&HashMap::new()), "browser_channel_stats");
+        assert_eq!((cmd.tool_params_fn)(&HashMap::new()), json!({}));
     }
 
     #[test]

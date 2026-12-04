@@ -99,6 +99,7 @@ pub fn public_command_name(name: &str) -> &str {
         "agent-status" => "agent status",
         "agent-result" => "agent result",
         "agent-list" => "agent list",
+        "agent-channels" => "agent channels",
         "swarm-create" => "swarm create",
         "swarm-submit" => "swarm submit",
         "swarm-query" => "swarm query",
@@ -2776,6 +2777,17 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
         lines.push("  browser4-cli agent list".to_string());
         lines.push("  browser4-cli agent list --limit 20".to_string());
         lines.push("  browser4-cli agent list --clear".to_string());
+    }
+
+
+    if cmd.name == "agent-channels" {
+        lines.push("Notes:".to_string());
+        lines.push("  - Read-only aggregate of `browser.channel.selected` steps across tracked tasks.".to_string());
+        lines.push("  - Groups by action and target, with login verdicts and measured durations.".to_string());
+        lines.push("  - Reads the persisted step shards; it needs no bound browser and launches none.".to_string());
+        lines.push(String::new());
+        lines.push("Examples:".to_string());
+        lines.push("  browser4-cli agent channels".to_string());
     }
 
 

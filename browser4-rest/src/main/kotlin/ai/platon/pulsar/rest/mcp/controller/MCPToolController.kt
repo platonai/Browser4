@@ -1,6 +1,8 @@
 package ai.platon.pulsar.rest.mcp.controller
 
 import ai.platon.pulsar.agentic.agents.BasicBrowserAgent
+import ai.platon.pulsar.agentic.tools.advanced.agent.ChannelSelectionStatsReader
+import ai.platon.pulsar.agentic.tools.advanced.agent.StatefulAgentRunner
 import ai.platon.pulsar.agentic.mcp.CatalogSource
 import ai.platon.pulsar.agentic.mcp.ExecutorGroup
 import ai.platon.pulsar.agentic.mcp.McpToolNames
@@ -640,6 +642,7 @@ class MCPToolController(
                 // Login state is not the `AUTH` (ownership) column of `discover`: this probe
                 // answers whether the bound browser appears logged in on the target host.
                 "auth_check", "browser_auth_check" -> handleAuthCheck(request)
+                "channel_stats", "browser_channel_stats" -> handleChannelStats()
                 "command_batch" -> handleCommandBatch(request)
                 // All other tools → dynamic dispatch through CustomToolRegistry or AgentToolManager
                 else -> dispatchToToolExecutor(request)
@@ -1023,6 +1026,17 @@ class MCPToolController(
         } catch (e: IllegalArgumentException) {
             ResponseEntity.ok(errorResponse(e.message ?: "auth check failed"))
         }
+    }
+
+    /**
+     * Aggregate the persisted `browser.channel.selected` steps across every task shard.
+     *
+     * Read-only and session-free: the event directory is the durable home of the records the
+     * runner already writes, so this neither needs a bound browser nor launches one.
+     */
+    private fun handleChannelStats(): ResponseEntity<MCPToolCallResponse> {
+        val report = ChannelSelectionStatsReader.read(StatefulAgentRunner.agentEventDir())
+        return ResponseEntity.ok(textResponse(pulsarObjectMapper().writeValueAsString(report.toMap())))
     }
 
     /** The JSON contract the CLI renders from: session id plus the full verdict. */

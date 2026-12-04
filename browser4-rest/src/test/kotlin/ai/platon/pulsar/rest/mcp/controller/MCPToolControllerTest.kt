@@ -147,6 +147,25 @@ class MCPToolControllerTest {
     }
 
     @Test
+    fun channelStatsIsAReadOnlyAggregate() = runBlocking {
+        val result = controller.callTool(
+            MCPToolCallRequest(tool = "browser_channel_stats", arguments = emptyMap()),
+            response
+        )
+
+        assertEquals(HttpStatus.OK, result.statusCode)
+        val payload = objectMapper.readValue(result.body!!.content[0].text, Map::class.java)
+        assertNotNull(payload["selections"], "the report must state how many selections it saw")
+        assertNotNull(payload["shards_scanned"])
+        val channels = payload["channels"]
+        assertTrue(
+            channels == null || channels is List<*>,
+            "channels=${channels?.javaClass}: $payload",
+        )
+        assertNotNull(payload["by_login_verdict"])
+    }
+
+    @Test
     fun `test browser_window_state reports HIDDEN for a headless session`() = runBlocking {
         `when`(sessionManager.sessionBrowserFacts(sessionId))
             .thenReturn(SessionBrowserFacts(contextDir = null, port = 0, ownsBrowser = true))
