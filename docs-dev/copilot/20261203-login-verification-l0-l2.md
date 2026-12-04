@@ -3,7 +3,8 @@
 > 状态：**P1+P2+P3 已实现**（L0/L1/L2 判定器、`auth check` CLI/MCP、controller no-launch、
 > `selectChannel(requireLogin=…)` 与任务级 `agent run --require-login` 产出
 > `AUTH_UNVERIFIED`/`AUTH_INSUFFICIENT`，`--strict-login` 拒绝未验证的解锁；门禁/缓存/测试）。
-> L2 默认关闭且必须显式 `--probe-url`；配置项与夹具/e2e 待补。日期：2026-12-03；
+> L2 默认关闭且必须显式 `--probe-url`；核心引擎的真实 Chrome e2e 已补（6 场景）；配置项、
+> CLI/agent 全链路 e2e 与每 host 限流待补。日期：2026-12-03；
 > 范围：`auth check` 与登录态判定引擎。
 > 前作：`docs-dev/copilot/agent-browser-channel-selection.md` §6（旧版 L0–L3 方案，字段与接口已随 4.17.x 合并变化）。
 > 本文取代其实现细节，保留“低干扰优先、证据分级、unknown 不折叠”的原则。
@@ -319,7 +320,7 @@ Login: unknown (L1, low) — x.com
 | 控制器 | `boundDriver == null` → `unknown/no-browser-bound` 且不触发 `getOrCreateBoundDriver`；有 driver → 结果；extension relay 的 `LinkedHashMap` cookie 形状不抛 `ClassCastException` |
 | CLI | `auth check` 命令映射/参数校验/退出码/人读+`--json`；选择前门禁放行 `auth check`，其它 `auth` 子命令仍拒；L2 same-origin 校验 |
 | 夹具 | `browser4-tests/pulsar-tests-common/src/main/resources/static/b4/site-auth.html`（已登录 header/logout 与登录表单两态）+ `/b4/site-auth/api/me`（按 cookie 返回 200/401） |
-| e2e | `cargo test --test e2e -- --scenario=test_e2e_auth_check_*`：cookie+probe → verified；清 cookie+登录页 → absent；无 probe/无页面 → unknown；真实 Chrome `requires_browser4: true` |
+| e2e | 已实现 `LoginStateVerifierE2ETest`（`browser4-core/browser4-browser`，本地 HttpServer + 真实 Chrome）：L0 登录/登录墙、L1 无 cookie、L2 200/401/redirect 共 6 个场景；`ManualOnly`/`RequiresBrowser`/`E2E`，显式运行：`mvn test -pl browser4-core/browser4-browser -Dtest=LoginStateVerifierE2ETest -D"surefire.excludedGroups="`。CLI/agent 全链路 e2e 仍待补 |
 | 性能 | L0 <50 ms、L1 <100 ms、L2 <3.5 s；验证前后页面 URL 不变 |
 
 ## 12. 分阶段落地
@@ -327,7 +328,7 @@ Login: unknown (L1, low) — x.com
 | 阶段 | 内容 | 风险 |
 |---|---|---|
 | P1 | L0+L1 纯分类器 + `LoginStateVerifier` + 控制器 no-launch 路径 + `auth check` CLI/MCP + 门禁白名单 + 缓存 + 单测 | 低：零网络、不导航 |
-| P2 | L2 opt-in + 缓存（已完成）；配置 + 夹具/e2e + 每 host 限流待补 | 中：站点侧一次 GET |
+| P2 | L2 opt-in + 缓存（已完成）；核心引擎真实 Chrome e2e 已补（6 场景）；配置 + 每 host 限流 + CLI/agent 全链路 e2e 待补 | 中：站点侧一次 GET |
 | P3 | `selectChannel.requireLogin` + 任务级 `agent run --require-login` + `--strict-login` 拒绝 + login 证据写入决策记录 + `AUTH_UNVERIFIED`/`AUTH_INSUFFICIENT`（已完成） | 中：需要任务需求输入 |
 | P4 | L3 任务内 `landed_on_login_wall` 回写；按 host 适配器 | 低 |
 
