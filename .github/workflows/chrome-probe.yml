@@ -1,0 +1,75 @@
+name: Chrome Probe (diagnostic)
+
+# Temporary diagnostic workflow for the Windows x64 release smoke failure:
+# the runtime bundle's first navigation never gets a "DevTools listening" line
+# from Chrome for Testing 155.0.8059.40 on windows-latest, so it retries five
+# 60-second launches and the CLI gives up after 120 s.
+#
+# This answers one question in ~4 minutes instead of ~70: does the pinned
+# Chrome for Testing build still start on today's runner image?
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    name: Probe Chrome on windows-latest
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Runner and browser inventory
+        shell: pwsh
+        run: |
+          "OS: $((Get-CimInstance Win32_OperatingSystem).Caption) $([System.Environment]::OSVersion.Version)"
+          $installed = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+          if (Test-Path $installed) {
+            $v = (Get-Item $installed).VersionInfo.ProductVersion
+            "Installed Chrome: $v"
+          } else {
+            'Installed Chrome: none'
+          }
+
+      - name: Download Chrome for Testing 155.0.8059.40
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'cft155'
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          $zip = Join-Path $dir 'chrome-win64.zip'
+          Invoke-WebRequest -Uri 'https://storage.googleapis.com/chrome-for-testing-public/155.0.8059.40/win64/chrome-win64.zip' -OutFile $zip -TimeoutSec 300
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force
+          "Downloaded: $((Get-Item (Join-Path $dir 'chrome-win64/chrome.exe')).Length) bytes"
+
+      - name: Probe Chrome for Testing 155
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:RUNNER_TEMP 'cft155/chrome-win64/chrome.exe'
+          $probe = Join-Path $env:RUNNER_TEMP 'probe.html'
+          Set-Content -LiteralPath $probe -Value '<html><body><h1>probe-ok</h1></body></html>' -Encoding utf8NoBOM
+          $udd = Join-Path $env:RUNNER_TEMP 'cft-udd'
+
+          function Invoke-Probe {
+            param([string]$Label, [string[]]$Args, [int]$TimeoutMs = 60000)
+            $out = Join-Path $env:RUNNER_TEMP "$Label.out.txt"
+            $err = Join-Path $env:RUNNER_TEMP "$Label.err.txt"
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $p = Start-Process -FilePath $exe -ArgumentList $Args -PassThru -NoNewWindow `
+              -RedirectStandardOutput $out -RedirectStandardError $err
+            $exited = $p.WaitForExit($TimeoutMs)
+            $sw.Stop()
+            if (-not $exited) { try { $p.Kill($true) } catch { } }
+            $timer = [int]$sw.Elapsed.TotalSeconds
+            "--- $Label --- exited=$exited exitCode=$(if ($exited) { $p.ExitCode } else { 'n/a' }) elapsed=${timer}s"
+            "stdout:"
+            if (Test-Path $out) { Get-Content $out -TotalCount 15 }
+            "stderr:"
+            if (Test-Path $err) { Get-Content $err -TotalCount 25 }
+          }
+
+          Invoke-Probe -Label 'version' -Args @('--version') -TimeoutMs 30000
+          Invoke-Probe -Label 'dump-dom-headless' -Args @(
+            '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+            "--user-data-dir=$udd", '--virtual-time-budget=5000', '--dump-dom', "file:///$($probe -replace '\\','/')"
+          ) -TimeoutMs 60000
+          Invoke-Probe -Label 'dump-dom-headless-old' -Args @(
+            '--headless', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+            "--user-data-dir=$udd-old", '--virtual-time-budget=5000', '--dump-dom', "file:///$($probe -replace '\\','/')"
+          ) -TimeoutMs 60000
