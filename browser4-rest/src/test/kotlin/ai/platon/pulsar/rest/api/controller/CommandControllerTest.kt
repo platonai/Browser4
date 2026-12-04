@@ -153,6 +153,8 @@ class CommandControllerTest {
                     // providerName / modelName / reasoningEffort (16th–18th, defaulted) —
                     // the task-scoped LLM overrides. Same rule one last time.
                     anyOrNull(), anyOrNull(), anyOrNull(),
+                    // requireLogin / strictLogin (19th–20th, defaulted): task-level login gate.
+                    anyOrNull(), anyOrNull(),
                 )
             ).thenReturn("agent-task-9")
 
@@ -195,6 +197,8 @@ class CommandControllerTest {
                     // providerName / modelName / reasoningEffort (16th–18th, defaulted) —
                     // the sync route takes the same overrides as the async one.
                     anyOrNull(), anyOrNull(), anyOrNull(),
+                    // requireLogin / strictLogin (19th–20th, defaulted): task-level login gate.
+                    anyOrNull(), anyOrNull(),
                 )
             ).thenReturn(status)
 
@@ -222,6 +226,8 @@ class CommandControllerTest {
                         anyOrNull(),
                         // providerName / modelName / reasoningEffort (16th–18th, defaulted).
                         anyOrNull(), anyOrNull(), anyOrNull(),
+                        // requireLogin / strictLogin (19th–20th, defaulted).
+                        anyOrNull(), anyOrNull(),
                     )
                 ).thenReturn("agent-task-ws")
 
@@ -238,6 +244,8 @@ class CommandControllerTest {
                     eq(dir.toAbsolutePath().normalize()),
                     anyOrNull(),
                     anyOrNull(), anyOrNull(), anyOrNull(),
+                    // requireLogin / strictLogin (19th–20th, defaulted).
+                    anyOrNull(), anyOrNull(),
                 )
             } finally {
                 dir.toFile().deleteRecursively()

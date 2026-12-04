@@ -845,7 +845,18 @@ class AgentToolManager constructor(
      * @return A [TcEvaluate] with the execution result or exception.
      */
     @Throws(UnsupportedOperationException::class)
-    suspend fun execute(tc: ToolCall, runToken: String? = null): ToolCallResult {
+    suspend fun execute(tc: ToolCall): ToolCallResult = execute(tc, null)
+
+    /**
+     * Execute [tc] with the run token that scopes the browser-channel gate.
+     *
+     * Kept as a separate overload (rather than a default argument) so existing
+     * `execute(any())` stubs/verifications stay one-argument calls: Kotlin's default
+     * argument would surface a second raw matcher and Mockito rejects the stub before
+     * any test runs.
+     */
+    @Throws(UnsupportedOperationException::class)
+    suspend fun execute(tc: ToolCall, runToken: String?): ToolCallResult {
         // Attach the run token to the coroutine context instead of a ThreadLocal: the tool
         // body may resume on another thread, and a leaked thread-local would let a later
         // unrelated call see this run's gate.

@@ -1262,7 +1262,7 @@ class CodingToolExecutorTest {
                 java.nio.file.Files.createDirectories(root.resolve(m))
                 java.nio.file.Files.writeString(root.resolve("$m/pom.xml"), "<project/>\n")
             }
-            coEvery { shell.executeRaw(any(), any(), any()) } returns
+            coEvery { shell.executeRaw(any(), any(), any(), any()) } returns
                 ShellResult("s1", "mvn -pl browser4-rest -am compile -DskipTests -q", 0, "compiled", "", 100)
 
             val realFs = CodingAgentFileSystem(root)
@@ -1298,7 +1298,7 @@ class CodingToolExecutorTest {
             // false-positive "Build succeeded" for a plugin that did not exist yet.
             // The workspace is an EMPTY temp dir, so the live pom scan finds
             // nothing and planning falls back to the static ModuleMap snapshot.
-            coEvery { shell.executeRaw(any(), any(), any()) } returns
+            coEvery { shell.executeRaw(any(), any(), any(), any()) } returns
                 ShellResult("s1", "compile", 0, "compiled", "", 100)
 
             val realFs = CodingAgentFileSystem(tempDir)
@@ -1327,7 +1327,7 @@ class CodingToolExecutorTest {
                 shell.executeRaw(
                     match { it.contains("-pl browser4-plugins/browser4-testprobe") &&
                         !it.contains("browser4-core/browser4-protocol") },
-                    any(), any()
+                    any(), any(), any()
                 )
             }
         }
@@ -1344,7 +1344,7 @@ class CodingToolExecutorTest {
                 java.nio.file.Files.createDirectories(root.resolve(m))
                 java.nio.file.Files.writeString(root.resolve("$m/pom.xml"), "<project/>\n")
             }
-            coEvery { shell.executeRaw(any(), any(), any()) } answers {
+            coEvery { shell.executeRaw(any(), any(), any(), any()) } answers {
                 val cmd = firstArg<String>()
                 ShellResult("s1", cmd, 0,
                     if (cmd.contains("mvn test")) "Tests run: 12, Failures: 0" else "compiled", "", 100)
@@ -1371,7 +1371,7 @@ class CodingToolExecutorTest {
             coVerify {
                 shell.executeRaw(
                     match { it.contains("mvn test") && it.contains("-Dtest=XControllerTest") },
-                    any(), any()
+                    any(), any(), any()
                 )
             }
         }
