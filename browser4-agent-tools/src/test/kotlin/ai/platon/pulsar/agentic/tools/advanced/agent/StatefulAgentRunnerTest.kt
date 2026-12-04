@@ -3,6 +3,7 @@ package ai.platon.pulsar.agentic.tools.advanced.agent
 import ai.platon.browser4.common.B4Constants
 import ai.platon.pulsar.agentic.AgenticSession
 import ai.platon.pulsar.agentic.agents.AgentGoal
+import ai.platon.pulsar.agentic.context.ChannelRunToken
 import ai.platon.pulsar.agentic.agents.AgentRunEvent
 import ai.platon.pulsar.agentic.agents.BasicBrowserAgent
 import ai.platon.pulsar.agentic.agents.GoalStep
@@ -33,6 +34,7 @@ import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -1580,6 +1582,24 @@ class StatefulAgentRunnerTest {
     }
 
     @Test
+    @DisplayName("the task run token reaches agent.run so the shared gate is run-scoped")
+    fun taskRunTokenReachesAgentRun() = runBlocking {
+        val (agent, _) = agentWithTools("run-token")
+        var observed: String? = null
+        coEvery { agent.run(any<String>()) } coAnswers {
+            observed = currentCoroutineContext()[ChannelRunToken]?.runId
+            AgentHistory()
+        }
+        val runner = StatefulAgentRunner(mockSession(agent))
+        try {
+            runner.execute("open example.com", AgentTaskStatus(id = "run-token"))
+            assertEquals("run-token", observed)
+        } finally {
+            runner.close()
+        }
+    }
+
+    @Test
     @DisplayName("a browsing task arms the browser channel gate before the first round and clears it when the task ends")
     fun browsingTaskArmsTheChannelGateAndClearsIt() = runBlocking {
         val (agent, tools) = agentWithTools("run-channel-gate")
@@ -1596,7 +1616,7 @@ class StatefulAgentRunnerTest {
             coVerifyOrder {
                 tools.armChannelSelection("task-channel-gate", any())
                 agent.run(any<String>())
-                tools.clearChannelSelection()
+                tools.clearChannelSelection("task-channel-gate")
             }
         } finally {
             runner.close()
@@ -1615,7 +1635,7 @@ class StatefulAgentRunnerTest {
             runner.execute("open example.com and report the title", AgentTaskStatus(id = "task-channel-failed"))
 
             verify(exactly = 1) { tools.armChannelSelection("task-channel-failed", any()) }
-            verify(exactly = 1) { tools.clearChannelSelection() }
+            verify(exactly = 1) { tools.clearChannelSelection("task-channel-failed") }
         } finally {
             runner.close()
         }

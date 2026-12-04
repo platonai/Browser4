@@ -109,6 +109,9 @@ class AgentToolManager constructor(
     var channelSelection: ChannelSelectionState? = null
         private set
 
+    /** Gate states keyed by [ai.platon.pulsar.agentic.context.ChannelRunToken.runId]. */
+    private val channelSelections = java.util.concurrent.ConcurrentHashMap<String, ChannelSelectionState>()
+
     /** Upper bound for polling document.readyState after a navigation-triggering action. */
     private val navigationPollTimeoutMillis = 30_000L
 
@@ -454,15 +457,19 @@ class AgentToolManager constructor(
 
     // -- workspace rebinding (fresh-workspace) -----------------------------------
 
-    private fun buildCodingShell(root: Path) =
+    private fun buildCodingShell(
+        root: Path,
+        channelGate: ChannelSelectionState? = channelSelection,
+    ) =
         CodingComponents.shell(
             root, accessPolicy, sessionEnv = cliSessionEnv(),
             // `coding.shell("browser4-cli goto …")` was the way around the browser-channel gate.
-            // The state is read live, like the policy: the shell is rebuilt before the runner
-            // arms the gate, and `null` (no gate armed) keeps a coding task / a switched-off
-            // backend ungated.
+            // Capture the gate of the task the shell is built for, instead of reading a shared
+            // live field: arming/clearing rebuilds the shell, so this callback cannot see another
+            // run's selection. (`b4` itself resolves by coroutine run token; this callback has no
+            // suspend caller to read it from.)
             productCliChannelVeto = { args ->
-                channelSelection?.let { b4CliChannelRefusal(args, it.selection) }
+                channelGate?.let { b4CliChannelRefusal(args, it.selection) }
             },
         )
 
@@ -539,7 +546,10 @@ class AgentToolManager constructor(
         accessPolicy = { accessPolicy },
         // Per-task channel-selection gate, read lazily for the same reason: the executor
         // outlives tasks, `null` keeps a coding task / a switched-off backend ungated.
-        channelState = { channelSelection },
+        channelState = { null },
+        // Run-scoped: the b4 executor reads the token from its coroutine context and asks
+        // for exactly that run's state. A caller with no token stays ungated.
+        channelStateForRun = { token -> token?.let { channelSelections[it] } },
         // `b4.run` runs the CLI on the same OS boundary as `coding.shell`: it was the widest
         // remaining agent channel (it spawned the CLI at the backend's integrity level). A backend
         // that cannot host the CLI at all (the browse container: profile unreachable, no loopback)
@@ -649,18 +659,51 @@ class AgentToolManager constructor(
         requiredLoginUrl: String? = null,
         strictLogin: Boolean = false,
     ) {
-        channelSelection = ChannelSelectionState(
+        val state = ChannelSelectionState(
             taskId = taskId,
             onRecorded = onRecorded,
             requiredLoginUrl = requiredLoginUrl,
             strictLogin = strictLogin,
         )
+        channelSelection = state
+        taskId?.let { channelSelections[it] = state }
+        // The coding-shell veto is a non-suspend callback, so it cannot read a coroutine token.
+        // Rebuilding the shell with this exact gate gives it the same run-scoped answer.
+        rebuildCodingGate(state)
     }
 
-    /** Drop the channel-selection state of the task that ended, so the next task starts ungated. */
-    fun clearChannelSelection() {
-        channelSelection = null
+    /**
+     * Drop the channel-selection state of the task that ended, so the next task starts ungated.
+     *
+     * @param taskId the run to clear; `null` clears every state (a shutdown/test path)
+     */
+    fun clearChannelSelection(taskId: String? = null) {
+        if (taskId == null) {
+            channelSelections.clear()
+            channelSelection = null
+        } else {
+            channelSelections.remove(taskId)
+            if (channelSelection?.taskId == taskId) {
+                channelSelection = channelSelections.values.lastOrNull()
+            }
+        }
+        rebuildCodingGate(channelSelection)
     }
+
+    /** Rebuild the shell so its captured veto matches [state] (null keeps it ungated). */
+    private fun rebuildCodingGate(state: ChannelSelectionState?) {
+        codingShell = buildCodingShell(workspaceRoot, state)
+        codingTarget = buildCodingTarget(workspaceRoot)
+    }
+
+    /**
+     * The gate of the run identified by [runId], or `null` for a caller with no token.
+     *
+     * Test seam; production resolution goes through the coroutine token in
+     * [B4CliToolExecutor.resolveChannelState].
+     */
+    internal fun channelSelectionForRun(runId: String?): ChannelSelectionState? =
+        runId?.let { channelSelections[it] }
 
     /**
      * Register a custom target object for a specific domain.
@@ -802,7 +845,22 @@ class AgentToolManager constructor(
      * @return A [TcEvaluate] with the execution result or exception.
      */
     @Throws(UnsupportedOperationException::class)
-    suspend fun execute(tc: ToolCall): ToolCallResult {
+    suspend fun execute(tc: ToolCall, runToken: String? = null): ToolCallResult {
+        // Attach the run token to the coroutine context instead of a ThreadLocal: the tool
+        // body may resume on another thread, and a leaked thread-local would let a later
+        // unrelated call see this run's gate.
+        return if (runToken == null) {
+            executeInternal(tc)
+        } else {
+            kotlinx.coroutines.withContext(
+                ai.platon.pulsar.agentic.context.ChannelRunToken(runToken),
+            ) {
+                executeInternal(tc)
+            }
+        }
+    }
+
+    private suspend fun executeInternal(tc: ToolCall): ToolCallResult {
         val normalized = normalizeToolCall(tc)
         var topDomain = normalized.domain.split(".").first()
         topDomain = domainAlias.getOrDefault(topDomain, topDomain)

@@ -1,5 +1,6 @@
 package ai.platon.pulsar.agentic.inference.chat
 
+import ai.platon.pulsar.agentic.context.ChannelRunToken
 import ai.platon.pulsar.agentic.inference.RequestTokenLimiter
 import ai.platon.pulsar.agentic.model.ToolSpec
 import ai.platon.pulsar.agentic.tools.langchain4j.ToolExecutionCoordinator
@@ -22,6 +23,7 @@ import io.mockk.mockk
 import io.mockk.verify
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
@@ -56,6 +58,26 @@ class AgentToolCallLoopTest {
         compressor = compressor,
         onToolExecuted = onToolExecuted,
     )
+
+    @Test
+    @DisplayName("a tool call carries the channel run token into the coordinator")
+    fun toolCallCarriesTheChannelRunToken() = runBlocking {
+        val model = mockk<BrowserChatModel>()
+        val coordinator = mockk<ToolExecutionCoordinator>()
+        val callMessage = AiMessage.from("calling", listOf(toolRequest("c1")))
+        coEvery { model.langChainChat(any<ChatRequest>(), any()) } returnsMany listOf(
+            chatResponseOf(callMessage),
+            chatResponseOf(AiMessage.from("done")),
+        )
+        every { coordinator.execute(any(), "run-7") } returns
+            ToolExecutionResultMessage.from("c1", "coding.read", "ok")
+
+        withContext(ChannelRunToken("run-7")) {
+            loop(model, coordinator, maxIterations = 2).generate(listOf(UserMessage.from("do it")))
+        }
+
+        verify(exactly = 1) { coordinator.execute(any(), "run-7") }
+    }
 
     @Test
     @DisplayName("overflow modelError carries executed tool names AND a bounded result digest")

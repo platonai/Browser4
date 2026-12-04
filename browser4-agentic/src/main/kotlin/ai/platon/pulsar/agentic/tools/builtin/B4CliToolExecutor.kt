@@ -14,6 +14,7 @@ import ai.platon.pulsar.agentic.cli.CliProcessManager
 import ai.platon.pulsar.agentic.cli.CliResult
 import ai.platon.pulsar.agentic.cli.CliRunRequest
 import ai.platon.pulsar.agentic.common.SecretRedactor
+import ai.platon.pulsar.agentic.context.ChannelRunToken
 import ai.platon.pulsar.agentic.observability.CliMetrics
 import ai.platon.pulsar.common.getLogger
 import ai.platon.pulsar.common.serialize.json.pulsarObjectMapper
@@ -26,6 +27,7 @@ import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.nio.file.Path
 import java.time.Instant
+import kotlin.coroutines.coroutineContext
 import kotlin.reflect.KClass
 
 /**
@@ -68,6 +70,11 @@ class B4CliToolExecutor(
      * [accessPolicy].
      */
     private val channelState: () -> ChannelSelectionState? = { null },
+    /**
+     * Run-scoped gate lookup. When the tool call carries a `ChannelRunToken`, this returns
+     * that run's state; otherwise [channelState] is the fallback (tests/direct calls).
+     */
+    private val channelStateForRun: ((String?) -> ChannelSelectionState?)? = null,
     /**
      * How long a collected `discover` listing may serve a later task, in ms.
      *
@@ -338,7 +345,7 @@ class B4CliToolExecutor(
                 )
                 val command = paramString(args, "command", functionName)!!
                 val reason = paramString(args, "reason", functionName)!!
-                val state = runCatching { channelState() }.getOrNull()
+                val state = runCatching { resolveChannelState() }.getOrNull()
                 val toolRequireLogin = paramString(args, "requireLogin", functionName, required = false, default = null)
                     ?.trim()
                     ?.takeIf { it.isNotEmpty() }
@@ -367,7 +374,7 @@ class B4CliToolExecutor(
                     if (strictLogin && login != null && login.verdict != "verified") {
                         return strictLoginRefusal(login)
                     }
-                    recordChannelSelection(command, reason, elapsedMs = 0, login = login)
+                    recordChannelSelection(state, command, reason, elapsedMs = 0, login = login)
                     "Browser channel selected: `reuse` — the task keeps the session it was given; " +
                         "no browser is attached or opened." + loginCheckAnnotation(login)
                 } else {
@@ -384,7 +391,7 @@ class B4CliToolExecutor(
                         if (strictLogin && login != null && login.verdict != "verified") {
                             return strictLoginRefusal(login)
                         }
-                        recordChannelSelection(command, reason, elapsedMs, login)
+                        recordChannelSelection(state, command, reason, elapsedMs, login)
                         result + loginCheckAnnotation(login)
                     } else {
                         result + channelSelectionFailureAnnotation(result)
@@ -575,7 +582,7 @@ class B4CliToolExecutor(
      * batch that ran. The step's own refusal text goes into `detail`, so nothing the
      * single-command path says is lost.
      */
-    private fun batchStepRefusal(index: Int, commandLine: String, shell: CodingAgentShell): String? {
+    private suspend fun batchStepRefusal(index: Int, commandLine: String, shell: CodingAgentShell): String? {
         val stepRefusal = runCatching { requireAgentNotSpawned(commandLine) }.exceptionOrNull()?.message
             ?: externalPathRefusal(commandLine, shell.workspaceRoot)
             ?: b4CliLifecycleRefusal(commandLine)
@@ -599,7 +606,7 @@ class B4CliToolExecutor(
      * from [b4CliLifecycleRefusal]. A payload that is not a command list cannot run
      * anything (the CLI rejects it), so it is left to the CLI's own error.
      */
-    private fun stdinBatchRefusal(cliArgs: String, payload: String?, shell: CodingAgentShell): String? {
+    private suspend fun stdinBatchRefusal(cliArgs: String, payload: String?, shell: CodingAgentShell): String? {
         if (payload == null) return null
         if (parseB4Invocation(cliArgs)?.command != "batch") return null
         val commands = batchPayloadCommands(payload) ?: return null
@@ -670,8 +677,16 @@ class B4CliToolExecutor(
      * turned off, a chat session) nothing is refused, which is why the armed state — not the
      * selection — is what is read first.
      */
-    private fun channelRefusal(cliArgs: String): String? {
-        val state = runCatching { channelState() }.getOrNull() ?: return null
+    private suspend fun resolveChannelState(): ChannelSelectionState? {
+        val token = coroutineContext[ChannelRunToken]?.runId
+        if (token != null && channelStateForRun != null) {
+            return channelStateForRun.invoke(token)
+        }
+        return channelState()
+    }
+
+    private suspend fun channelRefusal(cliArgs: String): String? {
+        val state = runCatching { resolveChannelState() }.getOrNull() ?: return null
         return b4CliChannelRefusal(cliArgs, state.selection)
     }
 
@@ -686,12 +701,12 @@ class B4CliToolExecutor(
      * it is redacted before either sink sees it (the JSON line and the task's step log).
      */
     private fun recordChannelSelection(
+        state: ChannelSelectionState?,
         command: String,
         reason: String,
         elapsedMs: Long,
         login: LoginSelection? = null,
     ) {
-        val state = runCatching { channelState() }.getOrNull()
         val selection = ChannelSelection(
             command = command,
             reason = SecretRedactor.redactProse(reason),
@@ -788,7 +803,7 @@ class B4CliToolExecutor(
      * @return the text for the system prompt, or null when no task has the gate armed
      */
     suspend fun channelEnvironment(workingDir: Path?): String? {
-        val state = runCatching { channelState() }.getOrNull() ?: return null
+        val state = runCatching { resolveChannelState() }.getOrNull() ?: return null
         state.environment?.let { return it }
 
         val key = channelEnvironmentCacheKey()

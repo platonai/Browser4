@@ -402,10 +402,10 @@ b4.run("-s weibo fill e12 '…'")
 
 | 优先级 | 事项 | 现状 / 需要什么 |
 |---|---|---|
-| P1 | 门禁作用域改为 run 级 | 状态现在挂在共享 `AgentToolManager`，chat 与任务会互相影响。不能走协程上下文（`ToolExecutionCoordinator` 用 `runBlocking(Dispatchers.IO)` 桥接，上下文不继承），需显式穿过 `ToolCall` 执行链或把 chat 纳入 `runMutex`——待方案决策 |
-| P1 | 授权规则的运行时校验 | 只报告 `OWNERSHIP`，不拒绝「不需要登录却选 user 浏览器」的选择；需要任务需求的结构化输入或 `agent run --channel` |
+| P1 | 门禁作用域改为 run 级 | ✅ 已实现：`ChannelRunToken` 随任务 run 的协程上下文进入 `AgentToolCallLoop`，`ToolExecutionCoordinator` 传给 `AgentToolManager.execute`，`B4CliToolExecutor` 从协程上下文解析本 run 的状态；`AgentToolManager` 按 token 存 Map（无 token 的 chat/外部调用不受任务门禁影响）。`coding.shell` 的 CLI veto 也在 arming/clearing 时用该任务的 gate 重建并捕获，不再读共享 live 字段 |
+| P1 | 授权规则的运行时校验 | `AUTH_UNVERIFIED`/`AUTH_INSUFFICIENT` 已可产出（`requireLogin`/`--require-login`，strict 拒绝）；「任务不需要登录却选 `AUTH=🟡` 浏览器」的 ownership 运行时拒绝仍需任务需求输入 |
 | P1 | 跨任务按通道统计 | 事件已落分片，但无聚合查询；要新接口或离线 rollup |
 | P1 | `reuse` 的「无浏览器执行模式」 | `reuse` 解锁后首条 `goto` 仍会惰性拉起 headless Chrome |
-| P1 | 域名级登录验证引擎（L0–L2） | L0/L1 已实现（`auth check`）；L2 设计见 [20261203-login-verification-l0-l2.md](20261203-login-verification-l0-l2.md)，待实现 |
+| P1 | 域名级登录验证引擎（L0–L2） | ✅ L0/L1/L2 已实现（`auth check`、`selectChannel.requireLogin`、strict）；真实 Chrome e2e 6 场景通过；配置/限流/CLI-agent 全链路 e2e 待补 |
 | P2 | Lease / 并发控制、多 Session（Browser Resource Set） | 策略 §5 / §8，尚未实现 |
-| — | 其它 | `AUTH_UNVERIFIED` 未产出（验证引擎依赖）；`skill.summarize` 永远不在 SSE 白名单内（终态后产生，设计使然） |
+| — | 其它 | `AUTH_UNVERIFIED` 已产出；`skill.summarize` 永远不在 SSE 白名单内（终态后产生，设计使然） |

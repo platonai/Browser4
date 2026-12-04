@@ -33,11 +33,11 @@ class ToolExecutionCoordinator(
      * @return A [ToolExecutionResultMessage] containing the execution
      *         output or error text.
      */
-    fun execute(request: ToolExecutionRequest): ToolExecutionResultMessage {
+    fun execute(request: ToolExecutionRequest, runToken: String? = null): ToolExecutionResultMessage {
         val resultText = try {
             val tc = ToolCallConverter.toToolCall(request, registry)
             val result = runBlocking(Dispatchers.IO) {
-                toolManager.execute(tc)
+                toolManager.execute(tc, runToken)
             }
             // Record inner-loop executions for the finish-report guard (they
             // don't create outer AgentStates).

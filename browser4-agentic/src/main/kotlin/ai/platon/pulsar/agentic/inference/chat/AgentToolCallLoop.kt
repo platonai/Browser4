@@ -1,5 +1,6 @@
 package ai.platon.pulsar.agentic.inference.chat
 
+import ai.platon.pulsar.agentic.context.ChannelRunToken
 import ai.platon.pulsar.agentic.inference.RequestTokenLimiter
 import ai.platon.pulsar.agentic.tools.langchain4j.ToolExecutionCoordinator
 import ai.platon.pulsar.agentic.tools.langchain4j.ToolSpecificationConverter
@@ -441,8 +442,12 @@ class AgentToolCallLoop(
                 // Progressive disclosure: system.listTools / system.exposeTools
                 // are intercepted here — exposeTools mutates exposedToolSpecs,
                 // so the very next request carries the expanded specs.
+                // Carry the task run id into the tool body: the shared AgentToolManager
+                // resolves its channel-selection gate by this token, so a chat or another
+                // run cannot see (or unlock) this task's gate.
+                val channelRunToken = currentCoroutineContext()[ChannelRunToken]?.runId
                 val resultMessage: ToolExecutionResultMessage = when {
-                    !disclosureEnabled -> coordinator.execute(request)
+                    !disclosureEnabled -> coordinator.execute(request, channelRunToken)
                     request.name() == ToolDisclosureTools.LIST_TOOLS_NAME -> ToolDisclosureTools.listToolsResult(
                         request.id() ?: "", allToolSpecsByName,
                         exposedToolSpecs.map { it.name() }.toSet(),
@@ -452,7 +457,7 @@ class AgentToolCallLoop(
                     request.name() == ToolDisclosureTools.EXPOSE_TOOLS_NAME -> ToolDisclosureTools.exposeToolsResult(
                         request.id() ?: "", request.arguments(), allToolSpecsByName, exposedToolSpecs,
                     )
-                    else -> coordinator.execute(request)
+                    else -> coordinator.execute(request, channelRunToken)
                 }
                 val executionMs = (System.nanoTime() - executedAt) / 1_000_000
                 toolsMs += executionMs

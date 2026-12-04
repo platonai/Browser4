@@ -19,6 +19,7 @@ import ai.platon.pulsar.agentic.model.AgentHistory
 import ai.platon.pulsar.agentic.tools.advanced.agent.skillsummary.SkillSummarizer
 import ai.platon.pulsar.agentic.tools.advanced.agent.skillsummary.SkillSummaryConfig
 import ai.platon.pulsar.agentic.tools.advanced.common.JsonlPersistence
+import ai.platon.pulsar.agentic.context.ChannelRunToken
 import ai.platon.pulsar.agentic.tools.builtin.ChannelSelection
 import ai.platon.pulsar.api.AbstractWebDriver
 import ai.platon.pulsar.api.Browser
@@ -1915,7 +1916,7 @@ open class StatefulAgentRunner(
                         strictLogin = strictLogin,
                     )
                 } else {
-                    it.agentToolManager.clearChannelSelection()
+                    it.agentToolManager.clearChannelSelection(status.id)
                 }
                 // Point the trace at the task: the run dir is keyed by the agent's uuid and
                 // start time, so without this row a reviewer holding the task id cannot find
@@ -2156,7 +2157,7 @@ open class StatefulAgentRunner(
                 runCatching { it.agentToolManager.resetAccessPolicy() }
                     .onFailure { w -> logger.warn("reset access policy failed: {}", w.message) }
                 // Drop the channel-selection gate the same way: the next task selects afresh.
-                runCatching { it.agentToolManager.clearChannelSelection() }
+                runCatching { it.agentToolManager.clearChannelSelection(status.id) }
                     .onFailure { w -> logger.warn("clearing channel selection failed: {}", w.message) }
             }
             // Machine-readable failure semantics (P0-6): the code and the resume
@@ -2318,7 +2319,11 @@ open class StatefulAgentRunner(
         logger.debug("Agent task {}: saved user page URL before agent run: {}", status.id, savedUrl)
 
         val history = try {
-            agent.run(plainCommand).also { runHasReturned.set(true) }
+            // The token makes the shared manager resolve THIS task's channel gate; a chat or
+            // another run sharing the companion agent has no token and therefore no gate.
+            withContext(ChannelRunToken(status.id)) {
+                agent.run(plainCommand)
+            }.also { runHasReturned.set(true) }
         } finally {
             // Scope the status history to THIS task's execution session and detach it
             // from the agent's live (accumulating/trimming) history list. Without this,

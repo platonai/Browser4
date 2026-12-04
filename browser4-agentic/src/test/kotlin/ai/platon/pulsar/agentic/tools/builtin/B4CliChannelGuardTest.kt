@@ -5,6 +5,7 @@ import ai.platon.pulsar.coding.PermissionAudit
 import ai.platon.pulsar.agentic.cli.CliProcessManager
 import ai.platon.pulsar.agentic.cli.CliResult
 import ai.platon.pulsar.agentic.cli.CliRunRequest
+import ai.platon.pulsar.agentic.context.ChannelRunToken
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
@@ -14,6 +15,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
@@ -48,6 +50,7 @@ class B4CliChannelGuardTest {
         state: ChannelSelectionState?,
         result: () -> CliResult,
         private val resultFor: ((CliRunRequest) -> CliResult)? = null,
+        stateForRun: ((String?) -> ChannelSelectionState?)? = null,
     ) {
         val requests = mutableListOf<CliRunRequest>()
         val manager = mockk<CliProcessManager>(relaxed = true)
@@ -59,7 +62,11 @@ class B4CliChannelGuardTest {
                 requests += request
                 resultFor?.invoke(request) ?: result()
             }
-            executor = B4CliToolExecutor(cliProcessManager = manager, channelState = { state })
+            executor = B4CliToolExecutor(
+                cliProcessManager = manager,
+                channelState = { state },
+                channelStateForRun = stateForRun,
+            )
         }
 
         fun close() = executor.closeJobs()
@@ -440,6 +447,30 @@ class B4CliChannelGuardTest {
             h.close()
         }
         Unit
+    }
+
+    @Test
+    @DisplayName("a run token selects only that run's gate")
+    fun runTokenSelectsOnlyItsGate() = runBlocking {
+        val state = ChannelSelectionState()
+        val h = Harness(
+            state,
+            result = { CliResult(exitCode = 0, stdout = "ok", stderr = "", durationMs = 1) },
+            stateForRun = { token -> if (token == "run-7") state else null },
+        )
+        try {
+            val otherRun = withContext(ChannelRunToken("other-run")) {
+                run(h, "goto https://example.com")
+            }
+            assertFalse(otherRun.startsWith(PermissionAudit.DENIED), otherRun)
+
+            val thisRun = withContext(ChannelRunToken("run-7")) {
+                run(h, "goto https://example.com")
+            }
+            assertTrue(thisRun.contains(PermissionAudit.CODE_CHANNEL_NOT_SELECTED), thisRun)
+        } finally {
+            h.close()
+        }
     }
 
     @Test

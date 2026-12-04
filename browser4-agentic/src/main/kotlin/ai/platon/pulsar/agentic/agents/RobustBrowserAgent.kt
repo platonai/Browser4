@@ -1,6 +1,7 @@
 package ai.platon.pulsar.agentic.agents
 
 import ai.platon.pulsar.agentic.*
+import ai.platon.pulsar.agentic.context.ChannelRunToken
 import ai.platon.pulsar.agentic.common.AgentPaths
 import ai.platon.pulsar.agentic.common.SecretRedactor
 import ai.platon.pulsar.agentic.event.AgentEventBus
@@ -1122,7 +1123,12 @@ open class RobustBrowserAgent(
         var runSessionId: String? = null
 
         try {
-            val ctx = agentScope.coroutineContext.minusKey(Job)
+            // Preserve the caller's channel-run token across the agent-scope switch below:
+            // replacing the context with agentScope.coroutineContext would otherwise drop it,
+            // and the tool loop would dispatch with no run token (gate disabled).
+            val channelRunToken = currentCoroutineContext()[ChannelRunToken]
+            val ctx = agentScope.coroutineContext.minusKey(Job) +
+                (channelRunToken ?: kotlin.coroutines.EmptyCoroutineContext)
 
             val result = withContext(ctx) { resolveProblemInCoroutine(action) }
             runSessionId = result.context.sessionId
