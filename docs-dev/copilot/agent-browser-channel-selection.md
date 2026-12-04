@@ -438,7 +438,8 @@ b4.run("-s weibo fill e12 '…'")
 | Kotlin 定向（rest） | 186/186（`CdpEndpointVerificationTest` 17、`PulsarSessionManagerTest` 55、`MCPToolControllerTest` 111、`AttachCreateTabFlagTest` 3） |
 | 默认全量 JVM（根 pom 门禁范围） | 4581 tests, 0 failures / 0 errors |
 | CI 等价 profile（`all-main-modules,all-test-modules`） | 4432 通过；另 11 个 `browser4-tests/browser4-rest-tests` 集成类因本机未启动 Docker 应用而报 Spring 上下文错误（`Ambiguous mapping: mockSiteController`），属于 TESTING.md 已注明的 “excludedGroups 是替换不是追加” 环境问题，与本次改动无关 |
-| Rust 单测 | `cargo test --bin browser4-cli`：2484 passed / 4 ignored |
+| Rust 单测 | `cargo test --bin browser4-cli`：2484 passed / 4 ignored；`cargo test --lib`（nightly 同款）：1099 passed / 3 ignored |
+| install / upgrade e2e 子集 | `--group=install` 17/17 通过（含 rc-hint、镜像回退、prefetch 脱离宿主进程树）；单独 `*install*` 13/13、`*upgrade*` 4/4 |
 | 完整 CLI e2e | 256/260（98.1%）。通过项包含本轮新增的 `test_e2e_attach_tab_self_heal_and_create_tab`（真 Chrome/真后端，30/30 项步骤）以及 reuse/session-info、login 全链路 |
 | skill-doc-lint `-Strict` | 62 files, 0 issues |
 | 版本一致性（`node bin/version.mjs check`） | 全通过 |
@@ -447,7 +448,7 @@ e2e 的 4 个失败逐条定性（均与本次改动无关，且单独运行全�
 
 1. `test_e2e_kill_all_no_running_processes`：该场景假定机器上没有 Browser4 后端，但全量运行中共享后端由本工具宿主的 `Win32_Process.Create`（高完整性）拉起，中完整性 CLI 无法停止它 → 退出 1。单独运行（无共享后端）通过。
 2. `test_e2e_experience_web_roundtrip` / 3. `test_e2e_experience_real_web_smoke`：第 1 条的后遗症——共享后端已不可达，重建后端时 `Win32_Process.Create` 返回 8（资源不足）。两者单独运行分别 36 s / 26 s 通过。
-4. `test_e2e_upgrade_shows_rc_hint`：顺序/状态相关的偶发失败（第一轮全量通过、第二轮失败、单独运行 0.6 s 通过）。
+4. `test_e2e_upgrade_shows_rc_hint`：负载相关的偶发失败（第一轮全量通过；第二轮在 260 场景末尾把 release metadata 请求超时成了 `/latest/download` 重定向，RC 标签因此未知）。单独运行、以及 `--group=install` 按注册顺序（17/17）均通过，故不是顺序泄漏。
 
 另外修掉一个真实的 e2e 断言缺陷：`test_agent_run_mock_llm_async_then_result` 轮询 `processState`/`STATUS=COMPLETED`，而真实后端返回小写 `"status":"done"`（任务实际 7 s 已完成）。已改为接受真实 schema。
 

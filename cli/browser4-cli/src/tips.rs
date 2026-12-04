@@ -401,6 +401,9 @@ const TIPS_ATTACH: &[Tip] = &[
     Tip {
         text: "`attach` prints the session tab it drives, and `disconnect` names the tab it released",
     },
+    Tip {
+        text: "A reachable CDP endpoint with no page target is refused (`ENDPOINT_NO_PAGE_TARGETS`); rerun the same attach with `--create-tab` to let Browser4 open exactly one blank tab there and continue",
+    },
 ];
 
 const TIPS_COOKIE: &[Tip] = &[
