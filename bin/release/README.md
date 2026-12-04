@@ -111,6 +111,18 @@ checks and previews the tag and release notes; it never creates or pushes anythi
   push, and re-run. `release.yml` independently hard-fails any tag that points
   at neither the latest main nor the tip of the matching maintenance branch —
   the workflow never force-resyncs main to a tag.
+- **Winget manifest gate**: a stable release ships the Windows installer, and
+  `release.yml`'s `Stamp winget installer hash` step throws when
+  `cli/browser4-launcher/installer/winget/Browser4/<version>/` is missing, or
+  when its `PackageVersion`/`InstallerUrl` still name the previous version.
+  Both failures land about 30 minutes into the run, after the tag is pushed and
+  `browser4-cli` is already on npm — v4.17.1, v4.17.2, v4.17.3 and v4.17.4 each
+  needed a second run because of it. `trigger-release.ps1` therefore checks the
+  winget manifest before tagging: dry-run warns, `-Apply` aborts. Copy the
+  previous version's directory, update `PackageVersion` in all four files and
+  `InstallerUrl` in `Browser4.installer.yaml`, and leave `InstallerSha256` at
+  zeros (the workflow stamps the real hash). Prereleases (`-rc.N`) skip the
+  installer job and are not gated.
 - Creates and pushes a `v{version}` tag (e.g. `v4.13.0`), which triggers
   the release workflow via the `on.push.tags` trigger.
 - Shows changes since the previous release tag for release notes.
@@ -279,6 +291,11 @@ Invoke-Pester .\bin\release\tests\monitor-release.tests.ps1
 1. Ensure all tests pass and your changes are merged into `main`.
 2. Run `check-publish-status.ps1` to verify the current version is published.
 3. Run `node bin/version.mjs bump <major|minor|patch>` to bump the version and commit.
+   Then add the winget manifest for the new version:
+   `cli/browser4-launcher/installer/winget/Browser4/<version>/` — copy the
+   previous version's four files, update `PackageVersion` in all of them and
+   `InstallerUrl` in `Browser4.installer.yaml`. `trigger-release.ps1` refuses to
+   tag without it (see the winget gate above).
 4. On `main` (or the matching `X.Y.x` maintenance branch for patch releases),
    run `.\bin\release\trigger-release.ps1 -Apply` to push the tag and start the CI release build.
    **The script syncs `main` for you**: when HEAD is ahead of `origin/main` it

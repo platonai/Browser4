@@ -215,7 +215,7 @@ function Read-Host {
 Write-Host "Source : $TriggerScriptPath" -ForegroundColor DarkGray
 
 $funcText = Get-FunctionsFromScript -ScriptPath $TriggerScriptPath `
-    -FunctionNames @('Get-NonInteractiveFlag', 'Confirm-Step')
+    -FunctionNames @('Get-NonInteractiveFlag', 'Confirm-Step', 'Test-ReleaseWingetManifest')
 
 Invoke-Expression $funcText
 
@@ -225,6 +225,8 @@ Assert-Returns -Label 'LOAD: Get-NonInteractiveFlag extracted from the script' `
     -Actual ([bool](Get-Command 'Get-NonInteractiveFlag' -ErrorAction SilentlyContinue)) -Expected $true
 Assert-Returns -Label 'LOAD: Confirm-Step extracted from the script' `
     -Actual ([bool](Get-Command 'Confirm-Step' -ErrorAction SilentlyContinue)) -Expected $true
+Assert-Returns -Label 'LOAD: Test-ReleaseWingetManifest extracted from the script' `
+    -Actual ([bool](Get-Command 'Test-ReleaseWingetManifest' -ErrorAction SilentlyContinue)) -Expected $true
 
 Write-Host ''
 
@@ -451,6 +453,133 @@ if (-not $gitCmd) {
 
 Assert-Match -Label 'TAGMSG README: documents the heading-preserving cleanup mode' `
     -Haystack $readmeText -Pattern 'cleanup=whitespace'
+
+# ===================================================================
+# TESTS: winget manifest gate (missing manifest must fail before the tag)
+# ===================================================================
+Write-Host "━━━ Winget manifest: caught before the tag, not 30 minutes into CI ━━━" -ForegroundColor Cyan
+
+# Regression this guards: v4.17.1, v4.17.2, v4.17.3 and v4.17.4 all pushed the
+# tag, published browser4-cli to npm, built for ~30 minutes and then died in
+# release.yml's "Stamp winget installer hash" step, because
+# cli/browser4-launcher/installer/winget/Browser4/<version>/ did not exist.
+# Every one of those releases needed a second run. The gate has to reject the
+# same conditions while the tag is still local.
+
+$script:WingetTempRoot = Join-Path ([System.IO.Path]::GetTempPath()) `
+    "b4-winget-gate-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+
+function New-WingetManifestFixture {
+    param(
+        [string]$Version,
+        [string]$PackageVersion = $Version,
+        [string]$InstallerUrlVersion = $Version,
+        [string]$SkipFile = ''
+    )
+
+    $dir = Join-Path $script:WingetTempRoot "cli/browser4-launcher/installer/winget/Browser4/$Version"
+    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+
+    $files = @{
+        'Browser4.yaml'              = "PackageIdentifier: PlatonAI.Browser4`nPackageVersion: $PackageVersion`nDefaultLocale: en-US`nManifestType: version`nManifestVersion: 1.5.0`n"
+        'Browser4.locale.en-US.yaml' = "PackageIdentifier: PlatonAI.Browser4`nPackageVersion: $PackageVersion`nPackageLocale: en-US`nManifestType: defaultLocale`nManifestVersion: 1.5.0`n"
+        'Browser4.locale.zh-CN.yaml' = "PackageIdentifier: PlatonAI.Browser4`nPackageVersion: $PackageVersion`nPackageLocale: zh-CN`nManifestType: locale`nManifestVersion: 1.5.0`n"
+        'Browser4.installer.yaml'    = @"
+PackageIdentifier: PlatonAI.Browser4
+PackageVersion: $PackageVersion
+ManifestType: installer
+ManifestVersion: 1.5.0
+
+Installers:
+  - Architecture: x64
+    InstallerType: inno
+    InstallerUrl: https://github.com/platonai/Browser4/releases/download/v$InstallerUrlVersion/Browser4-Setup-$InstallerUrlVersion-x64.exe
+    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+"@
+    }
+
+    foreach ($name in $files.Keys) {
+        if ($name -eq $SkipFile) { continue }
+        Set-Content -LiteralPath (Join-Path $dir $name) -Value $files[$name] -NoNewline:$false
+    }
+}
+
+try {
+    # Green path: a complete, current manifest.
+    New-WingetManifestFixture -Version '9.9.1'
+    $wingetOk = Test-ReleaseWingetManifest -RepoRoot $script:WingetTempRoot -Version '9.9.1'
+    Assert-Returns -Label 'WINGET matching manifest: required' -Actual $wingetOk.Required -Expected $true
+    Assert-Returns -Label 'WINGET matching manifest: passes' -Actual $wingetOk.Ok -Expected $true
+    Assert-Returns -Label 'WINGET matching manifest: no issues' -Actual $wingetOk.Issues.Count -Expected 0
+
+    # No directory at all — the exact v4.17.x failure.
+    $wingetMissing = Test-ReleaseWingetManifest -RepoRoot $script:WingetTempRoot -Version '9.9.2'
+    Assert-Returns -Label 'WINGET missing directory: fails' -Actual $wingetMissing.Ok -Expected $false
+    Assert-Match -Label 'WINGET missing directory: names the version' `
+        -Haystack ($wingetMissing.Issues -join ' ') -Pattern ([regex]::Escape('No winget manifest for 9.9.2'))
+    Assert-Match -Label 'WINGET missing directory: says how to fix it' `
+        -Haystack ($wingetMissing.Issues -join ' ') -Pattern ([regex]::Escape("Copy the previous version's directory"))
+
+    # Half-copied directory: one of the four files never made it.
+    New-WingetManifestFixture -Version '9.9.3' -SkipFile 'Browser4.locale.zh-CN.yaml'
+    $wingetHalf = Test-ReleaseWingetManifest -RepoRoot $script:WingetTempRoot -Version '9.9.3'
+    Assert-Returns -Label 'WINGET missing file: fails' -Actual $wingetHalf.Ok -Expected $false
+    Assert-Match -Label 'WINGET missing file: is named in the issue' `
+        -Haystack ($wingetHalf.Issues -join ' ') -Pattern ([regex]::Escape('Browser4.locale.zh-CN.yaml'))
+
+    # Copied directory, PackageVersion left behind.
+    New-WingetManifestFixture -Version '9.9.4' -PackageVersion '9.9.3'
+    $wingetPv = Test-ReleaseWingetManifest -RepoRoot $script:WingetTempRoot -Version '9.9.4'
+    Assert-Returns -Label 'WINGET stale PackageVersion: fails' -Actual $wingetPv.Ok -Expected $false
+    Assert-Match -Label 'WINGET stale PackageVersion: is reported' `
+        -Haystack ($wingetPv.Issues -join ' ') -Pattern ([regex]::Escape('PackageVersion is not 9.9.4'))
+
+    # Copied directory, InstallerUrl left behind (release.yml stamps the hash of
+    # the asset at this URL, so a stale URL silently points winget elsewhere).
+    New-WingetManifestFixture -Version '9.9.5' -InstallerUrlVersion '9.9.4'
+    $wingetUrl = Test-ReleaseWingetManifest -RepoRoot $script:WingetTempRoot -Version '9.9.5'
+    Assert-Returns -Label 'WINGET stale InstallerUrl: fails' -Actual $wingetUrl.Ok -Expected $false
+    Assert-Match -Label 'WINGET stale InstallerUrl: is reported' `
+        -Haystack ($wingetUrl.Issues -join ' ') -Pattern 'InstallerUrl must be'
+
+    # Prereleases skip the installer job entirely, so they must not be gated.
+    $wingetRc = Test-ReleaseWingetManifest -RepoRoot $script:WingetTempRoot -Version '9.9.6-rc.1'
+    Assert-Returns -Label 'WINGET prerelease: not required' -Actual $wingetRc.Required -Expected $false
+    Assert-Returns -Label 'WINGET prerelease: passes without a directory' -Actual $wingetRc.Ok -Expected $true
+    $wingetAlpha = Test-ReleaseWingetManifest -RepoRoot $script:WingetTempRoot -Version '9.9.7-alpha.2'
+    Assert-Returns -Label 'WINGET alpha: not required' -Actual $wingetAlpha.Required -Expected $false
+
+    # The real repo: the version about to be released must already carry its
+    # manifest. This is the assertion that would have stopped v4.17.4.
+    $repoRootForWinget = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $ScriptDir))
+    $versionFile = Join-Path $repoRootForWinget 'VERSION'
+    Assert-Returns -Label 'WINGET repo: VERSION exists' -Actual (Test-Path -LiteralPath $versionFile) -Expected $true
+    if (Test-Path -LiteralPath $versionFile) {
+        $repoVersion = (Get-Content -LiteralPath $versionFile -Raw).Trim() -replace '-SNAPSHOT$', ''
+        $repoWinget = Test-ReleaseWingetManifest -RepoRoot $repoRootForWinget -Version $repoVersion
+        if ($repoWinget.Required) {
+            Assert-Returns -Label "WINGET repo: manifest committed for v$repoVersion" `
+                -Actual $repoWinget.Ok -Expected $true `
+                -Description ($repoWinget.Issues -join '; ')
+        } else {
+            Write-Host "    (skipped — v$repoVersion is a prerelease)" -ForegroundColor DarkGray
+        }
+    }
+
+    # The gate must actually block: -Apply has to abort, and dry-run has to warn
+    # instead of pretending a manifest-less release would work.
+    Assert-Match -Label 'WINGET script: -Apply refuses to tag without a manifest' `
+        -Haystack $scriptText -Pattern 'Refusing to tag'
+    Assert-Match -Label 'WINGET script: dry-run warns and continues' `
+        -Haystack $scriptText -Pattern 'a real release \(-Apply\) would abort here'
+    Assert-Match -Label 'WINGET script: gate runs before the tag is created' `
+        -Haystack $scriptText -Pattern '(?s)\$wingetCheck = Test-ReleaseWingetManifest.*git tag -a'
+    Assert-Match -Label 'WINGET README: documents the manifest prerequisite' `
+        -Haystack $readmeText -Pattern 'winget manifest'
+}
+finally {
+    Remove-Item -Path $script:WingetTempRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
 
 # ===================================================================
 # Summary

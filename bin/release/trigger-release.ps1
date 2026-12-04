@@ -167,6 +167,88 @@ function Confirm-Step {
     return Read-Host $Prompt
 }
 
+function Test-ReleaseWingetManifest {
+    <#
+    .SYNOPSIS
+        Validate the winget manifest that release.yml stamps for this version.
+
+    .DESCRIPTION
+        release.yml's "Stamp winget installer hash" step hard-fails when
+        cli/browser4-launcher/installer/winget/Browser4/<version>/ is missing or
+        its PackageVersion/InstallerUrl do not match the tag.  That failure only
+        surfaces ~30 minutes into the run, after the tag is pushed and
+        browser4-cli is already on npm (v4.17.1-v4.17.4 all shipped that way),
+        so the same check has to run before the tag exists.
+
+        Prerelease versions (-rc.N / -alpha.N / -beta.N) skip the installer job
+        entirely, so they need no manifest.
+
+    .OUTPUTS
+        PSCustomObject with Required, Ok and Issues. Required is $false for
+        prereleases; Ok is $false when the manifest is missing or stale.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [Parameter(Mandatory = $true)][string]$Version
+    )
+
+    $result = [pscustomobject]@{
+        Required = $true
+        Ok       = $true
+        Issues   = [System.Collections.Generic.List[string]]::new()
+    }
+
+    if ($Version -match '-') {
+        $result.Required = $false
+        return $result
+    }
+
+    $relDir = "cli/browser4-launcher/installer/winget/Browser4/$Version"
+    $dir = Join-Path $RepoRoot $relDir
+
+    # The three required manifest files plus the optional zh-CN locale — the
+    # workflow zips and stamps the whole directory, so a half-copied one would
+    # publish a broken winget submission.
+    $files = @(
+        'Browser4.yaml',
+        'Browser4.installer.yaml',
+        'Browser4.locale.en-US.yaml',
+        'Browser4.locale.zh-CN.yaml'
+    )
+
+    $missing = @($files | Where-Object { -not (Test-Path -LiteralPath (Join-Path $dir $_)) })
+    if ($missing.Count -gt 0) {
+        $result.Ok = $false
+        $result.Issues.Add(
+            "No winget manifest for $Version ($relDir): missing $($missing -join ', '). " +
+            "Copy the previous version's directory there and update PackageVersion in all four files " +
+            "plus InstallerUrl in Browser4.installer.yaml."
+        )
+        return $result
+    }
+
+    $escaped = [regex]::Escape($Version)
+    foreach ($file in $files) {
+        $path = Join-Path $dir $file
+        $text = Get-Content -LiteralPath $path -Raw
+        if ($text -notmatch "(?m)^PackageVersion:\s*$escaped\s*$") {
+            $result.Ok = $false
+            $result.Issues.Add("$relDir/${file}: PackageVersion is not $Version.")
+        }
+    }
+
+    $installerText = Get-Content -LiteralPath (Join-Path $dir 'Browser4.installer.yaml') -Raw
+    $expectedUrl = "https://github.com/platonai/Browser4/releases/download/v$Version/Browser4-Setup-$Version-x64.exe"
+    if ($installerText -notmatch "(?m)^\s*InstallerUrl:\s*$([regex]::Escape($expectedUrl))\s*$") {
+        $result.Ok = $false
+        $result.Issues.Add(
+            "$relDir/Browser4.installer.yaml: InstallerUrl must be $expectedUrl."
+        )
+    }
+
+    return $result
+}
+
 # Import common utility script
 . (Join-Path $repoRoot "bin" "common" "Util.ps1")
 
@@ -419,6 +501,35 @@ if ($parseOk) {
         }
         Write-Host "Proceeding despite version issues..."
     }
+}
+
+# ═══════════════════════════════════════════════════════════════════
+# Winget manifest gate — the Windows installer ships with every stable
+# release, and release.yml's "Stamp winget installer hash" step throws when
+# the manifest for this version is missing or stale.  That failure lands
+# after the tag is pushed and browser4-cli is already on npm (v4.17.1,
+# v4.17.2, v4.17.3 and v4.17.4 all needed a second run because of it), so it
+# must be caught here — before anything is pushed.
+#
+# Dry-run : warn and continue (preview mode stays read-only and friendly).
+# -Apply  : hard-fail — a manifest-less tag can only produce a failed release.
+# ═══════════════════════════════════════════════════════════════════
+$wingetCheck = Test-ReleaseWingetManifest -RepoRoot $repoRoot -Version $version
+if ($wingetCheck.Required -and -not $wingetCheck.Ok) {
+    Write-Host ""
+    Write-Warning "Winget manifest check failed for v${version}:"
+    foreach ($issue in $wingetCheck.Issues) {
+        Write-Host "  - $issue" -ForegroundColor Yellow
+    }
+    Write-Host ""
+    if ($isDryRun) {
+        Write-Warning "Dry run continues; a real release (-Apply) would abort here — release.yml cannot stamp a missing winget manifest."
+    } else {
+        Write-Error "Refusing to tag v${version}: release.yml's 'Stamp winget installer hash' step would fail ~30 minutes in, after the tag and the npm publish. Add the manifest and re-run."
+        exit 1
+    }
+} elseif ($wingetCheck.Required) {
+    Write-Host "[OK] Winget manifest present for v$version" -ForegroundColor Green
 }
 
 # ═══════════════════════════════════════════════════════════════════
