@@ -406,6 +406,6 @@ b4.run("-s weibo fill e12 '…'")
 | P1 | 授权规则的运行时校验 | `AUTH_UNVERIFIED`/`AUTH_INSUFFICIENT` 已可产出（`requireLogin`/`--require-login`，strict 拒绝）；「任务不需要登录却选 `AUTH=🟡` 浏览器」的 ownership 运行时拒绝仍需任务需求输入 |
 | P1 | 跨任务按通道统计 | 事件已落分片，但无聚合查询；要新接口或离线 rollup |
 | P1 | `reuse` 的「无浏览器执行模式」 | `reuse` 解锁后首条 `goto` 仍会惰性拉起 headless Chrome |
-| P1 | 域名级登录验证引擎（L0–L2） | ✅ L0/L1/L2 已实现（`auth check`、`selectChannel.requireLogin`、strict）；核心真实 Chrome e2e 6 场景 + CLI 全链路 e2e 通过；`browser.login.probe.*` 配置与每 host 限流已实现；agent `selectChannel` 的 LLM 全链路 e2e 待补 |
+| P1 | 域名级登录验证引擎（L0–L2） | ✅ L0/L1/L2 已实现（`auth check`、`selectChannel.requireLogin`、strict）；核心/CLI/agent 真实浏览器 e2e 通过；`browser.login.probe.*` 配置与每 host 限流已实现 |
 | P2 | Lease / 并发控制、多 Session（Browser Resource Set） | 策略 §5 / §8，尚未实现 |
 | — | 其它 | `AUTH_UNVERIFIED` 已产出；`skill.summarize` 永远不在 SSE 白名单内（终态后产生，设计使然） |

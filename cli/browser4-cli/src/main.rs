@@ -16753,6 +16753,24 @@ fn workspace_override_of(tool_params: &Value) -> Option<&str> {
 /// every mode). Only `true` is forwarded -- an
 /// absent key keeps the backend's server-wide policy, so the rails can never be
 /// removed by omission.
+/// Forward the task-level login requirement into the `command.run` payload.
+///
+/// Only a non-blank URL is forwarded (an absent key means the task declared no
+/// login dependency); `strictLogin` is a pure opt-in flag.
+fn apply_task_login_requirement(extra: &mut Value, tool_params: &Value) {
+    if let Some(required) = tool_params
+        .get("requireLogin")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        extra["requireLogin"] = json!(required);
+    }
+    if tool_params.get("strictLogin").and_then(|v| v.as_bool()) == Some(true) {
+        extra["strictLogin"] = json!(true);
+    }
+}
+
 fn apply_unrestricted(extra: &mut Value, unrestricted: bool) {
     if unrestricted {
         extra["unrestricted"] = json!(true);
@@ -16985,6 +17003,9 @@ async fn handle_agent_run(
     if let Some(effort) = tool_params.get("reasoningEffort").and_then(|v| v.as_str()) {
         extra["reasoningEffort"] = json!(effort);
     }
+    // Task-level login requirement: `extra` is the command.run payload the CLI builds
+    // itself, so forwarding it only in the tool_params map was not enough.
+    apply_task_login_requirement(&mut extra, tool_params);
     let task_id = submit_agent_task(client, base_url, &task, extra).await?;
 
     // Say which session the task was bound to.  A silent submission is exactly
@@ -46455,6 +46476,26 @@ linkGroups:
             build_agent_run_extra("cli", None, false, false, false, None, None, None, None);
         apply_unrestricted(&mut absent, false);
         assert!(absent.get("unrestricted").is_none(), "got {absent}");
+    }
+
+    /// The task-level login requirement rides the `command.run` payload; a blank URL
+    /// is not a requirement and must not produce a key.
+    #[test]
+    fn apply_task_login_requirement_forwards_url_and_strict_flag() {
+        let mut extra =
+            build_agent_run_extra("cli", None, false, false, false, None, None, None, None);
+        apply_task_login_requirement(
+            &mut extra,
+            &json!({"requireLogin": " https://x.com/home ", "strictLogin": true}),
+        );
+        assert_eq!(extra["requireLogin"], json!("https://x.com/home"));
+        assert_eq!(extra["strictLogin"], json!(true));
+
+        let mut absent =
+            build_agent_run_extra("cli", None, false, false, false, None, None, None, None);
+        apply_task_login_requirement(&mut absent, &json!({"requireLogin": "   "}));
+        assert!(absent.get("requireLogin").is_none(), "got {absent}");
+        assert!(absent.get("strictLogin").is_none(), "got {absent}");
     }
 
     #[test]

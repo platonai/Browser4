@@ -269,3 +269,81 @@ pub(super) fn test_agent_run_mock_llm_failure_then_recovery(ctx: &mut E2ECtx) {
         result.stdout
     );
 }
+
+/// Task-level `--require-login` through the real agent loop: a scripted model calls
+/// `b4.selectChannel(reuse)` while the session is already on the signed-in fixture.
+/// The backend must run the L0 auth check, emit `browser.channel.selected` with
+/// `login.verdict=verified`, and only then let `b4.run` through.
+pub(super) fn test_agent_run_mock_llm_select_channel_require_login(ctx: &mut E2ECtx) {
+    reset_cli_artifacts(ctx);
+    let scenario = "test_e2e_agent_run_mock_llm_select_channel_require_login";
+    let signed_in = format!("{}/site-auth-in.html", ctx.fixture_base_url);
+
+    // The gate needs an already-bound page for L0; the CLI session opened by `goto`
+    // is the same session `agent run` then uses.
+    let goto = run_command(ctx, &["goto", &signed_in]);
+    assert!(goto.exit_code == 0, "goto failed:\n{}\n{}", goto.stdout, goto.stderr);
+
+    write_file_backed_llm_responses(
+        ctx,
+        scenario,
+        &[
+            // The first model response is consumed by task titling, not by a tool round.
+            r#"{"text":"Browser channel and page title"}"#,
+            r#"{"text":"selecting the bound channel","toolCalls":[{"id":"c1","name":"b4_selectChannel","arguments":{"command":"reuse","reason":"the task's bound page is already signed in"}}]}"#,
+            r#"{"text":"channel selected; reading the page","toolCalls":[{"id":"c2","name":"b4_run","arguments":{"args":"snapshot --stdout"}}]}"#,
+            r#"{"text":"work done, finalizing"}"#,
+            r#"{"text":"selected the signed-in channel and read the page"}"#,
+        ],
+    );
+
+    let result = run_command(
+        ctx,
+        &[
+            "agent",
+            "run",
+            "Read the page title. First choose the browser channel.",
+            "--require-login",
+            &signed_in,
+            "--follow",
+            "--ndjson",
+        ],
+    );
+    assert!(
+        result.exit_code == 0,
+        "agent run failed:\nstdout:\n{}\nstderr:\n{}",
+        result.stdout,
+        result.stderr
+    );
+
+    let mut selected: Option<serde_json::Value> = None;
+    let mut selection_call = false;
+    for line in result.stdout.lines().filter(|line| !line.trim().is_empty()) {
+        let value: serde_json::Value = serde_json::from_str(line).unwrap_or_else(|error| {
+            panic!("agent --ndjson emitted a non-JSON line ({error}): {line}")
+        });
+        match value.get("type").and_then(|v| v.as_str()) {
+            Some("browser.channel.selected") => selected = Some(value),
+            Some("tool.call") => {
+                let tool = value.get("tool").and_then(|v| v.as_str()).unwrap_or_default();
+                if tool.contains("selectChannel") {
+                    selection_call = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    assert!(selection_call, "the model's selectChannel call must stream:\n{}", result.stdout);
+    let event = selected.unwrap_or_else(|| {
+        panic!("browser.channel.selected must reach --ndjson:\n{}", result.stdout)
+    });
+    assert_eq!(
+        event["detail"]["login"]["verdict"], "verified",
+        "the task-level require-login must be applied by selectChannel: {event}"
+    );
+    assert_eq!(
+        event["detail"]["login"]["level"], "L0",
+        "the bound signed-in page is the L0 evidence: {event}"
+    );
+}

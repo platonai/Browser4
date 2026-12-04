@@ -4,8 +4,8 @@
 > `selectChannel(requireLogin=…)` 与任务级 `agent run --require-login` 产出
 > `AUTH_UNVERIFIED`/`AUTH_INSUFFICIENT`，`--strict-login` 拒绝未验证的解锁；门禁/缓存/测试）。
 > L2 默认关闭且必须显式 `--probe-url`；核心引擎的真实 Chrome e2e 已补（6 场景）；`browser.login.*`
-> 配置与每 host 限流已实现；核心/CLI 真实浏览器 e2e 已补（CLI 需重建 bundle）；agent
-> `selectChannel` 全链路 e2e 待补。日期：2026-12-03；
+> 配置与每 host 限流已实现；核心/CLI/agent 真实浏览器 e2e 均已补（CLI/agent 需重建 bundle）。
+> 日期：2026-12-03；
 > 范围：`auth check` 与登录态判定引擎。
 > 前作：`docs-dev/copilot/agent-browser-channel-selection.md` §6（旧版 L0–L3 方案，字段与接口已随 4.17.x 合并变化）。
 > 本文取代其实现细节，保留“低干扰优先、证据分级、unknown 不折叠”的原则。
@@ -320,7 +320,7 @@ L2 仍需显式 `--probe-url`；配置不会替任务挑探针 URL。`browser.lo
 | 控制器 | `boundDriver == null` → `unknown/no-browser-bound` 且不触发 `getOrCreateBoundDriver`；有 driver → 结果；extension relay 的 `LinkedHashMap` cookie 形状不抛 `ClassCastException` |
 | CLI | `auth check` 命令映射/参数校验/退出码/人读+`--json`；选择前门禁放行 `auth check`，其它 `auth` 子命令仍拒；L2 same-origin 校验 |
 | 夹具 | 已加 `site-auth-in.html`（logout）、`site-auth-out.html`（登录表单）、`site-auth-probe.html`（中性 + noise cookie）、`site-auth-api-me.json`（200 探针）；CLI 夹具服务器已注册这些路由 |
-| e2e | 核心：`LoginStateVerifierE2ETest`（本地 HttpServer + 真实 Chrome，L0/L1/L2 200/401/redirect，6 场景）。CLI 全链路：`test_e2e_auth_check_login_verification`（真实 bundle/backend/Chrome：L0 verified、L0 absent、L2 happy，`Basic`，实测约 29 s，需先重建 runtime bundle）。agent `selectChannel` 的 LLM 全链路仍待补 |
+| e2e | 核心：`LoginStateVerifierE2ETest`（本地 HttpServer + 真实 Chrome，L0/L1/L2 200/401/redirect，6 场景）。CLI 全链路：`test_e2e_auth_check_login_verification`（真实 bundle/backend/Chrome：L0 verified、L0 absent、L2 happy）。agent 全链路：`test_e2e_agent_run_mock_llm_select_channel_require_login`（file-backed LLM + 真实 backend/Chrome，断言 `browser.channel.selected` 的 `login.verdict=verified/L0`）。两个 CLI 场景均需先重建 runtime bundle |
 | 性能 | L0 <50 ms、L1 <100 ms、L2 <3.5 s；验证前后页面 URL 不变 |
 
 ## 12. 分阶段落地
@@ -328,7 +328,7 @@ L2 仍需显式 `--probe-url`；配置不会替任务挑探针 URL。`browser.lo
 | 阶段 | 内容 | 风险 |
 |---|---|---|
 | P1 | L0+L1 纯分类器 + `LoginStateVerifier` + 控制器 no-launch 路径 + `auth check` CLI/MCP + 门禁白名单 + 缓存 + 单测 | 低：零网络、不导航 |
-| P2 | L2 opt-in + 缓存（已完成）；核心引擎真实 Chrome e2e（6 场景）与 CLI 全链路 e2e 已补；`browser.login.probe.*` 配置与每 host 限流已实现；agent `selectChannel` 全链路 e2e 待补 | 中：站点侧一次 GET |
+| P2 | L2 opt-in + 缓存（已完成）；核心/CLI/agent 真实 e2e 已补；`browser.login.probe.*` 配置与每 host 限流已实现 | 中：站点侧一次 GET |
 | P3 | `selectChannel.requireLogin` + 任务级 `agent run --require-login` + `--strict-login` 拒绝 + login 证据写入决策记录 + `AUTH_UNVERIFIED`/`AUTH_INSUFFICIENT`（已完成） | 中：需要任务需求输入 |
 | P4 | L3 任务内 `landed_on_login_wall` 回写；按 host 适配器 | 低 |
 
