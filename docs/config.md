@@ -1516,6 +1516,21 @@ enough for the download phase (for example `--timeout 300`), or lower
 
 ---
 
+## 🔐 Login Verification (`auth check`)
+
+`auth check` is read-only: L0 scans the open page, L1 reads cookie metadata, and L2 performs
+one opt-in same-origin `GET` only when `--probe-url` is given. These properties tune the L2
+probe; none of them turns L2 on by itself.
+
+| Property | Default | Meaning |
+|---|---|---|
+| `browser.login.probe.enabled` | `true` | Server-side kill switch for active probes. `false` returns `unknown` with a `probe-disabled` note. |
+| `browser.login.probe.timeoutMs` | `3000` | Page-side `fetch` timeout (clamped to 250–30000 ms). |
+| `browser.login.probe.minIntervalSeconds` | `30` | Per-host cool-down shared by requests; `0` disables it. A limited probe returns `unknown` with `probe-rate-limited`, never `absent`. |
+
+The result cache is separate: a fresh measurement is reused for its TTL, and `--refresh`
+bypasses it. A rate-limited result has TTL 0, so it is not cached as if it were a measurement.
+
 ## 🔎 Troubleshooting
 
 ### "I configured `OPENAI_*` (or DeepInfra / vLLM / DashScope) but requests still go to DeepSeek"

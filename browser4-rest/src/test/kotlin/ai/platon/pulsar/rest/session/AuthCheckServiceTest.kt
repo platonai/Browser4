@@ -5,6 +5,7 @@ import ai.platon.pulsar.chrome.LoginCheckRequest
 import ai.platon.pulsar.chrome.LoginVerdict
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -52,6 +53,22 @@ class AuthCheckServiceTest {
             }
         }
         assertTrue(error.message.orEmpty().contains("Session not found"))
+    }
+
+    @Test
+    @DisplayName("the cache identity separates two pages on the same host")
+    fun cacheIdentityIncludesTheTargetUrl() {
+        val home = LoginCheckRequest("https://x.com/home")
+        val login = LoginCheckRequest("https://x.com/login")
+
+        assertNotEquals(
+            AuthCheckService.cacheKey("s-1", "driver-1", home),
+            AuthCheckService.cacheKey("s-1", "driver-1", login),
+        )
+        assertEquals(
+            AuthCheckService.cacheKey("s-1", "driver-1", home),
+            AuthCheckService.cacheKey("s-1", "driver-1", LoginCheckRequest("https://x.com/home")),
+        )
     }
 
     @Test

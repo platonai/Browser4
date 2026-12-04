@@ -134,6 +134,10 @@ A strict binding has already happened, so `close` before choosing another channe
 
 Task-level equivalents: `agent run --require-login <url>` and `--strict-login`.
 
+Server-side L2 knobs: `browser.login.probe.enabled` (kill switch), `browser.login.probe.timeoutMs`
+(default 3000), and `browser.login.probe.minIntervalSeconds` (per-host cool-down, default 30; `0`
+disables). A limited or disabled probe is `unknown`, never `absent`.
+
 ## Flags
 
 | Flag | Meaning |

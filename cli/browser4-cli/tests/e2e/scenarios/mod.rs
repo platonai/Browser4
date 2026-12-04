@@ -106,6 +106,19 @@ impl ScenarioDef {
 
 pub(crate) const SCENARIOS: &[ScenarioDef] = &[
     ScenarioDef {
+        name: "test_e2e_auth_check_login_verification",
+        short_name: "test_auth_check_login_verification",
+        requires_browser4: true,
+        restart_browser4: false,
+        test_count: 1,
+        test_fn: browser::test_auth_check_login_verification,
+        group: Some("auth"),
+        level: ScenarioLevel::Basic,
+        exclude_by_default: false,
+        exclusion_reason: None,
+        estimated_duration_ms: Some(25_000),
+    },
+    ScenarioDef {
         name: "test_e2e_session_lifecycle",
         short_name: "test_session_lifecycle",
         requires_browser4: true,

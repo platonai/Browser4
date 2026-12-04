@@ -137,6 +137,46 @@ class Browser4LoginProbe(private val driver: Browser4WebDriver) : LoginProbeSour
 }
 
 /**
+ * Policy for the opt-in L2 active probe.
+ *
+ * L2 stays opt-in through the explicit `probeUrl`; [enabled] is the server-side kill switch,
+ * [timeoutMs] bounds the page-side fetch, and [minIntervalMs] is the per-host cool-down so a
+ * task loop cannot hammer one site with login probes.
+ */
+data class LoginProbePolicy(
+    val enabled: Boolean = true,
+    val timeoutMs: Long = PROBE_TIMEOUT_MS,
+    val minIntervalMs: Long = 30_000L,
+)
+
+/**
+ * Per-host cool-down for L2.
+ *
+ * A probe is a real request from the user's logged-in session, so it is rate-limited by host,
+ * not by task: two tasks checking the same site share the cool-down. [minIntervalMs] 0 disables
+ * the limit.
+ */
+class LoginProbeRateLimiter {
+    private val lastProbeAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    fun tryAcquire(host: String, now: Long, minIntervalMs: Long): Boolean {
+        if (minIntervalMs <= 0) return true
+        var allowed = false
+        lastProbeAt.compute(host) { _, previous ->
+            if (previous == null || now - previous >= minIntervalMs) {
+                allowed = true
+                now
+            } else {
+                previous
+            }
+        }
+        return allowed
+    }
+
+    fun reset() = lastProbeAt.clear()
+}
+
+/**
  * Read-only login-state verification: L0 (already-open page) then L1 (cookie metadata).
  *
  * The verifier never navigates, reloads, clicks, submits a form or reads a cookie value.
@@ -146,6 +186,8 @@ class Browser4LoginProbe(private val driver: Browser4WebDriver) : LoginProbeSour
 class LoginStateVerifier(
     private val source: LoginProbeSource,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val probePolicy: LoginProbePolicy = LoginProbePolicy(),
+    private val probeRateLimiter: LoginProbeRateLimiter = LoginProbeRateLimiter(),
 ) {
 
     suspend fun check(request: LoginCheckRequest): LoginCheckResult {
@@ -293,8 +335,30 @@ class LoginStateVerifier(
                 15,
             )
         }
+        if (!probePolicy.enabled) {
+            return LoginVerification(
+                LoginVerdict.UNKNOWN,
+                LoginConfidence.LOW,
+                LoginLevel.L2,
+                emptyList(),
+                "probe-disabled: active login probes are disabled by browser.login.probe.enabled=false",
+                0,
+            )
+        }
+        if (!probeRateLimiter.tryAcquire(target.host, clock(), probePolicy.minIntervalMs)) {
+            return LoginVerification(
+                LoginVerdict.UNKNOWN,
+                LoginConfidence.LOW,
+                LoginLevel.L2,
+                emptyList(),
+                "probe-rate-limited: another probe for ${target.host} ran less than " +
+                    "${probePolicy.minIntervalMs / 1000}s ago",
+                0,
+            )
+        }
         val raw = try {
-            source.evaluateAwaitingPromise(buildProbeJs(probeUrl.toASCIIString(), PROBE_TIMEOUT_MS))
+            val timeoutMs = probePolicy.timeoutMs.coerceIn(250L, 30_000L)
+            source.evaluateAwaitingPromise(buildProbeJs(probeUrl.toASCIIString(), timeoutMs))
                 ?.toString()
         } catch (e: Throwable) {
             return LoginVerification(

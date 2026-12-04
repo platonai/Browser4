@@ -6132,3 +6132,85 @@ pub(super) fn test_channel_variants(ctx: &mut E2ECtx) {
 
     eprintln!("[test_channel_variants] done. Tested {} channel(s).", available.len());
 }
+
+// ---------------------------------------------------------------------------
+// auth check: L0/L2 against the fixture server through the real backend
+// ---------------------------------------------------------------------------
+
+/// The login verifier is read-only by contract; this exercises the real
+/// CLI -> backend -> bound Chrome path, including the page-side L2 fetch.
+pub(super) fn test_auth_check_login_verification(ctx: &mut E2ECtx) {
+    reset_cli_artifacts(ctx);
+
+    let signed_in = format!("{}/site-auth-in.html", ctx.fixture_base_url);
+    let goto = run_command(ctx, &["goto", &signed_in]);
+    assert!(
+        goto.exit_code == 0,
+        "goto signed-in fixture failed:\n{}\n{}",
+        goto.stdout,
+        goto.stderr
+    );
+    let l0 = run_command(
+        ctx,
+        &["auth", "check", "--url", &signed_in, "--level", "l0"],
+    );
+    let l0_text = format!("{}\n{}", l0.stdout, l0.stderr);
+    assert!(
+        l0.exit_code == 0,
+        "auth check L0 failed:\n{l0_text}"
+    );
+    let l0_lower = l0_text.to_lowercase();
+    assert!(
+        l0_lower.contains("verified"),
+        "the signed-in fixture must verify at L0:\n{l0_text}"
+    );
+    assert!(
+        l0_lower.contains("l0"),
+        "the result must name L0:\n{l0_text}"
+    );
+
+    let signed_out = format!("{}/site-auth-out.html", ctx.fixture_base_url);
+    let goto = run_command(ctx, &["goto", &signed_out]);
+    assert!(goto.exit_code == 0, "goto signed-out fixture failed:\n{}", goto.stderr);
+    let absent = run_command(
+        ctx,
+        &["auth", "check", "--url", &signed_out, "--level", "l0"],
+    );
+    let absent_text = format!("{}\n{}", absent.stdout, absent.stderr);
+    assert!(
+        absent.exit_code == 0,
+        "auth check on the login wall failed:\n{absent_text}"
+    );
+    assert!(
+        absent_text.to_lowercase().contains("absent"),
+        "the login wall must be absent, not unknown:\n{absent_text}"
+    );
+
+    let probe_page = format!("{}/site-auth-probe.html", ctx.fixture_base_url);
+    let goto = run_command(ctx, &["goto", &probe_page]);
+    assert!(goto.exit_code == 0, "goto probe fixture failed:\n{}", goto.stderr);
+    let l2 = run_command(
+        ctx,
+        &[
+            "auth",
+            "check",
+            "--url",
+            &probe_page,
+            "--level",
+            "l2",
+            "--probe-url",
+            "/site-auth-api-me.json",
+        ],
+    );
+    let l2_text = format!("{}\n{}", l2.stdout, l2.stderr);
+    assert!(l2.exit_code == 0, "auth check L2 failed:\n{l2_text}");
+    let l2_lower = l2_text.to_lowercase();
+    assert!(
+        l2_lower.contains("verified") && l2_lower.contains("high"),
+        "the 2xx probe must verify at high confidence:\n{l2_text}"
+    );
+    assert!(
+        l2_lower.contains("l2"),
+        "the result must name L2:\n{l2_text}"
+    );
+}

@@ -28,6 +28,8 @@ class LoginStateVerifierTest {
         var probeFailure: Throwable? = null,
     ) : LoginProbeSource {
         var cookieReads = 0
+        var probeReads = 0
+        var lastProbeExpression: String? = null
 
         override suspend fun currentUrl(): String? = pageUrl
 
@@ -40,6 +42,8 @@ class LoginStateVerifierTest {
         }
 
         override suspend fun evaluateAwaitingPromise(expression: String): Any? {
+            probeReads++
+            lastProbeExpression = expression
             probeFailure?.let { throw it }
             return probeAnswer
         }
@@ -208,6 +212,68 @@ class LoginStateVerifierTest {
         assertEquals(LoginLevel.L2, result.level)
         assertEquals(listOf(LoginLevel.L0, LoginLevel.L1, LoginLevel.L2), result.levelsRun)
         assertTrue(result.evidence.any { it.kind == "fetch" && it.fields["status"] == 200 })
+    }
+
+    @Test
+    @DisplayName("the per-host probe cool-down returns unknown, not absent")
+    fun probeRateLimitReturnsUnknown() = runBlocking {
+        val source = FakeSource(cookies = listOf(cookie()), probeAnswer = "1|200|basic|0")
+        var now = 1_000L
+        val verifier = LoginStateVerifier(
+            source,
+            clock = { now },
+            probePolicy = LoginProbePolicy(minIntervalMs = 60_000L),
+            probeRateLimiter = LoginProbeRateLimiter(),
+        )
+        val request = LoginCheckRequest("https://x.com/home", "l2", probeUrl = "/api/me")
+
+        assertEquals(LoginVerdict.VERIFIED, verifier.check(request).verdict)
+        assertEquals(1, source.probeReads)
+
+        now += 1_000L
+        val limited = verifier.check(request)
+        assertEquals(LoginVerdict.UNKNOWN, limited.verdict)
+        assertTrue(limited.notes.orEmpty().contains("probe-rate-limited"), limited.notes)
+        assertEquals(1, source.probeReads, "a rate-limited probe must not reach the page")
+
+        now += 60_000L
+        assertEquals(LoginVerdict.VERIFIED, verifier.check(request).verdict)
+        assertEquals(2, source.probeReads)
+    }
+
+    @Test
+    @DisplayName("disabling active probes returns unknown without a page request")
+    fun disabledProbeReturnsUnknown() = runBlocking {
+        val source = FakeSource(cookies = listOf(cookie()))
+        val verifier = LoginStateVerifier(
+            source,
+            probePolicy = LoginProbePolicy(enabled = false),
+        )
+
+        val result = verifier.check(
+            LoginCheckRequest("https://x.com/home", "l2", probeUrl = "/api/me"),
+        )
+
+        assertEquals(LoginVerdict.UNKNOWN, result.verdict)
+        assertTrue(result.notes.orEmpty().contains("probe-disabled"), result.notes)
+        assertEquals(0, source.probeReads)
+    }
+
+    @Test
+    @DisplayName("the probe timeout comes from the policy")
+    fun probeTimeoutComesFromThePolicy() = runBlocking {
+        val source = FakeSource(cookies = listOf(cookie()))
+        val verifier = LoginStateVerifier(
+            source,
+            probePolicy = LoginProbePolicy(timeoutMs = 1_500L),
+        )
+
+        verifier.check(LoginCheckRequest("https://x.com/home", "l2", probeUrl = "/api/me"))
+
+        assertTrue(
+            source.lastProbeExpression.orEmpty().contains("1500"),
+            source.lastProbeExpression,
+        )
     }
 
     @Test

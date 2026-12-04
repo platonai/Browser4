@@ -3,8 +3,9 @@
 > 状态：**P1+P2+P3 已实现**（L0/L1/L2 判定器、`auth check` CLI/MCP、controller no-launch、
 > `selectChannel(requireLogin=…)` 与任务级 `agent run --require-login` 产出
 > `AUTH_UNVERIFIED`/`AUTH_INSUFFICIENT`，`--strict-login` 拒绝未验证的解锁；门禁/缓存/测试）。
-> L2 默认关闭且必须显式 `--probe-url`；核心引擎的真实 Chrome e2e 已补（6 场景）；配置项、
-> CLI/agent 全链路 e2e 与每 host 限流待补。日期：2026-12-03；
+> L2 默认关闭且必须显式 `--probe-url`；核心引擎的真实 Chrome e2e 已补（6 场景）；`browser.login.*`
+> 配置与每 host 限流已实现；核心/CLI 真实浏览器 e2e 已补（CLI 需重建 bundle）；agent
+> `selectChannel` 全链路 e2e 待补。日期：2026-12-03；
 > 范围：`auth check` 与登录态判定引擎。
 > 前作：`docs-dev/copilot/agent-browser-channel-selection.md` §6（旧版 L0–L3 方案，字段与接口已随 4.17.x 合并变化）。
 > 本文取代其实现细节，保留“低干扰优先、证据分级、unknown 不折叠”的原则。
@@ -15,7 +16,7 @@
 |---|---|---|
 | 级别顺序 | L0 已打开页面的被动信号 → L1 cookie 罐元数据 → L2 同源主动 GET | 沿用旧 §6 顺序；先看页面，避免一上来就读 cookie；L2 有站点侧请求，必须最后 |
 | 命令 | `auth check --url <url>`（内部 `auth-check`，MCP `browser_auth_check`） | 沿用 backlog 名称；输出统一称 `verdict`，明确它描述**登录态**，不是 `discover` 的 `AUTH`（授权维度） |
-| 默认级别 | `auto`：L0→L1，L2 仅显式 `--probe-url` 或配置允许时 | L2 会发一次 GET，可能计费/触发风控，默认关闭 |
+| 默认级别 | `auto`：L0→L1，L2 仅显式 `--probe-url` 时 | L2 会发一次 GET，可能计费/触发风控，默认关闭 |
 | 置信度上限 | L0/L1 最高 `medium`；`high` 只来自 L2 或明确的复合证据 | cookie 存在 ≠ 有效会话；页面有 logout ≠ 会话未过期 |
 | 无浏览器绑定 | 返回 `unknown / no-browser-bound`，**绝不惰性拉起** | `auth check` 是只读探针；拉起浏览器会违反预检语义 |
 | 与门禁 | `auth check` 加入选择前只读探针；只认 `auth` + `check` 两个 token | 其它 `auth *` 子命令不得借道；门禁解析只看首个 token |
@@ -47,7 +48,7 @@
 2. 不输出 cookie 值、`document.cookie`、localStorage 快照；只输出计数、布尔标志、signal 名称。
 3. 证据不足返回 `unknown`，不得猜成 `absent` 或 `verified`。
 4. 低干扰步骤能定论时不执行更高干扰步骤；`--full` 是显式例外。
-5. L2 不默认开启；没有 `--probe-url`/配置时不发任何网络请求。
+5. L2 不默认开启；没有 `--probe-url` 时不发任何网络请求。
 6. L2 只允许**同源、只读 GET**；不跟随跨域、不带自定义头/body、不把浏览器变成任意 URL 探测工具。
 7. 没有已绑定 driver 时只返回 `unknown / no-browser-bound`，不触发惰性启动。
 
@@ -143,7 +144,7 @@ L1 永远不产出 `verified`。没有 L0 页面时，L1 的 `absent` 就是 `au
 **前提**：
 
 - 有一个同源页面（当前页 host 匹配目标 host 的 origin）；没有则返回 `unknown / no-page-on-host`，**不打开新页面**。
-- 有 `--probe-url`，或配置 `browser.login.fetch_probe.probe_urls.<host>`。
+- 有 `--probe-url`（v1 只支持显式参数，不做 host 映射配置）。
 - 探针 URL 与 `--url` 同源（scheme + host + port 完全一致）；只接受 http(s)，拒绝 userinfo、`javascript:`/`data:`。
 
 **手段**：在页面上下文执行一次 `fetch`：
@@ -168,7 +169,7 @@ async function probe(url, timeoutMs) {
 ```
 
 - 不读 body；不带自定义头/body；不点击、不导航。
-- 单次超时 3000 ms（可配置）；同一 host 默认 60 s 内最多一次（缓存兼限流）。
+- 单次超时 3000 ms（`browser.login.probe.timeoutMs`）；同一 host 默认 30 s 内最多一次（`browser.login.probe.minIntervalSeconds`，0 关闭）。
 
 **判定**：
 
@@ -285,7 +286,7 @@ Login: unknown (L1, low) — x.com
 
 - 键：`(sessionId, driverGuid, host, maxLevel, probeUrl)`；`driverGuid` 防止重绑后复用旧结论。
 - TTL：L0 30 s、L1 60 s、L2 300 s；`unknown` 也缓存（15 s），避免探针被反复打；传输错误不缓存。
-- `--refresh` 绕过缓存但仍受 L2 每 host 60 s 限流。
+- `--refresh` 绕过缓存但仍受 L2 每 host 30 s 限流。
 - 失效钩子（后续）：`goto`/`reload`/`state load`/`attach`/`close` 后清空该 session 的所有条目；v1 用短 TTL 兜底。
 - 并发：`ConcurrentHashMap` + 单条 `computeIfAbsent` 防击穿；同一 host 的 L2 用 per-key 锁。
 
@@ -298,18 +299,17 @@ Login: unknown (L1, low) — x.com
 - 审计事件：`browser.login.check {host, verdict, confidence, level, elapsedMs}`，不含 cookie 内容。
 - 不做凭据输入、登录自动化、表单提交、验证码处理。
 
-## 10. 配置（拟）
+## 10. 配置（已实现）
 
 | key | 默认 | 说明 |
 |---|---|---|
-| `browser.login.check.enabled` | `true` | L0/L1 总开关；关闭时 `auth check` 只会返回 unknown |
-| `browser.login.fetch_probe.enabled` | `false` | L2 总开关；默认关闭 |
-| `browser.login.fetch_probe.timeout_ms` | `3000` | 单次 L2 超时 |
-| `browser.login.fetch_probe.probe_urls` | 空 | `host -> 同源路径` 映射；CLI `--probe-url` 覆盖 |
-| `browser.login.cache.ttl_seconds` | 按级别 | 可选覆盖 30/60/300 |
-| `browser.login.dom.selectors` | 空 | 后续按 host 覆盖 L0 选择器 |
+| `browser.login.probe.enabled` | `true` | L2 主动探针总开关；`false` 返回 `unknown / probe-disabled` |
+| `browser.login.probe.timeoutMs` | `3000` | 单次 L2 超时（250–30000） |
+| `browser.login.probe.minIntervalSeconds` | `30` | 每 host 冷却，0 关闭；限流结果 `unknown / probe-rate-limited`，不当作 `absent`，TTL 0 不缓存 |
 
-实现时同步 `docs/config.md`、`help.rs` 的环境变量/配置说明（若有）、`SKILL.md`/`agent.md`。
+L2 仍需显式 `--probe-url`；配置不会替任务挑探针 URL。`browser.login.check.enabled`、
+按 host 选择器覆盖、`probe_urls` 映射与缓存 TTL 覆盖未实现（列入后续）。已同步
+`docs/config.md`。
 
 ## 11. 测试计划
 
@@ -319,8 +319,8 @@ Login: unknown (L1, low) — x.com
 | 序列化 | 结果 JSON/日志不含 `value`/`cookie` 值；`--verbose` 名字上限与 redaction |
 | 控制器 | `boundDriver == null` → `unknown/no-browser-bound` 且不触发 `getOrCreateBoundDriver`；有 driver → 结果；extension relay 的 `LinkedHashMap` cookie 形状不抛 `ClassCastException` |
 | CLI | `auth check` 命令映射/参数校验/退出码/人读+`--json`；选择前门禁放行 `auth check`，其它 `auth` 子命令仍拒；L2 same-origin 校验 |
-| 夹具 | `browser4-tests/pulsar-tests-common/src/main/resources/static/b4/site-auth.html`（已登录 header/logout 与登录表单两态）+ `/b4/site-auth/api/me`（按 cookie 返回 200/401） |
-| e2e | 已实现 `LoginStateVerifierE2ETest`（`browser4-core/browser4-browser`，本地 HttpServer + 真实 Chrome）：L0 登录/登录墙、L1 无 cookie、L2 200/401/redirect 共 6 个场景；`ManualOnly`/`RequiresBrowser`/`E2E`，显式运行：`mvn test -pl browser4-core/browser4-browser -Dtest=LoginStateVerifierE2ETest -D"surefire.excludedGroups="`。CLI/agent 全链路 e2e 仍待补 |
+| 夹具 | 已加 `site-auth-in.html`（logout）、`site-auth-out.html`（登录表单）、`site-auth-probe.html`（中性 + noise cookie）、`site-auth-api-me.json`（200 探针）；CLI 夹具服务器已注册这些路由 |
+| e2e | 核心：`LoginStateVerifierE2ETest`（本地 HttpServer + 真实 Chrome，L0/L1/L2 200/401/redirect，6 场景）。CLI 全链路：`test_e2e_auth_check_login_verification`（真实 bundle/backend/Chrome：L0 verified、L0 absent、L2 happy，`Basic`，实测约 29 s，需先重建 runtime bundle）。agent `selectChannel` 的 LLM 全链路仍待补 |
 | 性能 | L0 <50 ms、L1 <100 ms、L2 <3.5 s；验证前后页面 URL 不变 |
 
 ## 12. 分阶段落地
@@ -328,7 +328,7 @@ Login: unknown (L1, low) — x.com
 | 阶段 | 内容 | 风险 |
 |---|---|---|
 | P1 | L0+L1 纯分类器 + `LoginStateVerifier` + 控制器 no-launch 路径 + `auth check` CLI/MCP + 门禁白名单 + 缓存 + 单测 | 低：零网络、不导航 |
-| P2 | L2 opt-in + 缓存（已完成）；核心引擎真实 Chrome e2e 已补（6 场景）；配置 + 每 host 限流 + CLI/agent 全链路 e2e 待补 | 中：站点侧一次 GET |
+| P2 | L2 opt-in + 缓存（已完成）；核心引擎真实 Chrome e2e（6 场景）与 CLI 全链路 e2e 已补；`browser.login.probe.*` 配置与每 host 限流已实现；agent `selectChannel` 全链路 e2e 待补 | 中：站点侧一次 GET |
 | P3 | `selectChannel.requireLogin` + 任务级 `agent run --require-login` + `--strict-login` 拒绝 + login 证据写入决策记录 + `AUTH_UNVERIFIED`/`AUTH_INSUFFICIENT`（已完成） | 中：需要任务需求输入 |
 | P4 | L3 任务内 `landed_on_login_wall` 回写；按 host 适配器 | 低 |
 

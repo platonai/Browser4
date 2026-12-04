@@ -225,6 +225,10 @@ struct FixturePages {
     console_probe_html: String,
     experience_html: String,
     formats_html: String,
+    auth_in_html: String,
+    auth_out_html: String,
+    auth_probe_html: String,
+    auth_api_json: String,
     /// Port the cross-origin listener ([`CrossOriginFixtureServer`]) actually
     /// bound on `127.0.0.2`, published by the scenario that starts it.  The
     /// cross-origin page's iframe `src` must carry this port, and it cannot be
@@ -278,6 +282,10 @@ impl FixtureServer {
             console_probe_html: load_html_fixture(CONSOLE_PROBE_FIXTURE_FILE),
             experience_html: load_html_fixture(EXPERIENCE_FIXTURE_FILE),
             formats_html: load_html_fixture(FORMATS_FIXTURE_FILE),
+            auth_in_html: load_html_fixture("site-auth-in.html"),
+            auth_out_html: load_html_fixture("site-auth-out.html"),
+            auth_probe_html: load_html_fixture("site-auth-probe.html"),
+            auth_api_json: load_html_fixture("site-auth-api-me.json"),
             cross_origin_port,
             download_requests,
         });
@@ -509,6 +517,30 @@ fn serve_fixture_request(mut stream: std::net::TcpStream, pages: Arc<FixturePage
             "200 OK",
             "text/html; charset=utf-8",
             pages.experience_html.clone(),
+        )
+    } else if path == "/site-auth-in.html" {
+        (
+            "200 OK",
+            "text/html; charset=utf-8",
+            pages.auth_in_html.clone(),
+        )
+    } else if path == "/site-auth-out.html" {
+        (
+            "200 OK",
+            "text/html; charset=utf-8",
+            pages.auth_out_html.clone(),
+        )
+    } else if path == "/site-auth-probe.html" {
+        (
+            "200 OK",
+            "text/html; charset=utf-8",
+            pages.auth_probe_html.clone(),
+        )
+    } else if path == "/site-auth-api-me.json" {
+        (
+            "200 OK",
+            "application/json; charset=utf-8",
+            pages.auth_api_json.clone(),
         )
     } else {
         (
