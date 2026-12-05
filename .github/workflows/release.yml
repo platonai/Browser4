@@ -1212,35 +1212,71 @@ jobs:
 
       - name: Install Chrome for Testing (Windows)
         if: runner.os == 'Windows'
-        shell: bash
+        shell: pwsh
         run: |
           # Pin the browser used by the release smoke gate.  The `win25` runner
           # image moved from Chrome 155.0.8059.40 to 156.0.8078.48 on
           # 2026-10-21, and v4.14.3's first navigation started failing only on
           # Windows in that image (the same runtime bundle passed on
           # Linux/macOS).  The gate must exercise the runtime bundle, not an
-          # unreviewed runner-image browser upgrade.  Fall back to the
-          # preinstalled Chrome when the pinned build cannot be downloaded, so
-          # a download hiccup does not add a new failure mode.
-          CHROME_VERSION="155.0.8059.40"
-          CHROME_ZIP="$RUNNER_TEMP/chrome-for-testing.zip"
-          CHROME_DIR="$RUNNER_TEMP/chrome-for-testing"
-          if curl -fsSL --retry 3 --retry-connrefused \
-              "https://storage.googleapis.com/chrome-for-testing-public/${CHROME_VERSION}/win64/chrome-win64.zip" \
-              -o "$CHROME_ZIP"; then
-            # Pass the paths as argv so MSYS2 converts them for the native
-            # Python (the same pattern the smoke script uses for .zip bundles).
-            python3 -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" \
-              "$CHROME_ZIP" "$CHROME_DIR"
-            # Hand the native CLI a native path even when RUNNER_TEMP is a
-            # POSIX-style value under Git Bash.
-            CHROME_EXE="$(cygpath -w "$CHROME_DIR/chrome-win64/chrome.exe" 2>/dev/null \
-              || echo "$CHROME_DIR/chrome-win64/chrome.exe")"
-            echo "BROWSER4_BROWSER_PATH=$CHROME_EXE" >> "$GITHUB_ENV"
-            echo "Using Chrome for Testing $CHROME_VERSION"
-          else
-            echo "::warning::Could not download Chrome for Testing $CHROME_VERSION; using the runner's Chrome"
-          fi
+          # unreviewed runner-image browser upgrade.
+          #
+          # A pin ages badly, so it is verified before use.  The 155.0.8059.40
+          # build stopped starting on windows-latest: `--version` never exits,
+          # its sandbox reports "Cannot access executable ... Access is denied"
+          # and its network service crash-loops (probe run 47450186728).  A
+          # browser that never prints "DevTools listening" is worse than slow —
+          # the runtime bundle retries five 60 s launches per navigation, so the
+          # smoke gate times out and the release ships red (v4.17.1-v4.17.4).
+          # Start the build once, with a deadline, and fall back to the runner's
+          # Chrome when it does not answer.  Same fallback when the download
+          # itself fails, so a storage hiccup cannot add a new failure mode.
+          $ErrorActionPreference = 'Stop'
+          $ChromeVersion = '158.0.8127.89'
+          $Zip = Join-Path $env:RUNNER_TEMP 'chrome-for-testing.zip'
+          $Dir = Join-Path $env:RUNNER_TEMP 'chrome-for-testing'
+          $Exe = Join-Path $Dir 'chrome-win64/chrome.exe'
+
+          function Test-ChromeStarts {
+            param([string]$Path, [int]$TimeoutSeconds = 60)
+            $tag = [guid]::NewGuid().ToString('N')
+            $out = Join-Path $env:RUNNER_TEMP "chrome-preflight-$tag.out.txt"
+            $err = Join-Path $env:RUNNER_TEMP "chrome-preflight-$tag.err.txt"
+            try {
+              $p = Start-Process -FilePath $Path -ArgumentList @('--version') -PassThru -NoNewWindow `
+                -RedirectStandardOutput $out -RedirectStandardError $err
+            } catch {
+              Write-Host "Preflight: could not start '$Path': $($_.Exception.Message)"
+              return $false
+            }
+            if (-not $p.WaitForExit($TimeoutSeconds * 1000)) {
+              try { $p.Kill($true) } catch { }
+              Write-Host "Preflight: '$Path --version' did not answer within ${TimeoutSeconds}s — the build is unusable on this runner."
+              if (Test-Path $err) { Get-Content $err -TotalCount 10 | ForEach-Object { "  $_" } }
+              return $false
+            }
+            $version = if (Test-Path $out) { (Get-Content $out -TotalCount 1) } else { '' }
+            Write-Host "Preflight: '$version' (exit $($p.ExitCode))"
+            return ($p.ExitCode -eq 0)
+          }
+
+          $UsePinned = $false
+          try {
+            Invoke-WebRequest -TimeoutSec 300 `
+              -Uri "https://storage.googleapis.com/chrome-for-testing-public/$ChromeVersion/win64/chrome-win64.zip" `
+              -OutFile $Zip
+            Expand-Archive -LiteralPath $Zip -DestinationPath $Dir -Force
+            $UsePinned = Test-ChromeStarts -Path $Exe
+          } catch {
+            Write-Host "Could not download Chrome for Testing ${ChromeVersion}: $($_.Exception.Message)"
+          }
+
+          if ($UsePinned) {
+            "BROWSER4_BROWSER_PATH=$Exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Host "Using Chrome for Testing $ChromeVersion ($Exe)"
+          } else {
+            Write-Host "::warning::Chrome for Testing $ChromeVersion could not be used on this runner; falling back to the runner image's Chrome."
+          }
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable

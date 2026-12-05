@@ -319,6 +319,26 @@ mandatory gate for `publish-github-release`.
 
 - The former `cross-platform-smoke.yml` was an exact duplicate of that job
   (same script, same matrix) and has been removed — do not re-add it.
+- **Windows uses a pinned Chrome for Testing build, and verifies it.** The
+  `win25` runner image changed its preinstalled Chrome mid-release once
+  (v4.14.3: `155.0.8059.40` → `156.0.8078.48`, first navigation failed only on
+  Windows), so the job downloads a pinned build instead of trusting the image.
+  A pin ages badly, though: `155.0.8059.40` later stopped starting on
+  `windows-latest` at all — `--version` never exits, its sandbox reports
+  "Cannot access executable … Access is denied", its network service
+  crash-loops — and because the runtime bundle retries five 60-second launches
+  per navigation, the smoke gate ran into its job timeout and **cancelled the
+  whole release run**. That is how v4.17.1–v4.17.4 shipped with a red Windows
+  gate (v4.17.4 needed three attempts to publish). The step therefore starts
+  the pinned build once (`--version`, 60 s deadline) and falls back to the
+  runner image's Chrome, with a warning, when the download fails *or* the
+  build does not answer. Measured 2026-12-05: pinned `158.0.8127.89` and the
+  runner's `158.0.8127.89` both pass the full 11-step harness against the
+  published v4.17.4 artifacts.
+- The smoke script itself bails out after the navigation gates when `open` /
+  `goto` failed: the remaining interaction steps cannot assert anything on a
+  page that never loaded, and on Windows x64 walking them one by one pushed
+  the job past its timeout. `close` / `kill-all` still run.
 - Additional coverage in the release path: full CLI E2E suite (Linux, inside
   `build-core-and-docker`) and install-script tests (Linux + Windows).
 - `release-cli.yml` (the `v*-cli` tag flow) keeps its own native
