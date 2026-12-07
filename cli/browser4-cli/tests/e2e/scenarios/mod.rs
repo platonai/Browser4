@@ -3538,3 +3538,50 @@ pub(crate) const SCENARIOS: &[ScenarioDef] = &[
 pub(super) fn all_scenarios() -> &'static [ScenarioDef] {
     SCENARIOS
 }
+
+/// Scenarios that can only run when the Browser4 service shares a host with the
+/// test process, mapped to the reason reported when they are skipped.
+///
+/// The skip is decided in the run loop *before* the scenario starts, so a listed
+/// scenario is never half-run and never starts a service it cannot talk to.  A
+/// skipped scenario is reported as `SKIPPED` (never as `ok`) and listed with its
+/// reason in the run summary, so a green run is not mistaken for coverage.
+///
+/// [validate_same_host_only_scenarios] keeps the table honest: a renamed
+/// scenario fails the run loudly instead of silently losing its skip.
+pub(super) const SAME_HOST_ONLY_SCENARIOS: &[(&str, &str)] = &[(
+    "test_e2e_attach_tab_self_heal_and_create_tab",
+    "it attaches to a Chrome THIS process launches, and only the test host's loopback \
+     can reach that browser: Chrome's DevTools discovery endpoint binds 127.0.0.1, ignores \
+     --remote-debugging-address, and answers a hostname Host header with HTTP 500, while the \
+     backend binds an attached driver on its own loopback. release-cli.yml and local runs \
+     (service and browser share a host) still cover it.",
+)];
+
+impl ScenarioDef {
+    /// Why this scenario cannot run against a Browser4 service on another host,
+    /// or `None` when it can run anywhere.
+    pub(super) fn same_host_only_reason(self) -> Option<&'static str> {
+        SAME_HOST_ONLY_SCENARIOS
+            .iter()
+            .find(|(name, _)| *name == self.name)
+            .map(|(_, reason)| *reason)
+    }
+}
+
+/// Fail loudly when [SAME_HOST_ONLY_SCENARIOS] names a scenario that does not
+/// exist: a rename would otherwise quietly re-enable a scenario that cannot pass
+/// against a service on another host.
+pub(super) fn validate_same_host_only_scenarios() {
+    for (name, reason) in SAME_HOST_ONLY_SCENARIOS {
+        assert!(
+            SCENARIOS.iter().any(|scenario| scenario.name == *name),
+            "SAME_HOST_ONLY_SCENARIOS names an unknown scenario '{name}' — update the table \
+             with the scenario's current name"
+        );
+        assert!(
+            !reason.trim().is_empty(),
+            "SAME_HOST_ONLY_SCENARIOS gives no reason for '{name}'; a skip must say why"
+        );
+    }
+}

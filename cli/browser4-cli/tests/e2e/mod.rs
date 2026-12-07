@@ -119,6 +119,19 @@ fn fixture_host() -> String {
     std::env::var("BROWSER4_E2E_FIXTURE_HOST").unwrap_or_else(|_| "127.0.0.1".to_string())
 }
 
+/// Whether the Browser4 service shares a host with this test process, i.e.
+/// whether a listener bound here on `127.0.0.1` is reachable from it.
+///
+/// The harness only overrides [fixture_host] when the service runs elsewhere
+/// (a remote service would otherwise be handed `127.0.0.1` fixture URLs that
+/// point at itself), so that value doubles as "which host is the service on".
+fn service_shares_this_host(fixture_host: &str) -> bool {
+    matches!(
+        fixture_host.trim().to_ascii_lowercase().as_str(),
+        "127.0.0.1" | "localhost" | "::1" | "[::1]"
+    )
+}
+
 fn use_maven_startup_for_local_server() -> bool {
     std::env::var(USE_MAVEN_STARTUP_ENV)
         .ok()
@@ -3313,6 +3326,9 @@ struct FailureDetail {
 struct ScenarioOutcome {
     report: TimingReport,
     failures: Vec<FailureDetail>,
+    /// Why the scenario did not run, when it was deliberately skipped before its
+    /// setup (see [scenarios::SAME_HOST_ONLY_SCENARIOS]).
+    skipped: Option<&'static str>,
 }
 
 type CleanupJoinHandle = JoinHandle<Result<Vec<TimedStep>, String>>;
@@ -3320,6 +3336,24 @@ type CleanupJoinHandle = JoinHandle<Result<Vec<TimedStep>, String>>;
 impl ScenarioOutcome {
     fn passed(&self) -> bool {
         self.failures.is_empty()
+    }
+
+    /// A deliberate, reported skip: nothing ran, nothing failed.
+    fn skipped(reason: &'static str, report: TimingReport) -> Self {
+        ScenarioOutcome {
+            report,
+            failures: Vec::new(),
+            skipped: Some(reason),
+        }
+    }
+
+    /// The scenario ran to completion (successfully or not).
+    fn ran(report: TimingReport, failures: Vec<FailureDetail>) -> Self {
+        ScenarioOutcome {
+            report,
+            failures,
+            skipped: None,
+        }
     }
 }
 
@@ -3340,6 +3374,15 @@ struct E2ECtx {
     /// are not observable here, so scenarios that inspect such files must say
     /// what they can still verify instead.
     external_service: bool,
+    /// `true` when the Browser4 service shares a host with this test process —
+    /// i.e. the service reaches this harness over loopback.  Scenarios that need
+    /// to hand the backend a listener of their own (an attached browser, a local
+    /// port) require this; see [scenarios::SAME_HOST_ONLY_SCENARIOS].
+    ///
+    /// Inferred from `BROWSER4_E2E_FIXTURE_HOST`, the one knob the harness sets
+    /// when the service runs elsewhere: a remote service would otherwise receive
+    /// `127.0.0.1` fixture URLs that only point at itself.
+    service_on_same_host: bool,
     browser4_base_url: String,
     invocation_dir: PathBuf,
     use_maven_startup: bool,
@@ -5176,6 +5219,7 @@ fn save_test_report(
     timings: &[TimingReport],
     scenario_failures: &[(String, FailureDetail)],
     failed_scenario_names: HashSet<String>,
+    skipped_scenarios: &[(String, &'static str)],
     passed: usize,
     failed: usize,
     filtered_out: usize,
@@ -5195,9 +5239,22 @@ fn save_test_report(
     let scenarios: Vec<serde_json::Value> = timings
         .iter()
         .map(|t| {
+            // A skipped scenario ran nothing: reporting it as "pass" would make
+            // the artifact claim coverage the run never had.
+            let skipped_reason = skipped_scenarios
+                .iter()
+                .find(|(name, _)| name == &t.name)
+                .map(|(_, reason)| *reason);
             serde_json::json!({
                 "name": t.name,
-                "result": if failed_scenario_names.contains(&t.name) { "fail" } else { "pass" },
+                "result": if failed_scenario_names.contains(&t.name) {
+                    "fail"
+                } else if skipped_reason.is_some() {
+                    "skip"
+                } else {
+                    "pass"
+                },
+                "skip_reason": skipped_reason,
                 "duration_secs": t.duration_secs,
                 "steps": t.steps,
             })
@@ -5217,13 +5274,22 @@ fn save_test_report(
         })
         .collect();
 
+    let skipped: Vec<serde_json::Value> = skipped_scenarios
+        .iter()
+        .map(|(scenario_name, reason)| {
+            serde_json::json!({ "scenario": scenario_name, "reason": reason })
+        })
+        .collect();
+
     let report = serde_json::json!({
         "passed": passed,
         "failed": failed,
+        "skipped": skipped.len(),
         "filtered_out": filtered_out,
         "total": total,
         "scenarios": scenarios,
         "failures": failures,
+        "skipped_scenarios": skipped,
     });
 
     let payload =
@@ -5671,6 +5737,7 @@ fn create_e2e_test_resources() -> E2ETestResources {
             cross_origin_port,
             download_requests,
             external_service: is_external,
+            service_on_same_host: service_shares_this_host(&fhost),
             browser4_base_url,
             invocation_dir,
             use_maven_startup,
@@ -6461,6 +6528,42 @@ fn apply_scenario_server_env(name: &str, ctx: &mut E2ECtx) {
     }
 }
 
+/// Why the file-backed mock-LLM scenarios are skipped: the backend build has no
+/// file-backed chat model, so scripted replies could never be served.
+const MOCK_LLM_SKIP_REASON: &str = "backend does not support file-backed mock LLM responses";
+
+/// Skip a scenario whose declared host requirement this service cannot meet —
+/// BEFORE any setup runs, so nothing is started for a test that cannot pass.
+///
+/// Returns the already-reported outcome when the scenario is skipped, or `None`
+/// when it should run.  A skip is never silent: `SKIPPED` is printed with the
+/// reason, the run is annotated under GitHub Actions, and the summary lists the
+/// reason — a green run must not be mistaken for coverage
+/// (see [scenarios::SAME_HOST_ONLY_SCENARIOS]).
+fn skip_before_setup(
+    resources: &E2ETestResources,
+    scenario: &scenarios::ScenarioDef,
+    display_name: &str,
+) -> Option<ScenarioOutcome> {
+    let reason = scenario.same_host_only_reason()?;
+    if resources.ctx.service_on_same_host {
+        return None;
+    }
+    println!(
+        "{} SKIPPED ({}) - needs the Browser4 service on this host: {reason}",
+        Local::now(),
+        display_name
+    );
+    if std::env::var("GITHUB_ACTIONS").is_ok() {
+        println!(
+            "::notice title=Skipped e2e scenario::{display_name} skipped: needs the Browser4 \
+             service on this host (external service configured), not a test failure"
+        );
+    }
+    let report = TimingReport::new(display_name, Duration::ZERO, Vec::new());
+    Some(ScenarioOutcome::skipped(reason, report))
+}
+
 fn run_named_scenario(
     name: &str,
     resources: &mut E2ETestResources,
@@ -6505,16 +6608,10 @@ fn run_named_scenario(
         if is_mock_llm_scenario
             && !backend_supports_file_backed_mock_llm(&resources.ctx.browser4_base_url)
         {
-            println!(
-                "SKIPPED ({}) - backend does not support file-backed mock LLM responses",
-                name
-            );
+            println!("SKIPPED ({}) - {MOCK_LLM_SKIP_REASON}", name);
             resources.ctx.browser4_base_url = saved_browser4_base_url;
             let report = TimingReport::new(name, total_started_at.elapsed(), harness_steps);
-            return ScenarioOutcome {
-                report,
-                failures: Vec::new(),
-            };
+            return ScenarioOutcome::skipped(MOCK_LLM_SKIP_REASON, report);
         }
         test_fn(&mut resources.ctx);
         let mut steps = harness_steps;
@@ -6526,10 +6623,7 @@ fn run_named_scenario(
         let report = TimingReport::new(name, total_started_at.elapsed(), steps);
         println!("ok ({})", format_duration(report.total));
         resources.ctx.browser4_base_url = saved_browser4_base_url;
-        return ScenarioOutcome {
-            report,
-            failures: Vec::new(),
-        };
+        return ScenarioOutcome::ran(report, Vec::new());
     }
 
     // Wrap the test in catch_unwind so that Browser4 and Chrome are always
@@ -6564,16 +6658,10 @@ fn run_named_scenario(
     }));
 
     if mock_llm_unsupported {
-        println!(
-            "SKIPPED ({}) - backend does not support file-backed mock LLM responses",
-            name
-        );
+        println!("SKIPPED ({}) - {MOCK_LLM_SKIP_REASON}", name);
         resources.ctx.browser4_base_url = saved_browser4_base_url;
         let report = TimingReport::new(name, total_started_at.elapsed(), harness_steps);
-        return ScenarioOutcome {
-            report,
-            failures: Vec::new(),
-        };
+        return ScenarioOutcome::skipped(MOCK_LLM_SKIP_REASON, report);
     }
 
     let cleanup_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -6605,10 +6693,10 @@ fn run_named_scenario(
                 println!("FAILED ({}) - {}", format_duration(report.total), error);
                 print_timing_steps(&report.steps);
                 failures.push(failure_from_cleanup_error(error));
-                return ScenarioOutcome { report, failures };
+                return ScenarioOutcome::ran(report, failures);
             }
             println!("ok ({})", format_duration(report.total));
-            ScenarioOutcome { report, failures }
+            ScenarioOutcome::ran(report, failures)
         }
         Err(payload) => {
             let msg = panic_payload_to_string(payload.as_ref());
@@ -6619,7 +6707,7 @@ fn run_named_scenario(
             }
             print_timing_steps(&report.steps);
             failures.push(failure_from_panic("scenario", msg));
-            ScenarioOutcome { report, failures }
+            ScenarioOutcome::ran(report, failures)
         }
     }
 }
@@ -7124,6 +7212,9 @@ fn total_declared_e2e_tests() -> usize {
 fn main() {
     let suite_started_at = Instant::now();
     let run_options = parse_run_options();
+    // Fail before running anything when a capability table names a scenario that
+    // no longer exists: a rename would otherwise silently re-enable a skip.
+    scenarios::validate_same_host_only_scenarios();
     let has_explicit_scenario_filter = run_options.scenario_filter.is_some();
     let all_scenarios = scenarios::all_scenarios();
     let available_names = all_scenarios
@@ -7439,6 +7530,7 @@ fn main() {
         let mut timings: Vec<TimingReport> = Vec::with_capacity(total_tests);
         let mut scenario_failures: Vec<(String, FailureDetail)> = Vec::new();
         let mut failed_scenario_names: HashSet<String> = HashSet::new();
+        let mut skipped_scenarios: Vec<(String, &'static str)> = Vec::new();
 
         if run_coverage {
             let report = run_named_test(COVERAGE_TEST_NAME, || {
@@ -7473,18 +7565,26 @@ fn main() {
                     );
                 }
             }
-            let outcome = run_named_scenario(
-                &display_name,
-                &mut resources,
-                planned_run.scenario.requires_browser4,
-                planned_run.scenario.restart_browser4,
-                cleanup_mode,
-                run_options.fail_fast,
-                planned_run.scenario.test_fn,
-            );
+            let outcome =
+                match skip_before_setup(&resources, &planned_run.scenario, &display_name) {
+                    Some(outcome) => outcome,
+                    None => run_named_scenario(
+                        &display_name,
+                        &mut resources,
+                        planned_run.scenario.requires_browser4,
+                        planned_run.scenario.restart_browser4,
+                        cleanup_mode,
+                        run_options.fail_fast,
+                        planned_run.scenario.test_fn,
+                    ),
+                };
             let scenario_finished_at = Local::now();
             let scenario_elapsed = scenario_started_instant.elapsed();
-            let status = if outcome.passed() { "ok" } else { "FAILED" };
+            let status = match outcome.skipped {
+                Some(_) => "SKIPPED",
+                None if outcome.passed() => "ok",
+                None => "FAILED",
+            };
             let progress_bar = render_progress_bar(scenario_progress, scenario_runs, 24);
             let progress_percent = render_progress_percent(scenario_progress, scenario_runs);
             println!(
@@ -7503,6 +7603,9 @@ fn main() {
             if !outcome.passed() {
                 failed_scenario_names.insert(planned_run.scenario.name.to_string());
             }
+            if let Some(reason) = outcome.skipped {
+                skipped_scenarios.push((display_name.clone(), reason));
+            }
             for failure in &outcome.failures {
                 scenario_failures.push((display_name.clone(), failure.clone()));
             }
@@ -7517,14 +7620,18 @@ fn main() {
             format_duration_human(suite_elapsed),
             format_duration(suite_elapsed)
         );
-        (timings, scenario_failures)
+        (timings, scenario_failures, skipped_scenarios)
     }));
 
     let pending_cleanup_result = resources.join_pending_cleanup_if_any();
     let final_cleanup_result = run_final_cleanup();
 
     match (run_result, pending_cleanup_result, final_cleanup_result) {
-        (Ok((timings, scenario_failures)), pending_cleanup_result, final_cleanup_result) => {
+        (
+            Ok((timings, scenario_failures, skipped_scenarios)),
+            pending_cleanup_result,
+            final_cleanup_result,
+        ) => {
             let mut final_cleanup_steps = pending_cleanup_result.unwrap_or_else(|error| {
                 panic!("{error}");
             });
@@ -7538,12 +7645,21 @@ fn main() {
                 }
             }
             let failed_scenario_count = failed_scenarios.len();
-            let passed = total_tests.saturating_sub(failed_scenario_count);
+            let skipped_count = skipped_scenarios.len();
+            // A skipped scenario is neither a pass nor a failure: it must never
+            // inflate the pass count (see scenarios::SAME_HOST_ONLY_SCENARIOS).
+            let passed = total_tests.saturating_sub(failed_scenario_count + skipped_count);
+            let skipped_field = if skipped_count == 0 {
+                String::new()
+            } else {
+                format!("{skipped_count} skipped; ")
+            };
 
             save_test_report(
                 &timings,
                 &scenario_failures,
                 failed_scenarios.iter().cloned().collect::<HashSet<_>>(),
+                &skipped_scenarios,
                 passed,
                 failed_scenario_count,
                 filtered_out,
@@ -7554,19 +7670,25 @@ fn main() {
             let pass_rate = if total_tests == 0 {
                 100.0
             } else {
-                (passed as f64) * 100.0 / (total_tests as f64)
+                let denominator = total_tests.saturating_sub(skipped_count);
+                if denominator == 0 {
+                    100.0
+                } else {
+                    (passed as f64) * 100.0 / (denominator as f64)
+                }
             };
 
             if failed_scenario_count == 0 {
                 println!(
-                    "test result: ok. {} passed; 0 failed; 0 ignored; 0 measured; {} filtered out",
-                    total_tests, filtered_out
+                    "test result: ok. {} passed; 0 failed; {}0 ignored; 0 measured; {} filtered out",
+                    passed, skipped_field, filtered_out
                 );
             } else if failed_scenario_count <= tolerated {
                 println!(
-                    "test result: ok (tolerated). {} passed; {} failed; 0 ignored; 0 measured; {} filtered out ({} failure entries; tolerated <= {}; pass rate {:.2}%)",
+                    "test result: ok (tolerated). {} passed; {} failed; {}0 ignored; 0 measured; {} filtered out ({} failure entries; tolerated <= {}; pass rate {:.2}%)",
                     passed,
                     failed_scenario_count,
+                    skipped_field,
                     filtered_out,
                     scenario_failures.len(),
                     tolerated,
@@ -7593,14 +7715,28 @@ fn main() {
                 }
             } else {
                 println!(
-                    "test result: FAILED. {} passed; {} failed; 0 ignored; 0 measured; {} filtered out ({} failure entries; allowed <= {}; pass rate {:.2}%)",
+                    "test result: FAILED. {} passed; {} failed; {}0 ignored; 0 measured; {} filtered out ({} failure entries; allowed <= {}; pass rate {:.2}%)",
                     passed,
                     failed_scenario_count,
+                    skipped_field,
                     filtered_out,
                     scenario_failures.len(),
                     tolerated,
                     pass_rate
                 );
+            }
+            // A skip is not a pass and must never look like one: list every
+            // skipped scenario with the reason it could not run, in every
+            // outcome branch (a green run included).
+            if !skipped_scenarios.is_empty() {
+                eprintln!(
+                    "⚠️  {} of {} scenario(s) did NOT run (skipped, not passed):",
+                    skipped_scenarios.len(),
+                    total_tests
+                );
+                for (scenario_name, reason) in &skipped_scenarios {
+                    eprintln!("   - {scenario_name}: {reason}");
+                }
             }
             if !run_options.quiet {
                 println!("per-test timing:");

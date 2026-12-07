@@ -302,6 +302,30 @@ runner 上证明稳定，把该 job 提到 `--level=BASIC` 只是一个词的改
   `cargo test --test e2e -- --nocapture --level EXTENDED --scenario=test_e2e_experience_web_roundtrip`
   （真实网站变体加 `--enable-all`）。
 
+### CLI e2e 里"只能同机跑"的场景（attach）
+
+`nightly.yml` 用 Docker 起后端（`BROWSER4_E2E_SERVICE_URL=http://localhost:18182` +
+`BROWSER4_E2E_FIXTURE_HOST=host.docker.internal`）跑 CLI e2e。这种跨容器形态下，
+**"测试进程自己拉起浏览器、再交给后端 attach"的场景跑不了**：
+`test_e2e_attach_tab_self_heal_and_create_tab` 会在测试机上启动一个自有 Chrome，把
+`http://127.0.0.1:<port>` 交给后端 —— 而容器里的 `127.0.0.1` 是容器自己。这不是"调一调就能通"的方向：
+
+- **Chrome 的 DevTools 发现端点只绑回环**。Chrome 158 实测：`--remote-debugging-address=0.0.0.0` 被忽略
+  （`netstat` 仍是 `127.0.0.1:<port>`）；带主机名的 `Host` 头（如 `host.docker.internal:<port>`）
+  直接返回 **HTTP 500**（DNS-rebinding 防护），只有 IP 形式的 `Host` 才被接受，并被原样回写进
+  `webSocketDebuggerUrl`。所以"把 fixture 主机名换成容器网关 IP"也不行 —— 端点根本没在回环之外监听。
+- **后端 attach 之后按端口在本机回环建驱动**（`PulsarSessionManager.createAttachedSession` →
+  `PulsarBrowser(port = port)`，端点的主机名被丢弃），所以即使探测能通，容器也驱动不了宿主上的浏览器。
+
+因此该场景在注册表里被标成"需要后端与测试进程同机"（`scenarios::SAME_HOST_ONLY_SCENARIOS`），
+由 runner **在启动任何东西之前**跳过：进度行打印 `=> SKIPPED`，摘要逐条列出原因，
+`test-report.json` 里该场景 `result: "skip"`，且**不计入 passed**（跳过的场景永远不会显示成 `ok`）。
+判定依据是 `BROWSER4_E2E_FIXTURE_HOST` 是否仍是回环 —— harness 只在后端位于别处时才覆盖它。
+覆盖并没有丢：`release-cli.yml`（runner 上自起后端，同机）与任何本地
+`cargo test --test e2e -- --scenario=test_e2e_attach_tab_self_heal_and_create_tab` 都会真跑它。
+注册表里写了不存在的场景名会在 suite 启动时直接炸（改名不会静默丢失这个跳过）。
+背景：[attach e2e 同机限制诊断](../docs-dev/copilot/nightly-attach-e2e-same-host-2026-12-07.md)。
+
 ### 权限 / 沙箱端到端套件（`browser4-tests/permission-e2e/`）
 
 回答两个问题：`agent run` 在 coding / browse 两种模式下**还能不能用**，以及威胁模型里每条逃逸路线是否

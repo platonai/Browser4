@@ -6384,6 +6384,9 @@ impl Drop for ExternalCdpChrome {
 /// must rebind to a surviving tab of the SAME browser. When no tab is left, the
 /// failure must blame the tab (not the browser) and `attach --create-tab` is the
 /// explicit way out.
+///
+/// Same-host only: the harness skips it when the Browser4 service runs elsewhere
+/// (see [super::SAME_HOST_ONLY_SCENARIOS] for why, and for where it still runs).
 pub(super) fn test_attach_tab_self_heal_and_create_tab(ctx: &mut E2ECtx) {
     reset_cli_artifacts(ctx);
     run_command(ctx, &["close-all"]);
