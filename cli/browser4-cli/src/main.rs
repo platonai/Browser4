@@ -1486,6 +1486,19 @@ fn build_swarm_create_capabilities(tool_params: &Value) -> Result<Value, String>
         .to_ascii_uppercase();
     capabilities.insert("displayMode".to_string(), json!(display_mode));
 
+    // The engine the swarm should drive. The shared swarm pool is created from the
+    // backend's own `browser.channel`, so the backend refuses a channel it cannot
+    // honour instead of silently driving its default engine (issue #664) — the
+    // capability is forwarded verbatim, only trimmed.
+    if let Some(v) = tool_params
+        .get("channel")
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        capabilities.insert("channel".to_string(), json!(v));
+    }
+
     // The browser profile the swarm reads the site with.  The web is personalised by
     // cookies (locale, currency, delivery location, login), and a pooled profile starts
     // from the cold prototype, so a marketplace can answer for the exit IP's region
@@ -41649,6 +41662,24 @@ mod tests {
         }))
         .unwrap();
         assert!(caps.get("profileSession").is_none());
+    }
+
+    #[test]
+    fn build_swarm_create_capabilities_forwards_the_channel() {
+        // Dropping the channel made the backend run its default engine while the caller
+        // believed the swarm was on moli (issue #664). The capability is forwarded so the
+        // backend can refuse a pool it cannot honour instead of degrading silently.
+        let caps = build_swarm_create_capabilities(&json!({ "channel": "moli" })).unwrap();
+        assert_eq!(caps["channel"], "moli");
+    }
+
+    #[test]
+    fn build_swarm_create_capabilities_trims_and_omits_a_blank_channel() {
+        let trimmed = build_swarm_create_capabilities(&json!({ "channel": "  moli  " })).unwrap();
+        assert_eq!(trimmed["channel"], "moli");
+
+        let blank = build_swarm_create_capabilities(&json!({ "channel": "   " })).unwrap();
+        assert!(blank.get("channel").is_none(), "a blank --channel must not pin anything");
     }
 
     #[test]

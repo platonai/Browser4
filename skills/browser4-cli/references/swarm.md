@@ -53,7 +53,7 @@ swarm close         →  closes the swarm session and releases resources
 ### 1. Create a Swarm Session
 
 ```bash
-browser4-cli swarm create [--profile-mode SEQUENTIAL|TEMPORARY] [--max-open-tabs 8] [--max-browser-contexts 2] [--display-mode GUI|HEADLESS|SUPERVISED] [--clear-stale] [--session <name> | --profile <dir>]
+browser4-cli swarm create [--profile-mode SEQUENTIAL|TEMPORARY] [--max-open-tabs 8] [--max-browser-contexts 2] [--display-mode GUI|HEADLESS|SUPERVISED] [--channel <name>] [--clear-stale] [--session <name> | --profile <dir>]
 ```
 
 | Option | Default | Description |
@@ -62,9 +62,20 @@ browser4-cli swarm create [--profile-mode SEQUENTIAL|TEMPORARY] [--max-open-tabs
 | `--max-open-tabs` | `8` | Max open tabs per browser context |
 | `--max-browser-contexts` | `2` | Number of isolated browser instances |
 | `--display-mode` | `HEADLESS` | `GUI`, `HEADLESS`, or `SUPERVISED` (headless-first convention: only an explicit `GUI` opens visible windows) |
+| `--channel` | — | Browser engine the swarm should drive (`chrome`, `moli`, `lightpanda`, …). The shared swarm pool is created from the backend's own `browser.channel`, so a **mismatching** channel is refused with the restart hint instead of being silently ignored (issue #664) |
 | `--clear-stale` | (flag) | Clear the **still-pending** swarm tasks left by prior sessions before creating (finished tasks of prior sessions are pruned automatically, without this flag) |
 | `--session` | — | Reuse that session's **dedicated profile directory** for the swarm browser: the site is read with the cookies the session already warmed (locale, currency, delivery location, login). The session must already drive a browser (`-s <name> open <url>`). **Forces one browser context** — a Chrome user-data directory can only be used by one browser process at a time |
 | `--profile` | — | Launch the swarm browser on an explicit Chrome user-data directory instead of a pooled profile. Also forces one browser context. Mutually exclusive with `--session` |
+
+> **Non-Chromium engines (`moli`, `lightpanda`, `obscura`) are server-scoped today.** The
+> swarm scrape path uses the shared privacy-context pool, whose engine is fixed by the
+> backend's `browser.channel`; a per-session channel cannot change it. `swarm create
+> --channel moli` is therefore only accepted when the backend runs with
+> `-Dbrowser.channel=moli` (e.g. `BROWSER4_SERVER_OPTS`); otherwise the backend refuses the
+> session instead of quietly driving Chrome. Same rule on the resource side: moli survives
+> roughly **one concurrent page load** on a heavy site — keep `--max-open-tabs 1` for
+> non-Chromium engines (issue #664).
+
 
 The session persists until `browser4-cli swarm close` or `close`.
 

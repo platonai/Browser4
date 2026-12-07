@@ -157,11 +157,15 @@ ChromeLauncher 拼接 `--remote-debugging-port`、`--user-data-dir` 等 Chromium
 2. 调 resolver.buildCdpStartCommand(host, port, config) 拿到命令行
 3. ProcessBuilder 拉起进程，工作目录设为 userDataDir
 4. 轮询等待端口就绪（最多 15s，150ms 间隔）
-5. 注册 JVM shutdown hook 防止进程成为孤儿
-6. launcher.connect(port, settings) 连接 CDP → 返回 Browser 实例
+5. 把子进程句柄交给返回的 NonChromiumBrowser，并注册 JVM shutdown hook 作为兜底
+6. launcher.connect(port, settings) 连接 CDP → 返回能回收子进程的 Browser 实例
 ```
 
 端口就绪判断用的是 150ms 间隔的 Socket connect 轮询，确保进程启动、CDP server 开始监听后再连接。
+
+**进程回收归 `NonChromiumBrowser`**：`close()` 会先清理 `descendants()`，再 `destroy()`，3s 未退升级为 `destroyForcibly()`（再等 2s，仍存活则记 ERROR 并明确提示可能有孤儿进程）；CDP 会话在进程被回收之后才关闭，避免引擎无响应时把关闭流程卡死。连接失败时工厂也会就地 `destroyForcibly()`，不会把一次启动失败变成一次泄漏。
+
+没有这层包装时，子进程句柄只存在于 JVM shutdown hook 里：`Browser.close()` 仅断开 CDP，长驻后端每关闭一个非 Chromium 会话就泄漏一个引擎进程（moli 实测，见 issue #664）。`NonChromiumBrowserSmokeTest` 现在会在每个用例结束后断言引擎进程确实已消失。
 
 ---
 
@@ -271,7 +275,9 @@ Browser4 的 stealth 层包含 page-world stealth.js 和 launch-time UA 重写�
 |---|---|
 | resolver 能发现二进制 | `resolveBinary` 返回非 null |
 | factory.launch 成功 | 必须设对 channel，否则走不到非 Chromium 分支 |
-| Browser close() 不抛异常 | 进程清理正常 |
+| Browser close() 回收进程 | 每个用例结束后断言引擎进程已消失（`NonChromiumBrowser.isBrowserProcessAlive()`），不再只断言 close 不抛异常 |
+
+另有 `NonChromiumBrowserTest`（Unit/Fast，无需浏览器）覆盖进程回收本身：close 杀子进程且只关一次 CDP 会话、CDP 关闭抛错时仍回收进程、进程已退出时 close 安全、`destroyForcibly` 委托、以及关闭幂等。
 
 **Graceful skip**：任何一款浏览器在当前机器上找不到二进制，对应测试直接 Abort（绿色），不阻塞 CI。
 

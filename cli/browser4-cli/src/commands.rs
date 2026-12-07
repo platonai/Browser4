@@ -4680,6 +4680,7 @@ pub fn all_commands() -> Vec<CommandDef> {
                 OptionDef { name: "max-open-tabs <n>", description: "Maximum open tabs per browser context (default: 8)", is_bool: false, short: None },
                 OptionDef { name: "max-browser-contexts <n>", description: "Number of isolated browser environments (default: 2)", is_bool: false, short: None },
                 OptionDef { name: "display-mode <mode>", description: "Display mode: GUI, HEADLESS, SUPERVISED", is_bool: false, short: None },
+                OptionDef { name: "channel <name>", description: "Browser channel the swarm should drive (e.g. chrome, moli). The shared swarm pool is created from the backend's browser.channel, so a mismatching channel is refused instead of silently ignored (issue #664)", is_bool: false, short: None },
                 OptionDef { name: "clear-stale", description: "Clear stale swarm tasks from prior sessions before creating the new session", is_bool: true, short: None },
                 OptionDef { name: "session <name>", description: "Session whose browser profile the swarm contexts should read the site with (its dedicated profile directory is reused). Forces one browser context: a Chrome user-data directory can only be used by one browser process at a time. Mutually exclusive with --profile", is_bool: false, short: None },
                 OptionDef { name: "profile <path>", description: "Chrome user-data directory the swarm browser should launch on, instead of a profile from the managed pool. Forces one browser context. Mutually exclusive with --session", is_bool: false, short: None },
@@ -4696,6 +4697,9 @@ pub fn all_commands() -> Vec<CommandDef> {
                 if let Some(v) = get_opt_str(args, "max-open-tabs") { p["maxOpenTabs"] = json!(v); }
                 if let Some(v) = get_opt_str(args, "max-browser-contexts") { p["maxBrowserContexts"] = json!(v); }
                 if let Some(v) = get_opt_str(args, "display-mode") { p["displayMode"] = json!(v); }
+                // Forwarded so the backend can refuse a channel the shared pool cannot honour;
+                // without this the session silently ran the backend's default engine (#664).
+                if let Some(v) = get_opt_str(args, "channel") { p["channel"] = json!(v); }
                 if let Some(b) = get_bool(args, "clear-stale") { p["clearStale"] = json!(b); }
                 // The swarm browser reads the site in the profile the live session warmed:
                 // a named session pins that profile directory, an explicit --profile names
