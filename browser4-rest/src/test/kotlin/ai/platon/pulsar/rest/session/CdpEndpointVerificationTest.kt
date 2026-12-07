@@ -144,6 +144,104 @@ class CdpEndpointVerificationTest {
     }
 
     @Test
+    @DisplayName("verifyCdpEndpoint keeps the browser-level socket the endpoint advertises")
+    fun verifyCdpEndpointCapturesTheAdvertisedBrowserSocket() {
+        stubCdpEndpoints("Chrome/151.0.0.0", listOf(mapOf("type" to "page", "title" to "t", "url" to "about:blank")))
+        val result = PulsarSessionManager.verifyCdpEndpoint("http://127.0.0.1:$port")
+        assertEquals("ws://x/", result.browserWebSocketUrl)
+    }
+
+    @Test
+    @DisplayName("attachEndpointHost keeps the verified host, and only a host-less endpoint falls back to loopback")
+    fun attachEndpointHostKeepsTheVerifiedHost() {
+        assertEquals(
+            "10.1.2.3",
+            PulsarSessionManager.attachEndpointHost("http://10.1.2.3:9222", 9222),
+        )
+        assertEquals(
+            "browser-host",
+            PulsarSessionManager.attachEndpointHost("https://browser-host:9222", 9222),
+        )
+        // A page-level socket is a host:port hint for the HTTP discovery path.
+        assertEquals(
+            "10.1.2.3",
+            PulsarSessionManager.attachEndpointHost("ws://10.1.2.3:9222/devtools/page/AB", 9222),
+        )
+        // Bare port: nothing names a host, so loopback (the wrapper's own default).
+        assertEquals("127.0.0.1", PulsarSessionManager.attachEndpointHost("9222", 9222))
+    }
+
+    @Test
+    @DisplayName("sameCdpHost treats the loopback spellings as one machine, and nothing else")
+    fun sameCdpHostEquatesOnlyLoopbackSpellings() {
+        assertTrue(PulsarSessionManager.sameCdpHost("localhost", "127.0.0.1"))
+        assertTrue(PulsarSessionManager.sameCdpHost("127.0.0.1", "::1"))
+        assertTrue(PulsarSessionManager.sameCdpHost("[::1]", "LOCALHOST"))
+        assertFalse(
+            PulsarSessionManager.sameCdpHost("localhost", "127.0.0.2"),
+            "only the loopback spellings are the same machine",
+        )
+        assertFalse(PulsarSessionManager.sameCdpHost("10.0.0.1", "10.0.0.2"))
+    }
+
+    @Test
+    @DisplayName("isIpLiteralHost accepts IP literals only, never a name to resolve")
+    fun isIpLiteralHostAcceptsOnlyLiterals() {
+        assertTrue(PulsarSessionManager.isIpLiteralHost("10.0.0.5"))
+        assertTrue(PulsarSessionManager.isIpLiteralHost("127.0.0.1"))
+        assertTrue(PulsarSessionManager.isIpLiteralHost("::1"))
+        assertTrue(PulsarSessionManager.isIpLiteralHost("[fe80::1]"))
+        assertFalse(PulsarSessionManager.isIpLiteralHost("browser-host"))
+        assertFalse(PulsarSessionManager.isIpLiteralHost("10.0.0.256"))
+        assertFalse(PulsarSessionManager.isIpLiteralHost(null))
+        assertTrue(PulsarSessionManager.isLoopbackHost("localhost"))
+        assertFalse(PulsarSessionManager.isLoopbackHost("10.0.0.5"))
+    }
+
+    @Test
+    @DisplayName("describeAttachFailure explains a 500 from a hostname endpoint as the IP-literal rule")
+    fun describeAttachFailureExplainsHostnameHostHeaderRejection() {
+        // What a remote Chrome answers to `Host: browser-host:9222`: its
+        // DNS-rebinding protection refuses a name outright.
+        val endpoint = "http://browser-host:9222"
+        val failure = PulsarSessionManager.describeAttachFailure(
+            endpoint,
+            PulsarSessionManager.CdpEndpointVerification(
+                reachable = false,
+                browser = null,
+                pageTargetCount = 0,
+                detail = "GET /json/version → HTTP 500",
+                versionStatus = 500,
+            ),
+        ) ?: error("a refused discovery request must produce a failure message")
+
+        assertTrue(failure.contains("HTTP 500"), failure)
+        assertTrue(failure.contains("IP literal"), failure)
+        assertTrue(failure.contains("--cdp http://<ip>:9222"), failure)
+        // It must not claim nothing is listening: something answered.
+        assertFalse(failure.contains("Start the target browser with --remote-debugging-port"), failure)
+    }
+
+    @Test
+    @DisplayName("describeAttachFailure keeps the generic message when an IP endpoint answers 500")
+    fun describeAttachFailureKeepsTheGenericMessageForAnIpEndpoint() {
+        val endpoint = "http://10.0.0.5:9222"
+        val failure = PulsarSessionManager.describeAttachFailure(
+            endpoint,
+            PulsarSessionManager.CdpEndpointVerification(
+                reachable = false,
+                browser = null,
+                pageTargetCount = 0,
+                detail = "GET /json/version → HTTP 500",
+                versionStatus = 500,
+            ),
+        ) ?: error("an unreachable endpoint must produce a failure message")
+
+        assertTrue(failure.contains("is not reachable"), failure)
+        assertFalse(failure.contains("IP literal"), "an IP endpoint already satisfies the rule")
+    }
+
+    @Test
     @DisplayName("humanizeConnectionFailure keeps unknown causes verbatim")
     fun humanizeConnectionFailureKeepsUnknownCause() {
         assertEquals(

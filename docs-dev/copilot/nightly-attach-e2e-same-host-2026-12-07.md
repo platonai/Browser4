@@ -75,9 +75,38 @@ attach / rebind / refusal / `--create-tab` end to end.
   referenced in the change notes.
 - `cargo test --test e2e --no-run` compiles.
 
-## Follow-ups worth deciding (not done here)
+## Follow-up, now implemented: cross-host attach actually drives the remote browser
 
-- Thread the endpoint host into `PulsarBrowser` for the HTTP attach path so `attach --cdp http://browser-host:9222`
-  (documented in `skills/browser4-cli/references/attach.md` §3) actually drives the browser it verified
-  instead of the backend's loopback.
-- Or state the same-host requirement in that doc section, whichever the product intends.
+Point 3 above was a product gap, not just a harness gap, so it was fixed rather than documented as
+"must be local":
+
+- `createAttachedSession` now decides the transport from the endpoint's host
+  (`PulsarSessionManager.attachEndpointHost`). **Loopback** keeps the old HTTP path byte for byte
+  (`PulsarBrowser(port = port)` → `ChromeImpl(port)` → `localhost`). **Anything else** is driven over the
+  browser-level WebSocket that `/json/version` advertises (`webSocketDebuggerUrl`, now captured by
+  `verifyCdpEndpoint`), because that socket carries its own host and is reachable through the public
+  `PulsarBrowser(browserWebSocketUrl = …)` constructor. The base library's host-aware `ChromeImpl` is
+  `internal`, so this was the only route that needed no dependency change.
+- A remote endpoint that advertises **no** socket is refused with `ENDPOINT_NOT_CDP` and a message naming
+  `webSocketDebuggerUrl` and the explicit `--cdp ws://…` remedy — it is never silently driven through the
+  server's own loopback (which is what used to happen).
+- The idempotent re-attach check now compares **host and port** (both paths), so re-attaching the same
+  port on a different host replaces the stale driver instead of keeping one bound to the wrong machine.
+- `normalizeCdpEndpoint` treats a bare port (`"9222"`) as loopback; it used to read as a *host* named
+  `9222` and produce `http://9222:9222`.
+- A remote Chrome answers **HTTP 500** to a `Host` header that is a name (its DNS-rebinding protection),
+  so `describeAttachFailure` now explains that shape and says to attach by IP, instead of reporting
+  "not reachable".
+
+Tests: `PulsarSessionManagerTest` gained `remoteEndpointIsDrivenOverTheAdvertisedBrowserSocket`,
+`remoteEndpointWithoutABrowserSocketIsRefused` and `reAttachToAnotherHostReplacesTheStaleDriver` (all
+against a CDP stub bound to `0.0.0.0` and the machine's non-loopback address);
+`CdpEndpointVerificationTest` gained the endpoint-host / `sameCdpHost` / IP-literal unit tests, the
+`webSocketDebuggerUrl` capture test and both 500-message tests.
+
+Verified end to end on one machine by putting a TCP relay (`0.0.0.0:<port>` → `127.0.0.1:<chrome-port>`)
+in front of a real headless Chrome and running `attach --cdp http://<non-loopback-ip>:<relay-port>`:
+the session attached, `goto` and `eval` ran on that browser, and `close` left the browser running.
+
+Constraint worth knowing: attach the browser by **IP address**, not by hostname — see
+`skills/browser4-cli/references/attach.md` §7.

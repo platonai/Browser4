@@ -2898,6 +2898,11 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
             4,
         ));
         lines.push(wrap_text(
+            "  - A browser on another machine: pass it by IP (`--cdp http://<ip>:9222`), and the session is driven over the browser-level WebSocket `/json/version` advertises — the transport that carries that host. A HOSTNAME is refused by DevTools itself (its DNS-rebinding protection answers a name Host header with HTTP 500, reported as such), and a remote endpoint that advertises no `webSocketDebuggerUrl` is refused with ENDPOINT_NOT_CDP instead of being driven through the server's own loopback.",
+            "  ",
+            4,
+        ));
+        lines.push(wrap_text(
             "  - Zero-page endpoint: `--create-tab` opens exactly one blank tab in a reachable `--cdp` endpoint that advertises no page target, then attaches (the response reports `createdTab: true`). It is opt-in because it changes a browser Browser4 does not own; without it the attach is refused with ENDPOINT_NO_PAGE_TARGETS. `--extension` already opens its own session tab, so the flag is rejected there.",
             "  ",
             4,

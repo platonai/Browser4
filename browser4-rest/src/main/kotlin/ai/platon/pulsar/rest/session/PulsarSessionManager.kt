@@ -852,6 +852,43 @@ class PulsarSessionManager(
             normalizedEndpoint, verification.browser, verification.pageTargetCount
         )
 
+        // A browser on ANOTHER machine cannot be driven through the HTTP wrapper:
+        // `PulsarBrowser(port = port)` builds `ChromeImpl(port)`, whose host is
+        // always `localhost`, so the attach would verify the remote endpoint and
+        // then drive this machine's loopback — a browser nobody verified, or
+        // nothing at all. That is what the documented remote form
+        // (`attach --endpoint http://browser4-server:18182 --cdp <browser-url>`)
+        // used to do. The advertised browser-level socket carries the host it was
+        // reached on (a browser echoes the request's Host), so a remote endpoint is
+        // driven over that instead — the same transport the extension relay and
+        // Chrome's built-in remote debugging already use.
+        val endpointHost = attachEndpointHost(cdpEndpoint ?: "http://127.0.0.1:$port", port)
+        if (!isLoopbackHost(endpointHost)) {
+            val remoteSocket = verification.browserWebSocketUrl
+                ?: throw AttachFailureException(
+                    "CDP endpoint $normalizedEndpoint is on another host ($endpointHost) and " +
+                        "advertised no browser-level WebSocket (GET /json/version carried no " +
+                        "webSocketDebuggerUrl), so there is no transport that can drive it from " +
+                        "here. Every Chrome/Edge DevTools endpoint advertises one; a proxy that " +
+                        "strips it is the usual cause. Attach over that socket instead: " +
+                        "browser4-cli attach --cdp ws://$endpointHost:$port/devtools/browser/<id>",
+                    ToolErrorCode.ENDPOINT_NOT_CDP,
+                )
+            logger.info(
+                "Attach: endpoint {} is on another host; driving it over the advertised " +
+                    "browser-level socket {}",
+                normalizedEndpoint, remoteSocket
+            )
+            return createWebSocketAttachedSession(
+                sessionId = sessionId,
+                capabilities = normalizedCapabilities,
+                port = port,
+                browserWebSocketUrl = remoteSocket,
+                expectedChannel = expectedChannel,
+                createTab = createTab,
+            )
+        }
+
         // Mark the session CDP_ATTACHED (non-owned) so resolveHealthySession
         // never silently recreates it with a fresh Browser4-launched Chrome —
         // that would sever the link to the user's browser and lose its profile.
@@ -865,29 +902,31 @@ class PulsarSessionManager(
         session.browserIdentity = BrowserIdentity.parse(verification.browser)
 
         // Idempotent re-attach: if the session already has a healthy driver on
-        // the same browser port, keep the existing binding. Creating a fresh
-        // PulsarBrowser wrapper + driver on every attach would leak their
-        // DevTools connections until the session closes.
+        // the same browser endpoint (host AND port), keep the existing binding.
+        // Creating a fresh PulsarBrowser wrapper + driver on every attach would
+        // leak their DevTools connections until the session closes.
         val existingDriver = session.agenticSession.boundDriver
-        if (existingDriver != null && (existingDriver.browser as? PulsarBrowser)?.port == port &&
+        val existingBrowser = existingDriver?.browser as? PulsarBrowser
+        if (existingDriver != null && existingBrowser?.port == port &&
+            sameCdpHost(existingBrowser?.host, endpointHost) &&
             runCatching { runBlocking { existingDriver.healthy().isOK } }.getOrDefault(false)
         ) {
             (existingDriver.browser as? AbstractBrowser)?.frontDriver = existingDriver
             logger.info(
-                "Re-attached session {} to browser at port {} (existing driver kept)",
-                sessionId, port
+                "Re-attached session {} to browser at {}:{} (existing driver kept)",
+                sessionId, existingBrowser?.host, port
             )
             return session
         }
 
-        // An explicit attach by the SAME session id to a DIFFERENT port is a
+        // An explicit attach by the SAME session id to a DIFFERENT endpoint is a
         // deliberate re-attach; rebind rather than fail, but say so loudly — it
         // must never look like the previous binding silently moved.
-        val previousPort = (existingDriver?.browser as? PulsarBrowser)?.port
+        val previousPort = existingBrowser?.port
         if (existingDriver != null) {
             logger.warn(
-                "Session {} is explicitly re-attaching from browser port {} to port {}; rebinding now",
-                sessionId, previousPort, port
+                "Session {} is explicitly re-attaching from browser {}:{} to {}:{}; rebinding now",
+                sessionId, existingBrowser?.host ?: "unknown", previousPort, endpointHost, port
             )
         }
 
@@ -905,12 +944,14 @@ class PulsarSessionManager(
             )
         }
 
-        // Bind the external browser to the session
+        // Bind the external browser to the session. This endpoint is on THIS
+        // machine (a remote one took the WebSocket route above), so the port-only
+        // wrapper is exactly right: it binds `localhost:<port>`.
         val browser = PulsarBrowser(port = port, settings = BrowserSettings())
 
         // Verify the wrapper really drives the browser that was probed. Both
-        // readings are taken from the same port moments apart, so a difference
-        // means the port changed hands between the probe and the bind — binding
+        // readings are taken from the same endpoint moments apart, so a difference
+        // means the endpoint changed hands between the probe and the bind — binding
         // it would drive a browser nobody verified. Fail loud, naming both
         // products and everything that was observed.
         val boundProduct = runCatching { browser.chrome.version.browser }.getOrNull()
@@ -920,11 +961,11 @@ class PulsarSessionManager(
         ) {
             runCatching { browser.close() }
             throw AttachFailureException(
-                "attach refused: port $port answered as '$verifiedProduct' during verification but the " +
-                    "browser bound to session '$sessionId' reports '$boundProduct' — the endpoint changed " +
-                    "between probe and bind (verified page targets: " +
+                "attach refused: $endpointHost:$port answered as '$verifiedProduct' during verification " +
+                    "but the browser bound to session '$sessionId' reports '$boundProduct' — the endpoint " +
+                    "changed between probe and bind (verified page targets: " +
                     "${verification.pageTargetUrls.ifEmpty { listOf("<none>") }.joinToString()}). " +
-                    "Re-run attach with an explicit --cdp http://127.0.0.1:<port> of the browser you mean.",
+                    "Re-run attach with an explicit --cdp http://$endpointHost:$port of the browser you mean.",
                 ToolErrorCode.ENDPOINT_UNREACHABLE,
             )
         }
@@ -1002,22 +1043,33 @@ class PulsarSessionManager(
      * Every live session currently bound to a browser listening on [port],
      * ignoring [excludeSessionId] — the list form a close needs, because an
      * attached endpoint can be shared by more than two sessions.
+     *
+     * [host] narrows the question to sessions bound to THAT machine: the port
+     * alone stopped being an identity once a session could attach to a browser on
+     * another host, where two different browsers routinely share a port.
      */
-    private fun findSessionsOwningBrowserPort(port: Int, excludeSessionId: String): List<String> {
-        return findForeignBrowserOwners(port, boundBrowserPortBindings(), excludeSessionId)
+    private fun findSessionsOwningBrowserPort(
+        port: Int,
+        excludeSessionId: String,
+        host: String? = null,
+    ): List<String> {
+        return findForeignBrowserOwners(port, boundBrowserPortBindings(host), excludeSessionId)
     }
 
     /**
      * `sessionId to boundPort` for every live session whose browser reports a
      * port. The port is read from the bound browser itself, never from a
      * recorded value: the question is who is on that browser *now*.
+     *
+     * When [host] is given, only sessions bound to that host are reported.
      */
-    private fun boundBrowserPortBindings(): List<Pair<String, Int>> =
+    private fun boundBrowserPortBindings(host: String? = null): List<Pair<String, Int>> =
         sessions.values.mapNotNull { candidate ->
             runCatching {
-                (candidate.agenticSession.boundBrowser as? PulsarBrowser)?.port
-                    ?.takeIf { it > 0 }
-                    ?.let { candidate.sessionId to it }
+                val bound = candidate.agenticSession.boundBrowser as? PulsarBrowser
+                val boundPort = bound?.port?.takeIf { it > 0 } ?: return@runCatching null
+                if (host != null && !sameCdpHost(bound.host, host)) return@runCatching null
+                candidate.sessionId to boundPort
             }.getOrNull()
         }
 
@@ -1107,11 +1159,15 @@ class PulsarSessionManager(
         }
         session.browserIdentity = BrowserIdentity.parse(browserIdentity)
 
-        // Idempotent re-attach: keep a healthy driver already bound to this port
-        // rather than leaking one more DevTools connection. The probe wrapper is
+        // Idempotent re-attach: keep a healthy driver already bound to this
+        // ENDPOINT — the socket's host too, because a browser on another host that
+        // happens to use the same port is a different browser. The probe wrapper is
         // discarded — closing it only drops connections, never the browser.
+        val socketHost = runCatching { URI(browserWebSocketUrl).host }.getOrNull()
         val existingDriver = session.agenticSession.boundDriver
-        if (existingDriver != null && (existingDriver.browser as? PulsarBrowser)?.port == port &&
+        val existingBrowser = existingDriver?.browser as? PulsarBrowser
+        if (existingDriver != null && existingBrowser?.port == port &&
+            sameCdpHost(existingBrowser?.host, socketHost) &&
             runCatching { runBlocking { existingDriver.healthy().isOK } }.getOrDefault(false)
         ) {
             runCatching { browser.close() }
@@ -1222,6 +1278,11 @@ class PulsarSessionManager(
      *   advertised, in discovery order. Observed evidence: a failure (or a
      *   mis-bind) is reported with the targets that were actually there, so the
      *   caller can tell which browser it really reached.
+     * @property browserWebSocketUrl the browser-level socket `GET /json/version`
+     *   advertised, or `null` when the endpoint published none. A browser on
+     *   another host is driven over this socket: the port-only wrapper
+     *   (`PulsarBrowser(port)`) binds `localhost`, which would drive this machine
+     *   instead of the browser that was verified.
      */
     data class CdpEndpointVerification(
         val reachable: Boolean,
@@ -1230,6 +1291,7 @@ class PulsarSessionManager(
         val detail: String,
         val versionStatus: Int? = null,
         val pageTargetUrls: List<String> = emptyList(),
+        val browserWebSocketUrl: String? = null,
     )
 
     /**
@@ -1256,6 +1318,13 @@ class PulsarSessionManager(
         private const val HTTP_NOT_FOUND = 404
 
         /**
+         * Status a DevTools endpoint answers when it refuses the request outright;
+         * Chrome uses it for a `Host` header that is a name rather than an IP
+         * literal (its DNS-rebinding protection).
+         */
+        private const val HTTP_SERVER_ERROR = 500
+
+        /**
          * The endpoint when it is a browser-level CDP WebSocket URL
          * (`ws://host:port/devtools/browser/<uuid>`), else `null`.
          *
@@ -1272,6 +1341,13 @@ class PulsarSessionManager(
 
         fun normalizeCdpEndpoint(endpoint: String, port: Int): String {
             val trimmed = endpoint.trim()
+            // A bare port names no host, so it means loopback — the same rule the
+            // CLI applies before it sends the value. Without this, "9222" reads as
+            // a host called "9222" and the endpoint is probed as http://9222:9222,
+            // which then looks like a browser on another machine.
+            if (trimmed.isNotEmpty() && trimmed.all { it.isDigit() }) {
+                return "http://127.0.0.1:${trimmed.toIntOrNull() ?: port}"
+            }
             return when {
                 trimmed.startsWith("http://") || trimmed.startsWith("https://") ->
                     trimmed.trimEnd('/')
@@ -1285,6 +1361,67 @@ class PulsarSessionManager(
                 // Ensure a port is present; ws/http endpoints may omit it.
                 val uri = URI(base)
                 if (uri.port > 0) base else "http://${uri.host ?: "127.0.0.1"}:$port"
+            }
+        }
+
+        /**
+         * The host an attached browser's CDP service must talk to: the host of
+         * the endpoint that was verified.
+         *
+         * `PulsarBrowser(port = port)` builds `ChromeImpl(port)`, whose host is
+         * always `localhost`. That was silently wrong for the remote form the CLI
+         * documents (`attach --endpoint http://browser4-server:18182 --cdp
+         * http://browser-host:9222`): the probe reached the endpoint, then the
+         * driver bound THIS machine's loopback — a browser nobody verified (or
+         * nothing at all). The verified host is the host that gets driven.
+         *
+         * Loopback keeps the exact previous behaviour, because `localhost` is what
+         * the port-only constructor used.
+         */
+        fun attachEndpointHost(endpoint: String, port: Int): String {
+            val normalized = normalizeCdpEndpoint(endpoint, port)
+            return runCatching { URI(normalized).host }.getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?: "127.0.0.1"
+        }
+
+        /**
+         * Whether two CDP endpoint hosts denote the same machine.
+         *
+         * The loopback spellings are interchangeable — `localhost` (the wrapper's
+         * default), `127.0.0.1` and `::1` — so a re-attach that merely spelled the
+         * same endpoint differently keeps its healthy driver instead of rebuilding
+         * one, while a re-attach to a DIFFERENT host is a different browser and
+         * must never keep the old driver.
+         */
+        fun sameCdpHost(left: String?, right: String?): Boolean {
+            fun normalize(value: String?): String? = value?.trim()?.lowercase()?.let { host ->
+                when (host) {
+                    "localhost", "127.0.0.1", "::1", "[::1]" -> "loopback"
+                    else -> host
+                }
+            }
+            return normalize(left) == normalize(right)
+        }
+
+        /** Whether [host] is a loopback spelling, i.e. this machine. */
+        fun isLoopbackHost(host: String?): Boolean = host != null && sameCdpHost(host, "127.0.0.1")
+
+        /**
+         * Whether [host] is an IP literal, which needs no name resolution and is
+         * the only non-loopback `Host` a Chrome DevTools endpoint accepts.
+         */
+        fun isIpLiteralHost(host: String?): Boolean {
+            val value = host?.trim()?.removeSurrounding("[", "]") ?: return false
+            if (value.isEmpty()) return false
+            if (value.contains(':')) {
+                // IPv6 literal: hex groups and at most one "::".
+                return value.matches(Regex("^[0-9a-fA-F:]+$")) && value.count { it == ':' } >= 2
+            }
+            return value.split('.').let { parts ->
+                parts.size == 4 && parts.all { part ->
+                    part.isNotEmpty() && part.length <= 3 && part.toIntOrNull()?.let { it in 0..255 } == true
+                }
             }
         }
 
@@ -1328,6 +1465,15 @@ class PulsarSessionManager(
                     ?: body.path("browser").asText("")
             }.getOrNull()
 
+            // The browser-level socket the endpoint advertises. It is the only
+            // transport that carries a host of its own (the HTTP wrapper of a
+            // port-only browser is bound to `localhost`), so an endpoint on
+            // another machine is attached over it.
+            val browserWebSocketUrl = runCatching {
+                val body = com.fasterxml.jackson.databind.ObjectMapper().readTree(version.body())
+                body.path("webSocketDebuggerUrl").asText("").takeIf { it.isNotBlank() }
+            }.getOrNull()
+
             val pageTargets = try {
                 val request = HttpRequest.newBuilder(URI.create("$baseUrl/json"))
                     .timeout(Duration.ofSeconds(3))
@@ -1340,7 +1486,8 @@ class PulsarSessionManager(
                         browser = browser,
                         pageTargetCount = 0,
                         detail = "GET /json → HTTP ${response.statusCode()}",
-                        versionStatus = version.statusCode()
+                        versionStatus = version.statusCode(),
+                        browserWebSocketUrl = browserWebSocketUrl,
                     )
                 }
                 val array = com.fasterxml.jackson.databind.ObjectMapper().readTree(response.body())
@@ -1361,7 +1508,8 @@ class PulsarSessionManager(
                     browser = browser,
                     pageTargetCount = 0,
                     detail = "GET /json failed: ${e.message ?: e.javaClass.simpleName}",
-                    versionStatus = version.statusCode()
+                    versionStatus = version.statusCode(),
+                    browserWebSocketUrl = browserWebSocketUrl,
                 )
             }
 
@@ -1371,7 +1519,8 @@ class PulsarSessionManager(
                 pageTargetCount = pageTargets.size,
                 detail = "browser=$browser pages=${pageTargets.size}",
                 versionStatus = version.statusCode(),
-                pageTargetUrls = pageTargets
+                pageTargetUrls = pageTargets,
+                browserWebSocketUrl = browserWebSocketUrl,
             )
         }
 
@@ -1401,6 +1550,21 @@ class PulsarSessionManager(
                         "(chrome://inspect/#remote-debugging), which exposes only a browser-level WebSocket " +
                         "with no /json page targets; if that is the browser you mean, attach through the " +
                         "extension instead: browser4-cli attach --extension"
+                }
+                // A remote Chrome answers 500 to a Host header that is a NAME:
+                // DevTools' DNS-rebinding protection accepts only an IP literal or
+                // localhost, so `--cdp http://browser-host:9222` can never work and
+                // must say so instead of reading as "nothing is listening".
+                if (verification.versionStatus == HTTP_SERVER_ERROR) {
+                    val host = runCatching { URI(normalizedEndpoint).host }.getOrNull()
+                    val targetPort = runCatching { URI(normalizedEndpoint).port }.getOrDefault(0)
+                    if (!isIpLiteralHost(host) && !isLoopbackHost(host)) {
+                        return "CDP endpoint $normalizedEndpoint answered HTTP 500 to GET /json/version. " +
+                            "A DevTools endpoint on another machine only accepts an IP literal (or " +
+                            "localhost) in the Host header — anything else is a DNS-rebinding attempt it " +
+                            "refuses with 500 — so attach by the browser's IP address, e.g. " +
+                            "attach --cdp http://<ip>:$targetPort"
+                    }
                 }
                 // Transport-level failure: surface plain language instead of a raw
                 // Java exception class name (e.g. "ConnectException").
@@ -2363,8 +2527,17 @@ class PulsarSessionManager(
             // drove — and the shared browser object stays for the survivor.
             // Only attached sessions can share a browser object: a Browser4-launched
             // session owns its own, on its own port.
+            //
+            // "Same endpoint" includes the HOST: a session may now attach to a
+            // browser on another machine, and two machines routinely use the same
+            // DevTools port. A different host means a different browser, which this
+            // close must not mistake for a shared one.
             sharedWith = if (session.kind == SessionKind.CDP_ATTACHED) {
-                findSessionsOwningBrowserPort((browser as? PulsarBrowser)?.port ?: 0, resolvedId)
+                findSessionsOwningBrowserPort(
+                    (browser as? PulsarBrowser)?.port ?: 0,
+                    resolvedId,
+                    (browser as? PulsarBrowser)?.host,
+                )
             } else {
                 emptyList()
             }

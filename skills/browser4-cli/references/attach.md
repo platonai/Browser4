@@ -431,6 +431,29 @@ browser4-cli snapshot
 browser4-cli screenshot --filename remote-state.png
 ```
 
+### 7. Attach a Browser That Runs on Another Machine (no tunnel)
+
+When the Browser4 server itself can reach that machine, point `--cdp` at the browser's **IP
+address** — no tunnel needed:
+
+```bash
+browser4-cli attach --endpoint http://browser4-server:18182 --cdp http://192.168.1.20:9222
+```
+
+What the backend does with it:
+
+- `GET /json/version` and `GET /json` verify the endpoint over plain HTTP.
+- Because the endpoint is **not** loopback, the session is driven over the browser-level
+  WebSocket that `/json/version` advertises (`webSocketDebuggerUrl`) — the transport that
+  carries the remote host. (`http://127.0.0.1:<port>` keeps the plain HTTP/local path.)
+- The endpoint must therefore advertise that socket; an endpoint that does not is refused
+  with `ENDPOINT_NOT_CDP` instead of being driven through the server's own loopback.
+
+**Use an IP, not a hostname.** A DevTools endpoint refuses a `Host:` header that is a *name*
+(DNS-rebinding protection) and answers it with **HTTP 500**, so `--cdp http://browser-host:9222`
+fails with `GET /json/version → HTTP 500` while `--cdp http://192.168.1.20:9222` succeeds. The
+error message says this when it detects that shape.
+
 ## Flags
 
 | Flag | Description |
@@ -456,6 +479,8 @@ browser4-cli screenshot --filename remote-state.png
 | `--cdp <channel>` "resolves a channel name on THIS machine, but --endpoint …" | Pass the CDP URL reachable from the server (`--cdp http://browser-host:9222`), or use the server's loopback URL if it runs on this machine |
 | No CDP endpoint listening | Verify the port is correct and not blocked by a firewall |
 | `CDP endpoint ... is not reachable` | Start the target browser with `--remote-debugging-port` and retry; the endpoint named in the error is not answering |
+| `... answered HTTP 500 to GET /json/version` on a remote endpoint | A DevTools endpoint only accepts an **IP literal** (or `localhost`) in the `Host:` header; a name is refused as a DNS-rebinding attempt. Attach by the browser's IP (`--cdp http://<ip>:9222`) or tunnel it to `localhost` (§6) |
+| `CDP endpoint ... is on another host (...) and advertised no browser-level WebSocket` | The remote endpoint cannot be driven: a non-loopback browser is attached over the socket `/json/version` advertises, and this one published none (a proxy that strips `webSocketDebuggerUrl` is the usual cause). Pass the socket explicitly (`--cdp ws://<host>:<port>/devtools/browser/<id>`) or fix the proxy |
 | `... is reachable but is not a Chrome DevTools discovery endpoint (GET /json/version → HTTP 404)` | Something answered HTTP but not on the CDP discovery path — any ordinary (non-CDP) web server returns the same 404. One possibility is Chrome's built-in remote debugging (`chrome://inspect/#remote-debugging`); if that is the target, pass its browser-level socket instead: `attach --cdp ws://127.0.0.1:<port>/devtools/browser/<uuid>` (second line of `DevToolsActivePort`), or use `attach --extension` |
 | `Found a running chrome browser, but it serves no CDP HTTP discovery endpoint ... port 9222 (no /json)` | Built-in-mode endpoint whose socket URL could not be discovered automatically (it was found by the port sweep, not by `DevToolsActivePort`). Pass the browser-level WebSocket explicitly, or attach through the extension |
 | `CDP endpoint ws://… is not usable over its browser-level WebSocket` | The socket URL is stale or the browser is gone. Re-read the profile's `DevToolsActivePort` (the file survives the browser), or start a browser with `--remote-debugging-port` |

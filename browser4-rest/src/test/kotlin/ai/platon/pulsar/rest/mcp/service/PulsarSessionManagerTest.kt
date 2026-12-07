@@ -14,6 +14,7 @@ import ai.platon.pulsar.api.model.BrowserSettings
 import ai.platon.pulsar.api.model.BrowserTab
 import ai.platon.pulsar.chrome.PulsarBrowser
 import ai.platon.pulsar.chrome.PulsarWebDriver
+import ai.platon.pulsar.chrome.ChromeService
 import ai.platon.pulsar.common.CheckState
 import ai.platon.pulsar.rest.session.PulsarSessionManager
 import ai.platon.pulsar.rest.session.SessionKind
@@ -813,6 +814,142 @@ class PulsarSessionManagerTest {
     }
 
     @Test
+    @DisplayName("a remote endpoint is driven over the browser socket it advertises, never over loopback")
+    fun remoteEndpointIsDrivenOverTheAdvertisedBrowserSocket() {
+        val remoteHost = localNonLoopbackAddress() ?: return
+        val socketUrlTemplate = "ws://$remoteHost:{port}/devtools/browser/remote-1"
+        val server = cdpStubServer(bindAddress = "0.0.0.0", browserWebSocketUrl = socketUrlTemplate)
+        try {
+            val port = server.address.port
+            val socketUrl = socketUrlTemplate.replace("{port}", port.toString())
+            val bindings = SessionBindings()
+            val session = mockBindingSession(bindings)
+            Mockito.doReturn(session)
+                .`when`(agenticContext)
+                .createSession(Mockito.any(PulsarSettings::class.java) ?: PulsarSettings())
+
+            val constructedSockets = mutableListOf<String?>()
+            val construction = Mockito.mockConstruction(PulsarBrowser::class.java) { browser, context ->
+                val socket = context.arguments().firstOrNull() as? String
+                constructedSockets += socket
+                val chrome = Mockito.mock(ChromeService::class.java)
+                val tab = BrowserTab().apply {
+                    id = "tab-remote"; type = "page"; url = "https://example.com/remote"
+                }
+                Mockito.`when`(chrome.listTabs()).thenReturn(arrayOf(tab))
+                Mockito.`when`(browser.chrome).thenReturn(chrome)
+                stubAttachedBrowser(browser, port, 0)
+                Mockito.`when`(browser.host).thenReturn(socket?.let { java.net.URI(it).host } ?: "localhost")
+            }
+            try {
+                val attached = sessionManager.createAttachedSession(
+                    cdpEndpoint = "http://$remoteHost:$port",
+                    capabilities = mapOf("sessionId" to "remote-attach"),
+                )
+
+                assertEquals(SessionKind.CDP_ATTACHED, attached.kind)
+                assertEquals(
+                    listOf(socketUrl), constructedSockets,
+                    "the endpoint's host cannot be driven through the port-only wrapper; the " +
+                        "advertised browser socket is the transport that carries it"
+                )
+                assertEquals(remoteHost, (bindings.browser as PulsarBrowser).host)
+                assertEquals(socketUrl, attached.attachEvidence?.endpoint)
+            } finally {
+                construction.close()
+            }
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    @DisplayName("a remote endpoint that advertises no browser socket is refused, not driven over loopback")
+    fun remoteEndpointWithoutABrowserSocketIsRefused() {
+        val remoteHost = localNonLoopbackAddress() ?: return
+        val server = cdpStubServer(bindAddress = "0.0.0.0", browserWebSocketUrl = null)
+        try {
+            val port = server.address.port
+            val failure = assertThrows(AttachFailureException::class.java) {
+                sessionManager.createAttachedSession(
+                    cdpEndpoint = "http://$remoteHost:$port",
+                    capabilities = mapOf("sessionId" to "remote-no-socket"),
+                )
+            }
+            assertEquals(ToolErrorCode.ENDPOINT_NOT_CDP, failure.code)
+            val message = failure.message ?: ""
+            assertTrue(message.contains("another host"), message)
+            assertTrue(message.contains("webSocketDebuggerUrl"), message)
+            // The remedy has to be actionable, not just "it failed".
+            assertTrue(message.contains("--cdp ws://"), message)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    @DisplayName("re-attaching the same port on another host replaces the driver of the previous host")
+    fun reAttachToAnotherHostReplacesTheStaleDriver() {
+        val remoteHost = localNonLoopbackAddress() ?: return
+        val server = cdpStubServer(
+            bindAddress = "0.0.0.0",
+            browserWebSocketUrl = "ws://$remoteHost:{port}/devtools/browser/remote-1",
+        )
+        try {
+            val port = server.address.port
+            val bindings = SessionBindings()
+            val session = mockBindingSession(bindings)
+            Mockito.doReturn(session)
+                .`when`(agenticContext)
+                .createSession(Mockito.any(PulsarSettings::class.java) ?: PulsarSettings())
+
+            val construction = Mockito.mockConstruction(PulsarBrowser::class.java) { browser, context ->
+                val socket = context.arguments().firstOrNull() as? String
+                val chrome = Mockito.mock(ChromeService::class.java)
+                val tab = BrowserTab().apply {
+                    id = "tab-remote"; type = "page"; url = "https://example.com/remote"
+                }
+                Mockito.`when`(chrome.listTabs()).thenReturn(arrayOf(tab))
+                Mockito.`when`(browser.chrome).thenReturn(chrome)
+                stubAttachedBrowser(browser, port, 0)
+                // The port-only wrapper the loopback attach builds binds localhost.
+                Mockito.`when`(browser.host)
+                    .thenReturn(socket?.let { java.net.URI(it).host } ?: "localhost")
+            }
+            try {
+                val capabilities = mapOf("sessionId" to "re-attach-other-host")
+                sessionManager.createAttachedSession(
+                    cdpEndpoint = "http://127.0.0.1:$port", capabilities = capabilities
+                )
+                val localBrowser = construction.constructed()[0]
+
+                val staleDriver = Mockito.mock(WebDriver::class.java)
+                Mockito.`when`(staleDriver.browser).thenReturn(localBrowser)
+                runBlocking {
+                    Mockito.`when`(staleDriver.healthy()).thenReturn(CheckState(0, "Browser is healthy"))
+                }
+                bindings.driver = staleDriver
+
+                // Same session, same port, but the browser now lives on another host.
+                sessionManager.createAttachedSession(
+                    cdpEndpoint = "http://$remoteHost:$port", capabilities = capabilities
+                )
+
+                assertEquals(2, construction.constructed().size)
+                assertNotSame(
+                    staleDriver, bindings.driver,
+                    "a driver bound to localhost must never be kept for a browser on another host"
+                )
+                assertEquals(remoteHost, (bindings.browser as PulsarBrowser).host)
+            } finally {
+                construction.close()
+            }
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
     fun attachOverADeadBrowserWebSocketFailsLoudly() {
         // The browser-level WebSocket path (Chrome's built-in remote debugging)
         // must fail at attach time when nothing answers on the socket — never
@@ -1423,11 +1560,23 @@ class PulsarSessionManagerTest {
     /**
      * A CDP discovery stub: `/json/version` names a browser and `/json` lists one
      * page target, which is what the attach verification probe reads.
+     *
+     * @param bindAddress interface the stub listens on. `0.0.0.0` lets a test reach
+     *   it through a NON-loopback address, i.e. as a browser on another machine.
+     * @param browserWebSocketUrl value of `webSocketDebuggerUrl` in
+     *   `/json/version`, with `{port}` replaced by the stub's own port; `null`
+     *   models an endpoint that advertises no socket.
      */
-    private fun cdpStubServer(): HttpServer {
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    private fun cdpStubServer(
+        bindAddress: String = "127.0.0.1",
+        browserWebSocketUrl: String? = "ws://127.0.0.1:0/devtools/browser/x",
+    ): HttpServer {
+        val server = HttpServer.create(InetSocketAddress(bindAddress, 0), 0)
         server.createContext("/json/version") { ex ->
-            val body = """{"Browser":"Chrome/155.0.0.0","webSocketDebuggerUrl":"ws://127.0.0.1:0/devtools/browser/x"}"""
+            val socket = browserWebSocketUrl
+                ?.replace("{port}", server.address.port.toString())
+                ?.let { ""","webSocketDebuggerUrl":"$it"""" } ?: ""
+            val body = """{"Browser":"Chrome/155.0.0.0"$socket}"""
             ex.responseHeaders.add("Content-Type", "application/json")
             ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
             ex.responseBody.use { it.write(body.toByteArray()) }
@@ -1441,6 +1590,19 @@ class PulsarSessionManagerTest {
         server.start()
         return server
     }
+
+    /**
+     * A non-loopback IPv4 address of this machine, or `null` when it has none (the
+     * caller then skips): the remote-attach scenarios need a host that is reachable
+     * yet is NOT loopback — exactly the case a CDP attach used to drive the wrong
+     * machine on.
+     */
+    private fun localNonLoopbackAddress(): String? =
+        java.net.NetworkInterface.getNetworkInterfaces().asSequence()
+            .flatMap { it.inetAddresses.asSequence() }
+            .filterIsInstance<java.net.Inet4Address>()
+            .firstOrNull { !it.isLoopbackAddress && !it.isLinkLocalAddress }
+            ?.hostAddress
 
     /**
      * Stubs one mock attached-browser wrapper: it reports [port] (so two sessions
