@@ -2,7 +2,7 @@
 
 > **Source:** 2026-12-07/08 本机实测（Browser4 `4.17.5-SNAPSHOT` + `cdt-kotlin-client 4.8.0` + moli 1.1.28，Amazon/example.com 真实抓取）
 > **Date:** 20261208-0120 · **Mode:** dev
-> **状态:** **草稿**（未提交到上游仓库）
+> **状态:** **I2-A 已修复**（`platonai/Browser4base` `2a84b0aaa`，未 push）；**I2-B 待定**（需在 cdt 生成器侧决定 lenient 方案）；本文件保留作 issue 正文/修复说明
 > **上游代码基线:** `platonai/Browser4base` @ `dc145cf8c`；`galaxyeye/chrome-devtools-kotlin-client` @ `0202e77`（VERSION `4.8.2-SNAPSHOT`）
 > **报告人:** 本会话 agent（在 Browser4 用 moli 跑 swarm 采集时发现）
 > **上游定位:** 主 issue → `platonai/Browser4base`（EventDispatcher 容错）；配套变更 → `galaxyeye/chrome-devtools-kotlin-client`（生成器 nullability）
@@ -238,3 +238,27 @@ private suspend fun handleEvent0(params: JsonNode, unmodifiedListeners: Iterable
 - 关键文件：
   - `platonai/Browser4base`：`pulsar-core/pulsar-browser/.../protocol/transport/EventDispatcher.kt:54-57, 298-306, 315-334`
   - `galaxyeye/chrome-devtools-kotlin-client`：`browser_protocol.json`（Network.Request）、`cdt-kotlin-protocol-builder/.../KotlinGenerationContext.kt:120-124`、`.../KotlinCommandsBuilder.kt:179-183`、生成物 `cdt-kotlin-client/.../network/Request.kt:42-43` 与 `cdt-kotlin-client-serialization/.../network/Request.kt:43-46`
+
+---
+
+## 9. I2-A 修复记录（已落地）
+
+**提交：** `platonai/Browser4base` `2a84b0aaa`（`main`，未 push）
+`fix(transport): drop an undecodable CDP event without a stack trace and count every loss`
+
+改动：
+
+| 文件 | 内容 |
+|---|---|
+| `EventDispatcher.kt` | `handleEvent0(name, params, listeners)` 增加事件名；`catch (JsonMappingException)` → `reportUndecodableEvent()`（丢弃该事件、限流上报、流继续）；`deserialize(clazz)` 改为 debug + rethrow；新增 `droppedEventCount` / `droppedEventStats()` |
+| `EventDecodeFailureReporter.kt`（新） | 按 `<event>:<missingField>` 计数（无损）+ 每 key 每 60s 最多一条可上报记录；时钟可注入 |
+| `ChromeDevToolsImpl.kt` | 新增 `numDroppedEvents` 指标计数器，每次丢弃都 +1（限流不掩盖丢失） |
+| `EventDispatcherDecodeToleranceTest.kt`（新） | 缺字段事件被丢弃且 key 含字段名；丢弃后正常事件仍投递；不同缺失字段各自计数 |
+| `EventDecodeFailureReporterTest.kt`（新） | 首次上报/窗口内静默/跨窗口再报/多 key 独立/计数无损 |
+
+验证：`pulsar-browser` 模块 9 个测试全绿（3 新调度器 + 3 新 reporter + 既有 `ProtocolAXTreeTest` 回归）。
+
+**生效路径（重要）：** Browser4 当前依赖 `pulsar-browser 4.9.5`，而修复在 base 的 `4.11.36-SNAPSHOT` 线上——
+Browser4 需要一次 base 升级（或把该补丁 backport 到 4.9.x 维护分支）才能在 moli 采集里看到"0 条栈 + dropped 计数"的效果。
+在此之前，Browser4 侧仍会看到旧行为（本会话最后一次实测：单次页面加载 4~12 条 `initialPriority` 栈）。
+
