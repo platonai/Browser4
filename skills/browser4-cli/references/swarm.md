@@ -72,9 +72,13 @@ browser4-cli swarm create [--profile-mode SEQUENTIAL|TEMPORARY] [--max-open-tabs
 > backend's `browser.channel`; a per-session channel cannot change it. `swarm create
 > --channel moli` is therefore only accepted when the backend runs with
 > `-Dbrowser.channel=moli` (e.g. `BROWSER4_SERVER_OPTS`); otherwise the backend refuses the
-> session instead of quietly driving Chrome. Same rule on the resource side: moli survives
-> roughly **one concurrent page load** on a heavy site — keep `--max-open-tabs 1` for
-> non-Chromium engines (issue #664).
+> session instead of quietly driving Chrome.
+>
+> Concurrency is clamped automatically: an engine that declares a `maxConcurrentPages` ceiling
+> (moli: 1) caps the session's `--max-open-tabs` / `--max-browser-contexts`, and the backend
+> logs a WARN naming the reduction (`maxOpenTabs 6 -> 1`). moli answers a heavy page with an
+> empty 200 above one concurrent load, so asking for more is not a throughput win
+> (issue #664).
 
 
 The session persists until `browser4-cli swarm close` or `close`.

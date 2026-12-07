@@ -179,6 +179,7 @@ ChromeLauncher 拼接 `--remote-debugging-port`、`--user-data-dir` 等 Chromium
 | `channelAliases` | 小写别名集合，用于路由选择 | — |
 | `stealthInjectable` | Browser4 stealth 层是否注入 | — |
 | `isChromiumBased` | 内核类型，工厂分流依据 | `true` |
+| `maxConcurrentPages` | 引擎能承受的并发页面数；`null` = 不限制。swarm 会话据此收敛 `maxOpenTabs`/`maxBrowserContexts`（moli 实测 = 1，见 #664） | `null` |
 | `resolveBinary(config)` | 解析二进制路径 | `null`（交给外部库默认查找） |
 | `buildCdpStartCommand(host, port, config)` | 构建 CDP 启动命令 | `null`（仅非 Chromium 需实现） |
 | `postLaunchHook(userDataDir)` | Profile 硬化 hook | 空实现 |
