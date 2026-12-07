@@ -22,6 +22,10 @@ import org.mockito.kotlin.whenever
  * against is precisely "the OS process outlives `close()`": a mock would always agree to die.
  * A real, portable child (`ping` on Windows, `sleep` elsewhere) is started per case and killed
  * in teardown, so the class stays fast.
+ *
+ * The delegate is a mock that looks *alive* ([liveDelegate]): the wrapper's watcher reaps an
+ * engine whose delegate is closed or no longer active, and a default mock reports `isActive =
+ * false`, i.e. it would look dead before the test starts.
  */
 @Tag("Unit")
 @Tag("Fast")
@@ -39,7 +43,7 @@ class NonChromiumBrowserTest {
     @DisplayName("close terminates the engine child process and closes the CDP session")
     fun closeTerminatesProcessAndClosesDelegate() {
         val process = startEngineLikeProcess()
-        val delegate = mock<Browser>()
+        val delegate = liveDelegate()
         val browser = NonChromiumBrowser(delegate, process, "moli")
 
         assertTrue(browser.isBrowserProcessAlive(), "the fake engine should be running before close")
@@ -56,7 +60,7 @@ class NonChromiumBrowserTest {
     @DisplayName("close is idempotent: the delegate is closed once and the second call is a no-op")
     fun closeIsIdempotent() {
         val process = startEngineLikeProcess()
-        val delegate = mock<Browser>()
+        val delegate = liveDelegate()
         val browser = NonChromiumBrowser(delegate, process, "moli")
 
         browser.close()
@@ -70,7 +74,7 @@ class NonChromiumBrowserTest {
     @DisplayName("close still reaps the process when the CDP session close throws")
     fun closeReapsProcessWhenDelegateCloseFails() {
         val process = startEngineLikeProcess()
-        val delegate = mock<Browser>()
+        val delegate = liveDelegate()
         doThrow(IllegalStateException("cdp connection is gone")).whenever(delegate).close()
         val browser = NonChromiumBrowser(delegate, process, "moli")
 
@@ -85,7 +89,7 @@ class NonChromiumBrowserTest {
         val process = startEngineLikeProcess()
         process.destroyForcibly()
         assertTrue(process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS))
-        val delegate = mock<Browser>()
+        val delegate = liveDelegate()
         val browser = NonChromiumBrowser(delegate, process, "moli")
 
         assertFalse(browser.isBrowserProcessAlive())
@@ -98,7 +102,7 @@ class NonChromiumBrowserTest {
     @DisplayName("destroyForcibly terminates the engine and delegates the forcible CDP close")
     fun destroyForciblyTerminatesProcess() {
         val process = startEngineLikeProcess()
-        val delegate = mock<Browser>()
+        val delegate = liveDelegate()
         val browser = NonChromiumBrowser(delegate, process, "moli")
 
         browser.destroyForcibly()
@@ -117,7 +121,49 @@ class NonChromiumBrowserTest {
         assertEquals(process.pid(), browser.pid)
     }
 
+    @Test
+    @DisplayName("a delegate closed outside the wrapper still reaps the engine process")
+    fun delegateCloseReapsProcess() {
+        // The product never closes the object this factory returned: the session closes the
+        // browser its driver holds, which is the delegate. The watcher is what covers that path.
+        val process = startEngineLikeProcess()
+        val delegate = liveDelegate()
+        val browser = NonChromiumBrowser(delegate, process, "moli")
+        assertTrue(browser.isBrowserProcessAlive())
+
+        // Observed on a real session close: the base browser reports Inactive/Disconnected while
+        // `isClosed` still reads false — the watcher must key on that, not on isClosed alone.
+        whenever(delegate.isActive).thenReturn(false)
+
+        val deadline = System.currentTimeMillis() + 5_000
+        while (System.currentTimeMillis() < deadline && browser.isBrowserProcessAlive()) {
+            Thread.sleep(50)
+        }
+        assertFalse(browser.isBrowserProcessAlive(), "the watcher must reap the engine process")
+        assertTrue(browser.isClosed)
+    }
+
+    @Test
+    @DisplayName("a live delegate keeps the engine process running")
+    fun liveDelegateKeepsProcessAlive() {
+        val process = startEngineLikeProcess()
+        val browser = NonChromiumBrowser(liveDelegate(), process, "moli")
+
+        Thread.sleep(600)
+
+        assertTrue(browser.isBrowserProcessAlive(), "the watcher must not kill a live session's engine")
+        assertFalse(browser.isClosed)
+        browser.close()
+    }
+
     // ---- helpers ------------------------------------------------------------------------
+
+    /** A delegate that looks like a live browser: active, connected, not closed. */
+    private fun liveDelegate(): Browser = mock<Browser>().also {
+        whenever(it.isActive).thenReturn(true)
+        whenever(it.isConnected).thenReturn(true)
+        whenever(it.isClosed).thenReturn(false)
+    }
 
     /** A portable child that stays alive long enough for the teardown assertions. */
     private fun startEngineLikeProcess(): Process {

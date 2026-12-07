@@ -35,6 +35,25 @@ class NonChromiumBrowser(
     private val logger = LoggerFactory.getLogger(NonChromiumBrowser::class.java)
     private val closed = AtomicBoolean(false)
 
+    /**
+     * Watches the delegate so a close that never reaches this wrapper still reaps the engine.
+     *
+     * In the product the session does not close the object the factory returned: it closes the
+     * browser its driver holds (`PulsarWebDriver.browser`), which is the delegate — the base
+     * browser created by the launcher. Without this watcher a `close` reaped only the CDP
+     * session and left the engine process running (observed as a surviving `moli.exe` after
+     * `browser4-cli close`).
+     */
+    private val delegateWatcher: Thread? = if (process.isAlive) {
+        Thread({ watchDelegate() }, "browser4-engine-watch-$engineId-${runCatching { process.pid() }.getOrDefault(-1L)}")
+            .apply {
+                isDaemon = true
+                start()
+            }
+    } else {
+        null
+    }
+
     /** OS process id of the engine binary, or `-1` when the process handle is gone. */
     val pid: Long get() = runCatching { process.pid() }.getOrDefault(-1L)
 
@@ -79,6 +98,41 @@ class NonChromiumBrowser(
     }
 
     override val isClosed: Boolean get() = closed.get() || delegate.isClosed
+
+    /**
+     * Reap the engine when the delegate browser closes on its own — session close, driver close
+     * or a pool recycle — since none of those call back into this wrapper.
+     *
+     * Runs on a daemon thread and exits as soon as either side is gone, so a long-lived backend
+     * keeps at most one short-lived watcher per running engine.
+     */
+    private fun watchDelegate() {
+        try {
+            while (!closed.get()) {
+                if (!process.isAlive) return
+                if (isDelegateClosed()) break
+                Thread.sleep(DELEGATE_WATCH_INTERVAL_MILLIS)
+            }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return
+        }
+        if (closed.get() || !process.isAlive) return
+        logger.info("'{}' CDP session closed outside the wrapper - reaping pid={}", engineId, pid)
+        close()
+    }
+
+    /**
+     * Whether the delegate is gone.
+     *
+     * `isClosed` alone is not enough: after a session close the base browser reports
+     * `Inactive,Disconnected` while `isClosed` still reads false (observed with moli: the
+     * process survived a `close` that only disconnected the CDP session). A live browser of any
+     * engine is active, so `!isActive` is the signal that can be trusted for teardown.
+     */
+    private fun isDelegateClosed(): Boolean = runCatching {
+        delegate.isClosed || !delegate.isActive
+    }.getOrDefault(false)
 
     // ---- process teardown ---------------------------------------------------------------
 
@@ -144,5 +198,11 @@ class NonChromiumBrowser(
 
         /** Grace period after [Process.destroyForcibly] before reporting an orphan. */
         const val FORCED_TERMINATION_MILLIS = 2_000L
+
+        /**
+         * How often [watchDelegate] checks whether the delegate browser was closed elsewhere.
+         * Short enough that a `close` command reports a dead engine, long enough to be free.
+         */
+        const val DELEGATE_WATCH_INTERVAL_MILLIS = 250L
     }
 }
