@@ -269,6 +269,32 @@
       "supportsReasoning": true,
       "defaultReasoningEffort": "medium",
       "reasoningParamName": "reasoning_effort"
+    },
+    {
+      "apiKeyName": "CEREBRAS_API_KEY",
+      "modelNameKey": "CEREBRAS_MODEL_NAME",
+      "baseUrlKey": "CEREBRAS_BASE_URL",
+      "defaultModel": "gpt-oss-120b",
+      "defaultBaseUrl": "https://api.cerebras.ai/v1",
+      "providerName": "cerebras",
+      "supportVision": false,
+      "apiProtocol": "OPENAI",
+      "supportsReasoning": false,
+      "defaultReasoningEffort": "off",
+      "reasoningParamName": "reasoning_effort"
+    },
+    {
+      "apiKeyName": "OLLAMA_API_KEY",
+      "modelNameKey": "OLLAMA_MODEL_NAME",
+      "baseUrlKey": "OLLAMA_BASE_URL",
+      "defaultModel": "qwen3:8b",
+      "defaultBaseUrl": "http://localhost:11434/v1",
+      "providerName": "ollama",
+      "supportVision": false,
+      "apiProtocol": "OPENAI",
+      "supportsReasoning": false,
+      "defaultReasoningEffort": "off",
+      "reasoningParamName": "reasoning_effort"
     }
   ],
   "aliases": {

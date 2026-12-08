@@ -53,11 +53,22 @@ object LlmStatusReporter {
     /** The generic legacy key, checked after every provider key — same order as the SDK. */
     private val LEGACY_API_KEY_NAMES = listOf("LLM_API_KEY")
 
-    /** Provider key names in detection order, plus the generic legacy key. */
-    private fun candidateKeyNames(): List<String> {
+    /**
+     * Provider key names in detection order, plus the generic legacy key.
+     *
+     * [ChatModelFactory.SUPPORTED_API_KEY_NAMES] is built from the base library's
+     * built-in catalog, which knows nothing about the providers Browser4 adds to
+     * its own registry (Cerebras, Ollama, ...). The active registry is unioned in
+     * so their keys are reported exactly like a built-in provider's.
+     */
+    private fun candidateKeyNames(conf: ImmutableConfig): List<String> {
         val supported = runCatching { ChatModelFactory.SUPPORTED_API_KEY_NAMES }
             .getOrElse { emptyList() }
-        return (supported + LEGACY_API_KEY_NAMES).distinct()
+        val registryKeys = runCatching {
+            val registry = ProviderConfigLoader.load(conf)
+            registry.providers.map { it.apiKeyName } + registry.aliases.keys
+        }.getOrElse { emptyList() }
+        return (supported + registryKeys + LEGACY_API_KEY_NAMES).distinct()
     }
 
     /**
@@ -132,7 +143,7 @@ object LlmStatusReporter {
      *         `activeModel` and `providers` are additions.
      */
     fun report(conf: ImmutableConfig): Map<String, Any?> {
-        val keyNames = candidateKeyNames()
+        val keyNames = candidateKeyNames(conf)
         val present = configuredKeys(conf, keyNames)
         val usable = present.filter { it.usable }
         val emptyKeys = present.filterNot { it.usable }.map { it.key }

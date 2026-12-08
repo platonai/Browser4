@@ -34,7 +34,8 @@ order wins:
 ```
 openrouter → deepseek → zhipu → moonshot → minimax → volcengine → hunyuan → qianfan →
 dashscope(bailian) → openai → anthropic → gemini → groq → together → mistral → xai →
-perplexity → fireworks → baichuan → yi → stepfun → (alias keys, e.g. KIMI_API_KEY)
+perplexity → fireworks → baichuan → yi → stepfun → cerebras → ollama →
+(alias keys, e.g. KIMI_API_KEY)
 ```
 
 > **This order belongs to Browser4, not to `browser4-base`.** It is declared in
@@ -45,7 +46,9 @@ perplexity → fireworks → baichuan → yi → stepfun → (alias keys, e.g. K
 > To use a different registry, set `-Dllm.provider.config.path=/path/to/providers.json`
 > (or the `LLM_PROVIDER_CONFIG_PATH` environment variable) — an explicit value always wins.
 > The file is a full provider catalog, not just an order: a provider added to the base
-> library must be added here too, and a unit test fails when the two catalogs diverge.
+> library must be added here too, and a unit test fails when a base provider is missing
+> from this file. The reverse is allowed — Browser4 may add providers of its own, and
+> the test compares coverage, not set equality.
 
 ### Model-level capabilities (reasoning, vision, protocol)
 
@@ -349,6 +352,38 @@ qianfan.api.key=your-key
 qianfan.model.name=deepseek-v4-flash
 qianfan.base.url=https://qianfan.baidubce.com/v2   # optional
 ```
+
+### Cerebras (免费额度)
+
+```properties
+cerebras.api.key=csk-...
+cerebras.model.name=gpt-oss-120b
+cerebras.base.url=https://api.cerebras.ai/v1   # optional
+```
+
+| Env var              | Property              | Default                    |
+|----------------------|-----------------------|----------------------------|
+| `CEREBRAS_API_KEY`   | `cerebras.api.key`    | —                          |
+| `CEREBRAS_MODEL_NAME`| `cerebras.model.name` | `gpt-oss-120b`             |
+| `CEREBRAS_BASE_URL`  | `cerebras.base.url`   | `https://api.cerebras.ai/v1` |
+
+> 免费档按请求数和 token 数限流（数量以官方为准）。Agent 任务每轮都要一次请求，长任务很容易打满配额；需要稳定吞吐时请改用付费 provider。该 provider 排在自动检测顺序末尾，不会抢走你已配置的付费 key。
+
+### Ollama (本地，免费)
+
+```properties
+ollama.api.key=ollama           # 占位值：本地服务不校验，但必须非空且长度 > 5
+ollama.model.name=qwen3:8b      # 先执行 ollama pull qwen3:8b
+ollama.base.url=http://localhost:11434/v1   # optional
+```
+
+| Env var            | Property            | Default                     |
+|--------------------|---------------------|-----------------------------|
+| `OLLAMA_API_KEY`   | `ollama.api.key`    | —                           |
+| `OLLAMA_MODEL_NAME`| `ollama.model.name` | `qwen3:8b`                  |
+| `OLLAMA_BASE_URL`  | `ollama.base.url`   | `http://localhost:11434/v1` |
+
+> 本地推理没有请求限额，但受显存/内存约束，且模型必须先 pull 下来。只有支持原生工具调用的模型才能驱动 agent 的默认路径；不支持时设置 `agent.tool.expose.mode=text`（遗留路径，能力有损）。控制台的模型下拉会把这两个 provider 标注为「免费额度」/「本地 · 免费」，不要把它们当作与付费 key 等价的选择。
 
 #### ☕ Example – JVM Arguments
 

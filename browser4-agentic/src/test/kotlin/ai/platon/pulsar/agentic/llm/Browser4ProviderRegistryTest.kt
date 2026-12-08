@@ -112,29 +112,37 @@ class Browser4ProviderRegistryTest {
     @Test
     @DisplayName("Browser4's registry should cover every provider the base library knows")
     fun browser4RegistryShouldCoverEveryBuiltInProvider() {
-        // The external registry *replaces* the built-in one.  A provider added to
-        // browser4-base therefore disappears from Browser4 unless it is added here,
-        // which is why the two catalogs are compared instead of only the order.
+        // The external registry *replaces* the built-in one, so a provider that
+        // browser4-base adds would silently disappear from Browser4. The shipped
+        // catalog must therefore be a superset of the base one.
+        //
+        // A superset, not an equal set: Browser4 owns this catalog and may add
+        // providers the base library does not know about (a free-tier gateway, a
+        // regional vendor). Requiring equality would turn every such addition into
+        // a test failure and push Browser4's product decision into the base library.
         Browser4ProviderRegistry.install(tempDir)
         val conf = MutableConfig(false)
 
         val base = ProviderConfigLoader.loadDefault()
         val browser4 = ProviderConfigLoader.load(conf)
 
-        assertEquals(
-            base.providers.map { it.providerName }.toSet(),
-            browser4.providers.map { it.providerName }.toSet(),
-            "browser4-base changed its provider catalog; update config/llm/providers.json"
+        val missingProviders = base.providers.map { it.providerName }.toSet() -
+            browser4.providers.map { it.providerName }.toSet()
+        assertTrue(
+            missingProviders.isEmpty(),
+            "browser4-base added provider(s) $missingProviders; add them to config/llm/providers.json"
         )
-        assertEquals(
-            base.aliases.keys,
-            browser4.aliases.keys,
-            "browser4-base changed its API key aliases; update config/llm/providers.json"
+
+        val missingAliases = base.aliases.keys - browser4.aliases.keys
+        assertTrue(
+            missingAliases.isEmpty(),
+            "browser4-base added API key alias(es) $missingAliases; add them to config/llm/providers.json"
         )
-        assertEquals(
-            base.canonicalAliases.keys,
-            browser4.canonicalAliases.keys,
-            "browser4-base changed its provider name aliases; update config/llm/providers.json"
+
+        val missingCanonicalAliases = base.canonicalAliases.keys - browser4.canonicalAliases.keys
+        assertTrue(
+            missingCanonicalAliases.isEmpty(),
+            "browser4-base added provider name alias(es) $missingCanonicalAliases; add them to config/llm/providers.json"
         )
     }
 

@@ -19,14 +19,14 @@ Agent commands require an LLM API key, which must be visible to the **Browser4 b
 | Volcengine (ByteDance) | `VOLCENGINE_API_KEY`, `VOLCENGINE_MODEL_NAME`, `VOLCENGINE_BASE_URL` |
 | OpenAI-compatible | `OPENAI_API_KEY`, `OPENAI_MODEL_NAME`, `OPENAI_BASE_URL` |
 | Aliyun Qwen (DashScope) | `OPENAI_API_KEY`, `OPENAI_MODEL_NAME`, `OPENAI_BASE_URL` |
+| Cerebras / Ollama (free) | `CEREBRAS_API_KEY` / `OLLAMA_API_KEY` (any placeholder > 5 chars), plus `*_MODEL_NAME`, `*_BASE_URL` |
 
 ```bash
 # Set in the environment of the process that runs the backend server.
 export DEEPSEEK_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
 ```
 
-> The key must reach the backend server process, not just your CLI shell: `browser4-cli doctor` confirms "✓ LLM is configured", and `doctor --fix` writes a commented template (`~/.browser4/config/conf-enabled/application-private.properties`) without touching an existing file. Configure **exactly one** provider — leftover keys compete in Browser4's provider order (`deepseek` wins over `openai`, which wins over `groq`); `doctor` names the winner (`Selected key`) and the model (`Active model`), and
-> `llm.provider.deny.list=deepseek` excludes one. See [LLM configuration](../../../docs/config.md#which-provider-is-used).
+> The key must reach the backend server process, not just your CLI shell: `browser4-cli doctor` confirms "✓ LLM is configured", and `doctor --fix` writes a commented template (`~/.browser4/config/conf-enabled/application-private.properties`) without touching an existing file. Configure **exactly one** provider — leftover keys compete in Browser4's provider order (`deepseek` wins over `openai`, which wins over `groq`); `doctor` names the winner (`Selected key`) and the model (`Active model`), and `llm.provider.deny.list=deepseek` excludes one. See [LLM configuration](../../../docs/config.md#which-provider-is-used).
 
 If no valid LLM key is configured, `agent run` fails fast with a clear error.
 

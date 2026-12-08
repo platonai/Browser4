@@ -26,6 +26,9 @@ class LlmStatusReporterTest {
     private val touchedProperties = listOf(
         "DEEPSEEK_API_KEY", "OPENAI_API_KEY", "OPENAI_MODEL_NAME", "OPENAI_BASE_URL", "llm.provider",
         "llm.provider.config.path",
+        // Providers only Browser4's registry knows about: their keys are invisible to
+        // the base library's SUPPORTED_API_KEY_NAMES, so they must be cleared here.
+        "CEREBRAS_API_KEY", "OLLAMA_API_KEY",
         "browser4.test.llm.responseDir", "browser4.test.llm.responseFile",
     )
 
@@ -37,7 +40,8 @@ class LlmStatusReporterTest {
 
     /** The provider keys the report inspects, plus the generic legacy key. */
     private fun candidateKeyNames(): List<String> =
-        (ChatModelFactory.SUPPORTED_API_KEY_NAMES + "LLM_API_KEY").distinct()
+        (ChatModelFactory.SUPPORTED_API_KEY_NAMES + "CEREBRAS_API_KEY" + "OLLAMA_API_KEY" + "LLM_API_KEY")
+            .distinct()
 
     /**
      * Blank every key that the process environment exports but [keep] excludes.
@@ -268,6 +272,35 @@ class LlmStatusReporterTest {
                 warning!!.contains("OPENAI_API_KEY"),
                 "the warning must name the key that actually wins: $warning"
             )
+        } finally {
+            System.clearProperty("llm.provider.config.path")
+            configDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    @DisplayName("a provider only Browser4's registry knows is reported like a built-in one")
+    fun reportShouldNameABrowser4OnlyProvider() {
+        // CEREBRAS_API_KEY is not in the base library's SUPPORTED_API_KEY_NAMES:
+        // Browser4 adds the provider to its own catalog. Without the registry keys
+        // the report says "configured" (the engine selects it) while listing no
+        // key at all, which is exactly the confusion `doctor` has to prevent.
+        val configDir = java.nio.file.Files.createTempDirectory("b4-status-free-provider")
+        try {
+            assertNotNull(Browser4ProviderRegistry.install(configDir), "the packaged registry must be installable")
+
+            System.setProperty("CEREBRAS_API_KEY", "test-cerebras-key-12345")
+            val conf = isolatedConfig("CEREBRAS_API_KEY")
+
+            val report = LlmStatusReporter.report(conf)
+
+            assertEquals(true, report["configured"])
+            assertNotNull(keyEntry(report, "CEREBRAS_API_KEY"), "the free provider's key must be listed")
+            assertEquals("CEREBRAS_API_KEY", report["selectedKey"], "the only usable key must win")
+
+            val cerebras = providerStatuses(report).firstOrNull { it["provider"] == "cerebras" }
+            assertNotNull(cerebras, "the console's model picker reads this list")
+            assertEquals(true, cerebras!!["configured"])
         } finally {
             System.clearProperty("llm.provider.config.path")
             configDir.toFile().deleteRecursively()

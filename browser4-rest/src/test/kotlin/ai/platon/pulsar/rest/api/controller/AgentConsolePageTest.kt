@@ -1,5 +1,6 @@
 package ai.platon.pulsar.rest.api.controller
 
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DisplayName
@@ -480,6 +481,7 @@ class AgentConsolePageTest {
             "deepseek-flash", "openai/gpt-6.1-sol", "gpt-6.1-sol", "claude-sonnet-5.5",
             "kimi-k3.1-pro", "doubao-seed-2-1-pro-260915", "qwen3.8-max", "glm-5.3",
             "gemini-3.8-flash", "mistral-large-4", "grok-4.5", "openai/gpt-oss-120b",
+            "gpt-oss-120b", "qwen3:8b",
         ).forEach { model ->
             assertTrue(page.contains("'$model'"), "current model $model is missing from the picker")
         }
@@ -489,6 +491,35 @@ class AgentConsolePageTest {
         ).forEach { legacy ->
             assertFalse(page.contains("'$legacy"), "retired model $legacy must be dropped from the picker")
         }
+    }
+
+    @Test
+    @DisplayName("free and local providers are offered with a visible badge")
+    fun consolePageMarksFreeProviders() {
+        // A free tier and a local runtime are not interchangeable with a paid key:
+        // one is capped per minute, the other needs the model pulled locally. The
+        // picker states that instead of presenting them as just another vendor.
+        assertTrue(
+            Regex("""cerebras\s*:\s*'llm\.badge\.freeTier'""").containsMatchIn(js),
+            "Cerebras must be marked as a free tier"
+        )
+        assertTrue(
+            Regex("""ollama\s*:\s*'llm\.badge\.local'""").containsMatchIn(js),
+            "Ollama must be marked as a local, free runtime"
+        )
+        assertTrue(js.contains("PROVIDER_BADGES[key]"), "the picker must render the badge")
+
+        // Both dictionaries define the labels, or the badge silently disappears in
+        // one language. The quoted key followed by a colon only matches the
+        // dictionary entries, not the badge map's values.
+        listOf("provider.cerebras", "provider.ollama", "llm.badge.freeTier", "llm.badge.local")
+            .forEach { key ->
+                assertEquals(
+                    2,
+                    Regex("'${Regex.escape(key)}':").findAll(js).count(),
+                    "$key must be defined in both the zh and the en dictionary"
+                )
+            }
     }
 
     @Test

@@ -236,6 +236,10 @@ const boot = () => {
       'provider.volcengine': '火山引擎（豆包）',
       'provider.bailian': '阿里云百炼（通义）',
       'provider.zhipu': '智谱 AI（GLM）',
+      'provider.cerebras': 'Cerebras',
+      'provider.ollama': 'Ollama',
+      'llm.badge.freeTier': '免费额度',
+      'llm.badge.local': '本地 · 免费',
       'effort.default': '默认（模型决定）',
       'effort.low': '低（快，够用）',
       'effort.medium': '中（平衡）',
@@ -685,6 +689,10 @@ const boot = () => {
       'provider.volcengine': 'Volcengine (Doubao)',
       'provider.bailian': 'Alibaba Bailian (Tongyi)',
       'provider.zhipu': 'Zhipu AI (GLM)',
+      'provider.cerebras': 'Cerebras',
+      'provider.ollama': 'Ollama',
+      'llm.badge.freeTier': 'free tier',
+      'llm.badge.local': 'local · free',
       'effort.default': 'Default (model decides)',
       'effort.low': 'Low (fast, enough)',
       'effort.medium': 'Medium (balanced)',
@@ -1022,6 +1030,20 @@ const boot = () => {
     mistral:    ['mistral-large-4', 'mistral-small-2603'],
     xai:        ['grok-4.5', 'grok-4.7'],
     groq:       ['openai/gpt-oss-120b', 'openai/gpt-oss-20b'],
+    cerebras:   ['gpt-oss-120b'],
+    ollama:     ['qwen3:8b', 'qwen3:4b', 'llama3.2'],
+  };
+
+  /**
+   * Provider → the badge appended to its `<optgroup>` label in the model dropdown.
+   * Free tiers and local runtimes cost no money but do have limits (Cerebras caps
+   * requests per minute, Ollama needs the model pulled locally), so the picker must
+   * not present them as interchangeable with a paid key. The value is an i18n key,
+   * resolved at render time so a language switch propagates.
+   */
+  const PROVIDER_BADGES = {
+    cerebras: 'llm.badge.freeTier',
+    ollama:   'llm.badge.local',
   };
 
   /**
@@ -1041,6 +1063,8 @@ const boot = () => {
     mistral:    'Mistral',
     xai:        'xAI',
     groq:       'Groq',
+    cerebras:   'Cerebras',
+    ollama:     'Ollama',
   };
   function providerLabel(name) {
     const key = 'provider.' + name;
@@ -4631,7 +4655,9 @@ const boot = () => {
       select.appendChild(fallback);
       Object.keys(PROVIDER_MODELS).forEach((key) => {
         const group = document.createElement('optgroup');
-        group.label = providerLabel(key);
+        const label = providerLabel(key);
+        const badge = PROVIDER_BADGES[key];
+        group.label = badge ? label + ' · ' + t(badge) : label;
         PROVIDER_MODELS[key].forEach((name, idx) => {
           const opt = document.createElement('option');
           opt.value = modelPickValue(key, name);
