@@ -10919,7 +10919,15 @@ fn resolve_managed_server_pid(launcher_pid: u32, port: u16) -> u32 {
         // looking "managed", and the next command allocated the NEXT port —
         // starting a second backend with its own browser.
         let port_owner = windows_listening_pid(port);
-        let last_descendant = resolve_windows_managed_server_pid(launcher_pid);
+        // `port_owner` is authoritative and the descendant walk is only its
+        // fallback (`pick_managed_server_pid` = port_owner.or(last_descendant)),
+        // but that walk is a WMI round-trip through PowerShell (~1 s).  Running
+        // it unconditionally made every successful start pay for an answer it
+        // never used.
+        let last_descendant = match port_owner {
+            Some(_) => None,
+            None => resolve_windows_managed_server_pid(launcher_pid),
+        };
         pick_managed_server_pid(launcher_pid, port_owner, last_descendant)
     }
 
@@ -10946,23 +10954,48 @@ fn pick_managed_server_pid(
 /// PID of the process listening on [port], or `None` when nothing listens there.
 #[cfg(windows)]
 fn windows_listening_pid(port: u16) -> Option<u32> {
-    let ps_command = format!(
-        r#"
-$conn = Get-NetTCPConnection -State Listen -LocalPort {port} -ErrorAction SilentlyContinue |
-    Select-Object -First 1
-if ($null -ne $conn) {{ $conn.OwningProcess }}
-"#
-    );
-    let output = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &ps_command])
+    // `Get-NetTCPConnection` measured 1248 ms on a dev host (the NetTCPIP module
+    // load dominates) and this runs twice per start — once before the readiness
+    // wait and once after it — so the lookup alone cost ~2.5 s of every cold
+    // start.  `netstat -ano` answers the same question in 33 ms.
+    let output = Command::new("netstat")
+        .args(["-ano", "-p", "TCP"])
         .output()
         .ok()?;
     if !output.status.success() {
         return None;
     }
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .find_map(|line| line.trim().parse::<u32>().ok())
+    parse_netstat_listen_pid(&String::from_utf8_lossy(&output.stdout), port)
+}
+
+/// Parse `netstat -ano -p TCP` output for the pid listening on `port`.
+///
+/// Rows look like (protocol, local, remote, state, pid):
+///
+/// ```text
+///   TCP    0.0.0.0:8282      0.0.0.0:0       LISTENING       12345
+///   TCP    [::]:8282         [::]:0          LISTENING       12345
+/// ```
+///
+/// The state column is localized on some Windows installs, so it is not matched;
+/// a listening row is identified by a zero peer port instead.
+#[cfg(any(windows, test))]
+fn parse_netstat_listen_pid(output: &str, port: u16) -> Option<u32> {
+    let suffix = format!(":{port}");
+    output.lines().find_map(|line| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 5 || !fields[0].eq_ignore_ascii_case("TCP") {
+            return None;
+        }
+        if !fields[1].ends_with(&suffix) {
+            return None;
+        }
+        let peer = fields[2];
+        if !(peer.ends_with(":0") || peer == "*:*") {
+            return None;
+        }
+        fields.last()?.parse::<u32>().ok()
+    })
 }
 
 #[cfg(windows)]
@@ -11504,6 +11537,36 @@ mod tests {
     use super::*;
     use std::fs::{create_dir_all, write};
     use tempfile::TempDir;
+
+    /// `windows_listening_pid` parses `netstat -ano` instead of paying ~1.2 s
+    /// for `Get-NetTCPConnection` twice per start; these cases pin the shapes
+    /// netstat actually prints (IPv4, IPv6, established rows, other ports).
+    #[test]
+    fn parse_netstat_listen_pid_reads_listening_rows() {
+        let output = "\
+  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1020
+  TCP    0.0.0.0:8282           0.0.0.0:0              LISTENING       12345
+  TCP    127.0.0.1:8282         127.0.0.1:52000        ESTABLISHED     999
+  TCP    [::]:8282              [::]:0                 LISTENING       12345
+";
+        assert_eq!(Some(12345), parse_netstat_listen_pid(output, 8282));
+        assert_eq!(None, parse_netstat_listen_pid(output, 9999));
+    }
+
+    #[test]
+    fn parse_netstat_listen_pid_ignores_established_connections() {
+        // A client connection whose *peer* port happens to match must not be
+        // mistaken for the listener that owns the port.
+        let output = "  TCP    127.0.0.1:52000        127.0.0.1:8282         ESTABLISHED     999\n";
+        assert_eq!(None, parse_netstat_listen_pid(output, 8282));
+    }
+
+    #[test]
+    fn parse_netstat_listen_pid_handles_unbound_ports_and_noise() {
+        assert_eq!(None, parse_netstat_listen_pid("", 8282));
+        assert_eq!(None, parse_netstat_listen_pid("  UDP    0.0.0.0:8282    *:*    4321\n", 8282));
+        assert_eq!(None, parse_netstat_listen_pid("  TCP    0.0.0.0:8282   0.0.0.0:0\n", 8282));
+    }
 
     /// The backend outlives the CLI invocation, so Windows must not leave it
     /// attached to the console the CLI ran in: closing that console

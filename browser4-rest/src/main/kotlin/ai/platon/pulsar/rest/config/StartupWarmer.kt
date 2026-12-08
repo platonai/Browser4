@@ -2,6 +2,7 @@ package ai.platon.pulsar.rest.config
 
 import ai.platon.pulsar.rest.mcp.controller.MCPToolController
 import org.slf4j.LoggerFactory
+import org.springframework.boot.context.event.ApplicationReadyEvent
 import org.springframework.context.ApplicationContext
 import org.springframework.context.event.ContextRefreshedEvent
 import org.springframework.context.event.EventListener
@@ -70,6 +71,20 @@ class StartupWarmer(
         // Agentic context (H2 DB init, etc.)
         "agenticContext" to { applicationContext.getBean("agenticContext") },
     )
+
+    /**
+     * Logs the context-refresh-to-ready window once, which is what the CLI's
+     * readiness probe waits for.  Paired with the `Started ... in Ns` line and
+     * the `PluginManager` runner timing, it splits the probe wait into
+     * "Spring refresh", "runner" and "ready listeners".
+     */
+    @EventListener(ApplicationReadyEvent::class)
+    fun logReadyWindow() {
+        val startupDate = applicationContext.startupDate
+        if (startupDate > 0) {
+            logger.info("Application ready {} ms after context startup began", System.currentTimeMillis() - startupDate)
+        }
+    }
 
     @EventListener(ContextRefreshedEvent::class)
     fun warmUpInBackground() {

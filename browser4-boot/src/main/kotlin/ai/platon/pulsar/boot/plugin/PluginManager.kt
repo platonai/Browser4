@@ -89,6 +89,9 @@ class PluginManager(
         // wired, so plugin-contributed ids are already registered.
         applyConfiguredDefaultSummaryAlgorithm()
 
+        // Scan + wiring; the plugin `onStartup` loop below is the remainder.
+        val wiringMs = (System.nanoTime() - startedAt) / 1_000_000
+
         // Discover and initialize Browser4Plugin beans
         val pluginBeans = applicationContext.getBeansOfType(Browser4Plugin::class.java)
         logger.info("Found {} Browser4Plugin bean(s)", pluginBeans.size)
@@ -129,9 +132,17 @@ class PluginManager(
             logger.info("No plugins detected.")
         }
 
+        val totalMs = (System.nanoTime() - startedAt) / 1_000_000
         logger.info(
             "--- PluginManager: scan complete in {} ms ({} mounts, {} plugins) ---",
-            (System.nanoTime() - startedAt) / 1_000_000, orderedMounts.size, plugins.size
+            totalMs, orderedMounts.size, plugins.size
+        )
+        // The runner is the last thing before `ApplicationReady`, so this is the
+        // window the CLI's readiness probe still waits on: split scan from wiring
+        // and plugin start-up so a regression in either is visible per boot.
+        logger.info(
+            "--- PluginManager: wiring {} ms, plugin startup {} ms, runner {} ms ---",
+            wiringMs, totalMs - wiringMs, totalMs
         )
     }
 
