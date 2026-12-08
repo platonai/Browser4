@@ -11,6 +11,7 @@ import ai.platon.pulsar.boot.skill.SkillService
 import ai.platon.pulsar.browser.privacy.PrivacyManager
 import ai.platon.pulsar.external.ChatModelFactory
 import ai.platon.pulsar.common.config.ImmutableConfig
+import ai.platon.pulsar.common.config.AppConstants
 import ai.platon.pulsar.protocol.browser.driver.WebDriverPoolManager
 import ai.platon.pulsar.protocol.browser.resolver.BrowserBinaryResolverRegistry
 import ai.platon.pulsar.rest.api.service.ScrapeService
@@ -24,6 +25,7 @@ import com.codahale.metrics.Counter
 import com.codahale.metrics.Gauge
 import com.codahale.metrics.Histogram
 import com.codahale.metrics.Meter
+import com.codahale.metrics.SharedMetricRegistries
 import com.codahale.metrics.Timer
 import kotlinx.coroutines.withTimeoutOrNull
 import org.slf4j.LoggerFactory
@@ -438,7 +440,22 @@ class SystemStatusController(
             "meters" to metrics.values.count { it is Meter },
             "histograms" to metrics.values.count { it is Histogram },
             "timers" to metrics.values.count { it is Timer },
+            // CDP events dropped because the engine's payload did not match the client's protocol
+            // types (moli omits `Network.request.initialPriority`). The transport counts them in
+            // its own registry, so the summary reports the value explicitly — otherwise the loss
+            // is invisible on this endpoint (issue #664 / I2-C).
+            "droppedCdpEvents" to cdpDroppedEvents(),
         )
+    }
+
+    /** Total dropped CDP events, read from the transport's registry. */
+    private fun cdpDroppedEvents(): Long {
+        return runCatching {
+            val transport = SharedMetricRegistries.getOrCreate(AppConstants.DEFAULT_METRICS_NAME)
+            transport.counters
+                .filterKeys { it.startsWith("c.i.BasicDevTools.") && it.endsWith(".dropped_events") }
+                .values.sumOf { it.count }
+        }.getOrDefault(0L)
     }
 
     private fun logFilesInfo(): Map<String, Any?> {
