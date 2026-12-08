@@ -310,6 +310,7 @@ A trap index — broad warnings that apply across the whole skill or most of it.
 | **`is visible/enabled/checked`** | Prints the verdict and exits **0** even when false | Add `--fail-on-false` to make false/null exit 1 |
 | **`wait <sel>` / `--text` / `--url` / `--fn`** | Exits non-zero when the condition never becomes true | Poll the element that carries the result |
 | **`wait --load networkidle`** | Proves the network went quiet, not that the page is ready — JS-rendered result pages can still be empty | Poll the result element first |
+| **Page still empty right after `goto`** | The automatic post-navigation wait only covers the DOM going quiet, capped by `browser.navigation.settle.ms` (default `1000`, env `BROWSER4_NAVIGATION_SETTLE_MS`, `0` disables) — a lazy-loading SPA can render after it | Follow with `wait "<css>"` / `eval --wait-selector` for the element that carries the result |
 | **`eval "async …"` without `--await`** | An unresolved Promise is reported as a failure, not as data | Add `--await` to every `async` / `fetch` expression |
 | **`eval --ref` with a bare expression** | Returns `null` instead of the value | Always an arrow function: `element => element.textContent` |
 | **Nested quotes** | Inline JS/SQL with nested quotes breaks on PowerShell/bash | Pass `--file`, `@file`, `--stdin` or `--base64`; in PowerShell quote `"@query.sql"` — `@` is the splatting operator |

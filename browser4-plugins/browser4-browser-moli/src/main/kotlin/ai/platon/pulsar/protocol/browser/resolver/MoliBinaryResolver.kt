@@ -51,6 +51,15 @@ class MoliBinaryResolver : BrowserBinaryResolver {
     /** Moli 是 Rust 自构建浏览器，非 Chromium 内核。 */
     override val isChromiumBased: Boolean = false
 
+    /**
+     * moli 1.1.28 在重页面（Amazon 商品页）上只能承受 **1 个并发页面**：
+     * 6–12 个并发标签时每页返回 `got 200 0`（空 body）并转入 `Retry(1601)` 重试风暴；
+     * 单标签同样页面 37–40s 成功。声明后 swarm 会话的并发会被收敛到 1/1。
+     *
+     * 未验证 2–5 并发的行为，所以先按实测上限声明，等上游给出并发模型再调。
+     */
+    override val maxConcurrentPages: Int? = 1
+
     override fun resolveBinary(config: ImmutableConfig?): Path? {
         // 1. 显式配置优先
         val configured = config?.get(MOLI_PATH_PROPERTY)?.takeIf { it.isNotBlank() }

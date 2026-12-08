@@ -624,6 +624,18 @@
              improvements on top of 4.11.32; their pulsar-boms carry no dependency
              changes beyond the version element.
 
+             4.11.35 (published 2026-11-28) carries the Issue #18 fix (recoverUnmanagedPages
+             validates the per-target WebSocket before registering drivers) plus the
+             close-chain optimization and the pageTransport -> targetTransport rename.
+
+             4.11.36 (published 2026-12-08) makes an undecodable CDP event cost only that
+             event: a payload missing a schema-required field (moli 1.1.28 omits
+             `Network.Request.initialPriority`, which cdt-kotlin-client declares non-null) is
+             dropped and reported once per connection per minute instead of one full stack
+             trace per event (3282 in a single crawl session), and every drop is counted in
+             the `c.i.BasicDevTools.global.dropped_events` counter.  4.11.36's pulsar-bom
+             carries no dependency changes beyond the version element.
+
              4.12.0-rc.1 (published 2026-12-08) is a release candidate: it refactors the
              CDP transports (named by level, explicit Target routing) and adds GraalVM
              native-image smoke tests, and it moves the base to Kotlin 2.5.0 + Spring

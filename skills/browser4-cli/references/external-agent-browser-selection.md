@@ -357,7 +357,8 @@ The backend surfaces every failure with a stable error code, so the agent can br
 | Document | What it covers |
 |---|---|
 | [browser-modes.md](browser-modes.md) | The same three axes (session × display × source) but from the **CLI user** perspective — `open --headed`, the bot-detection escalation docs, managed channel details, ego-lite stealth behaviour |
-| [attach.md](attach.md) | Full `attach` command reference — the client-side resolution chain, `DevToolsActivePort` resolution, channel verification logic, close/disconnect semantics, every error case |
+| [attach.md](attach.md) | Full `attach` command reference — the client-side resolution chain, `DevToolsActivePort` resolution, channel verification logic, close/disconnect semantics |
+| [attach-errors.md](attach-errors.md) | The symptom → recovery catalog for every attach failure (unreachable/non-CDP endpoints, `ENDPOINT_*` codes, channel mismatch, stale extension sessions) |
 | [decision-trees.md](decision-trees.md) | Data extraction decision trees — `snapshot` vs `htmlsnapshot`, `get` vs `query`, `crawl` vs `swarm` |
 | [config.md](config.md) | Backend configuration reference — `browser.launch.user.agent`, proxy settings, display mode defaults |
 | [attach.md §Session close semantics](attach.md#close-vs-disconnect) | Exactly what happens to the browser process and the session tab on close for each session kind (BROWSER4_LAUNCHED vs CDP_ATTACHED vs EXTENSION_ATTACHED) |

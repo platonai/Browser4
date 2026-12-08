@@ -336,7 +336,32 @@ pub fn stop_browser4_server_forcibly() -> ForceStopBrowser4ServerResult {
         result.browser_kill.remaining_pids = find_unique_pulsar_browser_processes();
     }
 
+    reconcile_finished_server_pids(&mut result.shutdown);
     result
+}
+
+/// Drop pids from `remaining_pids` that finished exiting during the grace sleep.
+///
+/// Each kill site only waits a bounded window (500 ms in the fallback sweep, 5 s
+/// on the registry path) and a JVM does not leave the process table
+/// instantaneously, so a backend that was gone a moment later was still reported
+/// as "still running" — and `kill all` then exited non-zero over a cleanup that
+/// had succeeded.  The re-probe costs nothing (the grace sleep already ran) and
+/// can only ever clear entries, never add any.
+fn reconcile_finished_server_pids(shutdown: &mut ShutdownResult) {
+    let finished: Vec<u32> = shutdown
+        .remaining_pids
+        .iter()
+        .copied()
+        .filter(|&pid| !is_process_running(pid))
+        .collect();
+    if finished.is_empty() {
+        return;
+    }
+
+    shutdown.remaining_pids.retain(|pid| !finished.contains(pid));
+    shutdown.stopped_pids.extend(finished);
+    dedup_sort_u32(&mut shutdown.stopped_pids);
 }
 
 fn stop_browser4_server_with_fallback_force_kill() -> ShutdownResult {
@@ -1529,6 +1554,7 @@ pub fn stop_workspace_servers_forcibly(extra_port: Option<u16>) -> ForceStopBrow
     server_pids.dedup();
     let browser_kill = kill_browsers_launched_by(&server_pids);
 
+    reconcile_finished_server_pids(&mut shutdown);
     ForceStopBrowser4ServerResult {
         shutdown,
         browser_kill,
@@ -1669,6 +1695,7 @@ fn stop_owned_browser4_servers_forcibly_for(
         total_started.elapsed().as_secs_f64()
     );
 
+    reconcile_finished_server_pids(&mut shutdown);
     ForceStopBrowser4ServerResult {
         shutdown,
         browser_kill,
@@ -2354,9 +2381,17 @@ fn parse_pid_list(stdout: &[u8]) -> Vec<u32> {
 /// Liveness is asked on the hot path — the development-mode port decision checks
 /// it for every `b4.run` (evaluation §12.5, E-3), and `tasklist`, which this used
 /// to spawn on Windows, costs 250+ ms per call: the "cheap registry check" was
-/// the expensive part. `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` answers
-/// the same question in microseconds. Only the *exit* status is needed, never the
-/// image name (`tasklist` was chosen for the name), so the syscall is enough.
+/// the expensive part. The syscalls below answer the same question in
+/// microseconds. Only the *exit* status is needed, never the image name
+/// (`tasklist` was chosen for the name).
+///
+/// On Windows a successful `OpenProcess` is **not** evidence of life: a
+/// terminated process keeps its pid and stays openable for as long as any handle
+/// to it exists (the launcher's `Child`, a debugger, Task Manager), and it is
+/// gone from the process table the whole time. Asking only `OpenProcess` made
+/// `kill all` report a backend it had just killed as "still running" (and exit
+/// non-zero over it) until the CLI itself exited and dropped that handle. The
+/// handle is signalled exactly when the process exits, so that is what decides.
 fn is_process_running(pid: u32) -> bool {
     if pid == 0 {
         return false;
@@ -2373,16 +2408,30 @@ fn is_process_running(pid: u32) -> bool {
     #[cfg(windows)]
     {
         const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+        const SYNCHRONIZE: u32 = 0x0010_0000;
         const ERROR_ACCESS_DENIED: i32 = 5;
+        const WAIT_TIMEOUT: u32 = 258;
+        const WAIT_FAILED: u32 = 0xFFFF_FFFF;
+        const STILL_ACTIVE: u32 = 259;
         extern "system" {
             fn OpenProcess(dwDesiredAccess: u32, bInheritHandle: i32, dwProcessId: u32) -> isize;
             fn CloseHandle(hObject: isize) -> i32;
+            fn WaitForSingleObject(hHandle: isize, dwMilliseconds: u32) -> u32;
+            fn GetExitCodeProcess(hProcess: isize, lpExitCode: *mut u32) -> i32;
         }
         unsafe {
-            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid);
             if handle != 0 {
+                let wait = WaitForSingleObject(handle, 0);
+                if wait != WAIT_FAILED {
+                    CloseHandle(handle);
+                    // WAIT_TIMEOUT means the handle is still unsignalled: alive.
+                    return wait == WAIT_TIMEOUT;
+                }
+                let mut exit_code: u32 = 0;
+                let queried = GetExitCodeProcess(handle, &mut exit_code);
                 CloseHandle(handle);
-                return true;
+                return queried != 0 && exit_code == STILL_ACTIVE;
             }
             // A process we may not open still exists: access denied is evidence
             // of life, while "invalid parameter" (a reused or exited pid) is not.
@@ -2868,6 +2917,43 @@ mod tests {
         let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let other_port = other.local_addr().unwrap().port();
         assert!(!is_registered_browser4_server_process(u32::MAX - 1, other_port));
+    }
+
+    /// A terminated process stays *openable* while any handle to it survives —
+    /// the launcher's `Child`, Task Manager, a debugger — and Windows keeps
+    /// resolving its pid the whole time, although the process is gone from the
+    /// process table.  Probing liveness with `OpenProcess` alone therefore
+    /// reported a backend that had just been killed as running, and `kill all`
+    /// exited non-zero over it: 2026-12-08, "pid 79612 could not be stopped
+    /// (reason unknown)" plus "still running 1" right after a successful
+    /// `taskkill /F`.
+    #[cfg(windows)]
+    #[test]
+    fn test_terminated_process_with_a_live_handle_is_not_running() {
+        let mut child = std::process::Command::new("cmd")
+            .args(["/d", "/c", "ping -n 5 127.0.0.1 > nul"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn the probe child");
+        let pid = child.id();
+        assert!(
+            is_process_running(pid),
+            "a freshly spawned child must count as running"
+        );
+
+        // `kill` never reaps, so the `Child` keeps the process handle open —
+        // exactly the "terminated but still openable" state this guards.
+        child.kill().expect("terminate the probe child");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while is_process_running(pid) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            !is_process_running(pid),
+            "a terminated process must never be reported as running: pid {pid}"
+        );
     }
 
     #[test]

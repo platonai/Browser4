@@ -42,6 +42,7 @@ import ai.platon.pulsar.common.brief
 import ai.platon.pulsar.common.serialize.json.pulsarObjectMapper
 import ai.platon.pulsar.dom.FeaturedDocument
 import ai.platon.pulsar.skeleton.PulsarSettings
+import ai.platon.browser4.common.B4Constants.SWARM_SESSION_ID
 import ai.platon.browser4.common.model.Box
 import ai.platon.browser4.common.model.BoxContract
 import ai.platon.browser4.common.model.BoxSpace
@@ -57,6 +58,7 @@ import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean
 import org.springframework.context.ApplicationContext
+import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.*
@@ -705,6 +707,31 @@ class MCPToolController(
         return ResponseEntity.ok(mapOf("tools" to tools.toList()))
     }
 
+    /**
+     * Cheap readiness signal for the CLI's cold-start probe.
+     *
+     * `/mcp/tools` is the authoritative list, but building it enumerates every
+     * executor class — a ~1.3 s first call on a cold JVM — and it is the first
+     * request a starting CLI makes.  That enumeration was therefore part of the
+     * cold-start wait even though the tool the CLI calls next (`open_session`)
+     * does not need the catalog at all.
+     *
+     * This endpoint answers the probe's actual question — is the MCP dispatch
+     * chain wired, i.e. did plugin wiring register the `session` domain — in
+     * O(domains) and without building anything.
+     */
+    @GetMapping("/ready")
+    fun ready(): ResponseEntity<Map<String, Any>> {
+        val domains = CustomToolRegistry.instance.getAllExecutors().map { it.domain }
+        val wired = McpToolNames.SESSION_DOMAIN in domains
+        val body = mapOf<String, Any>("ready" to wired, "domains" to domains)
+        return if (wired) {
+            ResponseEntity.ok(body)
+        } else {
+            ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(body)
+        }
+    }
+
     /** The session-independent tool names, enumerated once. */
     private fun staticToolNames(): List<String> =
         cachedToolNames ?: synchronized(this) {
@@ -838,6 +865,14 @@ class MCPToolController(
                 )
             )
         } else {
+            // Closing the shared swarm session twice is success, not a failure: `swarm close`
+            // first deletes it through `DELETE /api/swarm` (SwarmController deletes the managed
+            // session so pending tasks stop), then sends this idempotent close for the same id.
+            // Reporting SESSION_NOT_FOUND made every normal `swarm close` log a tool failure,
+            // which reads like a defect in an otherwise correct shutdown.
+            if (sessionId.equals(SWARM_SESSION_ID, ignoreCase = true)) {
+                return ResponseEntity.ok(textResponse("Session already closed"))
+            }
             ResponseEntity.ok(errorResponse("Session not found: $sessionId"))
         }
     }

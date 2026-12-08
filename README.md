@@ -388,6 +388,13 @@ export BROWSER4_CLI_INPUT_TIMEOUT_SECS=180
 export BROWSER4_CLI_NAVIGATION_TIMEOUT_SECS=300
 ```
 
+Navigation *settling* is backend-side and uses milliseconds: after `goto`, `open <url>`,
+`reload`, history moves and interactions that navigate, the driver returns as soon as two
+consecutive DOM samples match, capped by `BROWSER4_NAVIGATION_SETTLE_MS` (default `1000`,
+`0` disables the wait). The CLI passes its environment to the backend it starts; for an
+already-running or external backend use the JVM property form instead:
+`BROWSER4_SERVER_OPTS="-Dbrowser.navigation.settle.ms=3000"`.
+
 ### State persistence
 
 CLI state lives under `~/.browser4` unless overridden.

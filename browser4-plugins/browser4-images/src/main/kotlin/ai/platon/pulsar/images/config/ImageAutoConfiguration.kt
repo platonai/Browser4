@@ -16,6 +16,7 @@
 package ai.platon.pulsar.images.config
 
 import ai.platon.pulsar.agentic.tools.ToolMount
+import ai.platon.pulsar.agentic.tools.builtin.AbstractToolExecutor
 import ai.platon.pulsar.agentic.tools.builtin.ToolExecutor
 import ai.platon.pulsar.common.config.MutableConfig
 import ai.platon.pulsar.common.getLogger
@@ -25,6 +26,7 @@ import ai.platon.pulsar.images.service.ImageDetector
 import ai.platon.pulsar.images.service.ImageDownloader
 import ai.platon.pulsar.images.tools.ImageToolExecutor
 import ai.platon.pulsar.skeleton.event.BrowseEventHandlers
+import ai.platon.pulsar.skeleton.event.WebPageWebDriverEventHandler
 import ai.platon.pulsar.skeleton.plugin.BrowseEventMount
 import okhttp3.OkHttpClient
 import org.springframework.boot.autoconfigure.AutoConfiguration
@@ -57,22 +59,23 @@ open class ImageAutoConfiguration(
     // ---- Mount Points ----
 
     override fun configureBrowseHandlers(handlers: BrowseEventHandlers) {
-        try {
-            val handler = applicationContext.getBean("imageBrowseEventHandler") as ImageBrowseEventHandler
-            handlers.onDocumentSteady.addLast(handler)
-            logger.info("Image browse event handler registered on onDocumentSteady via BrowseEventMount")
-        } catch (e: Exception) {
-            logger.warn("Failed to register image browse event handler: {}", e.message)
-        }
+        // Registered eagerly, created lazily: wiring runs before ApplicationReady,
+        // and resolving the handler there builds the whole image bean chain
+        // (detector + downloader + HTTP client, ~200 ms) in front of every cold start.
+        handlers.onDocumentSteady.addLast(
+            LazyImageBrowseEventHandler {
+                applicationContext.getBean("imageBrowseEventHandler") as WebPageWebDriverEventHandler
+            }
+        )
+        logger.info("Image browse event handler registered on onDocumentSteady via BrowseEventMount")
     }
 
     override fun getToolExecutors(): List<ToolExecutor> {
-        return try {
-            listOf(applicationContext.getBean("imageToolExecutor") as ToolExecutor)
-        } catch (e: Exception) {
-            logger.warn("Failed to get imageToolExecutor for mount: {}", e.message)
-            emptyList()
-        }
+        return listOf(
+            LazyImageToolExecutor {
+                applicationContext.getBean("imageToolExecutor") as AbstractToolExecutor
+            }
+        )
     }
 
     // ---- Beans ----
@@ -100,12 +103,21 @@ open class ImageAutoConfiguration(
             .writeTimeout(imageConfig.downloadTimeoutSeconds, TimeUnit.SECONDS)
             .callTimeout(imageConfig.downloadTimeoutSeconds, TimeUnit.SECONDS)
 
-        ImageProxyResolver.resolve(imageConfig.proxy)?.let {
-            logger.info("Image downloads use proxy {}:{} ({})", it.host, it.port, it.source)
-            builder.proxySelector(ImageProxySelector(it))
-        } ?: logger.info(
-            "Image downloads use no proxy — set image.download.proxy, HTTPS_PROXY or -Dhttps.proxyHost " +
-                "when direct egress is blocked"
+        // Resolve the egress proxy on the first download, not here: the OS proxy
+        // lookup is ~150 ms and this bean is created during plugin wiring, i.e.
+        // before the health endpoint turns UP and the CLI may proceed.
+        builder.proxySelector(
+            LazyImageProxySelector {
+                ImageProxyResolver.resolve(imageConfig.proxy)?.also {
+                    logger.info("Image downloads use proxy {}:{} ({})", it.host, it.port, it.source)
+                } ?: run {
+                    logger.info(
+                        "Image downloads use no proxy — set image.download.proxy, HTTPS_PROXY or " +
+                            "-Dhttps.proxyHost when direct egress is blocked"
+                    )
+                    null
+                }
+            }
         )
 
         return builder.build()

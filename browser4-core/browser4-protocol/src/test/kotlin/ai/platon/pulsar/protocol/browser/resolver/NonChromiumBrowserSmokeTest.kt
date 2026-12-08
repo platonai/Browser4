@@ -7,6 +7,7 @@ import ai.platon.pulsar.api.model.BrowserSettings
 import ai.platon.pulsar.common.config.ImmutableConfig
 import ai.platon.browser4.common.B4Constants.BROWSER_CHANNEL
 import ai.platon.pulsar.protocol.browser.impl.DefaultBrowserFactory
+import ai.platon.pulsar.protocol.browser.impl.NonChromiumBrowser
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
@@ -14,6 +15,7 @@ import org.opentest4j.TestAbortedException
 import java.nio.file.Path
 import kotlin.test.assertNotNull
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 
 /**
  * 三款非 Chromium 浏览器的端到端冒烟测试。
@@ -50,6 +52,16 @@ class NonChromiumBrowserSmokeTest {
     @AfterEach
     fun tearDown() {
         openedBrowsers.forEach { runCatching { it.close() } }
+        // close() must reap the engine process, not just the CDP session: before the
+        // NonChromiumBrowser wrapper existed, the JVM shutdown hook was the only reaper, so a
+        // long-lived backend leaked one moli/lightpanda/obscura process per closed session.
+        // This class never noticed the leak because the test JVM exits right afterwards.
+        openedBrowsers.mapNotNull { it as? NonChromiumBrowser }.forEach { engine ->
+            assertFalse(
+                engine.isBrowserProcessAlive(),
+                "[${engine.engineId}] pid=${engine.pid} is still alive after close()"
+            )
+        }
         openedBrowsers.clear()
     }
 

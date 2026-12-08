@@ -35,6 +35,18 @@ import java.time.Duration
 val TAB_ORIGIN_MISMATCH_RETRY_DELAY: Duration = Duration.ofSeconds(10)
 
 /**
+ * How many fetches of one page may end in a snapshot-origin refusal before the page fails.
+ *
+ * The prompt retry above assumes the refusal is momentary: a fresh driver/tab clears the
+ * conflict. When the same page is refused on every attempt the cause is deterministic
+ * (an engine that can not satisfy the guard for this URL, or a tab that is genuinely
+ * serving another fetch), and each attempt retires a driver while holding a pool slot.
+ * Two retries is enough for the momentary case; beyond that the page is failed with the
+ * refusal as its diagnostic instead of retrying until the task budget runs out.
+ * */
+const val MAX_TAB_ORIGIN_MISMATCH_FETCHES: Int = 3
+
+/**
  * The snapshot origin guard refused to record a document: the tab showed a document other
  * than the one this fetch navigated to, so a concurrent fetch advanced the tab in between
  * and the document's title and content can not be attributed to this fetch's URL.

@@ -1,11 +1,14 @@
 package ai.platon.pulsar.rest.config
 
+import ai.platon.pulsar.rest.mcp.controller.MCPToolController
 import org.slf4j.LoggerFactory
 import org.springframework.boot.context.event.ApplicationReadyEvent
 import org.springframework.context.ApplicationContext
+import org.springframework.context.event.ContextRefreshedEvent
 import org.springframework.context.event.EventListener
 import org.springframework.stereotype.Component
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Pre-warms critical beans in a background thread after the server is
@@ -20,6 +23,13 @@ import java.util.concurrent.CompletableFuture
  * Warm-up runs on a daemon thread so it never blocks shutdown; failures
  * are logged but do not affect the application — the beans will just be
  * created lazily on first use instead.
+ *
+ * The warm-up is kicked off at [ContextRefreshedEvent], not at
+ * `ApplicationReadyEvent`: the controller chain costs ~1 s, and starting it at
+ * ready meant it ran exactly when the CLI's readiness probe arrived, so the
+ * probe blocked on it.  Starting at refresh-complete overlaps it with plugin
+ * wiring and the remaining `ApplicationRunner`s, so more of that second is
+ * hidden behind work the server has to do anyway.
  */
 @Component
 class StartupWarmer(
@@ -27,17 +37,19 @@ class StartupWarmer(
 ) {
     private val logger = LoggerFactory.getLogger(StartupWarmer::class.java)
 
+    /** `ContextRefreshedEvent` can fire more than once; warm up once per process. */
+    private val started = AtomicBoolean(false)
+
     /**
-     * Bean names covering the critical path from HTTP request →
-     * MCP dispatch → session → browser.
+     * The bean chain from HTTP request → MCP dispatch → session → browser,
+     * in dependency order so Spring resolves each chain before the next.
      *
-     * Order matters: beans are touched in sequence so Spring resolves
-     * each dependency chain before moving to the next.
-     *
-     * With [spring.main.lazy-initialization=true] the first request that
-     * touches a lazy bean pays the full creation cost.  Warming these
-     * eagerly in the background keeps the primary scenario (CLI browser
-     * automation via MCP dispatch) fast on the first command after boot.
+     * The controller is resolved **by type** on purpose: its bean name keeps
+     * the acronym (`MCPToolController`), so the historical `"mcpToolController"`
+     * lookup never matched and the warm-up silently did nothing on every boot
+     * (cold start paid the full lazy-initialization cost).  The other two beans
+     * are declared by name in [CommandServiceConfig] / the SDK context
+     * auto-configuration, where a name lookup is the stable handle.
      *
      * The fetch/protocol layer is intentionally NOT warmed: the
      * "Protocol not found (1600)" race it used to guard against is fixed
@@ -51,25 +63,44 @@ class StartupWarmer(
      * can tolerate the lazy-creation cost.  They fall back to plain lazy
      * initialization on first use.
      */
-    private val warmupBeanNames = listOf(
+    private val warmupTargets: List<Pair<String, () -> Any>> = listOf(
         // REST layer
-        "mcpToolController",
+        "MCPToolController" to { applicationContext.getBean(MCPToolController::class.java) },
         // Session infrastructure
-        "sessionManager",
+        "sessionManager" to { applicationContext.getBean("sessionManager") },
         // Agentic context (H2 DB init, etc.)
-        "agenticContext",
+        "agenticContext" to { applicationContext.getBean("agenticContext") },
     )
 
+    /**
+     * Logs the context-refresh-to-ready window once, which is what the CLI's
+     * readiness probe waits for.  Paired with the `Started ... in Ns` line and
+     * the `PluginManager` runner timing, it splits the probe wait into
+     * "Spring refresh", "runner" and "ready listeners".
+     */
     @EventListener(ApplicationReadyEvent::class)
-    fun onReady() {
+    fun logReadyWindow() {
+        val startupDate = applicationContext.startupDate
+        if (startupDate > 0) {
+            logger.info("Application ready {} ms after context startup began", System.currentTimeMillis() - startupDate)
+        }
+    }
+
+    @EventListener(ContextRefreshedEvent::class)
+    fun warmUpInBackground() {
+        if (!started.compareAndSet(false, true)) {
+            return
+        }
         CompletableFuture.runAsync {
-            logger.info("Background warm-up started ({} beans)", warmupBeanNames.size)
+            logger.info("Background warm-up started ({} beans)", warmupTargets.size)
             val start = System.currentTimeMillis()
             var warmed = 0
-            for (name in warmupBeanNames) {
+            val timings = mutableListOf<String>()
+            for ((name, warm) in warmupTargets) {
+                val beanStart = System.currentTimeMillis()
                 try {
-                    // getBean() forces creation of the lazy proxy
-                    applicationContext.getBean(name)
+                    // Touching the bean forces creation of the lazy proxy
+                    warm()
                     warmed++
                 } catch (e: Exception) {
                     logger.warn(
@@ -77,12 +108,19 @@ class StartupWarmer(
                         name, e.message
                     )
                 }
+                timings += "$name ${System.currentTimeMillis() - beanStart}ms"
             }
             val elapsed = System.currentTimeMillis() - start
-            logger.info(
-                "Background warm-up complete: {} / {} beans in {}ms",
-                warmed, warmupBeanNames.size, elapsed
-            )
+            val summary = "Background warm-up complete: $warmed / ${warmupTargets.size} beans " +
+                "in ${elapsed}ms (${timings.joinToString(", ")})"
+            if (warmed < warmupTargets.size) {
+                // Without this branch a failed warm-up is invisible: every bean
+                // still resolves lazily on first use, nothing errors, and only
+                // the cold-start latency silently comes back.
+                logger.warn(summary)
+            } else {
+                logger.info(summary)
+            }
         }.exceptionally { ex ->
             logger.error("Background warm-up failed: {}", ex.message, ex)
             null

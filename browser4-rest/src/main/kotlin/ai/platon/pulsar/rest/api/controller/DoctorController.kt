@@ -2,6 +2,7 @@ package ai.platon.pulsar.rest.api.controller
 
 import ai.platon.browser4.common.DataDirResolver
 import ai.platon.pulsar.agentic.context.AgenticContext
+import ai.platon.pulsar.common.config.AppConstants
 import ai.platon.pulsar.skeleton.common.metrics.MetricsSystem
 import com.codahale.metrics.*
 import org.slf4j.LoggerFactory
@@ -197,7 +198,11 @@ class DoctorController(
         @RequestParam(defaultValue = "") filter: String
     ): Map<String, Any> {
         val registry = MetricsSystem.reg
-        val metricMap = registry.metrics
+        // The CDP transport keeps its own registry, so base-internal counters such as
+        // `c.i.BasicDevTools.global.dropped_events` never appear in [MetricsSystem.reg]. Merge
+        // that registry in so an operator can read the dropped-event count here and on
+        // /api/system/status without depending on a new base release (issue #664 / I2-C).
+        val metricMap = registry.metrics + transportMetrics()
 
         val gauges = mutableMapOf<String, Any?>()
         val counters = mutableMapOf<String, Long>()
@@ -290,6 +295,13 @@ class DoctorController(
      * `browser4.data.dir` / any of the per-system overrides have been applied,
      * and which sub-system is consuming the most disk.
      */
+    /** Metrics registered outside [MetricsSystem.reg] — the CDP transport's own registry. */
+    private fun transportMetrics(): Map<String, Metric> {
+        return runCatching {
+            SharedMetricRegistries.getOrCreate(AppConstants.DEFAULT_METRICS_NAME).metrics
+        }.getOrDefault(emptyMap())
+    }
+
     @GetMapping("data-paths")
     fun dataPaths(): ResponseEntity<Map<String, Any?>> {
         val root = DataDirResolver.resolveRoot()

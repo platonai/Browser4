@@ -3240,6 +3240,11 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
             "  - If the backend had been stopped, `goto` starts or reconnects through the current slot before navigating."
                 .to_string(),
         );
+        lines.push(wrap_text(
+            "Navigation returns once the page stops changing (two matching DOM samples), capped by `browser.navigation.settle.ms` (default 1000; env `BROWSER4_NAVIGATION_SETTLE_MS`; 0 disables). A lazy-loading SPA may still render after it — follow with `wait \"<css>\"`.",
+            "  - ",
+            4,
+        ));
         lines.push(String::new());
         lines.push("Examples:".to_string());
         lines.push("  browser4-cli goto https://browser4.io".to_string());

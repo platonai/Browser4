@@ -46,6 +46,19 @@ interface BrowserBinaryResolver {
     val isChromiumBased: Boolean get() = true
 
     /**
+     * How many page loads this engine can sustain **concurrently**, when the engine has a known
+     * ceiling; `null` means "no recommendation" and changes nothing.
+     *
+     * A swarm session that asks for more (`maxOpenTabs × maxBrowserContexts`) is clamped to this
+     * number instead of being allowed to thrash: moli 1.1.28 answers a heavy page with an empty
+     * 200 at 6–12 concurrent tabs and succeeds at 1 (see #664 / I4), so its resolver declares 1.
+     *
+     * Only engines with measured evidence should declare a value — a guessed cap silently
+     * reduces throughput for everyone on that channel.
+     */
+    val maxConcurrentPages: Int? get() = null
+
+    /**
      * 解析可执行的浏览器二进制路径。
      * 返回 null 时表示"交给外部库默认查找"（对 Chrome 就是 [Browsers.searchChromeBinary]）。
      */

@@ -53,7 +53,7 @@ swarm close         →  closes the swarm session and releases resources
 ### 1. Create a Swarm Session
 
 ```bash
-browser4-cli swarm create [--profile-mode SEQUENTIAL|TEMPORARY] [--max-open-tabs 8] [--max-browser-contexts 2] [--display-mode GUI|HEADLESS|SUPERVISED] [--clear-stale] [--session <name> | --profile <dir>]
+browser4-cli swarm create [--profile-mode SEQUENTIAL|TEMPORARY] [--max-open-tabs 8] [--max-browser-contexts 2] [--display-mode GUI|HEADLESS|SUPERVISED] [--channel <name>] [--clear-stale] [--session <name> | --profile <dir>]
 ```
 
 | Option | Default | Description |
@@ -62,9 +62,25 @@ browser4-cli swarm create [--profile-mode SEQUENTIAL|TEMPORARY] [--max-open-tabs
 | `--max-open-tabs` | `8` | Max open tabs per browser context |
 | `--max-browser-contexts` | `2` | Number of isolated browser instances |
 | `--display-mode` | `HEADLESS` | `GUI`, `HEADLESS`, or `SUPERVISED` (headless-first convention: only an explicit `GUI` opens visible windows) |
+| `--channel` | — | Browser engine the swarm should drive (`chrome`, `moli`, `lightpanda`, …). The shared swarm pool is created from the backend's own `browser.channel`, so a **mismatching** channel is refused with the restart hint instead of being silently ignored (issue #664) |
 | `--clear-stale` | (flag) | Clear the **still-pending** swarm tasks left by prior sessions before creating (finished tasks of prior sessions are pruned automatically, without this flag) |
 | `--session` | — | Reuse that session's **dedicated profile directory** for the swarm browser: the site is read with the cookies the session already warmed (locale, currency, delivery location, login). The session must already drive a browser (`-s <name> open <url>`). **Forces one browser context** — a Chrome user-data directory can only be used by one browser process at a time |
 | `--profile` | — | Launch the swarm browser on an explicit Chrome user-data directory instead of a pooled profile. Also forces one browser context. Mutually exclusive with `--session` |
+
+> **The channel is per session.** Pages fetched for a session whose config names another engine
+> are served by channel-scoped browser components (`ChannelAwareBrowserFetcher`), so
+> `swarm create --channel moli` works on a Chrome-default backend without
+> `-Dbrowser.channel=moli`. An **unknown** channel is refused with the supported alias list;
+> the server's `browser.channel` only decides the engine for pages that name none.
+>
+> Concurrency is clamped automatically: an engine that declares a `maxConcurrentPages` ceiling
+> (moli: 1) caps the session's `--max-open-tabs` / `--max-browser-contexts`, and the backend
+> logs a WARN naming the reduction (`maxOpenTabs 6 -> 1`). Pages on that engine are also
+> **serialized at the fetcher**, so a multi-page batch cannot land two pages on a single-tab
+> engine: a 2-page batch runs back-to-back (~30 s + ~30 s), not in parallel. moli answers a
+> heavy page with an empty 200 above one concurrent load, so asking for more is not a throughput
+> win (issue #664).
+
 
 The session persists until `browser4-cli swarm close` or `close`.
 

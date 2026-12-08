@@ -135,4 +135,18 @@ class PulsarSettingsTest {
         PulsarSettings.parse(emptyMap()).overrideConfiguration(conf)
         assertNull(conf.get(ai.platon.browser4.common.B4Constants.BROWSER_CHANNEL))
     }
+
+    @Test
+    fun parseAcceptsMaxBrowserContextsAsTheContextCount() {
+        // `swarm create --max-browser-contexts N` sends this spelling; before the fallback the
+        // capability was stored and reported but never read, so the flag silently did nothing.
+        val settings = PulsarSettings.parse(mapOf("maxBrowserContexts" to "3"))
+        assertEquals(3, settings.maxBrowsers)
+    }
+
+    @Test
+    fun parsePrefersMaxBrowsersOverMaxBrowserContexts() {
+        val settings = PulsarSettings.parse(mapOf("maxBrowsers" to "4", "maxBrowserContexts" to "1"))
+        assertEquals(4, settings.maxBrowsers)
+    }
 }

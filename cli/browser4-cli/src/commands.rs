@@ -489,6 +489,26 @@ pub fn crawl_timeout_to_millis(value: &str) -> Option<i64> {
     number.parse::<i64>().ok().map(|n| n * factor)
 }
 
+/// Whether a link-discovery crawl collected no page beyond the seed URLs.
+///
+/// A depth-1 round answers "what does this listing page link to", so the portal
+/// page itself is not part of the result: zero collected pages is the only signal
+/// that every discovered link resolved back to an already-visited URL.  At depth
+/// 2+ the seed pages *are* part of the result, so only the pages beyond one per
+/// seed are new.
+pub fn crawl_collected_no_new_pages(
+    depth: i64,
+    links_discovered: i64,
+    page_count: usize,
+    seed_count: usize,
+) -> bool {
+    if links_discovered <= 0 {
+        return false;
+    }
+    let seed_pages_in_result = if depth >= 2 { seed_count } else { 0 };
+    page_count <= seed_pages_in_result
+}
+
 /// The duration spelling handed to the backend for a load option (`-expires`,
 /// `-pageLoadTimeout`).
 ///
@@ -4680,6 +4700,7 @@ pub fn all_commands() -> Vec<CommandDef> {
                 OptionDef { name: "max-open-tabs <n>", description: "Maximum open tabs per browser context (default: 8)", is_bool: false, short: None },
                 OptionDef { name: "max-browser-contexts <n>", description: "Number of isolated browser environments (default: 2)", is_bool: false, short: None },
                 OptionDef { name: "display-mode <mode>", description: "Display mode: GUI, HEADLESS, SUPERVISED", is_bool: false, short: None },
+                OptionDef { name: "channel <name>", description: "Browser channel the swarm should drive (e.g. chrome, moli). The shared swarm pool is created from the backend's browser.channel, so a mismatching channel is refused instead of silently ignored (issue #664)", is_bool: false, short: None },
                 OptionDef { name: "clear-stale", description: "Clear stale swarm tasks from prior sessions before creating the new session", is_bool: true, short: None },
                 OptionDef { name: "session <name>", description: "Session whose browser profile the swarm contexts should read the site with (its dedicated profile directory is reused). Forces one browser context: a Chrome user-data directory can only be used by one browser process at a time. Mutually exclusive with --profile", is_bool: false, short: None },
                 OptionDef { name: "profile <path>", description: "Chrome user-data directory the swarm browser should launch on, instead of a profile from the managed pool. Forces one browser context. Mutually exclusive with --session", is_bool: false, short: None },
@@ -4696,6 +4717,9 @@ pub fn all_commands() -> Vec<CommandDef> {
                 if let Some(v) = get_opt_str(args, "max-open-tabs") { p["maxOpenTabs"] = json!(v); }
                 if let Some(v) = get_opt_str(args, "max-browser-contexts") { p["maxBrowserContexts"] = json!(v); }
                 if let Some(v) = get_opt_str(args, "display-mode") { p["displayMode"] = json!(v); }
+                // Forwarded so the backend can refuse a channel the shared pool cannot honour;
+                // without this the session silently ran the backend's default engine (#664).
+                if let Some(v) = get_opt_str(args, "channel") { p["channel"] = json!(v); }
                 if let Some(b) = get_bool(args, "clear-stale") { p["clearStale"] = json!(b); }
                 // The swarm browser reads the site in the profile the live session warmed:
                 // a named session pins that profile directory, an explicit --profile names
@@ -10440,6 +10464,28 @@ mod tests {
     }
 
     // ---- crawl command tests ----
+
+    #[test]
+    fn test_crawl_depth1_single_link_counts_as_a_new_page() {
+        // The portal page is not part of a depth-1 result, so the one collected
+        // page IS the discovered page — not a seed row.
+        assert!(!crawl_collected_no_new_pages(1, 1, 1, 1));
+        // Nothing collected: every link resolved back to a visited URL.
+        assert!(crawl_collected_no_new_pages(1, 1, 0, 1));
+    }
+
+    #[test]
+    fn test_crawl_deeper_round_counts_seed_pages_as_already_visited() {
+        // Depth 2+ includes the seed pages, so one page for one seed is no new page.
+        assert!(crawl_collected_no_new_pages(2, 1, 1, 1));
+        assert!(!crawl_collected_no_new_pages(2, 1, 2, 1));
+    }
+
+    #[test]
+    fn test_crawl_without_discovered_links_is_never_no_new_pages() {
+        // No link was discovered: the empty-discovery path owns that diagnostic.
+        assert!(!crawl_collected_no_new_pages(1, 0, 0, 1));
+    }
 
     #[test]
     fn test_crawl_command_exists() {

@@ -388,6 +388,11 @@ export BROWSER4_CLI_INPUT_TIMEOUT_SECS=180
 export BROWSER4_CLI_NAVIGATION_TIMEOUT_SECS=300
 ```
 
+导航的**稳定等待**在后端执行，单位是毫秒：`goto`、`open <url>`、`reload`、历史前进/后退以及会触发
+跳转的交互，在连续两次 DOM 采样一致后立即返回，上限由 `BROWSER4_NAVIGATION_SETTLE_MS` 控制
+（默认 `1000`，设为 `0` 关闭等待）。CLI 启动后端时会传递该环境变量；对已在运行或外部的后端，
+改用 JVM 属性形式：`BROWSER4_SERVER_OPTS="-Dbrowser.navigation.settle.ms=3000"`。
+
 ### 状态持久化
 
 除非显式覆盖，CLI 状态保存在 `~/.browser4` 下：

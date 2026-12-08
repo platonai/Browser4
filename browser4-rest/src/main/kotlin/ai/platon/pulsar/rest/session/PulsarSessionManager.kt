@@ -17,7 +17,9 @@ import ai.platon.pulsar.chrome.session.ProfileCleanupReport
 import ai.platon.pulsar.chrome.session.SessionProfileReaper
 import ai.platon.pulsar.common.AppPaths
 import ai.platon.browser4.common.B4Constants.ATTACHED_CAPABILITY
+import ai.platon.browser4.common.B4Constants.BROWSER_CHANNEL
 import ai.platon.browser4.common.B4Constants.BROWSER_PROFILE_MODE
+import ai.platon.browser4.common.B4Constants.CHANNEL_CAPABILITY
 import ai.platon.browser4.common.B4Constants.CONTEXT_DIR_CAPABILITY
 import ai.platon.browser4.common.B4Constants.DEFAULT_SESSION_ID
 import ai.platon.browser4.common.B4Constants.PROFILE_MODE_CAPABILITY
@@ -39,6 +41,7 @@ import ai.platon.pulsar.common.browser.BrowserType
 import ai.platon.pulsar.common.config.CapabilityTypes.BROWSER_CONTEXT_MODE
 import ai.platon.pulsar.common.serialize.json.pulsarObjectMapper
 import ai.platon.pulsar.core.api.PulsarSettings
+import ai.platon.pulsar.protocol.browser.resolver.BrowserBinaryResolverRegistry
 import ai.platon.pulsar.skeleton.session.choosePageTab
 import kotlinx.coroutines.runBlocking
 import org.slf4j.LoggerFactory
@@ -241,7 +244,30 @@ class PulsarSessionManager(
         normalizedCapabilities[SESSION_ID_CAPABILITY] = sessionId
         // normalizedCapabilities[BROWSER_PROFILE_MODE] = browserProfileMode
 
+        // A session-level channel is honoured end to end now (ChannelAwareBrowserFetcher builds
+        // channel-scoped browser components), so the concurrency ceiling must come from the
+        // engine the session asked for — moli allows one page in flight even on a Chrome-default
+        // backend (issue #664 / I1, I4).
+        val requestedChannel = normalizedCapabilities[CHANNEL_CAPABILITY]?.trim()?.takeIf { it.isNotEmpty() }
+        val serverChannel = runCatching {
+            (agenticContext as? AbstractAgenticContext)?.configuration?.get(BROWSER_CHANNEL)
+        }.getOrNull()
+        val concurrencyChannel = requestedChannel ?: serverChannel
+
+        // Clamp BEFORE parsing so the settings the swarm session is built with already carry the
+        // limit, instead of letting the pool thrash and return empty pages (#664 / I4).
+        clampSwarmConcurrency(normalizedCapabilities, engineMaxConcurrentPages(concurrencyChannel))?.let { note ->
+            logger.warn("Swarm session {} on '{}': {}", sessionId, concurrencyChannel ?: "chrome", note)
+        }
+
         val settings = PulsarSettings.parse(normalizedCapabilities)
+
+        // Refuse only a channel the backend cannot resolve: a known channel is honoured per
+        // session now, so it no longer has to match the server configuration (#664 / I1).
+        swarmChannelRefusal(settings.channel)?.let { refusal ->
+            logger.warn("Refusing swarm session channel='{}': {}", settings.channel, refusal)
+            throw IllegalArgumentException(refusal)
+        }
         val agenticSession = AgenticContexts.ensureSwarmSession(settings, (agenticContext as AbstractAgenticContext).applicationContext)
 
         // val pulsarSession = session.agenticSession
@@ -1308,6 +1334,19 @@ class PulsarSessionManager(
         /** Interval between idle-session scans (minutes). */
         private const val IDLE_REAP_INTERVAL_MINUTES = 30L
 
+        /** Capability key: open tabs per browser context. */
+        private const val MAX_OPEN_TABS_CAPABILITY = "maxOpenTabs"
+
+        /** Capability key [PulsarSettings.parse] reads for the browser-context count. */
+        private const val MAX_BROWSERS_CAPABILITY = "maxBrowsers"
+
+        /** Capability key the CLI sends and the session report shows for the context count. */
+        private const val MAX_BROWSER_CONTEXTS_CAPABILITY = "maxBrowserContexts"
+
+        /** A bare `swarm create` ends up with these (they are the CLI's documented defaults). */
+        private const val DEFAULT_SWARM_MAX_OPEN_TABS = 8
+        private const val DEFAULT_SWARM_MAX_BROWSER_CONTEXTS = 2
+
         /** The context group that holds dedicated named-session profiles. */
         private const val NAMED_CONTEXT_GROUP = "named"
 
@@ -1682,6 +1721,80 @@ class PulsarSessionManager(
                 "Chrome, Edge, and Brave share the conventional debugging port, so a channel name can resolve " +
                 "the wrong browser. Name the channel you meant (`--cdp brave` / `--cdp chrome` / `--cdp msedge`), " +
                 "or pass that browser's exact endpoint so the wrong instance cannot be picked."
+        }
+
+        /**
+         * Why a swarm session's requested channel cannot be honoured, or `null` when it can.
+         *
+         * A known channel is honoured per session: `ChannelAwareBrowserFetcher` builds
+         * channel-scoped browser components for pages whose `conf` names another engine, so the
+         * request no longer has to match the server's `browser.channel`. Only a name the backend
+         * cannot resolve is refused here — with the supported aliases, so the caller can fix the
+         * typo without reading the registry.
+         *
+         * Pure so the decision is unit-testable without a browser (same contract as
+         * [channelMismatch]).
+         */
+        fun swarmChannelRefusal(requestedChannel: String?): String? {
+            val requested = requestedChannel?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            if (runCatching { BrowserBinaryResolverRegistry.select(requested) }.isSuccess) return null
+            val supported = runCatching {
+                BrowserBinaryResolverRegistry.all().flatMap { it.channelAliases }.distinct().sorted()
+            }.getOrDefault(emptyList())
+            return "swarm channel '$requested' is not a known browser channel. Supported channels: " +
+                supported.joinToString(", ") { "'$it'" } +
+                ". See https://github.com/platonai/Browser4/issues/664"
+        }
+
+        /**
+         * The concurrency ceiling the pool engine declares
+         * ([BrowserBinaryResolver.maxConcurrentPages]), or `null` when it declares none (or the
+         * channel cannot be resolved).
+         */
+        fun engineMaxConcurrentPages(channel: String?): Int? = runCatching {
+            BrowserBinaryResolverRegistry.select(channel).maxConcurrentPages
+        }.getOrNull()
+
+        /**
+         * Clamp a swarm session's concurrency to the pool engine's page-load ceiling.
+         *
+         * `maxOpenTabs × maxBrowserContexts` is the number of pages the pool would load at once.
+         * An engine that declares [maxConcurrentPages] gets `tabs ≤ cap` and
+         * `contexts ≤ max(1, cap / tabs)`, so the product never exceeds the ceiling: moli
+         * declaring 1 means one context with one tab, instead of the 6×2 that produced empty
+         * pages and a retry storm (issue #664 / I4).
+         *
+         * Capabilities without either key are treated as the CLI's documented defaults
+         * (8 tabs, 2 contexts), because that is what a bare `swarm create` ends up using.
+         *
+         * Opens both spellings (`maxBrowsers` — what [PulsarSettings.parse] reads — and
+         * `maxBrowserContexts` — what the CLI sends and the session report shows) so every
+         * reader sees the clamped value.
+         *
+         * @return the note to log when something was lowered, or `null` when nothing changed.
+         * Pure: [maxConcurrentPages] is already resolved by the caller, so no resolver or
+         * browser is needed to test the arithmetic.
+         */
+        fun clampSwarmConcurrency(
+            capabilities: MutableMap<String, String?>,
+            maxConcurrentPages: Int?,
+        ): String? {
+            val cap = maxConcurrentPages?.takeIf { it > 0 } ?: return null
+            val requestedTabs = capabilities[MAX_OPEN_TABS_CAPABILITY]?.trim()?.toIntOrNull()?.takeIf { it > 0 }
+            val requestedContexts = (capabilities[MAX_BROWSERS_CAPABILITY]
+                ?: capabilities[MAX_BROWSER_CONTEXTS_CAPABILITY])
+                ?.trim()?.toIntOrNull()?.takeIf { it > 0 }
+
+            val tabs = minOf(requestedTabs ?: DEFAULT_SWARM_MAX_OPEN_TABS, cap)
+            val contexts = minOf(requestedContexts ?: DEFAULT_SWARM_MAX_BROWSER_CONTEXTS, maxOf(1, cap / tabs))
+            if (tabs == requestedTabs && contexts == requestedContexts) return null
+
+            capabilities[MAX_OPEN_TABS_CAPABILITY] = tabs.toString()
+            capabilities[MAX_BROWSERS_CAPABILITY] = contexts.toString()
+            capabilities[MAX_BROWSER_CONTEXTS_CAPABILITY] = contexts.toString()
+            return "engine caps concurrent page loads at $cap: maxOpenTabs " +
+                "${requestedTabs ?: "(default)"} -> $tabs, maxBrowserContexts " +
+                "${requestedContexts ?: "(default)"} -> $contexts"
         }
 
         /**

@@ -180,13 +180,25 @@ class DefaultBrowserFactory(
             )
         }
 
-        // 5. JVM 退出时确保杀掉子进程
-        registerShutdownHook(process, resolver.id)
+        // 5. JVM 退出时确保杀掉子进程（兜底）。句柄同时交给返回的 Browser：
+        //    close() 才是常规回收路径，shutdown hook 只负责 JVM 退出这种极端情况。
+        val shutdownHook = registerShutdownHook(process, resolver.id)
 
         logger.info("'{}' ready on {}:{} (pid={})", resolver.id, host, port, process.pid())
 
-        // 6. 连接
-        return launcher.connect(port, launcherOptions.settings)
+        // 6. 连接。连接失败必须就地回收子进程，否则一次失败就是一次进程泄漏。
+        val browser = try {
+            launcher.connect(port, launcherOptions.settings)
+        } catch (e: Exception) {
+            runCatching { process.destroyForcibly() }
+            throw BrowserLaunchException(
+                "Failed to connect the '${resolver.id}' session (pid=${process.pid()}): ${e.message}", e
+            )
+        }
+
+        // The returned browser carries the process handle: unlike Chromium (ChromeLauncher owns
+        // the child), nothing else in the product can reap this engine on close().
+        return NonChromiumBrowser(browser, process, resolver.id, shutdownHook)
     }
 
     // ------------------------------------------------------------------
@@ -217,8 +229,14 @@ class DefaultBrowserFactory(
         }
     }
 
-    private fun registerShutdownHook(process: Process, browserId: String) {
-        Runtime.getRuntime().addShutdownHook(Thread {
+    /**
+     * Register a JVM-exit backstop for a non-Chromium child process and return the hook.
+     *
+     * [NonChromiumBrowser.close] removes the hook once it reaped the process itself; without
+     * that removal a long-lived JVM would accumulate one hook per launched session.
+     */
+    private fun registerShutdownHook(process: Process, browserId: String): Thread {
+        val hook = Thread(Runnable {
             runCatching {
                 if (process.isAlive) {
                     process.destroyForcibly()
@@ -226,6 +244,8 @@ class DefaultBrowserFactory(
                     logger.info("Shutdown hook terminated '{}' pid={}", browserId, process.pid())
                 }
             }
-        })
+        }, "browser4-shutdown-$browserId-${runCatching { process.pid() }.getOrDefault(-1L)}")
+        Runtime.getRuntime().addShutdownHook(hook)
+        return hook
     }
 }

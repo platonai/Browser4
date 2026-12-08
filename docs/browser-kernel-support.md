@@ -102,6 +102,18 @@ browser4-cli open --channel cloakbrowser https://example.com
 - `browser4-plugins/browser4-browser-moli/` → `MoliBinaryResolver.kt` — 同样 override `isChromiumBased = false`，默认开启 `--layout` 让 Browser4 的点击/截图/坐标输入正常工作
 - `browser4-plugins/browser4-browser-obscura/` → `ObscuraBinaryResolver.kt` — `stealthInjectable = false`（内建 stealth），默认开启 `--allow-private-network`（Browser4 自己通过 127.0.0.1 连 CDP，关了会把自己也拦掉）
 
+### CDP 事件容错（base ≥ 4.11.36）
+
+自研引擎可能漏发 CDP schema 里 required 的字段——实测 moli 1.1.28 不发
+`Network.Request.initialPriority`（`cdt-kotlin-client` 把它生成成非空参数）。这类事件现在**只丢这一个事件**：
+
+- 每个 CDP 连接里，同一 `<事件>:<缺失字段>` 第一次出现打一条 WARN（消息里点名缺失字段），之后每分钟最多一条；其余只计数、静默；
+- 每次丢弃都计入 `c.i.BasicDevTools.global.dropped_events` 计数器（限流不影响计数）；
+- 事件流与其他 listener 不受影响，页面加载、X-SQL 提取继续工作。
+
+对比 4.11.34 及更早：每个这类事件都会打一条完整栈（一次 Amazon 采集实测 3282 条），把真正的失败埋掉。
+上游修复见 platonai/Browser4base `2a84b0aaa`（v4.11.36），产品侧记录见 issue #664 / I2。
+
 ### 纯配置驱动的非 Chromium 通道
 
 如果不想写 Kotlin，也可以通过配置让 `ConfigDrivenBrowserResolver` 走非 Chromium 路径：
@@ -157,11 +169,15 @@ ChromeLauncher 拼接 `--remote-debugging-port`、`--user-data-dir` 等 Chromium
 2. 调 resolver.buildCdpStartCommand(host, port, config) 拿到命令行
 3. ProcessBuilder 拉起进程，工作目录设为 userDataDir
 4. 轮询等待端口就绪（最多 15s，150ms 间隔）
-5. 注册 JVM shutdown hook 防止进程成为孤儿
-6. launcher.connect(port, settings) 连接 CDP → 返回 Browser 实例
+5. 把子进程句柄交给返回的 NonChromiumBrowser，并注册 JVM shutdown hook 作为兜底
+6. launcher.connect(port, settings) 连接 CDP → 返回能回收子进程的 Browser 实例
 ```
 
 端口就绪判断用的是 150ms 间隔的 Socket connect 轮询，确保进程启动、CDP server 开始监听后再连接。
+
+**进程回收归 `NonChromiumBrowser`**：`close()` 会先清理 `descendants()`，再 `destroy()`，3s 未退升级为 `destroyForcibly()`（再等 2s，仍存活则记 ERROR 并明确提示可能有孤儿进程）；CDP 会话在进程被回收之后才关闭，避免引擎无响应时把关闭流程卡死。连接失败时工厂也会就地 `destroyForcibly()`，不会把一次启动失败变成一次泄漏。
+
+没有这层包装时，子进程句柄只存在于 JVM shutdown hook 里：`Browser.close()` 仅断开 CDP，长驻后端每关闭一个非 Chromium 会话就泄漏一个引擎进程（moli 实测，见 issue #664）。`NonChromiumBrowserSmokeTest` 现在会在每个用例结束后断言引擎进程确实已消失。
 
 ---
 
@@ -175,6 +191,7 @@ ChromeLauncher 拼接 `--remote-debugging-port`、`--user-data-dir` 等 Chromium
 | `channelAliases` | 小写别名集合，用于路由选择 | — |
 | `stealthInjectable` | Browser4 stealth 层是否注入 | — |
 | `isChromiumBased` | 内核类型，工厂分流依据 | `true` |
+| `maxConcurrentPages` | 引擎能承受的并发页面数；`null` = 不限制。swarm 会话据此收敛 `maxOpenTabs`/`maxBrowserContexts`（moli 实测 = 1，见 #664） | `null` |
 | `resolveBinary(config)` | 解析二进制路径 | `null`（交给外部库默认查找） |
 | `buildCdpStartCommand(host, port, config)` | 构建 CDP 启动命令 | `null`（仅非 Chromium 需实现） |
 | `postLaunchHook(userDataDir)` | Profile 硬化 hook | 空实现 |
@@ -271,7 +288,9 @@ Browser4 的 stealth 层包含 page-world stealth.js 和 launch-time UA 重写�
 |---|---|
 | resolver 能发现二进制 | `resolveBinary` 返回非 null |
 | factory.launch 成功 | 必须设对 channel，否则走不到非 Chromium 分支 |
-| Browser close() 不抛异常 | 进程清理正常 |
+| Browser close() 回收进程 | 每个用例结束后断言引擎进程已消失（`NonChromiumBrowser.isBrowserProcessAlive()`），不再只断言 close 不抛异常 |
+
+另有 `NonChromiumBrowserTest`（Unit/Fast，无需浏览器）覆盖进程回收本身：close 杀子进程且只关一次 CDP 会话、CDP 关闭抛错时仍回收进程、进程已退出时 close 安全、`destroyForcibly` 委托、以及关闭幂等。
 
 **Graceful skip**：任何一款浏览器在当前机器上找不到二进制，对应测试直接 Abort（绿色），不阻塞 CI。
 

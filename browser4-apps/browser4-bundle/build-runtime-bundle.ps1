@@ -5,7 +5,7 @@ Build a self-contained Browser4 runtime bundle with an embedded JRE.
 .DESCRIPTION
 This script builds a platform-native runtime bundle for Browser4.  It:
   1. Expects the Browser4 bundle JAR and ~/.m2 dependencies to already be
-     prepared (the CLI daemon runs `mvn install -P"all-main-modules,asset-bundle"`
+     prepared (the CLI daemon runs `mvn install -Passet-bundle`
      before invoking this script).  When running standalone, run that Maven
      command first.
   2. Auto-detects or accepts a JDK 16+ installation.
@@ -69,8 +69,22 @@ If no JDK with that version is found, falls back to the highest available versio
 .PARAMETER SkipMavenInstall
 Skip the `mvn install` step that installs Browser4 modules to ~/.m2.
 Use this when the caller has already run the install (e.g. the Browser4
-CLI daemon runs `mvn install -P"all-main-modules,asset-bundle"` before
+CLI daemon runs `mvn install -Passet-bundle` before
 invoking this script).  Default: $false (run mvn install).
+
+.PARAMETER SkipArchive
+Do not create the distributable .zip / .tar.gz archive.  The assembled
+directory under `_work/` is complete without it, which is what dev mode
+serves; compressing ~143 MB costs ~13 s per rebuild.  Release and CI must
+keep the archive (they upload it as the runtime bundle asset).
+Default: $false (create the archive).
+
+.PARAMETER AuditDumps
+Also regenerate the two supplementary jdeps reports (`jdeps-verbose.log`
+and `jdeps-packages.log`).  They are offline auditing material only -- the
+module list that jlink consumes comes from the primary jdeps pass, which
+always runs -- and they add ~7-12 s plus ~46 MB to every build.  Default:
+$false (skip them).
 
 .PARAMETER Help
 Display this help message and exit without building.
@@ -127,6 +141,8 @@ param(
     [int]$JdkVersion = 0,
     [switch]$SkipMavenInstall = $false,
     [switch]$SkipCli = $false,
+    [switch]$SkipArchive = $false,
+    [switch]$AuditDumps = $false,
     [switch]$ShowMavenOutput = $false,
     [switch]$Help = $false
 )
@@ -662,6 +678,11 @@ function Get-JdepsClassPath([string]$libDirectory) {
     # Joining all JAR paths into a single argument easily exceeds the Windows
     # command-line length limit (~32K chars) when the dependency tree is deep.
     # Java / jdeps resolve wildcard classpaths natively.
+    #
+    # The per-JAR check is not redundant with jdeps' own error handling: it also
+    # reads the freshly copied jars once, and without it jdeps' primary pass
+    # pays that cold-read cost itself (measured: 4 s warm vs 37 s cold on the
+    # same 270 jars).  Validating here is the cheaper order.
     $validJars = @(
         Get-ChildItem -Path $libDirectory -File -Filter '*.jar' -ErrorAction SilentlyContinue |
             Where-Object { Test-ValidJar $_.FullName } |
@@ -1005,9 +1026,32 @@ if (-not $SkipMavenInstall) {
     # when only the contents of existing class files change.  Without this, an
     # incremental `mvn install` can leave a module jar older than the sources it
     # was compiled from - exactly the staleness dev mode refuses to serve.
+    #
+    # `-Passet-bundle` adds only the bundle module: `all-main-modules` would also
+    # repackage the 107 MB standalone Spring Boot jar, which no runtime bundle
+    # consumes.  `-T 1C` builds independent modules in parallel (the reactor is
+    # 30+ modules and serial builds spend most of their time on per-module
+    # plugin overhead), and `-Dkotlin.compiler.incremental=true` stops every
+    # module from recompiling all of its Kotlin sources on each build.
+    #
+    # The `-pl` exclusions are the plugin modules this bundle never ships (see
+    # $optionalPlugins below).  Keep them in sync with UNBUNDLED_PLUGIN_MODULES
+    # in cli/browser4-cli/src/daemon.rs: document/pptx shade 55 MB of POI/Tika
+    # on every build, and the other three are a demo, an external-service
+    # plugin and a profile importer with an unbundled dependency.
+    $unbundledPluginExclusions = @(
+        '!browser4-plugins/browser4-captcha',
+        '!browser4-plugins/browser4-document',
+        '!browser4-plugins/browser4-pptx',
+        '!browser4-plugins/browser4-profile-import',
+        '!browser4-plugins/browser4-summary-demo'
+    ) -join ','
     $installArgs = @(
-        'install', '-Pall-main-modules,asset-bundle', '-DskipTests',
-        '-Dmaven.jar.forceCreation=true'
+        'install', '-Passet-bundle', '-DskipTests',
+        '-Dmaven.jar.forceCreation=true',
+        '-Dkotlin.compiler.incremental=true',
+        '-T', '1C',
+        '-pl', $unbundledPluginExclusions
     )
     if ($mavenJdkIsGraalVm) {
         Write-Host "GraalVM detected - disabling the Kotlin compiler daemon (in-process compilation)." -ForegroundColor Yellow
@@ -1028,7 +1072,7 @@ if (-not $SkipMavenInstall) {
 }
 
 if (-not (Test-Path $JarPath)) {
-    throw "Bundle JAR not found: $JarPath. Build it first: mvn install -P`"all-main-modules,asset-bundle`" -DskipTests -q"
+    throw "Bundle JAR not found: $JarPath. Build it first: mvn install -Passet-bundle -DskipTests -q"
 }
 
 $resolvedJarPath = (Resolve-Path $JarPath).Path
@@ -1518,6 +1562,7 @@ $defaultBundledPlugins = @(
 # discoverable instead of looking like a capability that never existed.
 $optionalPlugins = @(
     @{ Module = 'browser4-captcha'; Reason = 'needs an external CAPTCHA-solving service' },
+    @{ Module = 'browser4-document'; Reason = 'shaded JAR (embeds Apache Tika parsers, PDFBox and POI); install it on demand' },
     @{ Module = 'browser4-pptx'; Reason = 'shaded JAR (embeds Apache POI); install it on demand' },
     @{ Module = 'browser4-profile-import'; Reason = 'needs dd-plist, which the bundle does not ship' },
     @{ Module = 'browser4-summary-demo'; Reason = 'demo module' }
@@ -2062,83 +2107,90 @@ Write-JdepsDiagnostic "Resolved modules: $jdepsOutput"
 
 # --------------------------------------------------------------------------
 # Supplementary jdeps analyses -- best-effort, failures are non-fatal.
-# These provide detailed dependency graphs for offline auditing.
+# These provide detailed dependency graphs for offline auditing, which is why
+# they are opt-in (-AuditDumps): jlink's module list already comes from the
+# primary pass above, and the two reports add ~7-12 s plus ~46 MB per build.
 # --------------------------------------------------------------------------
+if (-not $AuditDumps) {
+    Write-Host "  Skipping jdeps audit reports (-AuditDumps regenerates jdeps-verbose.log and jdeps-packages.log)." -ForegroundColor DarkGray
+    Write-JdepsDiagnostic "Supplementary jdeps analyses skipped (no -AuditDumps)"
+} else {
 
-# 2) Full verbose class-level dependency graph.
-$verboseJdepsArgs = @(
-    '--ignore-missing-deps',
-    '--multi-release', $multiReleaseVersion,
-    '--recursive',
-    '-verbose'
-)
-if ($libJarCount -gt 0) {
-    $jdepsClassPath = Get-JdepsClassPath -libDirectory $libDirectory
-    if (-not [string]::IsNullOrWhiteSpace($jdepsClassPath)) {
-        $verboseJdepsArgs += @('--class-path', $jdepsClassPath)
+    # 2) Full verbose class-level dependency graph.
+    $verboseJdepsArgs = @(
+        '--ignore-missing-deps',
+        '--multi-release', $multiReleaseVersion,
+        '--recursive',
+        '-verbose'
+    )
+    if ($libJarCount -gt 0) {
+        $jdepsClassPath = Get-JdepsClassPath -libDirectory $libDirectory
+        if (-not [string]::IsNullOrWhiteSpace($jdepsClassPath)) {
+            $verboseJdepsArgs += @('--class-path', $jdepsClassPath)
+        }
     }
-}
-$verboseJdepsArgs += $appClassesDir
+    $verboseJdepsArgs += $appClassesDir
 
-$verboseLogPath = Join-Path $jdepsLogDirectory 'jdeps-verbose.log'
-$prevErrorAction = $ErrorActionPreference
-$ErrorActionPreference = 'Continue'
-$verboseStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
-Write-JdepsDiagnostic "Verbose jdeps START"
-try {
-    $verboseOutput = & $jdeps @verboseJdepsArgs 2>&1
-    $verboseStopwatch.Stop()
-    if ($verboseOutput) {
-        Set-Content -LiteralPath $verboseLogPath -Value $verboseOutput -Encoding UTF8
-        Write-Host "  jdeps-verbose.log saved ($([math]::Round(((Get-Item $verboseLogPath).Length / 1KB), 1)) KB, $($verboseStopwatch.Elapsed.TotalSeconds.ToString('F1'))s)" -ForegroundColor Green
-        Write-JdepsDiagnostic "Verbose jdeps END -- ok, $($verboseStopwatch.Elapsed.TotalSeconds.ToString('F1'))s, $([math]::Round(((Get-Item $verboseLogPath).Length / 1KB), 1)) KB"
-    } else {
-        Write-JdepsDiagnostic "Verbose jdeps END -- empty output, $($verboseStopwatch.Elapsed.TotalSeconds.ToString('F1'))s"
+    $verboseLogPath = Join-Path $jdepsLogDirectory 'jdeps-verbose.log'
+    $prevErrorAction = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $verboseStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+    Write-JdepsDiagnostic "Verbose jdeps START"
+    try {
+        $verboseOutput = & $jdeps @verboseJdepsArgs 2>&1
+        $verboseStopwatch.Stop()
+        if ($verboseOutput) {
+            Set-Content -LiteralPath $verboseLogPath -Value $verboseOutput -Encoding UTF8
+            Write-Host "  jdeps-verbose.log saved ($([math]::Round(((Get-Item $verboseLogPath).Length / 1KB), 1)) KB, $($verboseStopwatch.Elapsed.TotalSeconds.ToString('F1'))s)" -ForegroundColor Green
+            Write-JdepsDiagnostic "Verbose jdeps END -- ok, $($verboseStopwatch.Elapsed.TotalSeconds.ToString('F1'))s, $([math]::Round(((Get-Item $verboseLogPath).Length / 1KB), 1)) KB"
+        } else {
+            Write-JdepsDiagnostic "Verbose jdeps END -- empty output, $($verboseStopwatch.Elapsed.TotalSeconds.ToString('F1'))s"
+        }
+    } catch {
+        $verboseStopwatch.Stop()
+        Write-Warning "Failed to generate verbose jdeps log: $($_.Exception.Message)"
+        Write-JdepsDiagnostic "Verbose jdeps EXCEPTION: $($_.Exception.Message)"
+    } finally {
+        $ErrorActionPreference = $prevErrorAction
+        $global:LASTEXITCODE = 0
     }
-} catch {
-    $verboseStopwatch.Stop()
-    Write-Warning "Failed to generate verbose jdeps log: $($_.Exception.Message)"
-    Write-JdepsDiagnostic "Verbose jdeps EXCEPTION: $($_.Exception.Message)"
-} finally {
-    $ErrorActionPreference = $prevErrorAction
-    $global:LASTEXITCODE = 0
-}
 
-# 3) Package-level summary (medium detail -- useful for auditing).
-$packageJdepsArgs = @(
-    '--ignore-missing-deps',
-    '--multi-release', $multiReleaseVersion,
-    '--recursive',
-    '-verbose:package'
-)
-if ($libJarCount -gt 0) {
-    $jdepsClassPath = Get-JdepsClassPath -libDirectory $libDirectory
-    if (-not [string]::IsNullOrWhiteSpace($jdepsClassPath)) {
-        $packageJdepsArgs += @('--class-path', $jdepsClassPath)
+    # 3) Package-level summary (medium detail -- useful for auditing).
+    $packageJdepsArgs = @(
+        '--ignore-missing-deps',
+        '--multi-release', $multiReleaseVersion,
+        '--recursive',
+        '-verbose:package'
+    )
+    if ($libJarCount -gt 0) {
+        $jdepsClassPath = Get-JdepsClassPath -libDirectory $libDirectory
+        if (-not [string]::IsNullOrWhiteSpace($jdepsClassPath)) {
+            $packageJdepsArgs += @('--class-path', $jdepsClassPath)
+        }
     }
-}
-$packageJdepsArgs += $appClassesDir
+    $packageJdepsArgs += $appClassesDir
 
-$packageLogPath = Join-Path $jdepsLogDirectory 'jdeps-packages.log'
-$packageStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
-Write-JdepsDiagnostic "Package jdeps START"
-try {
-    $packageOutput = & $jdeps @packageJdepsArgs 2>&1
-    $packageStopwatch.Stop()
-    if ($packageOutput) {
-        Set-Content -LiteralPath $packageLogPath -Value $packageOutput -Encoding UTF8
-        Write-Host "  jdeps-packages.log saved ($([math]::Round(((Get-Item $packageLogPath).Length / 1KB), 1)) KB, $($packageStopwatch.Elapsed.TotalSeconds.ToString('F1'))s)" -ForegroundColor Green
-        Write-JdepsDiagnostic "Package jdeps END -- ok, $($packageStopwatch.Elapsed.TotalSeconds.ToString('F1'))s, $([math]::Round(((Get-Item $packageLogPath).Length / 1KB), 1)) KB"
-    } else {
-        Write-JdepsDiagnostic "Package jdeps END -- empty output, $($packageStopwatch.Elapsed.TotalSeconds.ToString('F1'))s"
+    $packageLogPath = Join-Path $jdepsLogDirectory 'jdeps-packages.log'
+    $packageStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+    Write-JdepsDiagnostic "Package jdeps START"
+    try {
+        $packageOutput = & $jdeps @packageJdepsArgs 2>&1
+        $packageStopwatch.Stop()
+        if ($packageOutput) {
+            Set-Content -LiteralPath $packageLogPath -Value $packageOutput -Encoding UTF8
+            Write-Host "  jdeps-packages.log saved ($([math]::Round(((Get-Item $packageLogPath).Length / 1KB), 1)) KB, $($packageStopwatch.Elapsed.TotalSeconds.ToString('F1'))s)" -ForegroundColor Green
+            Write-JdepsDiagnostic "Package jdeps END -- ok, $($packageStopwatch.Elapsed.TotalSeconds.ToString('F1'))s, $([math]::Round(((Get-Item $packageLogPath).Length / 1KB), 1)) KB"
+        } else {
+            Write-JdepsDiagnostic "Package jdeps END -- empty output, $($packageStopwatch.Elapsed.TotalSeconds.ToString('F1'))s"
+        }
+    } catch {
+        $packageStopwatch.Stop()
+        Write-Warning "Failed to generate package-level jdeps log: $($_.Exception.Message)"
+        Write-JdepsDiagnostic "Package jdeps EXCEPTION: $($_.Exception.Message)"
+    } finally {
+        $ErrorActionPreference = $prevErrorAction
+        $global:LASTEXITCODE = 0
     }
-} catch {
-    $packageStopwatch.Stop()
-    Write-Warning "Failed to generate package-level jdeps log: $($_.Exception.Message)"
-    Write-JdepsDiagnostic "Package jdeps EXCEPTION: $($_.Exception.Message)"
-} finally {
-    $ErrorActionPreference = $prevErrorAction
-    $global:LASTEXITCODE = 0
 }
 
 Write-JdepsDiagnostic "All jdeps phases complete"
@@ -2243,23 +2295,29 @@ Set-Content -LiteralPath (Join-Path $bundleDirectory 'runtime-bundle.json') `
 $phaseIndex = 6
 Write-BuildProgress -Status $buildPhases[$phaseIndex - 1].Label
 
-if (Test-Path $assetPath) {
-    Remove-Item -Force $assetPath
-}
-
-if ($AssetName.EndsWith('.zip', [System.StringComparison]::OrdinalIgnoreCase)) {
-    Compress-Archive -Path (Join-Path $bundleDirectory '*') -DestinationPath $assetPath -CompressionLevel Optimal -Force
-} elseif ($AssetName.EndsWith('.tar.gz', [System.StringComparison]::OrdinalIgnoreCase)) {
-    $tarCommand = Get-Command tar -ErrorAction SilentlyContinue
-    if (-not $tarCommand) {
-        throw 'tar is required to create .tar.gz runtime bundles on this platform.'
-    }
-    & $tarCommand.Source -czf $assetPath -C $bundleDirectory .
-    if ($LASTEXITCODE -ne 0) {
-        throw "tar failed with exit code $LASTEXITCODE"
-    }
+if ($SkipArchive) {
+    # Dev mode serves the assembled directory; the archive is only needed for
+    # distribution, and compressing ~143 MB costs ~13 s per rebuild.
+    Write-Host "Skipping the distributable archive (-SkipArchive); the assembled bundle is complete at $bundleDirectory" -ForegroundColor DarkGray
 } else {
-    throw "Unsupported runtime bundle archive format: $AssetName"
+    if (Test-Path $assetPath) {
+        Remove-Item -Force $assetPath
+    }
+
+    if ($AssetName.EndsWith('.zip', [System.StringComparison]::OrdinalIgnoreCase)) {
+        Compress-Archive -Path (Join-Path $bundleDirectory '*') -DestinationPath $assetPath -CompressionLevel Optimal -Force
+    } elseif ($AssetName.EndsWith('.tar.gz', [System.StringComparison]::OrdinalIgnoreCase)) {
+        $tarCommand = Get-Command tar -ErrorAction SilentlyContinue
+        if (-not $tarCommand) {
+            throw 'tar is required to create .tar.gz runtime bundles on this platform.'
+        }
+        & $tarCommand.Source -czf $assetPath -C $bundleDirectory .
+        if ($LASTEXITCODE -ne 0) {
+            throw "tar failed with exit code $LASTEXITCODE"
+        }
+    } else {
+        throw "Unsupported runtime bundle archive format: $AssetName"
+    }
 }
 
 # --------------------------------------------------------------------------
@@ -2277,8 +2335,12 @@ if ((Get-ChildItem -Path $libDirectory -File -Filter '*.jar' | Measure-Object).C
 
 Complete-BuildProgress
 
-$assetSize = [math]::Round(((Get-Item $assetPath).Length / 1MB), 2)
-Write-Host "Browser4 runtime bundle created: $assetPath ($assetSize MB)" -ForegroundColor Green
+if ($SkipArchive) {
+    Write-Host "Browser4 runtime bundle assembled: $bundleDirectory (no archive)" -ForegroundColor Green
+} else {
+    $assetSize = [math]::Round(((Get-Item $assetPath).Length / 1MB), 2)
+    Write-Host "Browser4 runtime bundle created: $assetPath ($assetSize MB)" -ForegroundColor Green
+}
 
 # --------------------------------------------------------------------------
 # Plugin report - repeated here, at the very end, because this is the part of

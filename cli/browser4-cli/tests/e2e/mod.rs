@@ -1641,6 +1641,13 @@ fn serve_mock_browser4_request(mut stream: TcpStream, state: Arc<Mutex<MockBrows
             "application/json",
             r#"{"tools":["open_session","list_sessions","browser_navigate","agent_extract","agent_summarize","crawl_submit","markdown_read","markdown_fetch","profile_import_list_sources","profile_import_import"]}"#,
         ),
+        // Cheap readiness probe the CLI prefers over /mcp/tools.
+        ("GET", "/mcp/ready") => write_http_response(
+            &mut stream,
+            "200 OK",
+            "application/json",
+            r#"{"ready":true,"domains":["session","page"]}"#,
+        ),
         ("GET", "/mcp/tools/specs") => write_http_response(
             &mut stream,
             "200 OK",
@@ -5432,8 +5439,14 @@ fn ensure_browser4_runtime_bundle_prebuilt(force_rebuild: bool) {
         mvn_command
             .args([
                 "install",
-                "-Pall-main-modules,asset-bundle",
+                // `asset-bundle` adds only the bundle module; `all-main-modules`
+                // would also repackage the 107 MB standalone Spring Boot jar,
+                // which no bundle build consumes.
+                "-Passet-bundle",
                 "-DskipTests",
+                "-Dkotlin.compiler.incremental=true",
+                "-T",
+                "1C",
                 "-q",
             ])
             .current_dir(&root)
@@ -5567,7 +5580,7 @@ fn ensure_browser4_runtime_bundle_prebuilt(force_rebuild: bool) {
     let ps_command = format!(
         "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
          [Console]::ErrorEncoding = [System.Text.Encoding]::UTF8; \
-         & '{}' -SkipMavenInstall",
+         & '{}' -SkipMavenInstall -SkipArchive",
         script_path_escaped
     );
 

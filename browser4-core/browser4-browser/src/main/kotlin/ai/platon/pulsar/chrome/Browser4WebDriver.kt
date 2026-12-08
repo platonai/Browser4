@@ -241,8 +241,33 @@ open class Browser4WebDriver(
         /** DOM-ready budget for the post-navigation body wait (see [waitForNavigationSettled]). */
         private const val NAVIGATION_DOM_READY_TIMEOUT_MS = 10_000L
 
-        /** Settle delay after the post-navigation body wait (see [waitForNavigationSettled]). */
-        private const val NAVIGATION_DOM_SETTLE_DELAY_MS = 1_000L
+        /** Poll interval of the post-navigation DOM-quiet wait (see [waitForDomQuiet]). */
+        private const val DOM_QUIET_POLL_MS = 120L
+
+        /**
+         * Budget for the post-navigation DOM-quiet wait (see [waitForDomQuiet]).
+         *
+         * This used to be a blind `delay(1_000)` after every navigation — the
+         * single largest fixed cost of a `goto`.  The wait now returns as soon as
+         * two consecutive samples of the page signature match, and this budget
+         * only caps pages that keep mutating (async rendering, polling
+         * dashboards).
+         *
+         * Override with `-Dbrowser.navigation.settle.ms` or
+         * `BROWSER4_NAVIGATION_SETTLE_MS` (`0` disables the wait).
+         */
+        private val NAVIGATION_DOM_SETTLE_CAP_MS: Long by lazy {
+            resolveSettleBudget(
+                System.getProperty("browser.navigation.settle.ms"),
+                System.getenv("BROWSER4_NAVIGATION_SETTLE_MS"),
+            )
+        }
+
+        /** Parsed [NAVIGATION_DOM_SETTLE_CAP_MS]; property wins over the environment. */
+        internal fun resolveSettleBudget(property: String?, env: String?): Long {
+            val configured = property?.trim()?.toLongOrNull() ?: env?.trim()?.toLongOrNull()
+            return configured?.takeIf { it >= 0 } ?: 1_000L
+        }
 
         /** Supported [typeAuto] insertion methods. */
         internal val TYPE_METHODS = setOf("auto", "chars", "exec")
@@ -2269,7 +2294,7 @@ internal enum class DragDropPosition(val key: String) {
                 // Use a shorter timeout here since the navigation itself has already
                 // finished; we only need the new page's body element to appear.
                 waitForSelector("body", NAVIGATION_DOM_READY_TIMEOUT_MS)
-                delay(NAVIGATION_DOM_SETTLE_DELAY_MS)
+                waitForDomQuiet()
                 return
             }
 
@@ -2303,7 +2328,7 @@ internal enum class DragDropPosition(val key: String) {
                     // consumed that budget, and stacking another wait doubles
                     // the dead time when the body never appears.
                     waitForSelector("body", NAVIGATION_DOM_READY_TIMEOUT_MS)
-                    delay(NAVIGATION_DOM_SETTLE_DELAY_MS)
+                    waitForDomQuiet()
                 } else {
                     // The document never became ready — the navigation appears
                     // to have failed (e.g. the page context is wedged and evals
@@ -2333,6 +2358,40 @@ internal enum class DragDropPosition(val key: String) {
         } catch (e: Exception) {
             // Best-effort: navigation detection failures should not break the command
             logger.debug("waitForNavigationSettled: exception while checking navigation: {}", e.message)
+        }
+    }
+
+    /**
+     * Wait until the document stops changing, capped by [NAVIGATION_DOM_SETTLE_CAP_MS].
+     *
+     * Replaces the fixed one-second sleep that followed every navigation.  The
+     * signature combines `readyState`, the element count and the resource count,
+     * so it covers the two cases the fixed sleep was covering: (a) the immediate
+     * post-load DOM mutations of a static page, (b) a page that is still fetching
+     * sub-resources and will render more when they arrive.  Two identical
+     * consecutive samples mean "quiet enough"; a page that keeps mutating
+     * (dashboards, animations) is bounded by the budget.
+     *
+     * An evaluation failure ends the wait instead of throwing: the caller has
+     * already verified the body exists, and the old behaviour was a silent sleep.
+     */
+    private suspend fun waitForDomQuiet() {
+        val deadline = System.currentTimeMillis() + NAVIGATION_DOM_SETTLE_CAP_MS
+        var previous: String? = null
+        while (System.currentTimeMillis() < deadline) {
+            val signature = try {
+                evaluateValue(
+                    "document.readyState + '|' + document.querySelectorAll('*').length + '|' + " +
+                        "performance.getEntriesByType('resource').length"
+                ) as? String
+            } catch (e: Exception) {
+                return
+            } ?: return
+            if (signature == previous) {
+                return
+            }
+            previous = signature
+            delay(DOM_QUIET_POLL_MS)
         }
     }
 

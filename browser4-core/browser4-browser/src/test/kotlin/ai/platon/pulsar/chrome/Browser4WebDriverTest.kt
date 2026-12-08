@@ -1470,4 +1470,32 @@ class Browser4WebDriverTest {
         field.isAccessible = true
         return field.get(driver.dialogHandler) as Queue<DialogEvent>
     }
+
+    // -------------------------------------------------------------------------
+    // resolveSettleBudget — the DOM-quiet budget that replaced the fixed 1 s sleep
+    // -------------------------------------------------------------------------
+
+    @Test
+    @DisplayName("settle budget defaults to 1 s when nothing is configured")
+    fun settleBudgetDefaultsToOneSecond() {
+        assertEquals(1_000L, Browser4WebDriver.resolveSettleBudget(null, null))
+        assertEquals(1_000L, Browser4WebDriver.resolveSettleBudget("", ""))
+        assertEquals(1_000L, Browser4WebDriver.resolveSettleBudget("not-a-number", null))
+    }
+
+    @Test
+    @DisplayName("settle budget comes from the system property first, then the environment")
+    fun settleBudgetPrefersPropertyOverEnvironment() {
+        assertEquals(300L, Browser4WebDriver.resolveSettleBudget("300", "900"))
+        assertEquals(250L, Browser4WebDriver.resolveSettleBudget(null, "250"))
+        // A malformed property falls back to the environment, not to the default.
+        assertEquals(250L, Browser4WebDriver.resolveSettleBudget("oops", "250"))
+    }
+
+    @Test
+    @DisplayName("settle budget accepts 0 (wait disabled) and rejects negatives")
+    fun settleBudgetAcceptsZeroAndRejectsNegatives() {
+        assertEquals(0L, Browser4WebDriver.resolveSettleBudget("0", null))
+        assertEquals(1_000L, Browser4WebDriver.resolveSettleBudget("-5", null))
+    }
 }
