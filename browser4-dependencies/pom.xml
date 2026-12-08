@@ -619,7 +619,19 @@
              4.11.33 and 4.11.34 (published 2026-11-27) carry incremental fixes and
              improvements on top of 4.11.32; their pulsar-boms carry no dependency
              changes beyond the version element. -->
-        <browser4-base.version>4.11.34</browser4-base.version>
+        <!-- 4.11.35 (published 2026-11-28) carries the Issue #18 fix (recoverUnmanagedPages
+             validates the per-target WebSocket before registering drivers) plus the
+             close-chain optimization and the pageTransport -> targetTransport rename.
+
+             4.11.36 (published 2026-12-08) makes an undecodable CDP event cost only that
+             event: a payload missing a schema-required field (moli 1.1.28 omits
+             `Network.Request.initialPriority`, which cdt-kotlin-client declares non-null) is
+             dropped and reported once per connection per minute instead of one full stack
+             trace per event (3282 in a single crawl session), and every drop is counted in
+             the `c.i.BasicDevTools.global.dropped_events` counter.  This repository consumes
+             4.11.35 in the same step; 4.11.36's pulsar-bom carries no dependency changes
+             beyond the version element. -->
+        <browser4-base.version>4.11.36</browser4-base.version>
         <cdt-kotlin-client.version>4.8.0</cdt-kotlin-client.version>
 
         <!-- Agent memory system: SQLite FTS derived index (design: docs-dev/copilot/robust-browser-agent-memory-system-design.md) -->

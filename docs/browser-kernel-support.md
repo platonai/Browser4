@@ -102,6 +102,18 @@ browser4-cli open --channel cloakbrowser https://example.com
 - `browser4-plugins/browser4-browser-moli/` → `MoliBinaryResolver.kt` — 同样 override `isChromiumBased = false`，默认开启 `--layout` 让 Browser4 的点击/截图/坐标输入正常工作
 - `browser4-plugins/browser4-browser-obscura/` → `ObscuraBinaryResolver.kt` — `stealthInjectable = false`（内建 stealth），默认开启 `--allow-private-network`（Browser4 自己通过 127.0.0.1 连 CDP，关了会把自己也拦掉）
 
+### CDP 事件容错（base ≥ 4.11.36）
+
+自研引擎可能漏发 CDP schema 里 required 的字段——实测 moli 1.1.28 不发
+`Network.Request.initialPriority`（`cdt-kotlin-client` 把它生成成非空参数）。这类事件现在**只丢这一个事件**：
+
+- 每个 CDP 连接里，同一 `<事件>:<缺失字段>` 第一次出现打一条 WARN（消息里点名缺失字段），之后每分钟最多一条；其余只计数、静默；
+- 每次丢弃都计入 `c.i.BasicDevTools.global.dropped_events` 计数器（限流不影响计数）；
+- 事件流与其他 listener 不受影响，页面加载、X-SQL 提取继续工作。
+
+对比 4.11.34 及更早：每个这类事件都会打一条完整栈（一次 Amazon 采集实测 3282 条），把真正的失败埋掉。
+上游修复见 platonai/Browser4base `2a84b0aaa`（v4.11.36），产品侧记录见 issue #664 / I2。
+
 ### 纯配置驱动的非 Chromium 通道
 
 如果不想写 Kotlin，也可以通过配置让 `ConfigDrivenBrowserResolver` 走非 Chromium 路径：
