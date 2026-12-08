@@ -489,6 +489,26 @@ pub fn crawl_timeout_to_millis(value: &str) -> Option<i64> {
     number.parse::<i64>().ok().map(|n| n * factor)
 }
 
+/// Whether a link-discovery crawl collected no page beyond the seed URLs.
+///
+/// A depth-1 round answers "what does this listing page link to", so the portal
+/// page itself is not part of the result: zero collected pages is the only signal
+/// that every discovered link resolved back to an already-visited URL.  At depth
+/// 2+ the seed pages *are* part of the result, so only the pages beyond one per
+/// seed are new.
+pub fn crawl_collected_no_new_pages(
+    depth: i64,
+    links_discovered: i64,
+    page_count: usize,
+    seed_count: usize,
+) -> bool {
+    if links_discovered <= 0 {
+        return false;
+    }
+    let seed_pages_in_result = if depth >= 2 { seed_count } else { 0 };
+    page_count <= seed_pages_in_result
+}
+
 /// The duration spelling handed to the backend for a load option (`-expires`,
 /// `-pageLoadTimeout`).
 ///
@@ -10444,6 +10464,28 @@ mod tests {
     }
 
     // ---- crawl command tests ----
+
+    #[test]
+    fn test_crawl_depth1_single_link_counts_as_a_new_page() {
+        // The portal page is not part of a depth-1 result, so the one collected
+        // page IS the discovered page — not a seed row.
+        assert!(!crawl_collected_no_new_pages(1, 1, 1, 1));
+        // Nothing collected: every link resolved back to a visited URL.
+        assert!(crawl_collected_no_new_pages(1, 1, 0, 1));
+    }
+
+    #[test]
+    fn test_crawl_deeper_round_counts_seed_pages_as_already_visited() {
+        // Depth 2+ includes the seed pages, so one page for one seed is no new page.
+        assert!(crawl_collected_no_new_pages(2, 1, 1, 1));
+        assert!(!crawl_collected_no_new_pages(2, 1, 2, 1));
+    }
+
+    #[test]
+    fn test_crawl_without_discovered_links_is_never_no_new_pages() {
+        // No link was discovered: the empty-discovery path owns that diagnostic.
+        assert!(!crawl_collected_no_new_pages(1, 0, 0, 1));
+    }
 
     #[test]
     fn test_crawl_command_exists() {

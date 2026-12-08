@@ -23228,10 +23228,13 @@ async fn handle_crawl(
                     // success: fragment-only hrefs ('#'), self-references, and
                     // duplicates of the seed URLs all resolve back to already
                     // visited pages, so a crawl can report links_discovered > 0
-                    // while fetching zero new pages (one result row per seed).
+                    // while fetching zero new pages.  Whether a collected page is
+                    // "new" depends on the depth: a depth-1 result holds only the
+                    // discovered pages, a deeper result also holds the seeds.
                     let fetched_no_new_pages = discovery_requested
-                        && links_discovered > 0
-                        && page_count <= urls.len();
+                        && commands::crawl_collected_no_new_pages(
+                            depth, links_discovered, page_count, urls.len(),
+                        );
                     if discovery_requested && links_discovered == 0 {
                         page_lines.push(format!(
                             "\n⚠ Link discovery found no out-links — only {} page(s) recorded.",
