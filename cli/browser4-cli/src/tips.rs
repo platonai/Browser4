@@ -137,6 +137,9 @@ const TIPS_NAVIGATION: &[Tip] = &[
     Tip {
         text: "`-s <name>` is a GLOBAL flag — place it BEFORE the command: `browser4-cli -s job-42 goto <url>`; after the command it is rejected as a positional argument",
     },
+    Tip {
+        text: "`goto` returns as soon as the page stops changing (capped by `browser.navigation.settle.ms`, env `BROWSER4_NAVIGATION_SETTLE_MS`, 0 disables) — if the content still arrives late, follow with `wait \"<css>\"`",
+    },
 ];
 
 const TIPS_EVAL: &[Tip] = &[

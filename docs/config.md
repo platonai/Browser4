@@ -431,6 +431,22 @@ docker run -d -p 18182:18182 `
 
   > For `DEFAULT`, `SYSTEM_DEFAULT`, and `PROTOTYPE` browser contexts, there is **no limit**.
 
+* **`browser.navigation.settle.ms`** *(default: `1000`; env var `BROWSER4_NAVIGATION_SETTLE_MS`)*
+  Ceiling on the post-navigation wait applied after `goto`, `open <url>`, `reload`, history
+  moves and interactions that navigate (a click that loads a new page).
+  The driver samples the page (readyState, element count, resource count) and returns as soon
+  as two consecutive samples match, so a normal page settles well under the budget; the value
+  only caps pages that never go quiet (async rendering, polling dashboards). `0` disables the
+  wait entirely, and the JVM property wins over the environment variable.
+
+  ```bash
+  # backend started by the CLI
+  BROWSER4_SERVER_OPTS="-Dbrowser.navigation.settle.ms=3000" browser4-cli open
+  ```
+
+  > This is a settle budget, not a content wait: a lazy-loading SPA can still render after it.
+  > Follow with `wait "<css>"` (or `eval --wait-selector`) for the element that carries the result.
+
 * **`mcp.http.enabled`** *(default: `false`)*
   Opt-in **MCP-over-HTTP** endpoint (`POST /mcp`, default port `8088`, standard Streamable HTTP) for MCP clients such as Claude Desktop or Cursor. The CLI does **not** need it — it talks to the REST dispatcher on `server.port`.
 
