@@ -1518,6 +1518,7 @@ $defaultBundledPlugins = @(
 # discoverable instead of looking like a capability that never existed.
 $optionalPlugins = @(
     @{ Module = 'browser4-captcha'; Reason = 'needs an external CAPTCHA-solving service' },
+    @{ Module = 'browser4-document'; Reason = 'shaded JAR (embeds Apache Tika parsers, PDFBox and POI); install it on demand' },
     @{ Module = 'browser4-pptx'; Reason = 'shaded JAR (embeds Apache POI); install it on demand' },
     @{ Module = 'browser4-profile-import'; Reason = 'needs dd-plist, which the bundle does not ship' },
     @{ Module = 'browser4-summary-demo'; Reason = 'demo module' }
