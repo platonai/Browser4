@@ -1,6 +1,6 @@
 # Swarm 会话级 channel 贯通（I1）— 设计与落地计划
 
-> **日期:** 2026-12-08 · **状态:** **已实现**（Phase 1 + Phase 2；实现方式见 §7） · **关联:** platonai/Browser4#664（I1）
+> **日期:** 2026-12-08 · **状态:** **已实现并验证**（Phase 1 + Phase 2 + fetcher 门控；实现方式见 §7） · **关联:** platonai/Browser4#664（I1，[修复评论](https://github.com/platonai/Browser4/issues/664#issuecomment-7511329875)）
 > **原始行为:** `swarm create --channel moli` 只在「后端本身以 `-Dbrowser.channel=moli` 启动」时被接受；
 > 否则 `PulsarSessionManager.swarmChannelRefusal` 直接拒绝（不再静默用 Chrome）。
 > **目标:** 让会话能力里的 `channel` 真正决定 swarm 抓取所用的引擎，而不需要改后端启动参数。
