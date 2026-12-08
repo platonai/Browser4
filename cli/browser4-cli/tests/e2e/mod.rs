@@ -5439,8 +5439,14 @@ fn ensure_browser4_runtime_bundle_prebuilt(force_rebuild: bool) {
         mvn_command
             .args([
                 "install",
-                "-Pall-main-modules,asset-bundle",
+                // `asset-bundle` adds only the bundle module; `all-main-modules`
+                // would also repackage the 107 MB standalone Spring Boot jar,
+                // which no bundle build consumes.
+                "-Passet-bundle",
                 "-DskipTests",
+                "-Dkotlin.compiler.incremental=true",
+                "-T",
+                "1C",
                 "-q",
             ])
             .current_dir(&root)
@@ -5574,7 +5580,7 @@ fn ensure_browser4_runtime_bundle_prebuilt(force_rebuild: bool) {
     let ps_command = format!(
         "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
          [Console]::ErrorEncoding = [System.Text.Encoding]::UTF8; \
-         & '{}' -SkipMavenInstall",
+         & '{}' -SkipMavenInstall -SkipArchive",
         script_path_escaped
     );
 

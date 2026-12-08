@@ -9345,6 +9345,70 @@ enum LocalBundleFailure {
     Build(String),
 }
 
+/// Plugin modules the runtime bundle never ships, so the bundle build neither
+/// compiles nor shades them.
+///
+/// Keep in sync with `$optionalPlugins` in `build-runtime-bundle.ps1`, which
+/// reports them as "install on demand".  They are the expensive tail of the
+/// reactor: `browser4-document` shades POI/Tika (39.6 MB) and `browser4-pptx`
+/// shades POI (15.9 MB) on every build, while `browser4-captcha` needs an
+/// external service and the remaining two are a demo and a profile importer
+/// with a dependency the bundle does not carry.
+const UNBUNDLED_PLUGIN_MODULES: [&str; 5] = [
+    "browser4-plugins/browser4-captcha",
+    "browser4-plugins/browser4-document",
+    "browser4-plugins/browser4-pptx",
+    "browser4-plugins/browser4-profile-import",
+    "browser4-plugins/browser4-summary-demo",
+];
+
+/// The `-pl` value that drops [`UNBUNDLED_PLUGIN_MODULES`] from the reactor.
+fn unbundled_plugin_exclusions() -> String {
+    UNBUNDLED_PLUGIN_MODULES
+        .iter()
+        .map(|module| format!("!{module}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Whether the checkout needs a full `mvn clean` before installing the bundle.
+///
+/// A plain `install` keeps an orphaned `.class` file in `target/classes` when a
+/// source is deleted or moved, and that stale class is packaged and can shadow
+/// a plugin bean at startup (a stale `SwarmToolMountConfiguration` once made
+/// every swarm call answer 503).  Any other tree — including ordinary
+/// uncommitted edits — is safe to build incrementally, and that is what makes
+/// the difference between ~90 s (clean, full recompile) and ~25 s.
+///
+/// Conservative by construction: no git, not a repository, or a failed status
+/// all ask for the clean.
+fn bundle_build_needs_clean(root: &Path) -> bool {
+    let output = match std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["status", "--porcelain"])
+        .output()
+    {
+        Ok(output) if output.status.success() => output,
+        _ => return true,
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .any(status_line_removes_code)
+}
+
+/// True when a `git status --porcelain` entry deletes or renames a file.
+///
+/// The first two columns are the index and work-tree status; `D` (either
+/// column) and `R` (index only) are the entries that leave an orphaned class
+/// file behind.  `C` (copy) and `A` (add) keep the original file and are safe.
+fn status_line_removes_code(line: &str) -> bool {
+    let mut columns = line.chars();
+    let index = columns.next();
+    let work_tree = columns.next();
+    matches!(index, Some('D' | 'R')) || matches!(work_tree, Some('D'))
+}
+
 /// Attempt to auto-build the local runtime bundle from source when running in a
 /// Browser4 repository checkout.  Returns `Ok(None)` when auto-build is not
 /// applicable (no bundle module, build script missing, or build failed) so the
@@ -9354,14 +9418,16 @@ enum LocalBundleFailure {
 ///
 /// - **Where the bundle lives:** `browser4-apps/browser4-bundle/target/runtime-bundle/`.
 ///   The assembled runtime sits under `_work/<platform>/<platform>/` — `runtime/` is
-///   the jlink JRE image, `lib/` holds the backend jars — and the distributable
-///   archive (`browser4-bundle-runtime-<platform>.zip` / `.tar.gz`) is written next
-///   to `_work/`.
+///   the jlink JRE image, `lib/` holds the backend jars.  The distributable
+///   archive (`browser4-bundle-runtime-<platform>.zip` / `.tar.gz`) next to
+///   `_work/` is only produced for release/CI: dev mode passes `-SkipArchive`
+///   because it serves the directory, not the archive.
 /// - **When it is rebuilt:** dev-mode auto-start from a checkout reuses an existing
 ///   bundle WITHOUT rebuilding (fast path below) when it matches the checked-out
 ///   sources.  A bundle that is missing or broken, `BROWSER4_CLI_FORCE_REBUILD_BUNDLE`
-///   being set, or sources that look newer than the bundle jars all trigger a full
-///   rebuild (Maven `install` + the platform build script).
+///   being set, or sources that look newer than the bundle jars all trigger a rebuild
+///   (Maven `install` + the platform build script); the Maven step only runs `clean`
+///   when the tree deleted or moved a source file (see [`bundle_build_needs_clean`]).
 /// - **When it is refused:** when the on-disk bundle names a **different project
 ///   version** the launcher fails fast instead of serving it — dev mode exists to run
 ///   the checked-out code, and a silently stale backend invalidates everything tested
@@ -9519,25 +9585,35 @@ async fn try_build_local_runtime_bundle(
                     command.output()
                 };
 
-                // Clean the code modules before installing.  `install` alone
-                // keeps orphaned .class files in target/classes, so a class
-                // deleted or moved between builds (for example a
-                // @Configuration that moved into a plugin) is still packaged
-                // and can win a bean race at startup — that is how a stale
-                // SwarmToolMountConfiguration made every swarm call answer
-                // "503 Swarm not installed" while the plugin jar was present.
-                // The clean deliberately runs without the bundle profiles so
-                // the bundle's own work directory (its jlink image) survives.
-                let clean = run(&["clean", "-q", "-DskipTests"])
-                    .map_err(|e| format!("Failed to run Maven clean for browser4-bundle: {e}"))?;
-                if !clean.status.success() {
-                    return Err(maven_failure_message("clean", &clean));
+                // A full clean is only needed when the tree deleted or moved a
+                // source file: `install` alone keeps orphaned .class files in
+                // target/classes, and a stale class can win a bean race at
+                // startup — that is how a stale SwarmToolMountConfiguration made
+                // every swarm call answer "503 Swarm not installed".  Any other
+                // tree is safe to build incrementally, which is what turns a
+                // ~90 s clean reactor rebuild into ~25 s.
+                if bundle_build_needs_clean(&root) {
+                    // The clean deliberately runs without the bundle profiles so
+                    // the bundle's own work directory (its jlink image) survives.
+                    let clean = run(&["clean", "-q", "-DskipTests"])
+                        .map_err(|e| format!("Failed to run Maven clean for browser4-bundle: {e}"))?;
+                    if !clean.status.success() {
+                        return Err(maven_failure_message("clean", &clean));
+                    }
+                } else {
+                    eprintln!(
+                        "[daemon] no source deletions or renames detected; skipping `mvn clean` \
+                         and building incrementally."
+                    );
                 }
 
-                let install = run(&[
-                    "install",
-                    "-Pall-main-modules,asset-bundle",
-                    "-DskipTests",
+                let install_args: Vec<String> = vec![
+                    "install".into(),
+                    // `asset-bundle` adds only the bundle module.  The reactor
+                    // does not need `browser4-standalone`, whose 107 MB Spring
+                    // Boot repackage the bundle never uses.
+                    "-Passet-bundle".into(),
+                    "-DskipTests".into(),
                     // The jar plugin skips repackaging when it thinks nothing
                     // changed, and it compares the jar against the classes
                     // *directory* mtime — which does not move when only the
@@ -9545,13 +9621,29 @@ async fn try_build_local_runtime_bundle(
                     // rebuild can leave a module jar older than the sources it
                     // was compiled from, and the staleness refusal below would
                     // never clear no matter how often the user rebuilds.
-                    "-Dmaven.jar.forceCreation=true",
-                    "-q",
+                    "-Dmaven.jar.forceCreation=true".into(),
+                    // Kotlin Maven compilation is not incremental by default, so
+                    // without this every module recompiles all of its sources.
+                    "-Dkotlin.compiler.incremental=true".into(),
+                    // Build independent modules in parallel: the reactor is wide
+                    // (30+ modules) and a serial build spends most of its time
+                    // on per-module plugin overhead.
+                    "-T".into(),
+                    "1C".into(),
+                    // Skip the plugins this bundle never ships, so their Kotlin
+                    // compilation and (for document/pptx) the 55 MB of POI/Tika
+                    // shading do not run on every build.
+                    "-pl".into(),
+                    unbundled_plugin_exclusions(),
+                    "-q".into(),
                     // `-e` keeps the real stack trace in the failure tail; with
                     // `-q` alone an internal Kotlin/GraalVM error arrives as a
                     // bare "[ERROR] BUILD FAILURE" with no cause.
-                    "-e",
-                ])
+                    "-e".into(),
+                ];
+                let install_arg_refs: Vec<&str> =
+                    install_args.iter().map(String::as_str).collect();
+                let install = run(&install_arg_refs)
                 .map_err(|e| format!("Failed to run Maven install for browser4-bundle: {e}"))?;
                 let install = if install.status.success() {
                     install
@@ -9576,16 +9668,11 @@ async fn try_build_local_runtime_bundle(
                             ""
                         }
                     );
-                    run(&[
-                        "install",
-                        "-Pall-main-modules,asset-bundle",
-                        "-DskipTests",
-                        "-Dmaven.jar.forceCreation=true",
-                        "-Dkotlin.compiler.daemon=false",
-                        "-q",
-                        "-e",
-                    ])
-                    .map_err(|e| {
+                    let mut retry_args = install_args.clone();
+                    retry_args.push("-Dkotlin.compiler.daemon=false".into());
+                    let retry_arg_refs: Vec<&str> =
+                        retry_args.iter().map(String::as_str).collect();
+                    run(&retry_arg_refs).map_err(|e| {
                         format!("Failed to run Maven install retry for browser4-bundle: {e}")
                     })?
                 };
@@ -9871,10 +9958,20 @@ async fn run_bundle_build_script(
     // PowerShell 5.1 (powershell.exe) it raises a PropertyAssignmentException,
     // so the assignment is guarded with try/catch.
     let script_path_escaped = script_path.to_string_lossy().replace('\'', "''");
+    // `-SkipArchive`: dev mode serves the assembled directory, not the
+    // distributable .zip/.tar.gz, so compressing ~143 MB of it wastes ~13 s on
+    // every rebuild.  Release and CI keep the archive.
+    //
+    // `-SkipCli`: the bundle's `bin/browser4-cli` is a distribution shim --
+    // the launcher starts the backend through `runtime/bin/java`, and the CLI
+    // running this build is the current one.  Copying it also drags in
+    // `cargo build --release` whenever any CLI source is newer than the last
+    // release binary (~90 s), which is exactly the common case while working
+    // on the CLI.  Release and CI keep the default.
     let command = format!(
         "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
          try {{ [Console]::ErrorEncoding = [System.Text.Encoding]::UTF8 }} catch {{}}; \
-         & '{}' -SkipMavenInstall",
+         & '{}' -SkipMavenInstall -SkipArchive -SkipCli",
         script_path_escaped
     );
 
@@ -11566,6 +11663,42 @@ mod tests {
         assert_eq!(None, parse_netstat_listen_pid("", 8282));
         assert_eq!(None, parse_netstat_listen_pid("  UDP    0.0.0.0:8282    *:*    4321\n", 8282));
         assert_eq!(None, parse_netstat_listen_pid("  TCP    0.0.0.0:8282   0.0.0.0:0\n", 8282));
+    }
+
+    /// The bundle build drops the plugin modules it never ships; a wrong entry
+    /// is a Maven error on every dev rebuild, so the list and its `-pl` shape
+    /// are pinned here.
+    #[test]
+    fn unbundled_plugin_exclusions_are_maven_style_module_paths() {
+        let exclusions = unbundled_plugin_exclusions();
+        let entries: Vec<&str> = exclusions.split(',').collect();
+        assert_eq!(UNBUNDLED_PLUGIN_MODULES.len(), entries.len());
+        for (module, entry) in UNBUNDLED_PLUGIN_MODULES.iter().zip(entries) {
+            assert_eq!(format!("!{module}"), entry);
+            assert!(module.starts_with("browser4-plugins/"), "{module}");
+        }
+    }
+
+    /// `mvn clean` is only required when a deletion or rename could leave an
+    /// orphaned class file behind; ordinary edits must stay incremental.
+    #[test]
+    fn status_line_removes_code_only_for_deletions_and_renames() {
+        assert!(status_line_removes_code(" D browser4-rest/src/main/kotlin/Gone.kt"));
+        assert!(status_line_removes_code("D  browser4-rest/src/main/kotlin/Gone.kt"));
+        assert!(status_line_removes_code("R  old.kt -> new.kt"));
+        assert!(!status_line_removes_code(" M browser4-rest/src/main/kotlin/Edited.kt"));
+        assert!(!status_line_removes_code("M  browser4-rest/src/main/kotlin/Edited.kt"));
+        assert!(!status_line_removes_code("A  browser4-rest/src/main/kotlin/Added.kt"));
+        assert!(!status_line_removes_code("?? browser4-rest/src/main/kotlin/Untracked.kt"));
+        assert!(!status_line_removes_code(""));
+    }
+
+    /// An unreadable tree (no git, not a repository) must ask for the clean
+    /// build rather than trust a status it could not read.
+    #[test]
+    fn bundle_build_needs_clean_is_conservative_outside_a_repository() {
+        let dir = TempDir::new().expect("temp dir");
+        assert!(bundle_build_needs_clean(dir.path()));
     }
 
     /// The backend outlives the CLI invocation, so Windows must not leave it
