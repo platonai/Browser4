@@ -2,7 +2,7 @@
 
 > **Source:** 2026-12-07/08 本机实测（Browser4 `4.17.5-SNAPSHOT` + `cdt-kotlin-client 4.8.0` + moli 1.1.28，Amazon/example.com 真实抓取）
 > **Date:** 20261208-0120 · **Mode:** dev
-> **状态:** **I2-A 已修复**（`platonai/Browser4base` `2a84b0aaa`，未 push）；**I2-B 待定**（需在 cdt 生成器侧决定 lenient 方案）；本文件保留作 issue 正文/修复说明
+> **状态:** **I2-A 已发布**（`platonai/Browser4base` `2a84b0aaa` → **v4.11.36**，release 流水线成功，artifact 已同步到 Maven Central）；**I2-B 待定**（需在 cdt 生成器侧决定 lenient 方案）；本文件保留作 issue 正文/修复说明
 > **上游代码基线:** `platonai/Browser4base` @ `dc145cf8c`；`galaxyeye/chrome-devtools-kotlin-client` @ `0202e77`（VERSION `4.8.2-SNAPSHOT`）
 > **报告人:** 本会话 agent（在 Browser4 用 moli 跑 swarm 采集时发现）
 > **上游定位:** 主 issue → `platonai/Browser4base`（EventDispatcher 容错）；配套变更 → `galaxyeye/chrome-devtools-kotlin-client`（生成器 nullability）
