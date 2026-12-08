@@ -47,7 +47,7 @@ class ChannelAwareBrowserFetcher(
         if (channel == null) {
             return super.fetchContentDeferred(page)
         }
-        return channelFetcher(channel).fetchContentDeferred(page)
+        return channelFetcher(channel, page).fetchContentDeferred(page)
     }
 
     /**
@@ -70,10 +70,18 @@ class ChannelAwareBrowserFetcher(
         return if (sameEngine) null else requested
     }
 
-    /** The fetcher owning [channel]'s browser components, created on first use. */
-    internal fun channelFetcher(channel: String): PrivacyManagedBrowserFetcher {
+    /**
+     * The fetcher owning [channel]'s browser components, created on first use.
+     *
+     * Its config is the **caller's session config** with only the channel overridden, not a copy
+     * of the server config: the session's clamped concurrency (`browser.max.open.tabs`,
+     * `browser.context.number`) and profile mode have to reach the channel pool, otherwise the
+     * pool allows more tabs in flight than the engine sustains and the second task lands on a
+     * blank page (moli: one page at a time, issue #664).
+     */
+    internal fun channelFetcher(channel: String, page: WebPage): PrivacyManagedBrowserFetcher {
         return channelFetchers.computeIfAbsent(channel) { requested ->
-            val channelConf = conf.toMutableConfig().apply { set(BROWSER_CHANNEL, requested) }
+            val channelConf = page.conf.toMutableConfig().apply { set(BROWSER_CHANNEL, requested) }
             logger.info("Creating channel-scoped browser components | channel={}", requested)
             DefaultPrivacyManagedBrowserFetcher(channelConf)
         }

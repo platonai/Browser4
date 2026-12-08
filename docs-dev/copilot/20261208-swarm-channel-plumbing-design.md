@@ -94,7 +94,7 @@
 
 | 文件 | 改动 |
 |---|---|
-| `browser4-core/browser4-protocol/.../protocol/browser/ChannelAwareBrowserFetcher.kt`（新） | 继承 `PrivacyManagedBrowserFetcher`；`fetchContentDeferred` 读 `page.conf[browser.channel]`，与自身引擎不同则交给按 channel 缓存的 `DefaultPrivacyManagedBrowserFetcher(channelConf)`；关闭时级联关闭这些 fetcher |
+| `browser4-core/browser4-protocol/.../protocol/browser/ChannelAwareBrowserFetcher.kt`（新） | 继承 `PrivacyManagedBrowserFetcher`；`fetchContentDeferred` 读 `page.conf[browser.channel]`，与自身引擎不同则交给按 channel 缓存的 `DefaultPrivacyManagedBrowserFetcher(channelConf)`（`channelConf` 取自**调用方会话配置**，仅覆盖 channel，使 clamp 后的 `browser.max.open.tabs` / `browser.context.number` / profile mode 也能到达 channel 池）；关闭时级联关闭这些 fetcher |
 | `browser4-boot/.../BrowserPluginAutoConfiguration.kt` | `browserFetcher` bean 改为构造 `ChannelAwareBrowserFetcher`（bean 类型仍是 `PrivacyManagedBrowserFetcher`，既有测试不受影响） |
 | `browser4-rest/.../PulsarSessionManager.kt` | `swarmChannelRefusal(requestedChannel)` 只校验 channel 可解析（消息列出支持的别名）；并发 clamp 的引擎改为**会话请求的 channel**（缺省回落服务端），这样 Chrome 后端上的 moli 会话也会按 moli 的 1 页上限 clamp |
 | `ChannelAwareBrowserFetcherTest`（新，5 例） | 路由决策：无 channel / 同名 / 别名 → 共享路径；moli → 分派；服务端本身是 moli 时反向成立 |
@@ -109,8 +109,14 @@ base 的簿记；而 fetcher 层分派只需要一个 map，且每个 channel �
 - `swarm create --channel moli` 被接受；日志出现 `Creating channel-scoped browser components | channel=moli`
   与 `Launching non-Chromium browser 'moli'`，clamp WARN `maxOpenTabs 4 -> 1`；
 - 单页 Amazon 商品页经 moli 抓取成功（1.29 MB，ASIN 正确）；
-- **遗留缺陷**：同一会话里两页 batch 时，第一页完成后第二个任务停在 “The page was never fetched”
-  （`statusCode=417, pageContentBytes=0`，约 78s 后判定失败）。单页稳定成功，说明路由本身可用；
-  问题出在**独立 channel pool 的标签页/驱动释放**——会话的 `maxOpenTabs=1` 记账与 channel pool
-  不是同一份，第二页等不到可用驱动。下一步排查点：swarm 任务结束后 driver 的归还/关闭路径，
-  以及 channel pool 与会话 clamp 的记账对齐（issue #664 追加项）。
+- **遗留缺陷（可复现）**：两页 batch 里**必有一页失败**（`statusCode=417, pageContentBytes=0`，
+  “The page was never fetched”，约 80s 后判定），失败的是先抢到 channel pool 的那个任务：
+  - 第 1 轮（channel 池用服务端 conf）：第 1 页 ✓ 32.6s，第 2 页 ✗；
+  - 第 2 轮（channel 池改用 `page.conf` 继承会话 conf）：第 1 页 ✗，第 2 页 ✓ 35.7s（1.33 MB）；
+  - 对照组（服务端 `-Dbrowser.channel=moli`，不建 channel fetcher）：**2/2 ✓**（1m34s / 49.5s）。
+
+  结论：问题在**独立 channel 组件集的首轮抓取**，不是 channel 路由、也不是并发上限继承本身
+  （第 2 轮已把会话 clamp 带进 channel 池，失败形态不变）。下一步在
+  `privacyManager.run(task)` → 隐私上下文/驱动就绪 与任务循环并发之间加埋点，确认首轮是
+  “等驱动超时”还是“拿到空白标签页”；再决定是预热 channel 组件，还是让 channel 池复用会话的
+  driver/标签账本（issue #664 追加项）。
