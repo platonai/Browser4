@@ -48,19 +48,28 @@
   - [🧩 编程内核（browser4-coding）](#-编程内核browser4-coding)
   - [🧪 测试夹具服务器（MockSite）](#-测试夹具服务器mocksite)
   - [🤝 支持与社区](#-支持与社区)
+    - [联系我们](#联系我们)
   - [📜 文档](#-文档)
-  - [🔧 代理配置](#-代理配置---解锁网站访问)
+  - [🔧 代理配置 - 解锁网站访问](#-代理配置---解锁网站访问)
   - [许可证](#许可证)
   - [友链](#友链)
 <!-- /TOC -->
 
 ## 🌟 项目简介
 
-💖 **Browser4 — 面向 AI Agent 的新一代智能浏览器引擎，连接网页、数据与自动化任务。** 💖
+💖 **Browser4 — 一个 Agent，驱动所有浏览器，规模化智能提取。** 💖
+
+> **一个 Agent，驱动所有浏览器。** 同一套 Rust CLI、同一套 MCP 工具、同一个 skill —— Browser4 覆盖它能接入的每一种浏览器：
+>
+> - **托管启动** —— Chrome、Brave、ego-lite、CloakBrowser、Lightpanda、Moli、Obscura
+> - **CDP 附加** —— Chrome 与 Edge（stable、beta、dev、canary），Brave（stable、beta），ego-lite，Electron，云浏览器，以及任何已运行的 Chromium 端点
+> - **扩展中继** —— Chrome 与 Edge（stable、beta、dev、canary）
+>
+> 流程只写一次；换浏览器只是一个参数。
 
 ### ✨ 核心能力
 
-* 🤖 **Agent Browser** — 通过 Rust CLI、MCP 与 Agent 后端，让 AI Agent 和人类都能驱动真实浏览器：导航、点击、填写、快照、批处理与循环。
+* 🤖 **Agent Browser —— 一个 Agent，所有浏览器** —— AI Agent 与人类通过同一套 CLI、同一个 MCP 接口、同一个 Agent 后端驱动真实浏览器：导航、点击、填写、快照、爬取与循环。上面每一种浏览器，不论是 Browser4 托管启动还是 attach 接入，都暴露完全相同的工具集。
 * 🧬 **零 Token 提取** — 用 X-SQL + CSS 选择器从实时页面或存储的 HTML 快照中确定性提取；WebMiner 机器学习聚类把 HTML 语料整理成电子表格与报告视图，全程不消耗 LLM Token。
 * 🧠 **混合智能** — 融合 LLM 提取、ML 聚类、X-SQL 与渐进式经验库，复用已习得的选择器与障碍处理经验。
 * ⚡ **高性能架构** — 协程安全、CDP 原生，面向单机每天 10 万～20 万复杂网页访问设计，可经 swarm/crawl 横向扩展。
