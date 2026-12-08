@@ -841,11 +841,11 @@
         <kotlin.coroutine.version>1.11.0</kotlin.coroutine.version>
 
         <!--  Kotlin  -->
-        <kotlin.version>2.3.21</kotlin.version>
+        <kotlin.version>2.5.0</kotlin.version>
         <maven.compiler.release>${javaVersion}</maven.compiler.release>
         <kotlin.compiler.jvmTarget>${javaVersion}</kotlin.compiler.jvmTarget>
 
-        <spring-boot.version>4.0.6</spring-boot.version>
+        <spring-boot.version>4.2.0</spring-boot.version>
         <!-- browser4-base.version is declared in browser4-dependencies, next to the pulsar-bom
              import that consumes it.  Do not re-declare it here: this pom used to carry a second
              copy that nothing read, so bumping it changed nothing. -->

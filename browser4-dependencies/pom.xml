@@ -60,7 +60,19 @@
     <dependencyManagement>
         <dependencies>
 
-            <!-- spring-boot-dependencies FIRST -->
+            <!-- kotlin-bom FIRST: spring-boot-dependencies manages kotlin-stdlib /
+                 kotlin-reflect as well (2.4.21 in Boot 4.2), and the first
+                 declaration wins.  The Kotlin compiler is ${kotlin.version}, so the
+                 runtime libraries must not lag behind it. -->
+            <dependency>
+                <groupId>org.jetbrains.kotlin</groupId>
+                <artifactId>kotlin-bom</artifactId>
+                <version>${kotlin.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+
+            <!-- spring-boot-dependencies SECOND (everything except Kotlin) -->
             <dependency>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-dependencies</artifactId>
@@ -68,7 +80,7 @@
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
-            <!-- pulsar-bom SECOND -->
+            <!-- pulsar-bom THIRD -->
             <dependency>
                 <groupId>ai.platon.pulsar</groupId>
                 <artifactId>pulsar-bom</artifactId>
@@ -84,14 +96,6 @@
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
-            <dependency>
-                <groupId>org.jetbrains.kotlin</groupId>
-                <artifactId>kotlin-bom</artifactId>
-                <version>${kotlin.version}</version>
-                <type>pom</type>
-                <scope>import</scope>
-            </dependency>
-
             <dependency>
                 <groupId>org.jetbrains.kotlin</groupId>
                 <artifactId>kotlin-serialization</artifactId>
@@ -550,7 +554,7 @@
 
         <!--  Language  -->
         <javaVersion>25</javaVersion>
-        <kotlinVersion>2.3.21</kotlinVersion>
+        <kotlinVersion>2.5.0</kotlinVersion>
         <kotlin.coroutine.version>1.11.0</kotlin.coroutine.version>
 
         <!--  Kotlin  -->
@@ -558,7 +562,7 @@
         <maven.compiler.release>${javaVersion}</maven.compiler.release>
         <kotlin.compiler.jvmTarget>${javaVersion}</kotlin.compiler.jvmTarget>
 
-        <spring-boot.version>4.0.6</spring-boot.version>
+        <spring-boot.version>4.2.0</spring-boot.version>
 
         <!-- Pulsar dependency -->
         <pulsar-h2.version>1.4.197</pulsar-h2.version>

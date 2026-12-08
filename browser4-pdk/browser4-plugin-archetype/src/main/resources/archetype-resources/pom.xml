@@ -8,7 +8,7 @@
         Browser4 Plugin Project
 
         This POM uses the Browser4 PDK as its parent, which provides:
-        - Kotlin 2.3.21 + JVM 17 compiler configuration
+        - Kotlin 2.5.0 + JVM 17 compiler configuration
         - Consistent dependency versions via browser4-pdk-bom
         - Maven Central publishing setup (optional)
 

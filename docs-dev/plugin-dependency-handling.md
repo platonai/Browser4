@@ -268,15 +268,15 @@ the same upstream BOMs:
 
 ```
 browser4-pdk-bom:
-  ├── spring-boot-dependencies:4.0.6
+  ├── spring-boot-dependencies:4.2.0
   ├── pulsar-bom:4.9.2
-  ├── kotlin-bom:2.3.21
+  ├── kotlin-bom:2.5.0
   └── kotlinx-coroutines-bom:1.10.2
 
 browser4-dependencies (used by browser4-bundle):
-  ├── spring-boot-dependencies:4.0.6   ← same version
+  ├── spring-boot-dependencies:4.2.0   ← same version
   ├── pulsar-bom:4.9.2                 ← same version
-  ├── kotlin-bom:2.3.21                ← same version
+  ├── kotlin-bom:2.5.0                 ← same version
   └── kotlinx-coroutines-bom:1.10.2    ← same version
 ```
 

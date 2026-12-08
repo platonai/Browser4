@@ -71,10 +71,20 @@
                  External BOM imports (order matters for version precedence)
                  ============================================================ -->
 
+            <!-- kotlin-bom FIRST: spring-boot-dependencies manages kotlin-stdlib /
+                 kotlin-reflect as well, and the first declaration wins. -->
+            <dependency>
+                <groupId>org.jetbrains.kotlin</groupId>
+                <artifactId>kotlin-bom</artifactId>
+                <version>2.5.0</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+
             <dependency>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-dependencies</artifactId>
-                <version>4.0.6</version>
+                <version>4.2.0</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
@@ -83,14 +93,6 @@
                 <groupId>ai.platon.pulsar</groupId>
                 <artifactId>pulsar-bom</artifactId>
                 <version>4.9.5</version>
-                <type>pom</type>
-                <scope>import</scope>
-            </dependency>
-
-            <dependency>
-                <groupId>org.jetbrains.kotlin</groupId>
-                <artifactId>kotlin-bom</artifactId>
-                <version>2.3.21</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>

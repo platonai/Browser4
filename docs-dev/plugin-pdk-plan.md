@@ -69,7 +69,7 @@ Three sub-artifacts:
 
 **b) `browser4-pdk` parent POM** (POM, published to Maven Central)
 - Standalone parent for third-party plugin projects (`<relativePath/>` — always resolves from Central)
-- Configures Kotlin 2.3.21 + JVM 17 compiler
+- Configures Kotlin 2.5.0 + JVM 17 compiler
 - Configures Maven plugins (compiler, jar, resources) — **no** `spring-boot-maven-plugin repackage`
 - Imports `browser4-pdk-bom` for dependency management
 

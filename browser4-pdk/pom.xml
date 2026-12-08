@@ -209,12 +209,12 @@
 
         <!-- Language -->
         <javaVersion>17</javaVersion>
-        <kotlin.version>2.3.21</kotlin.version>
+        <kotlin.version>2.5.0</kotlin.version>
         <kotlin.coroutine.version>1.10.2</kotlin.coroutine.version>
         <maven.compiler.release>${javaVersion}</maven.compiler.release>
         <kotlin.compiler.jvmTarget>${javaVersion}</kotlin.compiler.jvmTarget>
 
-        <spring-boot.version>4.0.6</spring-boot.version>
+        <spring-boot.version>4.2.0</spring-boot.version>
 
         <!-- Plugin versions for the deploy profile (this POM does not inherit
              the root pom's pluginManagement, so versions must be explicit) -->

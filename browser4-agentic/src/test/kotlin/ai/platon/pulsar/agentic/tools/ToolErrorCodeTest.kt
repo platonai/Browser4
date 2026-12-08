@@ -170,8 +170,8 @@ class ToolErrorCodeTest {
             ToolErrorMapper.classify(IllegalStateException("wrapped", failure)),
             "a wrapper must not lose the classification of its cause"
         )
-        assertTrue(
-            failure !is IllegalArgumentException,
+        assertFalse(
+            IllegalArgumentException::class.java.isInstance(failure),
             "an IllegalArgumentException is read as a usage error and gets the tool signature dump"
         )
     }
@@ -347,7 +347,7 @@ class ToolErrorCodeTest {
             "a wrapper must not lose the classification of its cause"
         )
         assertFalse(
-            failure is IllegalArgumentException,
+            IllegalArgumentException::class.java.isInstance(failure),
             "an attach failure is not a usage error: the call's shape was valid, so it must not get the signature dump"
         )
     }
