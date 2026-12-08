@@ -1,0 +1,87 @@
+# Swarm 会话级 channel 贯通（I1）— 设计与落地计划
+
+> **日期:** 2026-12-08 · **状态:** 设计稿（未实现） · **关联:** platonai/Browser4#664（I1）
+> **当前行为:** `swarm create --channel moli` 只在「后端本身以 `-Dbrowser.channel=moli` 启动」时被接受；
+> 否则 `PulsarSessionManager.swarmChannelRefusal` 直接拒绝（不再静默用 Chrome）。
+> **目标:** 让会话能力里的 `channel` 真正决定 swarm 抓取所用的引擎，而不需要改后端启动参数。
+
+---
+
+## 1. 现状：为什么会话 channel 到不了 swarm 抓取
+
+| 环节 | 位置 | 事实 |
+|---|---|---|
+| 协议注册 | `browser4-boot/.../Browser4AutoConfiguration.kt:197-210` | 全局**单例** `browserEmulatorProtocol` bean，由单个 `browserFetcher` 构造，装进全局 `ProtocolFactory` |
+| 抓取组件 | `browser4-core/browser4-protocol/.../DefaultBrowserComponents.kt:76-90` | `DefaultBrowserComponents(conf).incognitoBrowserFetcher` 按 `ObjectCache.get(conf)` 缓存——**服务端 conf** |
+| 隐私上下文 | `.../emulator/context/MultiPrivacyContextManager.kt:178` | `BrowserPrivacyContext(..., conf, profile)` 用构造时的服务端 `conf`；只维护一个 `#default` 永久上下文 |
+| 驱动池 | `.../driver/WebDriverPoolManager.kt:283` | `LoadingWebDriverPool(browserId, browserManager, immutableConfig)`——服务端 `conf` |
+| 会话侧 | `browser4-core/browser4-skeleton/.../AbstractPulsarSession.kt:196-199, 326-414` | 只有**绑定驱动**（`createBoundDriver`）用 `sessionConfig`（含 channel）启动浏览器；swarm 走的是上面的共享 fetcher |
+
+所以 `open --channel moli` 生效、`swarm create --channel moli` 不生效：两条路径拿的不是同一份配置。
+
+## 2. 关键发现：抓取路径上已经带着会话配置
+
+`.../emulator/impl/PrivacyManagedBrowserFetcher.kt:257`（既有注释）：
+
+> `?: page.conf.getBeanOrNull(WebDriver::class) // page.conf data inherits from session.sessionConfig`
+
+同时 `AbstractPulsarSession` 为每个任务页面设置 `options.conf = sessionConfig.toVolatileConfig()`
+（`AbstractPulsarSession.kt:196-199`），`WebPage` 自身有 `getConf()/setConf(VolatileConfig)`
+（`pulsar-persist` API）。
+
+**结论:** `task.page.conf[B4Constants.BROWSER_CHANNEL]` 在隐私上下文/驱动池那一层是**可读的**——
+不需要新的跨层载体，这使 I1 可以在本仓库内完成（`MultiPrivacyContextManager`、`WebDriverPoolManager`
+都在 `browser4-core/browser4-protocol`）。
+
+## 3. 建议方案：按 channel 分配隐私上下文与驱动池
+
+**Phase 1（核心）**
+
+1. `MultiPrivacyContextManager` 增加 `channel` 维度：
+   - 取有效 channel：`task.page.conf[BROWSER_CHANNEL]?.trim()`，为空时回落到服务端默认（`chrome`）；
+   - 以 `Map<String, BrowserPrivacyContext>`（或带 channel 的 key）缓存上下文，**每个 channel 一个**；
+   - 为每个 channel 复制服务端 `conf` 并 `set(BROWSER_CHANNEL, channel)`，用这份 conf 构造
+     `BrowserPrivacyContext` 与 `DefaultWebDriverPoolManager(channelConf)`；
+   - 关闭时逐个释放（保持现有 `closeCascaded` 语义）。
+2. `PrivacyManagedBrowserFetcher`/`WebDriverPoolManager` 侧：租驱动的入口带上 channel（或由上下文自身持有），
+   租到的 `driver.browser` 若与请求 channel 不一致，**报错而不是继续**（与 attach 的 `channelMismatch` 同契约）。
+3. 现有守卫保留：未知 channel 仍在 `swarmChannelRefusal` 拒绝；已知 channel 不再要求与服务端默认一致。
+
+**Phase 2（收敛）**
+
+- 删除 `swarmChannelRefusal` 里"必须等于服务端 channel"的规则，只保留"channel 必须能解析"；
+- `docs/browser-kernel-support.md` §二 的"服务级"说明改为"会话级"；
+- `skills/browser4-cli/references/swarm.md` 同步。
+
+**Phase 3（测试与观测）**
+
+- 单测：给定 `page.conf[channel]=moli` 与默认 conf，断言选中的上下文/池 conf 为 moli、默认路径不被污染；
+  两个 channel 并存时各有独立上下文；
+- 集成（无浏览器）：桩 `LoadingWebDriverPool`，断言按 channel 路由、未知 channel 快速失败；
+- E2E（有 moli 二进制）：**后端以默认 Chrome 启动** → `swarm create --channel moli` → 抓 2 个页面：
+  数据正确、`moli.exe` 进程出现、Chrome 池没有新增浏览器；
+- 指标：被丢弃/被拒绝的路由各计一个计数器。
+
+## 4. 风险与取舍
+
+| 风险 | 说明 | 缓解 |
+|---|---|---|
+| 资源 | 每个在用 channel 一套上下文 + 驱动池（≥1 个浏览器进程） | 只在真正使用时创建；空闲回收沿用现有 retired 机制 |
+| 生命周期 | 现在只有一个永久上下文，改成 map 后关闭/维护逻辑要逐个处理 | `closeCascaded` 语义不变，map 迭代关闭；补单测 |
+| 单例假设 | `ObjectCache`/`DefaultBrowserComponents` 的缓存键是 conf 实例 | 每个 channel 用**独立的 conf 副本**，天然隔离 |
+| 指标归属 | 现有 metrics 挂在单例 pool manager 上 | 每 channel 的 pool manager 复用同一 metrics 前缀，按 channel 加 tag |
+| 兼容性 | 服务端设置 `browser.channel` 的部署仍应工作 | 服务端值作为"page.conf 无 channel"时的回落，行为不变 |
+
+## 5. 为什么不做另外两种方案
+
+- **每会话一套 `DefaultBrowserComponents`**：正确但重，且要动 `Browser4AutoConfiguration` 的单例
+  `browserEmulatorProtocol` + 全局 `ProtocolFactory`（抓取协议没有会话归属），改动面比 Phase 1 大。
+- **把 channel 塞进 `LoadOptions` 再由池读**：`page.conf` 天然已携带会话 config，重复引入载体没有收益。
+
+## 6. 验收口径
+
+1. 后端默认 Chrome 启动，`swarm create --channel moli` 成功且抓取在 moli 上完成（进程可证）；
+2. 同一后端里 `browser.channel` 未设置时，普通会话/默认 pool 行为与今天完全一致；
+3. 未知 channel 仍然快速失败（消息含已知别名）；
+4. 既有关卡：`PulsarSessionManagerTest`、`SwarmChannelGuardTest`、`NonChromiumBrowserTest` 全绿；
+5. 文档与 CLI help 的语义从"服务级"改为"会话级"。

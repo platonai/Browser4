@@ -258,7 +258,16 @@ private suspend fun handleEvent0(params: JsonNode, unmodifiedListeners: Iterable
 
 验证：`pulsar-browser` 模块 9 个测试全绿（3 新调度器 + 3 新 reporter + 既有 `ProtocolAXTreeTest` 回归）。
 
-**生效路径（重要）：** Browser4 当前依赖 `pulsar-browser 4.9.5`，而修复在 base 的 `4.11.36-SNAPSHOT` 线上——
-Browser4 需要一次 base 升级（或把该补丁 backport 到 4.9.x 维护分支）才能在 moli 采集里看到"0 条栈 + dropped 计数"的效果。
-在此之前，Browser4 侧仍会看到旧行为（本会话最后一次实测：单次页面加载 4~12 条 `initialPriority` 栈）。
+**生效路径（已落地）：** `platonai/Browser4base` `2a84b0aaa` → **v4.11.36**（release 流水线 success，artifact 已同步 Maven Central）；
+Browser4 已通过 `browser4-base.version` 4.11.34 → 4.11.36 升级（`8ca6a95e07`）并重建 bundle。
+实测（moli 1.1.28，两个 Amazon 商品页）：`ValueInstantiationException` **0**（旧：830 / 3282），仅 3 条限流 WARN；
+页面数据 1.57 MB / 1.31 MB 正常提取，空页 0。
+
+**遗留（需下一个 base 版本）：**
+- 限流器目前是**每 CDP 连接**一份：一次多标签采集会出现多条报告（同连接内被正确静默，实测 #390）；
+- `c.i.BasicDevTools.global.dropped_events` 计数器尚未暴露到 `/api/system/status`（只有摘要计数）或
+  `/api/doctor/metrics`（来自另一个 registry，58 个 counter 里没有 `BasicDevTools.*`）；
+- 非 Chromium 引擎仍使用 `app-data/browser/chrome/...` 作为 profile 路径。
+
+**GitHub 状态评论：** https://github.com/platonai/Browser4/issues/664#issuecomment-7507692293
 
