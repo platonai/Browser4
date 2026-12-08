@@ -67,12 +67,11 @@ browser4-cli swarm create [--profile-mode SEQUENTIAL|TEMPORARY] [--max-open-tabs
 | `--session` | — | Reuse that session's **dedicated profile directory** for the swarm browser: the site is read with the cookies the session already warmed (locale, currency, delivery location, login). The session must already drive a browser (`-s <name> open <url>`). **Forces one browser context** — a Chrome user-data directory can only be used by one browser process at a time |
 | `--profile` | — | Launch the swarm browser on an explicit Chrome user-data directory instead of a pooled profile. Also forces one browser context. Mutually exclusive with `--session` |
 
-> **Non-Chromium engines (`moli`, `lightpanda`, `obscura`) are server-scoped today.** The
-> swarm scrape path uses the shared privacy-context pool, whose engine is fixed by the
-> backend's `browser.channel`; a per-session channel cannot change it. `swarm create
-> --channel moli` is therefore only accepted when the backend runs with
-> `-Dbrowser.channel=moli` (e.g. `BROWSER4_SERVER_OPTS`); otherwise the backend refuses the
-> session instead of quietly driving Chrome.
+> **The channel is per session.** Pages fetched for a session whose config names another engine
+> are served by channel-scoped browser components (`ChannelAwareBrowserFetcher`), so
+> `swarm create --channel moli` works on a Chrome-default backend without
+> `-Dbrowser.channel=moli`. An **unknown** channel is refused with the supported alias list;
+> the server's `browser.channel` only decides the engine for pages that name none.
 >
 > Concurrency is clamped automatically: an engine that declares a `maxConcurrentPages` ceiling
 > (moli: 1) caps the session's `--max-open-tabs` / `--max-browser-contexts`, and the backend

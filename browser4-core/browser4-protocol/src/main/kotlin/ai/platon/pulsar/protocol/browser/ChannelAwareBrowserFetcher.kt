@@ -1,0 +1,95 @@
+package ai.platon.pulsar.protocol.browser
+
+import ai.platon.browser4.common.B4Constants.BROWSER_CHANNEL
+import ai.platon.pulsar.api.BrowserManager
+import ai.platon.pulsar.browser.privacy.PrivacyManager
+import ai.platon.pulsar.common.config.ImmutableConfig
+import ai.platon.pulsar.persist.WebPage
+import ai.platon.pulsar.protocol.browser.emulator.impl.PrivacyManagedBrowserFetcher
+import ai.platon.pulsar.protocol.browser.resolver.BrowserBinaryResolverRegistry
+import ai.platon.pulsar.skeleton.workflow.protocol.Response
+import ai.platon.pulsar.skeleton.workflow.protocol.browser.BrowserEmulator
+import org.slf4j.LoggerFactory
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * A [PrivacyManagedBrowserFetcher] that honours the session's browser channel.
+ *
+ * The product registers **one** fetcher (a single `browserEmulatorProtocol` bean) built from the
+ * server configuration, so a session-level `browser.channel` used to be unreachable: a swarm
+ * session that asked for `moli` was driven by Chrome without a word (issue #664 / I1).
+ *
+ * `page.conf` inherits the session config — `AbstractPulsarSession` copies its `sessionConfig`
+ * into every task's options — so the channel the caller asked for is readable right here.
+ * Pages naming a different engine are dispatched to a channel-scoped
+ * [DefaultPrivacyManagedBrowserFetcher] whose components were built from a channel-overridden
+ * config; the shared path (and the server's own engine) stays exactly as before.
+ *
+ * The channel-scoped fetchers live on a daemon-free map and are closed with this fetcher; each
+ * of them owns its browser manager, privacy contexts and pool, so an engine is created only for
+ * a channel that is actually used.
+ */
+class ChannelAwareBrowserFetcher(
+    browserManager: BrowserManager,
+    privacyManager: PrivacyManager,
+    browserEmulator: BrowserEmulator,
+    conf: ImmutableConfig,
+    closeCascaded: Boolean = false,
+) : PrivacyManagedBrowserFetcher(browserManager, privacyManager, browserEmulator, conf, closeCascaded) {
+
+    private val logger = LoggerFactory.getLogger(ChannelAwareBrowserFetcher::class.java)
+
+    /** Channel-scoped component sets, created on first use and closed with this fetcher. */
+    private val channelFetchers = ConcurrentHashMap<String, PrivacyManagedBrowserFetcher>()
+
+    override suspend fun fetchContentDeferred(page: WebPage): Response {
+        val channel = channelOverrideFor(page)
+        if (channel == null) {
+            return super.fetchContentDeferred(page)
+        }
+        return channelFetcher(channel).fetchContentDeferred(page)
+    }
+
+    /**
+     * The channel this page needs on top of the server config, or `null` when the shared path can
+     * serve it (no channel requested, or the requested name resolves to the same engine).
+     *
+     * Pure: callers can pin the decision without building browser components.
+     */
+    internal fun channelOverrideFor(page: WebPage): String? {
+        val requested = page.conf.get(BROWSER_CHANNEL)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val own = conf.get(BROWSER_CHANNEL)?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_CHANNEL
+        if (requested.equals(own, ignoreCase = true)) {
+            return null
+        }
+        // Aliases of the same engine (moli / moli-engine, chrome / google-chrome) must not
+        // create a second component set.
+        val sameEngine = runCatching {
+            BrowserBinaryResolverRegistry.select(requested).id == BrowserBinaryResolverRegistry.select(own).id
+        }.getOrDefault(false)
+        return if (sameEngine) null else requested
+    }
+
+    /** The fetcher owning [channel]'s browser components, created on first use. */
+    internal fun channelFetcher(channel: String): PrivacyManagedBrowserFetcher {
+        return channelFetchers.computeIfAbsent(channel) { requested ->
+            val channelConf = conf.toMutableConfig().apply { set(BROWSER_CHANNEL, requested) }
+            logger.info("Creating channel-scoped browser components | channel={}", requested)
+            DefaultPrivacyManagedBrowserFetcher(channelConf)
+        }
+    }
+
+    override fun close() {
+        channelFetchers.values.forEach { fetcher ->
+            runCatching { fetcher.close() }
+                .onFailure { logger.warn("Failed to close a channel-scoped browser fetcher | {}", it.message) }
+        }
+        channelFetchers.clear()
+        super.close()
+    }
+
+    private companion object {
+        /** The engine a browser without an explicit channel must use. */
+        const val DEFAULT_CHANNEL = "chrome"
+    }
+}

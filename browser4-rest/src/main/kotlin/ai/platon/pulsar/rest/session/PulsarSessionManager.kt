@@ -19,6 +19,7 @@ import ai.platon.pulsar.common.AppPaths
 import ai.platon.browser4.common.B4Constants.ATTACHED_CAPABILITY
 import ai.platon.browser4.common.B4Constants.BROWSER_CHANNEL
 import ai.platon.browser4.common.B4Constants.BROWSER_PROFILE_MODE
+import ai.platon.browser4.common.B4Constants.CHANNEL_CAPABILITY
 import ai.platon.browser4.common.B4Constants.CONTEXT_DIR_CAPABILITY
 import ai.platon.browser4.common.B4Constants.DEFAULT_SESSION_ID
 import ai.platon.browser4.common.B4Constants.PROFILE_MODE_CAPABILITY
@@ -243,26 +244,27 @@ class PulsarSessionManager(
         normalizedCapabilities[SESSION_ID_CAPABILITY] = sessionId
         // normalizedCapabilities[BROWSER_PROFILE_MODE] = browserProfileMode
 
-        // The swarm scrape path runs on the shared browser components, whose engine is fixed by
-        // the SERVER configuration — a session-level `channel` capability cannot change it.
-        // Resolve the pool's engine once: it decides both the concurrency clamp below and whether
-        // the requested channel can be honoured at all (issue #664 / I1, I4).
-        val poolChannel = runCatching {
+        // A session-level channel is honoured end to end now (ChannelAwareBrowserFetcher builds
+        // channel-scoped browser components), so the concurrency ceiling must come from the
+        // engine the session asked for — moli allows one page in flight even on a Chrome-default
+        // backend (issue #664 / I1, I4).
+        val requestedChannel = normalizedCapabilities[CHANNEL_CAPABILITY]?.trim()?.takeIf { it.isNotEmpty() }
+        val serverChannel = runCatching {
             (agenticContext as? AbstractAgenticContext)?.configuration?.get(BROWSER_CHANNEL)
         }.getOrNull()
+        val concurrencyChannel = requestedChannel ?: serverChannel
 
-        // A pool engine may sustain only a handful of concurrent page loads (moli: one). Clamp
-        // BEFORE parsing so the settings the swarm session is built with already carry the limit,
-        // instead of letting the pool thrash and return empty pages (#664 / I4).
-        clampSwarmConcurrency(normalizedCapabilities, engineMaxConcurrentPages(poolChannel))?.let { note ->
-            logger.warn("Swarm session {} on '{}': {}", sessionId, poolChannel ?: "chrome", note)
+        // Clamp BEFORE parsing so the settings the swarm session is built with already carry the
+        // limit, instead of letting the pool thrash and return empty pages (#664 / I4).
+        clampSwarmConcurrency(normalizedCapabilities, engineMaxConcurrentPages(concurrencyChannel))?.let { note ->
+            logger.warn("Swarm session {} on '{}': {}", sessionId, concurrencyChannel ?: "chrome", note)
         }
 
         val settings = PulsarSettings.parse(normalizedCapabilities)
 
-        // Refuse a channel the shared pool cannot honour instead of silently driving another
-        // browser than the caller asked for (issue #664 / I1).
-        swarmChannelRefusal(settings.channel, poolChannel)?.let { refusal ->
+        // Refuse only a channel the backend cannot resolve: a known channel is honoured per
+        // session now, so it no longer has to match the server configuration (#664 / I1).
+        swarmChannelRefusal(settings.channel)?.let { refusal ->
             logger.warn("Refusing swarm session channel='{}': {}", settings.channel, refusal)
             throw IllegalArgumentException(refusal)
         }
@@ -1724,32 +1726,24 @@ class PulsarSessionManager(
         /**
          * Why a swarm session's requested channel cannot be honoured, or `null` when it can.
          *
-         * The swarm scrape path runs on the shared browser components
-         * (`DefaultBrowserComponents` → `MultiPrivacyContextManager` → `WebDriverPoolManager`),
-         * which are created from the **server** configuration. A session-level `channel`
-         * capability therefore never reaches the pool: a session asking for `moli` used to run
-         * on Chrome without a word (issue #664 / I1). Until the pool is created per session,
-         * a request for another engine must fail here instead of silently driving the server's.
-         *
-         * `poolChannel` is the server's `browser.channel` (`null`/blank = default Chrome).
-         * Two names that resolve to the same resolver (`moli` / `moli-engine`) match.
+         * A known channel is honoured per session: `ChannelAwareBrowserFetcher` builds
+         * channel-scoped browser components for pages whose `conf` names another engine, so the
+         * request no longer has to match the server's `browser.channel`. Only a name the backend
+         * cannot resolve is refused here — with the supported aliases, so the caller can fix the
+         * typo without reading the registry.
          *
          * Pure so the decision is unit-testable without a browser (same contract as
          * [channelMismatch]).
          */
-        fun swarmChannelRefusal(requestedChannel: String?, poolChannel: String?): String? {
+        fun swarmChannelRefusal(requestedChannel: String?): String? {
             val requested = requestedChannel?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-            val pool = poolChannel?.trim()?.takeIf { it.isNotEmpty() } ?: "chrome"
-            if (requested.equals(pool, ignoreCase = true)) return null
-            val sameEngine = runCatching {
-                BrowserBinaryResolverRegistry.select(requested).id ==
-                    BrowserBinaryResolverRegistry.select(pool).id
-            }.getOrDefault(false)
-            if (sameEngine) return null
-            return "swarm channel '$requested' cannot be honoured: the swarm browser pool is created from the " +
-                "server configuration (browser.channel=$pool) and would drive '$pool' instead. " +
-                "Restart the backend with -Dbrowser.channel=$requested (BROWSER4_SERVER_OPTS), or drop the " +
-                "channel capability. See https://github.com/platonai/Browser4/issues/664"
+            if (runCatching { BrowserBinaryResolverRegistry.select(requested) }.isSuccess) return null
+            val supported = runCatching {
+                BrowserBinaryResolverRegistry.all().flatMap { it.channelAliases }.distinct().sorted()
+            }.getOrDefault(emptyList())
+            return "swarm channel '$requested' is not a known browser channel. Supported channels: " +
+                supported.joinToString(", ") { "'$it'" } +
+                ". See https://github.com/platonai/Browser4/issues/664"
         }
 
         /**

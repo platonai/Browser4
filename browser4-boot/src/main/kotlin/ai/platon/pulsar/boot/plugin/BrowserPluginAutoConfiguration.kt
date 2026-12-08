@@ -5,6 +5,7 @@ import ai.platon.pulsar.api.model.BrowserSettings
 import ai.platon.pulsar.browser.privacy.PrivacyContextMonitor
 import ai.platon.pulsar.common.config.MutableConfig
 import ai.platon.pulsar.common.proxy.ProxyPoolManager
+import ai.platon.pulsar.protocol.browser.ChannelAwareBrowserFetcher
 import ai.platon.pulsar.protocol.browser.driver.WebDriverPoolManager
 import ai.platon.pulsar.protocol.browser.driver.WebDriverPoolMonitor
 import ai.platon.pulsar.protocol.browser.emulator.BrowserResponseHandler
@@ -97,7 +98,9 @@ class BrowserPluginAutoConfiguration {
         browserEmulator: InteractiveBrowserEmulator,
         conf: MutableConfig,
     ): PrivacyManagedBrowserFetcher {
-        return PrivacyManagedBrowserFetcher(browserManager, privacyManager, browserEmulator, conf, false)
+        // ChannelAware: the single product fetcher must still honour a session-level
+        // `browser.channel` (a swarm session's moli request cannot ride the server config).
+        return ChannelAwareBrowserFetcher(browserManager, privacyManager, browserEmulator, conf, false)
     }
 
     @Bean(name = ["privacyContextMonitor"], initMethod = "start", destroyMethod = "close")

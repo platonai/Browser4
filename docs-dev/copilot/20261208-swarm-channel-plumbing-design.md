@@ -1,7 +1,7 @@
 # Swarm 会话级 channel 贯通（I1）— 设计与落地计划
 
-> **日期:** 2026-12-08 · **状态:** 设计稿（未实现） · **关联:** platonai/Browser4#664（I1）
-> **当前行为:** `swarm create --channel moli` 只在「后端本身以 `-Dbrowser.channel=moli` 启动」时被接受；
+> **日期:** 2026-12-08 · **状态:** **已实现**（Phase 1 + Phase 2；实现方式见 §7） · **关联:** platonai/Browser4#664（I1）
+> **原始行为:** `swarm create --channel moli` 只在「后端本身以 `-Dbrowser.channel=moli` 启动」时被接受；
 > 否则 `PulsarSessionManager.swarmChannelRefusal` 直接拒绝（不再静默用 Chrome）。
 > **目标:** 让会话能力里的 `channel` 真正决定 swarm 抓取所用的引擎，而不需要改后端启动参数。
 
@@ -85,3 +85,32 @@
 3. 未知 channel 仍然快速失败（消息含已知别名）；
 4. 既有关卡：`PulsarSessionManagerTest`、`SwarmChannelGuardTest`、`NonChromiumBrowserTest` 全绿；
 5. 文档与 CLI help 的语义从"服务级"改为"会话级"。
+
+## 7. 实施记录（2026-12-08）
+
+**实际落点比 Phase 1 更小**：产品里只有一个 `browserFetcher` bean（全局单例），所有抓取都经过
+`PrivacyManagedBrowserFetcher.fetchContentDeferred(page)`。既然 `page.conf` 已经带着会话配置，
+就在这一层按 channel 分派即可，不必改 `MultiPrivacyContextManager` 的上下文集合与维护循环。
+
+| 文件 | 改动 |
+|---|---|
+| `browser4-core/browser4-protocol/.../protocol/browser/ChannelAwareBrowserFetcher.kt`（新） | 继承 `PrivacyManagedBrowserFetcher`；`fetchContentDeferred` 读 `page.conf[browser.channel]`，与自身引擎不同则交给按 channel 缓存的 `DefaultPrivacyManagedBrowserFetcher(channelConf)`；关闭时级联关闭这些 fetcher |
+| `browser4-boot/.../BrowserPluginAutoConfiguration.kt` | `browserFetcher` bean 改为构造 `ChannelAwareBrowserFetcher`（bean 类型仍是 `PrivacyManagedBrowserFetcher`，既有测试不受影响） |
+| `browser4-rest/.../PulsarSessionManager.kt` | `swarmChannelRefusal(requestedChannel)` 只校验 channel 可解析（消息列出支持的别名）；并发 clamp 的引擎改为**会话请求的 channel**（缺省回落服务端），这样 Chrome 后端上的 moli 会话也会按 moli 的 1 页上限 clamp |
+| `ChannelAwareBrowserFetcherTest`（新，5 例） | 路由决策：无 channel / 同名 / 别名 → 共享路径；moli → 分派；服务端本身是 moli 时反向成立 |
+| `SwarmChannelGuardTest`（重写，3 例） | 已知 channel 不再要求等于服务端；未知 channel 拒绝并带 `'chrome'` 与 issue 链接 |
+
+未采用原 Phase 1 的原因：`MultiPrivacyContextManager` 的 `permanentContexts/temporaryContexts`、
+`activeContexts` 维护、`close` 级联都在 base 的 `AbstractPrivacyManager` 里，逐 channel 扩展要绕开
+base 的簿记；而 fetcher 层分派只需要一个 map，且每个 channel 的组件仍复用既有
+`DefaultPrivacyManagedBrowserFetcher(conf)` 构造器，生命周期随 fetcher 关闭。
+
+**真机验收（2026-12-08，默认 Chrome 后端，无 `BROWSER4_SERVER_OPTS`）：**
+- `swarm create --channel moli` 被接受；日志出现 `Creating channel-scoped browser components | channel=moli`
+  与 `Launching non-Chromium browser 'moli'`，clamp WARN `maxOpenTabs 4 -> 1`；
+- 单页 Amazon 商品页经 moli 抓取成功（1.29 MB，ASIN 正确）；
+- **遗留缺陷**：同一会话里两页 batch 时，第一页完成后第二个任务停在 “The page was never fetched”
+  （`statusCode=417, pageContentBytes=0`，约 78s 后判定失败）。单页稳定成功，说明路由本身可用；
+  问题出在**独立 channel pool 的标签页/驱动释放**——会话的 `maxOpenTabs=1` 记账与 channel pool
+  不是同一份，第二页等不到可用驱动。下一步排查点：swarm 任务结束后 driver 的归还/关闭路径，
+  以及 channel pool 与会话 clamp 的记账对齐（issue #664 追加项）。

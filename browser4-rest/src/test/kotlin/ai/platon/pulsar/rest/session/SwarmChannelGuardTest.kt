@@ -5,64 +5,40 @@ import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
- * A swarm session cannot pick the browser engine itself: the swarm scrape path runs on the
- * shared browser components, whose engine is fixed by the server configuration. The backend
- * must refuse a conflicting `channel` capability instead of silently driving Chrome for a
- * session that asked for moli (issue #664 / I1).
+ * A swarm session may name any channel the backend can resolve.
  *
- * These tests pin the decision, not the plumbing: [swarmChannelRefusal] is pure, so every
- * case below is decided without a browser or a backend.
+ * `ChannelAwareBrowserFetcher` builds channel-scoped browser components for pages whose config
+ * names another engine, so the request no longer has to match the server's `browser.channel`
+ * (issue #664 / I1). Only an unknown name is refused here — with the supported aliases, so a typo
+ * is fixable without reading the registry.
  */
-@DisplayName("swarm channel vs the pool's engine")
+@DisplayName("swarm channel validation")
 class SwarmChannelGuardTest {
 
     @Test
     fun noChannelCapabilityIsNeverRefused() {
-        // The CLI's `swarm create` sends no channel today; that must keep working unchanged.
-        assertNull(swarmChannelRefusal(null, null))
-        assertNull(swarmChannelRefusal(null, "moli"))
-        assertNull(swarmChannelRefusal("   ", "moli"))
+        assertNull(swarmChannelRefusal(null))
+        assertNull(swarmChannelRefusal("   "))
     }
 
     @Test
-    fun thePoolsOwnChannelIsAccepted() {
-        assertNull(swarmChannelRefusal("moli", "moli"))
-        assertNull(swarmChannelRefusal("Moli", " moli "))
-        // nothing configured server-side = the default Chrome
-        assertNull(swarmChannelRefusal("chrome", null))
-        assertNull(swarmChannelRefusal("Chrome", "  "))
+    fun aKnownChannelIsAcceptedRegardlessOfTheServerConfiguration() {
+        // The old rule compared the request with the server's browser.channel; per-session
+        // channel plumbing removed that constraint.
+        assertNull(swarmChannelRefusal("chrome"))
+        assertNull(swarmChannelRefusal(" Chrome "))
+        assertNull(swarmChannelRefusal("google-chrome"))
     }
 
     @Test
-    fun aliasesOfTheSameEngineAreAccepted() {
-        // `google-chrome` and `chrome` resolve to the same built-in resolver.
-        assertNull(swarmChannelRefusal("google-chrome", "chrome"))
-    }
-
-    @Test
-    fun aDifferentEngineIsRefusedWithTheWorkaroundInTheMessage() {
-        val refusal = swarmChannelRefusal("moli", "chrome")
-        assertNotNull(refusal, "a moli request on a Chrome pool must be refused")
-        assert(refusal.contains("moli")) { "the message must name the requested engine: $refusal" }
-        assert(refusal.contains("browser.channel=chrome")) { "the message must name the pool's engine: $refusal" }
-        assert(refusal.contains("BROWSER4_SERVER_OPTS")) { "the message must carry the workaround: $refusal" }
-        assert(refusal.contains("issues/664")) { "the message must link the tracking issue: $refusal" }
-    }
-
-    @Test
-    fun aMoliRequestOnAnUnconfiguredPoolIsRefused() {
-        // No `browser.channel` server-side means the pool drives Chrome, so moli cannot be honoured.
-        val refusal = swarmChannelRefusal("moli", null)
-        assertNotNull(refusal)
-        assert(refusal.contains("browser.channel=chrome")) { "default pool is Chrome: $refusal" }
-    }
-
-    @Test
-    fun anUnknownRequestedChannelIsRefusedRatherThanDrivingThePoolEngine() {
-        val refusal = swarmChannelRefusal("no-such-engine", "chrome")
-        assertNotNull(refusal)
-        assert(refusal.contains("no-such-engine")) { refusal }
+    fun anUnknownChannelIsRefusedWithTheSupportedAliases() {
+        val refusal = swarmChannelRefusal("no-such-engine")
+        assertNotNull(refusal, "an unresolvable channel must be refused")
+        assertTrue(refusal.contains("no-such-engine"), "the message must name the request: $refusal")
+        assertTrue(refusal.contains("'chrome'"), "the message must list the known aliases: $refusal")
+        assertTrue(refusal.contains("issues/664"), "the message must link the tracking issue: $refusal")
     }
 }
