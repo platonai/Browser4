@@ -31,7 +31,20 @@ use crate::state::{
 
 const EXISTING_SERVER_READY_TIMEOUT: Duration = Duration::from_secs(120);
 const JAR_SERVER_READY_TIMEOUT: Duration = Duration::from_secs(120);
-const SERVER_READY_INITIAL_QUIET_WAIT: Duration = Duration::from_secs(5);
+/// Delay before the first readiness probe after the backend process was
+/// spawned.  Deliberately short: a local `/actuator/health` GET costs nothing,
+/// and a fixed multi-second grace period used to hide a backend that was
+/// already ready (AOT-accelerated starts answer in ~2.2 s) behind a blind wait.
+const SERVER_READY_FIRST_PROBE_DELAY: Duration = Duration::from_millis(150);
+/// Fast poll cadence while the JVM is expected to be binding the port.
+const SERVER_READY_FAST_POLL: Duration = Duration::from_millis(200);
+/// Slower poll cadence once the fast window has passed, so a long startup does
+/// not spin the probe loop at 5 Hz for two minutes.
+const SERVER_READY_SLOW_POLL: Duration = Duration::from_secs(1);
+/// How long the fast cadence applies.  Within this window the difference
+/// between "ready at 2.2 s" and "noticed at 2.4 s" is directly user-visible;
+/// after it, a slow start no longer needs sub-second resolution.
+const SERVER_READY_FAST_POLL_WINDOW: Duration = Duration::from_secs(10);
 
 /// Windows: stdin / stdout / stderr pseudo handle ids (`GetStdHandle`).
 #[cfg(windows)]
@@ -7642,6 +7655,25 @@ fn aot_training_process_alive(key: &str, pid: u32) -> bool {
     }
 }
 
+/// Whether the training run recorded for `key` is still in flight.
+///
+/// A marker alone is not evidence: a crashed run leaves it behind until the
+/// next launch of the same key reclaims it, and a directory belonging to an
+/// older invalidation key may never be launched again.  Used by the `status`
+/// report so a dead run is not advertised as progress.
+fn aot_training_run_is_live(key: &str) -> bool {
+    if let Some(pid) = read_aot_training_pid(key) {
+        return aot_training_process_alive(key, pid);
+    }
+    // No PID recorded yet (the wrapper is being spawned, or it died before the
+    // write): fall back to the stale-marker window.
+    fs::metadata(aot_training_marker_file(key))
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .map(|modified| modified.elapsed().unwrap_or_default() < AOT_TRAINING_MARKER_STALE_AFTER)
+        .unwrap_or(false)
+}
+
 /// Reclaim the training marker when the recorded training wrapper is dead —
 /// the training run crashed, was killed, or otherwise failed without
 /// completing.
@@ -7923,15 +7955,27 @@ pub fn aot_cache_status_line() -> String {
     let root = aot_cache_root();
     let mut trained = 0usize;
     let mut training: Option<PathBuf> = None;
+    // Marker without a live wrapper: the run crashed or was killed.  It stays
+    // on disk (and is reclaimed/retrained on the next launch of that key), but
+    // reporting it as "training in progress" made a dead run look busy forever.
+    let mut interrupted: Option<PathBuf> = None;
     if let Ok(entries) = fs::read_dir(&root) {
         for entry in entries.flatten() {
             let dir = entry.path();
             if dir.join(AOT_CACHE_FILE_NAME).is_file() {
                 trained += 1;
-            } else if dir.join(AOT_TRAINING_MARKER_FILE_NAME).is_file()
-                && training.is_none()
-            {
-                training = Some(dir);
+                continue;
+            }
+            if !dir.join(AOT_TRAINING_MARKER_FILE_NAME).is_file() {
+                continue;
+            }
+            let Some(key) = dir.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if aot_training_run_is_live(key) {
+                training.get_or_insert(dir);
+            } else {
+                interrupted.get_or_insert(dir);
             }
         }
     }
@@ -7940,6 +7984,14 @@ pub fn aot_cache_status_line() -> String {
             "training in progress (log: {})",
             plain_windows_path_text(&dir.join(AOT_TRAINING_LOG_FILE_NAME).display().to_string())
         );
+    }
+    if trained == 0 {
+        if let Some(dir) = interrupted {
+            return format!(
+                "last training run did not complete — it retries on the next server start (log: {})",
+                plain_windows_path_text(&dir.join(AOT_TRAINING_LOG_FILE_NAME).display().to_string())
+            );
+        }
     }
     if trained > 0 {
         format!(
@@ -8024,15 +8076,15 @@ fn posix_single_quote(value: &str) -> String {
 /// `-XX:AOTCacheOutput` peak (2× heap) bounded; heap size is not part of the
 /// AOT cache validity check.
 ///
-/// On Windows the run is started in a console of its own that has no window
-/// (`CREATE_NO_WINDOW` via [`AOT_TRAINING_CREATION_FLAGS`]); dropping the
-/// `Child` handle only gives up waiting, it does not detach anything by
-/// itself.  That console is not the caller's, so closing the terminal the CLI
-/// ran in does not kill the run — the JVM dumps the cache during shutdown,
-/// and an attached caller console used to take the process down mid-write.
-/// `DETACHED_PROCESS` cannot be used here: the direct child is `cmd.exe`, so
-/// it would leave the JVM to allocate a *visible* console window of its own
-/// (see [`AOT_TRAINING_CREATION_FLAGS`]).
+/// The run is started through [`spawn_outside_host_tree`], the one supported
+/// entry point for children that must outlive the command: hosts that reap
+/// descendants by ParentProcessId (Trae/agent shells) kill a plain `spawn()`
+/// child with the CLI, which used to kill the training JVM mid-write so
+/// `app.aot` never appeared and every launch retrained forever (issue #666).
+/// On the plain fallback path the run still gets its own windowless console
+/// (`CREATE_NO_WINDOW` via [`AOT_TRAINING_CREATION_FLAGS`]); the console flags
+/// only detach the console, not the parent chain, which is why they alone were
+/// not enough.
 ///
 /// The JVM writes [`AOT_TRAINING_OUTPUT_FILE_NAME`], not the cache itself;
 /// [`aot_training_script_file`] renames it to `app.aot` only when the JVM
@@ -8119,28 +8171,18 @@ fn spawn_aot_training(
     cmd.current_dir(&runtime.install_dir).stdin(Stdio::null());
 
     // Append so a failed run's evidence survives the retry that follows it.
+    // The spawn entry point below attaches/rebuilds the redirect itself; the
+    // header is written here so the log exists before the child starts.
     let log_file = aot_training_log_file(key);
     match fs::OpenOptions::new().append(true).create(true).open(&log_file) {
         Ok(mut log) => {
             let _ = writeln!(log, "--- AOT training run started ---");
-            match log.try_clone() {
-                Ok(stdout) => {
-                    cmd.stdout(stdout);
-                    cmd.stderr(log);
-                }
-                Err(_) => {
-                    cmd.stdout(Stdio::null());
-                    cmd.stderr(Stdio::null());
-                }
-            }
         }
         Err(e) => {
             eprintln!(
                 "AOT cache: cannot open training log {}: {e}",
                 plain_windows_path_text(&log_file.display().to_string())
             );
-            cmd.stdout(Stdio::null());
-            cmd.stderr(Stdio::null());
         }
     }
 
@@ -8150,20 +8192,22 @@ fn spawn_aot_training(
         cmd.creation_flags(AOT_TRAINING_CREATION_FLAGS);
     }
 
-    // The training JVM outlives this CLI invocation, exactly like the backend launch below:
-    // without dropping the std-handle inherit bit it would keep the caller's stdout/stderr pipe
-    // open (see StdHandleInheritanceGuard) and hang any shell that captures this CLI's output.
+    // The training JVM must outlive this CLI invocation, which makes it a
+    // `spawn_outside_host_tree` child, not a plain `spawn()`: on hosts that
+    // reap descendants by ParentProcessId (Trae/agent shells) a plain child is
+    // killed when the command ends, which killed the training JVM mid-write —
+    // `app.aot` never appeared and every later launch retrained forever
+    // (issue #666).  The helper picks `Win32_Process.Create` there and a plain
+    // spawn elsewhere.  Its WMI branch also cannot inherit this process's std
+    // handles, so `StdHandleInheritanceGuard` is still needed to keep the
+    // caller's pipe from being held open.
     let _guard = StdHandleInheritanceGuard::drop_inheritance();
-    match cmd.spawn() {
-        Ok(child) => {
+    match spawn_outside_host_tree(&mut cmd, &runtime.install_dir, Some(&log_file)) {
+        Ok(pid) => {
             // Record the wrapper's PID and start time: it lives exactly as
             // long as the training JVM it waits on, so a later launch can
             // detect a dead (or PID-recycled) run and retrain immediately.
-            write_aot_training_pid(key, child.id());
-            // Dropping the handle only gives up waiting; the run keeps its own
-            // (windowless) console from AOT_TRAINING_CREATION_FLAGS, so it
-            // outlives this CLI and shows nothing on the desktop.
-            drop(child);
+            write_aot_training_pid(key, pid);
             eprintln!(
                 "AOT cache training started in the background (log: {}) — \
                 the server starts without AOT acceleration until training completes",
@@ -11082,6 +11126,7 @@ enum ServerState {
 async fn probe_server_state(client: &Client, base_url: &str) -> ServerState {
     let trimmed = base_url.trim_end_matches('/');
     let health_url = format!("{trimmed}/actuator/health");
+    let ready_url = format!("{trimmed}/mcp/ready");
     let tools_url = format!("{trimmed}/mcp/tools");
 
     // Explicit short per-probe timeouts: the readiness loop must stay
@@ -11099,6 +11144,17 @@ async fn probe_server_state(client: &Client, base_url: &str) -> ServerState {
     };
     if !health_body.contains("\"status\":\"UP\"") {
         return ServerState::Starting(health_body);
+    }
+
+    // Cheap readiness endpoint first: it reports whether the MCP dispatch
+    // chain is wired without building the tool catalog, whose first call costs
+    // ~1.3 s on a cold JVM and used to sit inside every cold start.  Older
+    // backends answer 404 here, so fall through to the tool-list probe.
+    match client.get(&ready_url).timeout(PROBE_TIMEOUT).send().await {
+        Ok(response) if response.status().is_success() => return ServerState::Ready,
+        Ok(response) if response.status() == reqwest::StatusCode::NOT_FOUND => {}
+        Ok(_) => return ServerState::Starting("MCP dispatch chain not wired yet".to_string()),
+        Err(error) => return ServerState::Starting(error.to_string()),
     }
 
     let tools_response = match client.get(&tools_url).timeout(PROBE_TIMEOUT).send().await {
@@ -11125,7 +11181,7 @@ async fn wait_for_server_ready(
     let start = Instant::now();
     let mut last_error = String::from("unknown");
     let mut last_progress_log_at = Instant::now() - Duration::from_secs(10);
-    let initial_quiet_wait = initial_server_ready_quiet_wait(timeout);
+    let first_probe_delay = first_readiness_probe_delay(timeout);
 
     // Spinner frames for cold-start progress indication.
     const SPINNER: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
@@ -11138,11 +11194,11 @@ async fn wait_for_server_ready(
     let progress_mode = startup_progress_mode(io::stderr().is_terminal(), is_cold_start);
     let animate_progress = progress_mode == StartupProgressMode::Animated;
 
-    if !initial_quiet_wait.is_zero() {
+    if !first_probe_delay.is_zero() {
         if animate_progress {
             let mut frame = 0usize;
             let start_sleep = Instant::now();
-            while start_sleep.elapsed() < initial_quiet_wait {
+            while start_sleep.elapsed() < first_probe_delay {
                 let elapsed = Instant::now().duration_since(start).as_secs();
                 // Show the initial startup phase — at this point the JVM and
                 // Spring Boot are loading; the TCP port isn't open yet.
@@ -11163,13 +11219,10 @@ async fn wait_for_server_ready(
                      progress is not animated on non-interactive output)"
                 );
             }
-            tokio::time::sleep(initial_quiet_wait).await;
+            tokio::time::sleep(first_probe_delay).await;
         }
         if start.elapsed() >= timeout {
-            last_error = format!(
-                "readiness checks were deferred during the initial {}s startup grace period",
-                initial_quiet_wait.as_secs()
-            );
+            last_error = "readiness checks were deferred during the initial startup window".to_string();
         }
     }
 
@@ -11236,7 +11289,7 @@ async fn wait_for_server_ready(
             last_progress_log_at = Instant::now();
         }
 
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::time::sleep(readiness_poll_interval(start.elapsed(), timeout)).await;
     }
 
     Err(format_server_startup_failure_message(
@@ -11248,8 +11301,25 @@ async fn wait_for_server_ready(
     ))
 }
 
-fn initial_server_ready_quiet_wait(timeout: Duration) -> Duration {
-    SERVER_READY_INITIAL_QUIET_WAIT.min(timeout)
+/// How long the first readiness probe waits after the backend was spawned.
+///
+/// Short by design: the probe is a localhost `GET /actuator/health`, so asking
+/// early costs nothing, while a fixed multi-second grace period hides an
+/// already-ready backend behind a blind wait (an AOT-accelerated start answers
+/// in ~2.2 s).  Capped by the caller's timeout so a tiny budget still works.
+fn first_readiness_probe_delay(timeout: Duration) -> Duration {
+    SERVER_READY_FIRST_PROBE_DELAY.min(timeout)
+}
+
+/// Poll cadence for the readiness loop: fast while the JVM is expected to be
+/// binding the port, slower afterwards so a long startup does not spin.
+fn readiness_poll_interval(elapsed: Duration, timeout: Duration) -> Duration {
+    let cadence = if elapsed < SERVER_READY_FAST_POLL_WINDOW {
+        SERVER_READY_FAST_POLL
+    } else {
+        SERVER_READY_SLOW_POLL
+    };
+    cadence.min(timeout.saturating_sub(elapsed))
 }
 
 /// How the readiness wait renders its progress.
@@ -12850,6 +12920,34 @@ mod tests {
     }
 
     #[test]
+    fn test_aot_cache_status_does_not_report_a_dead_run_as_training() {
+        // A marker left behind by a crashed run used to be reported as
+        // "training in progress" forever, so a user could not tell that the
+        // acceleration they were waiting for had already failed.
+        const KEY: &str = "dead-run-key";
+        let _guard = lock_env_mutex();
+        let tmp = test_temp_dir();
+        let env_guard = TestEnvGuard::lock(tmp.path());
+
+        assert!(acquire_aot_training_marker(KEY));
+        let unused_pid = if cfg!(windows) { u32::MAX } else { 4_000_000_000 - 1 };
+        write_aot_training_pid(KEY, unused_pid);
+
+        let status = aot_cache_status_line();
+        assert!(
+            status.contains("did not complete"),
+            "a dead training run must be reported as interrupted, got: {status}"
+        );
+        assert!(
+            !status.contains("training in progress"),
+            "a dead training run must not be advertised as progress, got: {status}"
+        );
+
+        release_aot_training_marker(KEY);
+        drop(env_guard);
+    }
+
+    #[test]
     fn test_aot_training_marker_is_scoped_to_one_key() {
         // Two runtimes with different keys never contend: a training run for
         // one key must not block training for another (the pre-per-key layout
@@ -13953,18 +14051,44 @@ mod tests {
     }
 
     #[test]
-    fn test_initial_server_ready_quiet_wait_uses_five_second_grace_period() {
+    fn test_first_readiness_probe_is_not_hidden_behind_a_grace_period() {
+        // A fixed multi-second wait made an AOT-ready backend (~2.2 s) look
+        // like a 5 s cold start; the first probe must go out almost at once.
         assert_eq!(
-            initial_server_ready_quiet_wait(Duration::from_secs(60)),
-            Duration::from_secs(5)
+            first_readiness_probe_delay(Duration::from_secs(60)),
+            Duration::from_millis(150)
         );
     }
 
     #[test]
-    fn test_initial_server_ready_quiet_wait_is_capped_by_timeout() {
+    fn test_first_readiness_probe_delay_is_capped_by_timeout() {
         assert_eq!(
-            initial_server_ready_quiet_wait(Duration::from_secs(3)),
-            Duration::from_secs(3)
+            first_readiness_probe_delay(Duration::from_millis(50)),
+            Duration::from_millis(50)
+        );
+    }
+
+    #[test]
+    fn test_readiness_poll_interval_is_fast_then_backs_off() {
+        assert_eq!(
+            readiness_poll_interval(Duration::ZERO, Duration::from_secs(120)),
+            Duration::from_millis(200)
+        );
+        assert_eq!(
+            readiness_poll_interval(Duration::from_secs(30), Duration::from_secs(120)),
+            Duration::from_secs(1)
+        );
+    }
+
+    #[test]
+    fn test_readiness_poll_interval_never_sleeps_past_the_timeout() {
+        assert_eq!(
+            readiness_poll_interval(Duration::from_secs(5), Duration::from_secs(5)),
+            Duration::ZERO
+        );
+        assert_eq!(
+            readiness_poll_interval(Duration::from_millis(4990), Duration::from_secs(5)),
+            Duration::from_millis(10)
         );
     }
 

@@ -57,6 +57,7 @@ import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean
 import org.springframework.context.ApplicationContext
+import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.*
@@ -703,6 +704,31 @@ class MCPToolController(
         tools.addAll(staticToolNames())
         tools.addAll(sessionToolNames())
         return ResponseEntity.ok(mapOf("tools" to tools.toList()))
+    }
+
+    /**
+     * Cheap readiness signal for the CLI's cold-start probe.
+     *
+     * `/mcp/tools` is the authoritative list, but building it enumerates every
+     * executor class — a ~1.3 s first call on a cold JVM — and it is the first
+     * request a starting CLI makes.  That enumeration was therefore part of the
+     * cold-start wait even though the tool the CLI calls next (`open_session`)
+     * does not need the catalog at all.
+     *
+     * This endpoint answers the probe's actual question — is the MCP dispatch
+     * chain wired, i.e. did plugin wiring register the `session` domain — in
+     * O(domains) and without building anything.
+     */
+    @GetMapping("/ready")
+    fun ready(): ResponseEntity<Map<String, Any>> {
+        val domains = CustomToolRegistry.instance.getAllExecutors().map { it.domain }
+        val wired = McpToolNames.SESSION_DOMAIN in domains
+        val body = mapOf<String, Any>("ready" to wired, "domains" to domains)
+        return if (wired) {
+            ResponseEntity.ok(body)
+        } else {
+            ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(body)
+        }
     }
 
     /** The session-independent tool names, enumerated once. */

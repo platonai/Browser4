@@ -2,6 +2,7 @@ package ai.platon.pulsar.rest.mcp.controller
 
 import ai.platon.pulsar.agent.tool.UserCommandExecutor
 import ai.platon.pulsar.agentic.AgenticSession
+import ai.platon.pulsar.agentic.mcp.McpToolNames
 import ai.platon.pulsar.agentic.agents.BasicBrowserAgent
 import ai.platon.pulsar.agentic.model.*
 import ai.platon.pulsar.agentic.model.RateLimit
@@ -1699,6 +1700,33 @@ class MCPToolControllerTest {
 
         assertTrue(after.contains("navigate"), "the session's tools must appear, saw ${after.size} tools")
         assertTrue(after.containsAll(before), "the static segment must survive the merge")
+    }
+
+    // =========================================================================
+    // /mcp/ready — cheap cold-start probe
+    // =========================================================================
+
+    @Test
+    @DisplayName("ready reports the session domain wiring instead of building the catalog")
+    fun readyReportsSessionDomainWiring() {
+        // No plugin wiring in a unit context: the dispatch chain is not ready.
+        val notWired = controller.ready()
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, notWired.statusCode)
+        assertEquals(false, (notWired.body as Map<*, *>)["ready"])
+
+        val executor = StubToolExecutor(McpToolNames.SESSION_DOMAIN)
+        CustomToolRegistry.instance.register(executor)
+        try {
+            // A warmed catalog must not change the answer — the endpoint only
+            // reads the registry, which is what keeps the CLI probe cheap.
+            listedTools()
+
+            val wired = controller.ready()
+            assertEquals(HttpStatus.OK, wired.statusCode)
+            assertEquals(true, (wired.body as Map<*, *>)["ready"])
+        } finally {
+            CustomToolRegistry.instance.unregister(McpToolNames.SESSION_DOMAIN)
+        }
     }
 
     @Suppress("UNCHECKED_CAST")

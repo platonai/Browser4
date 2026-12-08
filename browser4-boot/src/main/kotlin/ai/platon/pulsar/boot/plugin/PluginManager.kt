@@ -22,6 +22,7 @@ import jakarta.annotation.PreDestroy
 import org.springframework.boot.ApplicationArguments
 import org.springframework.boot.ApplicationRunner
 import org.springframework.context.ApplicationContext
+import org.springframework.core.annotation.AnnotationAwareOrderComparator
 import java.nio.file.Path
 import java.util.jar.JarFile
 
@@ -51,18 +52,37 @@ class PluginManager(
     private val plugins = mutableListOf<Browser4Plugin>()
     private val loadPolicy = PluginLoadPolicy.fromEnvironment(applicationContext.environment)
 
+    /**
+     * Manifest per code-source location, resolved once per boot.
+     *
+     * Every mount from the same plugin JAR asks for the same manifest, and each
+     * lookup opened (and parsed) the JAR again — 14 mounts over 2 JARs used to
+     * mean 14 `JarFile` opens on the startup path.  Keyed by the location's
+     * string form: `URL.equals` may resolve hosts, while the location here is
+     * always a local `file:` code source.
+     */
+    private val manifestCache = mutableMapOf<String, PluginManifest?>()
+
     override fun run(args: ApplicationArguments) {
         logger.info("--- PluginManager: scanning for plugins ---")
+        val startedAt = System.nanoTime()
 
-        // Discover all PluginMount beans (includes all sub-interfaces)
+        // Discover all PluginMount beans (includes all sub-interfaces).
+        // Stable sort by @Order: a mount that gates readiness (the REST session
+        // domain behind `GET /mcp/ready`) can then be wired before the mounts
+        // whose `getToolExecutors()` creates expensive lazy beans (`AgentMemory`,
+        // image proxy detection).  Mounts without @Order keep bean-map order.
         val mountBeans = applicationContext.getBeansOfType(PluginMount::class.java)
-        logger.info("Found {} PluginMount bean(s)", mountBeans.size)
+        val orderedMounts = mountBeans.entries.sortedWith(
+            compareBy(AnnotationAwareOrderComparator.INSTANCE) { it.value }
+        )
+        logger.info("Found {} PluginMount bean(s)", orderedMounts.size)
 
-        if (mountBeans.isNotEmpty()) {
-            mountBeans.forEach { (name, mount) ->
+        if (orderedMounts.isNotEmpty()) {
+            orderedMounts.forEach { (name, mount) ->
                 logger.info("  - {} : {}", name, mount.javaClass.simpleName)
             }
-            wireAllMounts(mountBeans.values.toList())
+            wireAllMounts(orderedMounts.map { it.value })
         }
 
         // Apply the configured default summary algorithm AFTER all mounts are
@@ -109,7 +129,10 @@ class PluginManager(
             logger.info("No plugins detected.")
         }
 
-        logger.info("--- PluginManager: scan complete ---")
+        logger.info(
+            "--- PluginManager: scan complete in {} ms ({} mounts, {} plugins) ---",
+            (System.nanoTime() - startedAt) / 1_000_000, orderedMounts.size, plugins.size
+        )
     }
 
     @PreDestroy
@@ -331,7 +354,11 @@ class PluginManager(
             clazz = clazz.superclass ?: return null
         }
         val location = clazz.protectionDomain?.codeSource?.location ?: return null
-        return manifestOfLocation(location)
+        val key = location.toString()
+        if (manifestCache.containsKey(key)) {
+            return manifestCache[key]
+        }
+        return manifestOfLocation(location).also { manifestCache[key] = it }
     }
 }
 

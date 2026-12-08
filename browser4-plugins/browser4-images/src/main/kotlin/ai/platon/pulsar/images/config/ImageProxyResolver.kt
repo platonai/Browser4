@@ -275,3 +275,46 @@ class ImageProxySelector(private val proxy: ImageProxyResolver.ProxySpec) : Prox
         logger.warn("Image download proxy connection failed for {} ({}): {}", uri, sa, ioe.message)
     }
 }
+
+/**
+ * Resolves the egress proxy on first use instead of when the HTTP client is built.
+ *
+ * [ImageProxyResolver.resolve] falls back to the operating-system proxy, which on
+ * Windows reads the WinINET registry settings — ~150 ms of start-up work for a
+ * tool that usually never downloads an image in a given CLI command.  The image
+ * mount creates the client beans during plugin wiring (before `ApplicationReady`,
+ * i.e. before `/actuator/health` turns UP and the CLI is allowed to proceed), so
+ * resolving eagerly put that cost in front of every cold start.
+ *
+ * Resolution is still exactly once, and a null resolution means "connect
+ * directly", which is what the default selector would do.
+ */
+class LazyImageProxySelector(
+    private val resolver: () -> ImageProxyResolver.ProxySpec?,
+) : ProxySelector() {
+    @Volatile
+    private var delegate: ImageProxySelector? = null
+
+    @Volatile
+    private var resolved = false
+
+    private fun delegate(): ImageProxySelector? {
+        if (!resolved) {
+            synchronized(this) {
+                if (!resolved) {
+                    delegate = resolver()?.let { ImageProxySelector(it) }
+                    resolved = true
+                }
+            }
+        }
+        return delegate
+    }
+
+    override fun select(uri: URI): List<Proxy> {
+        return delegate()?.select(uri) ?: listOf(Proxy.NO_PROXY)
+    }
+
+    override fun connectFailed(uri: URI, sa: java.net.SocketAddress, ioe: java.io.IOException) {
+        delegate()?.connectFailed(uri, sa, ioe)
+    }
+}

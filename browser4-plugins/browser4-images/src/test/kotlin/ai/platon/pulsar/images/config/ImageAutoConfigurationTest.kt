@@ -15,6 +15,9 @@
  */
 package ai.platon.pulsar.images.config
 
+import ai.platon.pulsar.images.service.ImageDetector
+import ai.platon.pulsar.images.service.ImageDownloader
+import ai.platon.pulsar.images.tools.ImageToolExecutor
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
@@ -59,6 +62,40 @@ class ImageAutoConfigurationTest {
 
         val loopback = client.proxySelector.select(URI("http://127.0.0.1:8000/flag.png")).single()
         assertEquals(Proxy.NO_PROXY, loopback)
+    }
+
+    @Test
+    @DisplayName("wiring defers the image bean chain until the tool is first used")
+    fun testWiringDefersTheImageBeans() {
+        val config = ImageConfig(downloadDir = "/tmp/images")
+        val realExecutor = ImageToolExecutor(
+            ImageDetector(config),
+            ImageDownloader(config, configuration.imageDownloadClient(config)),
+            config,
+        )
+        var lookups = 0
+        val context = java.lang.reflect.Proxy.newProxyInstance(
+            ApplicationContext::class.java.classLoader,
+            arrayOf(ApplicationContext::class.java),
+        ) { _, method, _ ->
+            if (method.name == "getBean") {
+                lookups++
+                realExecutor
+            } else {
+                null
+            }
+        } as ApplicationContext
+
+        val executor = ImageAutoConfiguration(context).getToolExecutors().single()
+
+        assertEquals("image", executor.domain)
+        assertEquals(0, lookups, "plugin wiring must not build the image bean chain")
+
+        assertTrue(executor.getToolSpecs().containsKey("detectImages"))
+        assertEquals(1, lookups, "first use resolves the bean")
+
+        executor.getToolSpecs()
+        assertEquals(1, lookups, "the delegate must be resolved once and reused")
     }
 
     /** The context is never touched by [ImageAutoConfiguration.imageDownloadClient]. */

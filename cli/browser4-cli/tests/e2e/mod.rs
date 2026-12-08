@@ -1641,6 +1641,13 @@ fn serve_mock_browser4_request(mut stream: TcpStream, state: Arc<Mutex<MockBrows
             "application/json",
             r#"{"tools":["open_session","list_sessions","browser_navigate","agent_extract","agent_summarize","crawl_submit","markdown_read","markdown_fetch","profile_import_list_sources","profile_import_import"]}"#,
         ),
+        // Cheap readiness probe the CLI prefers over /mcp/tools.
+        ("GET", "/mcp/ready") => write_http_response(
+            &mut stream,
+            "200 OK",
+            "application/json",
+            r#"{"ready":true,"domains":["session","page"]}"#,
+        ),
         ("GET", "/mcp/tools/specs") => write_http_response(
             &mut stream,
             "200 OK",
