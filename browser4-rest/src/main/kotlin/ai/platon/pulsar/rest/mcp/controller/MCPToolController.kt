@@ -42,6 +42,7 @@ import ai.platon.pulsar.common.brief
 import ai.platon.pulsar.common.serialize.json.pulsarObjectMapper
 import ai.platon.pulsar.dom.FeaturedDocument
 import ai.platon.pulsar.skeleton.PulsarSettings
+import ai.platon.browser4.common.B4Constants.SWARM_SESSION_ID
 import ai.platon.browser4.common.model.Box
 import ai.platon.browser4.common.model.BoxContract
 import ai.platon.browser4.common.model.BoxSpace
@@ -864,6 +865,14 @@ class MCPToolController(
                 )
             )
         } else {
+            // Closing the shared swarm session twice is success, not a failure: `swarm close`
+            // first deletes it through `DELETE /api/swarm` (SwarmController deletes the managed
+            // session so pending tasks stop), then sends this idempotent close for the same id.
+            // Reporting SESSION_NOT_FOUND made every normal `swarm close` log a tool failure,
+            // which reads like a defect in an otherwise correct shutdown.
+            if (sessionId.equals(SWARM_SESSION_ID, ignoreCase = true)) {
+                return ResponseEntity.ok(textResponse("Session already closed"))
+            }
             ResponseEntity.ok(errorResponse("Session not found: $sessionId"))
         }
     }

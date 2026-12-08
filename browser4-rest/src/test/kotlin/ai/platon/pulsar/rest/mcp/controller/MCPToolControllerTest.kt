@@ -246,6 +246,24 @@ class MCPToolControllerTest {
     }
 
     @Test
+    fun `test closing an already closed swarm session is not an error`() = runBlocking {
+        // `swarm close` deletes the session through DELETE /api/swarm first, then sends this
+        // idempotent close for the same id. Reporting SESSION_NOT_FOUND made every normal
+        // swarm shutdown log a tool failure.
+        `when`(sessionManager.closeSession("SWARM")).thenReturn(null)
+
+        val result = controller.callTool(
+            MCPToolCallRequest(tool = "close_session", arguments = mapOf("sessionId" to "SWARM")),
+            response
+        )
+
+        assertEquals(HttpStatus.OK, result.statusCode)
+        assertEquals("Session already closed", result.body!!.content[0].text)
+        assertEquals(false, result.body!!.isError)
+        Unit
+    }
+
+    @Test
     fun `test close session reports an unverifiable browser as null, not as terminated`() = runBlocking {
         val request = MCPToolCallRequest(
             tool = "close_session",
