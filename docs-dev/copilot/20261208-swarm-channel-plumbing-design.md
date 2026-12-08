@@ -116,7 +116,24 @@ base 的簿记；而 fetcher 层分派只需要一个 map，且每个 channel �
   - 对照组（服务端 `-Dbrowser.channel=moli`，不建 channel fetcher）：**2/2 ✓**（1m34s / 49.5s）。
 
   结论：问题在**独立 channel 组件集的首轮抓取**，不是 channel 路由、也不是并发上限继承本身
-  （第 2 轮已把会话 clamp 带进 channel 池，失败形态不变）。下一步在
-  `privacyManager.run(task)` → 隐私上下文/驱动就绪 与任务循环并发之间加埋点，确认首轮是
-  “等驱动超时”还是“拿到空白标签页”；再决定是预热 channel 组件，还是让 channel 池复用会话的
-  driver/标签账本（issue #664 追加项）。
+  （第 2 轮已把会话 clamp 带进 channel 池，失败形态不变）。
+
+**修复（已落地）：按引擎上限在 fetcher 层串行化。** 会话的 clamp 只到达会话自己的记账，
+真正跑抓取的是共享任务循环，所以一个 batch 仍可能同时把两页压到单标签引擎上。
+`ChannelAwareBrowserFetcher` 现在为每个 channel 维护一个 `Semaphore`，配额取
+`BrowserBinaryResolverRegistry.select(channel).maxConcurrentPages`（moli=1；未声明上限的引擎
+不设限），抓取在信号量内执行。这样无论客户端提交多少页、任务循环并发多少，落到 moli 上的
+页面永远是一页一个。诊断用的 `No driver available` WARN 保留在
+`MultiPrivacyContextManager.runWithPrivacyContextChecked`（池耗尽时才会出现，罕见且有价值）。
+
+**修复后验收（默认 Chrome 后端，`swarm create --channel moli`，连跑 3 个两页 batch）：**
+
+| batch | 第 1 页 | 第 2 页 |
+|---|---|---|
+| 1 | ✓ 35.7s | ✓ 37.7s（紧接第 1 页结束） |
+| 2 | ✓ 34.2s | ✓ 27.9s |
+| 3 | ✓ 22.8s | ✓ 28.7s |
+
+6/6 任务 completed，`pageContentBytes` 1.19–1.57 MB、ASIN 全部正确；日志无
+`No driver available`、无 `Null page`、无 `ValueInstantiationException`；每页抓取耗时
+22.7–34.0s（信号量串行化生效，第二页不再与第一页重叠）。

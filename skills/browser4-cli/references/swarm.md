@@ -75,9 +75,11 @@ browser4-cli swarm create [--profile-mode SEQUENTIAL|TEMPORARY] [--max-open-tabs
 >
 > Concurrency is clamped automatically: an engine that declares a `maxConcurrentPages` ceiling
 > (moli: 1) caps the session's `--max-open-tabs` / `--max-browser-contexts`, and the backend
-> logs a WARN naming the reduction (`maxOpenTabs 6 -> 1`). moli answers a heavy page with an
-> empty 200 above one concurrent load, so asking for more is not a throughput win
-> (issue #664).
+> logs a WARN naming the reduction (`maxOpenTabs 6 -> 1`). Pages on that engine are also
+> **serialized at the fetcher**, so a multi-page batch cannot land two pages on a single-tab
+> engine: a 2-page batch runs back-to-back (~30 s + ~30 s), not in parallel. moli answers a
+> heavy page with an empty 200 above one concurrent load, so asking for more is not a throughput
+> win (issue #664).
 
 
 The session persists until `browser4-cli swarm close` or `close`.

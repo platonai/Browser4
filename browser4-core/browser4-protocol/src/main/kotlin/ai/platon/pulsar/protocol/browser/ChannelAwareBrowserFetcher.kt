@@ -9,6 +9,8 @@ import ai.platon.pulsar.protocol.browser.emulator.impl.PrivacyManagedBrowserFetc
 import ai.platon.pulsar.protocol.browser.resolver.BrowserBinaryResolverRegistry
 import ai.platon.pulsar.skeleton.workflow.protocol.Response
 import ai.platon.pulsar.skeleton.workflow.protocol.browser.BrowserEmulator
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.slf4j.LoggerFactory
 import java.util.concurrent.ConcurrentHashMap
 
@@ -42,13 +44,38 @@ class ChannelAwareBrowserFetcher(
     /** Channel-scoped component sets, created on first use and closed with this fetcher. */
     private val channelFetchers = ConcurrentHashMap<String, PrivacyManagedBrowserFetcher>()
 
+    /** Per-channel page gates, sized by the engine's declared [concurrencyLimit]. */
+    private val channelGates = ConcurrentHashMap<String, Semaphore>()
+
     override suspend fun fetchContentDeferred(page: WebPage): Response {
         val channel = channelOverrideFor(page)
         if (channel == null) {
             return super.fetchContentDeferred(page)
         }
-        return channelFetcher(channel, page).fetchContentDeferred(page)
+        // Contain the engine to the concurrency it declares. The session clamp only reaches the
+        // session's own bookkeeping, not the shared task loop that actually runs the fetches, so
+        // a batch could still land two pages on a single-tab engine (moli: 1) — one of them then
+        // reads a blank document and the task ends as "page never fetched". The gate is per
+        // channel and applies to every fetch through this fetcher, batch or not.
+        val gate = channelGates.computeIfAbsent(channel) { Semaphore(concurrencyLimit(channel)) }
+        val started = System.currentTimeMillis()
+        val response = gate.withPermit {
+            channelFetcher(channel, page).fetchContentDeferred(page)
+        }
+        logger.debug(
+            "Channel fetch finished | channel={} | elapsed={}ms | {}",
+            channel, System.currentTimeMillis() - started, page.url
+        )
+        return response
     }
+
+    /**
+     * The engine's declared page-concurrency ceiling (`moli`: 1), or [UNLIMITED] when the engine
+     * declares none — a resolver without evidence must not be throttled.
+     */
+    internal fun concurrencyLimit(channel: String): Int =
+        runCatching { BrowserBinaryResolverRegistry.select(channel).maxConcurrentPages }
+            .getOrNull() ?: UNLIMITED
 
     /**
      * The channel this page needs on top of the server config, or `null` when the shared path can
@@ -99,5 +126,8 @@ class ChannelAwareBrowserFetcher(
     private companion object {
         /** The engine a browser without an explicit channel must use. */
         const val DEFAULT_CHANNEL = "chrome"
+
+        /** No declared ceiling: the gate never blocks. */
+        const val UNLIMITED = Int.MAX_VALUE
     }
 }

@@ -58,6 +58,14 @@ class ChannelAwareBrowserFetcherTest {
         assertEquals("chrome", fetcher("moli").channelOverrideFor(page("chrome")))
     }
 
+    @Test
+    fun `an engine without a declared ceiling is not gated`() {
+        // Chrome declares no maxConcurrentPages, so the per-channel gate must never block a
+        // batch; only engines that publish a ceiling (moli: 1) are serialized.
+        assertEquals(Int.MAX_VALUE, fetcher().concurrencyLimit("chrome"))
+        assertEquals(Int.MAX_VALUE, fetcher().concurrencyLimit("no-such-engine"))
+    }
+
     // ---- helpers ------------------------------------------------------------------------
 
     private fun fetcher(serverChannel: String? = null): ChannelAwareBrowserFetcher {

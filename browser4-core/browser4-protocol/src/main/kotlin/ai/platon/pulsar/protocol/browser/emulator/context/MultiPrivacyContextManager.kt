@@ -493,6 +493,11 @@ open class MultiPrivacyContextManager(
         // No driver available currently, it indicates that all drivers are working, retry later
         if (!privacyContext.hasWebDriverPromise()) {
             // The schedule will check the driver again, so it's OK to retry in a short period
+            logger.warn(
+                "No driver available | {} | promised: {} | state: {} | retry #{} | {}",
+                privacyContext.display, privacyContext.promisedWebDriverCount(), privacyContext.readableState,
+                task.nRetries, task.url
+            )
             return FetchResult.crawlRetry(task, delay = Duration.ofSeconds(10), "No driver available")
         }
 
