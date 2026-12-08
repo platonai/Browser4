@@ -35866,6 +35866,27 @@ fn main() {
     std::process::exit(exit_code);
 }
 
+/// The remedy line for an element ref that died with the previous page change.
+const STALE_REF_HINT: &str = "Refs expire after page changes — re-run `snapshot` to get fresh refs.";
+
+/// Return the stale-ref remedy when a failure came back as a bare CDP node-id
+/// error.
+///
+/// `click` / `fill` / `type` / ... target refs by backend node id, so a ref from a
+/// previous page state fails with "no node with given id" and nothing that says
+/// what to do next. `get` already appends its own hint before reaching here, so
+/// this only fills the gap for the interaction path and stays silent otherwise.
+fn stale_ref_hint_for(message: &str) -> Option<&'static str> {
+    if message.contains(STALE_REF_HINT) {
+        return None;
+    }
+    if message.to_ascii_lowercase().contains("no node with given id") {
+        Some(STALE_REF_HINT)
+    } else {
+        None
+    }
+}
+
 /// Render a CLI error in the active output mode (JSON envelope or plain text)
 /// and return the process exit code.
 fn render_cli_error(json_mode: bool, command: &str, err: CliError) -> i32 {
@@ -35876,6 +35897,13 @@ fn render_cli_error(json_mode: bool, command: &str, err: CliError) -> i32 {
     if message.is_empty() {
         return err.code() as i32;
     }
+    // A stale ref is a recoverable mistake, not a dead end: attach the remedy so
+    // the failure is actionable in both output modes.
+    let message = match stale_ref_hint_for(message) {
+        Some(hint) => format!("{message}\n{hint}"),
+        None => message.to_string(),
+    };
+    let message = message.as_str();
     // json_mode covers global --json; json_active() covers subcommand-level
     // --json (e.g. "tab-list --json") which enables JSON inside run().
     if json_mode || json_active() {
@@ -40801,6 +40829,18 @@ mod tests {
         let css_lines = get_no_value_diagnostic_lines("text", "#result-data", "");
         assert!(!css_lines.join("\n").contains("Refs expire"));
         assert!(css_lines[0].contains("No elements matched \"#result-data\"."));
+    }
+
+    #[test]
+    fn stale_ref_hint_covers_interaction_failures() {
+        // A ref that died with the page change comes back as a bare CDP error.
+        let hint = stale_ref_hint_for("CDP_ERROR: no node with given id").unwrap();
+        assert!(hint.contains("re-run `snapshot`"), "got: {hint}");
+        // `get` already appended the hint; never add it twice.
+        let already = format!("No elements matched \"e5\". {STALE_REF_HINT}");
+        assert!(stale_ref_hint_for(&already).is_none());
+        // Ordinary failures get nothing appended.
+        assert!(stale_ref_hint_for("USAGE_ERROR: unknown option --foo").is_none());
     }
 
     /// The mode is encoded in the MCP tool name (commands.rs sends only
