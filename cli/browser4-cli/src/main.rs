@@ -12519,6 +12519,24 @@ fn validate_html_snapshot_field(field: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Above this many bytes, a non-paginated `htmlsnapshot get` result is large
+/// enough that printing it whole dominates the caller's context.
+const LARGE_TEXT_NOTICE_BYTES: usize = 200_000;
+
+/// The one-line stderr notice for an oversized non-paginated read, or `None`
+/// when the result is small enough to print as-is.
+///
+/// `html` / `outerhtml` reads are paginated by the CLI; `text` (and the other
+/// single-value fields) are not, so a body-wide selector dumps everything.
+fn large_text_notice(len: usize) -> Option<String> {
+    (len > LARGE_TEXT_NOTICE_BYTES).then(|| {
+        format!(
+            "\nHint: printed {} of text — html/outerhtml reads paginate automatically, so narrow the selector, or re-read those fields with --page.",
+            crate::agent_trace::format_bytes(len as u64)
+        )
+    })
+}
+
 async fn handle_html_snapshot_get(
     client: &Client,
     base_url: &str,
@@ -12713,6 +12731,13 @@ async fn handle_html_snapshot_get(
         }
     } else {
         cli_println!("{}", text);
+        // Only html/outerhtml are paginated, so a wide text read lands here whole.
+        // Say so instead of silently filling the caller's context.
+        if !json_active() && !quiet_active() && !raw_active() {
+            if let Some(notice) = large_text_notice(text.len()) {
+                eprintln!("{notice}");
+            }
+        }
     }
 
     json_field("result", json!(&text));
@@ -40841,6 +40866,17 @@ mod tests {
         assert!(stale_ref_hint_for(&already).is_none());
         // Ordinary failures get nothing appended.
         assert!(stale_ref_hint_for("USAGE_ERROR: unknown option --foo").is_none());
+    }
+
+    #[test]
+    fn large_text_notice_fires_only_past_the_budget() {
+        assert!(large_text_notice(LARGE_TEXT_NOTICE_BYTES).is_none());
+        let notice =
+            large_text_notice(LARGE_TEXT_NOTICE_BYTES + 1).expect("an oversized read must warn");
+        assert!(
+            notice.contains("--page") && notice.contains("KB"),
+            "got: {notice}"
+        );
     }
 
     /// The mode is encoded in the MCP tool name (commands.rs sends only
