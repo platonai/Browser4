@@ -337,7 +337,7 @@ pub const GLOBAL_OPTIONS: &[GlobalOption] = &[
         flags: "-s, --session <name>",
         json_key: "-s, --session",
         json_type: "string",
-        description: "Named session label — a GLOBAL flag: place it BEFORE the command (`browser4-cli -s job-42 snapshot`); after the command it is rejected as a positional argument",
+        description: "Named session label — a GLOBAL flag: place it BEFORE the command (`browser4-cli -s job-42 snapshot`); after the command it is rejected as a positional argument. Parallel runs must each pass their own name: invocations without `-s` share the unnamed DEFAULT session (last writer wins) and navigate each other's pages",
     },
     GlobalOption {
         flags: "--json",
@@ -434,7 +434,7 @@ const ENVIRONMENT_VARIABLES: &[EnvVarDef] = &[
     EnvVarDef {
         name: "BROWSER4_RUNTIME_DIR",
         json_type: "string",
-        description: "Override Browser4 runtime data directory (JRE, JARs, launchers)",
+        description: "Override Browser4 runtime data directory (JRE, JARs, launchers); when the JVM cannot write its logs there, `open`/`goto` hang until the startup timeout with `Access denied` — point it at a writable directory",
     },
     EnvVarDef {
         name: "BROWSER4_CLI_SESSION",
@@ -1769,6 +1769,14 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
         );
         lines.push(
             "    under the selector is shallower, the actual depth is used."
+                .to_string(),
+        );
+        lines.push(
+            "  - Selectors describe today's markup: a site redesign breaks them, so re-run"
+                .to_string(),
+        );
+        lines.push(
+            "    inspect instead of reusing an old selector; scenario docs are patterns, not recipes."
                 .to_string(),
         );
         lines.push(
