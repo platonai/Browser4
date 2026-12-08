@@ -622,8 +622,13 @@
 
              4.11.33 and 4.11.34 (published 2026-11-27) carry incremental fixes and
              improvements on top of 4.11.32; their pulsar-boms carry no dependency
-             changes beyond the version element. -->
-        <browser4-base.version>4.11.34</browser4-base.version>
+             changes beyond the version element.
+
+             4.12.0-rc.1 (published 2026-12-08) is a release candidate: it refactors the
+             CDP transports (named by level, explicit Target routing) and adds GraalVM
+             native-image smoke tests, and it moves the base to Kotlin 2.5.0 + Spring
+             Boot 4.2.0 — the same compiler/Spring baseline this repository now uses. -->
+        <browser4-base.version>4.12.0-rc.1</browser4-base.version>
         <cdt-kotlin-client.version>4.8.0</cdt-kotlin-client.version>
 
         <!-- Agent memory system: SQLite FTS derived index (design: docs-dev/copilot/robust-browser-agent-memory-system-design.md) -->

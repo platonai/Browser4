@@ -68,7 +68,7 @@ that Browser4 can use when building LLM requests:
 元数据自动填充，无法匹配的 override 模型按命名规律启发式推断（flash/mini → off，
 opus/ultra/o-series → high，pro/sonnet/sol → medium）。
 
-> 注：当前 pulsar-common 4.11.35 的 `ProviderConfig` 只解析前 5 个字段，新增的
+> 注：当前 pulsar-common 4.12.0-rc.1 的 `ProviderConfig` 只解析前 5 个字段，新增的
 > reasoning 字段会被宽松忽略（Jackson 默认 `@JsonIgnoreProperties(ignoreUnknown = true)`）。
 > 它们属于 Browser4 本地扩展，留给 base 库提供 provider-level 参数透传缝后消费。
 

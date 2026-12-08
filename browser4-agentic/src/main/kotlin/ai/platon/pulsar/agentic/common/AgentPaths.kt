@@ -4,8 +4,6 @@ import ai.platon.pulsar.common.AppContext
 import ai.platon.pulsar.common.AppPaths
 import ai.platon.browser4.common.B4ProjectUtils
 import ai.platon.pulsar.common.DateTimes
-import ai.platon.pulsar.common.RequiredDirectory
-import ai.platon.pulsar.common.createRequiredResources
 import ai.platon.pulsar.common.getLogger
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -27,14 +25,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 object AgentPaths {
 
-    @RequiredDirectory
     val AGENT_BASE_DIR: Path = AppContext.APP_DATA_DIR.resolve("agent")
 
-    @RequiredDirectory
     val SKILLS_DIR: Path = AGENT_BASE_DIR.resolve("skills")
 
     /** Durable home of agent trace/run logs (cli-prompt, tool trace, events...). */
-    @RequiredDirectory
     val AGENT_TRACE_DIR: Path = AppContext.APP_DATA_DIR.resolve("logs").resolve("agent")
 
     private val logger = getLogger(AgentPaths::class)
@@ -43,7 +38,9 @@ object AgentPaths {
     private val traceLinkAttempted = AtomicBoolean(false)
 
     init {
-        createRequiredResources(AgentPaths::class)
+        // browser4-base 4.12 removed `@RequiredDirectory` / `createRequiredResources`,
+        // so the layout is materialized explicitly here (`createDirectories` is idempotent).
+        listOf(AGENT_BASE_DIR, SKILLS_DIR, AGENT_TRACE_DIR).forEach { Files.createDirectories(it) }
     }
 
     fun resolveTimedDirectory(time: Instant): Path {
