@@ -467,8 +467,15 @@
                 <groupId>org.jetbrains.kotlin</groupId>
                 <artifactId>kotlin-maven-plugin</artifactId>
                 <version>${kotlin.version}</version>
-                <!-- You can set this option to automatically take information about lifecycles -->
-                <extensions>true</extensions>
+                <!-- Do NOT enable kotlin-maven-plugin's `extensions` mode here.
+                     It auto-generates default-compile / default-test-compile /
+                     default-kapt / default-test-kapt on top of the explicit
+                     `compile` / `test-compile` executions below, so every source
+                     set was compiled twice per build (measured) and kapt ran on
+                     modules that have no annotation processors at all (30 of
+                     them, target/kaptStubs always empty).  The explicit
+                     executions below already cover main + test Kotlin sources;
+                     keep them and skip the extensions lifecycle. -->
                 <executions>
                     <execution>
                         <id>compile</id>
