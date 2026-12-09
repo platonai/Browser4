@@ -1212,9 +1212,14 @@ async function cmdBump(args) {
     console.log(`  3. Update root pom.xml <tag>: 'v${version}' -> 'v${nextVersion}'`);
     console.log(`  4. Update <browser4.pdk.bom.version> in browser4-pdk/pom.xml; '${snapshotVersion}' -> '${nextSnapshot}'`);
     console.log("  5. Sync the CLI track (cli/package.json, cli/browser4-cli/Cargo.toml, Cargo.lock)");
-    console.log("  6. git add .");
-    console.log(`  7. git commit -m 'Bump version to v${nextVersion}'`);
-    console.log("  8. git push");
+    if (isRcBump) {
+      console.log("  6. Winget manifest: skipped (prereleases ship no installer)");
+    } else {
+      console.log(`  6. Materialize the v${nextVersion} winget manifest from the previous release`);
+    }
+    console.log("  7. git add .");
+    console.log(`  8. git commit -m 'Bump version to v${nextVersion}'`);
+    console.log("  9. git push");
     console.log("");
     console.log("Files that would be modified:");
     console.log("  - VERSION");
@@ -1222,6 +1227,9 @@ async function cmdBump(args) {
     console.log("  - pom.xml (all modules: <version> update via Maven)");
     console.log("  - browser4-pdk/pom.xml (<browser4.pdk.bom.version> property)");
     console.log("  - cli/package.json, cli/browser4-cli/Cargo.toml, cli/browser4-cli/Cargo.lock");
+    if (!isRcBump) {
+      console.log(`  - cli/browser4-launcher/installer/winget/Browser4/${nextVersion}/ (four manifest files)`);
+    }
     console.log("==================================");
     process.exit(0);
   }
@@ -1288,6 +1296,34 @@ async function cmdBump(args) {
   console.log("");
   console.log("Syncing the CLI version track...");
   cmdCliSync([]);
+
+  // Materialize the next release's winget manifest.  trigger-release refuses
+  // to tag without it and release.yml's "Stamp winget installer hash" step
+  // fails ~30 minutes into the run, so leaving it to a hand-written commit
+  // aborted or re-ran every one of v4.17.1-v4.17.5.  Prereleases are skipped
+  // (no installer job), and a failure only warns: the release gate is still
+  // the backstop.
+  if (!isRcBump) {
+    console.log("");
+    console.log(`Materializing the winget manifest for v${nextVersion}...`);
+    const wingetScript = join(REPO_ROOT, "bin", "release", "new-winget-manifest.ps1");
+    const pwshExe = isWindows ? "pwsh.exe" : "pwsh";
+    if (existsSync(wingetScript)) {
+      try {
+        execSync(`${pwshExe} -NoProfile -File "${wingetScript}" -Version ${nextVersion}`, {
+          cwd: REPO_ROOT,
+          stdio: "inherit",
+        });
+      } catch {
+        console.warn(
+          `WARNING: could not materialize the v${nextVersion} winget manifest. ` +
+          "trigger-release.ps1 will refuse to tag until it exists."
+        );
+      }
+    } else {
+      console.warn(`new-winget-manifest.ps1 not found at '${wingetScript}'. Skipping the winget manifest.`);
+    }
+  }
 
   // Confirm and commit
   const comment = `Bump version to v${nextVersion}`;

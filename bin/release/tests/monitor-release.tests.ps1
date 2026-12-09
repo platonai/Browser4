@@ -638,6 +638,49 @@ try {
     Remove-Item $bumpRepo -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+Write-Host "━━━ Invoke-PostReleaseVersionBump: winget manifest ━━━" -ForegroundColor Cyan
+
+# The bump has to materialize the next release's winget manifest:
+# trigger-release.ps1 refuses to tag without it and release.yml's "Stamp winget
+# installer hash" step fails ~30 minutes in, after the tag and the npm publish.
+# v4.17.1-v4.17.5 each needed a hand-written manifest commit for this reason.
+$bumpRepoWinget = New-BumpTestRepo -VersionFileContent '4.13.5-SNAPSHOT'
+try {
+    $generatorDest = Join-Path $bumpRepoWinget 'bin/release/new-winget-manifest.ps1'
+    New-Item -ItemType Directory -Path (Split-Path -Parent $generatorDest) -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $ScriptDir '..' 'new-winget-manifest.ps1') -Destination $generatorDest
+
+    $manifestDir = Join-Path $bumpRepoWinget 'cli/browser4-launcher/installer/winget/Browser4/4.13.5'
+    New-Item -ItemType Directory -Path $manifestDir -Force | Out-Null
+    foreach ($name in @('Browser4.yaml', 'Browser4.locale.en-US.yaml', 'Browser4.locale.zh-CN.yaml')) {
+        Set-Content -LiteralPath (Join-Path $manifestDir $name) -Value 'PackageVersion: 4.13.5' -Encoding UTF8
+    }
+    $installerFixture = @'
+PackageVersion: 4.13.5
+InstallerUrl: https://github.com/platonai/Browser4/releases/download/v4.13.5/Browser4-Setup-4.13.5-x64.exe
+InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+'@
+    Set-Content -LiteralPath (Join-Path $manifestDir 'Browser4.installer.yaml') -Value $installerFixture -Encoding UTF8
+    git -C $bumpRepoWinget add -A
+    git -C $bumpRepoWinget commit -qm 'seed the previous winget manifest'
+
+    $wingetBumpResult = Invoke-PostReleaseVersionBump -RepoRoot $bumpRepoWinget -Remote origin -SkipPush
+    Assert-Returns -Label 'Bump+winget: bump still reports local-only' -Actual $wingetBumpResult -Expected 'local-only'
+
+    $nextManifestDir = Join-Path $bumpRepoWinget 'cli/browser4-launcher/installer/winget/Browser4/4.13.6'
+    Assert-Returns -Label 'Bump+winget: next manifest is created' `
+        -Actual (Test-Path -LiteralPath $nextManifestDir) -Expected $true
+    if (Test-Path -LiteralPath $nextManifestDir) {
+        $nextYaml = Get-Content -LiteralPath (Join-Path $nextManifestDir 'Browser4.yaml') -Raw
+        Assert-ContainsString -Label 'Bump+winget: PackageVersion is the next version' `
+            -Haystack $nextYaml -Needle 'PackageVersion: 4.13.6'
+        $wingetStatus = @(git -C $bumpRepoWinget status --porcelain)
+        Assert-Returns -Label 'Bump+winget: manifest is committed with the bump' -Actual $wingetStatus.Count -Expected 0
+    }
+} finally {
+    Remove-Item $bumpRepoWinget -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 Write-Host "━━━ Invoke-PostReleaseVersionBump: non-SNAPSHOT VERSION ━━━" -ForegroundColor Cyan
 
 $bumpRepo2 = New-BumpTestRepo -VersionFileContent '4.13.5'

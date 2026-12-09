@@ -333,6 +333,25 @@ Write-Check -Name 'bump dry-run lists the CLI sync step' `
     -Ok ($versionScriptText -match 'Sync the CLI track') `
     -Detail 'the dry-run plan has to name the CLI files it will touch'
 
+# ---------------------------------------------------------------------------
+# The bump must also materialize the next release's winget manifest.
+#
+# trigger-release.ps1 refuses to tag without
+# cli/browser4-launcher/installer/winget/Browser4/<version>/, and
+# release.yml's "Stamp winget installer hash" step fails ~30 minutes in — after
+# the tag and the npm publish.  v4.17.1-v4.17.5 each needed a hand-written
+# manifest commit (or an aborted release) because the bump did not create it.
+# ---------------------------------------------------------------------------
+Write-Host "`n=== bump: the winget manifest is materialized ===" -ForegroundColor Cyan
+
+Write-Check -Name 'bump calls the winget manifest generator' `
+    -Ok ($versionScriptText -match 'new-winget-manifest\.ps1') `
+    -Detail 'bin/release/new-winget-manifest.ps1 derives the next manifest from the previous release'
+
+Write-Check -Name 'bump skips the winget manifest for rc bumps' `
+    -Ok ($versionScriptText -match '(?s)if \(!isRcBump\) \{\s*console\.log\(""\);\s*console\.log\(.Materializing the winget manifest') `
+    -Detail 'prereleases ship no installer, so the generator must be behind !isRcBump'
+
 # Behavioural: the dry-run plan is what an operator reads before bumping.
 # Skipped on main/master — cmdBump refuses to run there by design.
 $currentBranch = (& git -C (Split-Path -Parent (Split-Path -Parent $ScriptDir)) rev-parse --abbrev-ref HEAD 2>$null)
@@ -346,6 +365,8 @@ if ($currentBranch -eq 'main' -or $currentBranch -eq 'master') {
     Write-Check -Name 'bump --dry-run plan names the CLI files' `
         -Ok ($planText -match 'cli/package\.json' -and $planText -match 'cli/browser4-cli/Cargo\.toml') `
         -Detail $planText
+    Write-Check -Name 'bump --dry-run plan names the winget manifest' `
+        -Ok ($planText -match 'winget manifest') -Detail $planText
 }
 
 Write-Host ''
