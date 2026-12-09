@@ -3841,7 +3841,7 @@ pub fn all_commands() -> Vec<CommandDef> {
                 },
                 OptionDef {
                     name: "for-host",
-                    description: "Prefer a running CDP browser that already has this host open (its session/login state is usually the one you need)",
+                    description: "Prefer a running CDP browser that already has this host open; repeat it for a multi-site task to find one browser that covers all of them",
                     is_bool: false,
                     short: None,
                 },
@@ -3865,8 +3865,13 @@ pub fn all_commands() -> Vec<CommandDef> {
                 if let Some(true) = get_bool(args, "no-urls") {
                     params["no_urls"] = json!(true);
                 }
-                if let Some(host) = get_str(args, "for-host") {
+                let hosts = get_str_list(args, "for-host");
+                if let Some(host) = hosts.first() {
+                    // Kept for callers written against the single-host form.
                     params["for_host"] = json!(host);
+                }
+                if !hosts.is_empty() {
+                    params["for_hosts"] = json!(hosts);
                 }
                 params
             },
@@ -6638,8 +6643,18 @@ mod tests {
         assert_eq!(params["refresh"], json!(true));
         assert_eq!(params["no_urls"], json!(true));
         assert_eq!(params["for_host"], json!("www.zhipin.com"));
+        assert_eq!(params["for_hosts"], json!(["www.zhipin.com"]));
         // Absent flags stay absent, so `discover` keeps scanning and printing URLs.
         assert_eq!((cmd.tool_params_fn)(&HashMap::new()), json!({}));
+
+        // `--for-host` repeats: a task that posts to two sites must keep both.
+        let repeated = HashMap::from([(
+            "for-host".to_string(),
+            json!(["weibo.com", "x.com"]),
+        )]);
+        let params = (cmd.tool_params_fn)(&repeated);
+        assert_eq!(params["for_hosts"], json!(["weibo.com", "x.com"]));
+        assert_eq!(params["for_host"], json!("weibo.com"));
     }
 
     #[test]

@@ -30711,7 +30711,7 @@ async fn handle_discover(
     base_url: &str,
     no_recommend: bool,
     refresh: bool,
-    for_host: Option<&str>,
+    for_hosts: &[String],
     no_urls: bool,
 ) -> Result<(), String> {
     let sessions_timeout_secs = discover_sessions_timeout_secs();
@@ -30772,6 +30772,10 @@ async fn handle_discover(
     cli_println!();
     let mut cdp_json: Vec<serde_json::Value> = Vec::new();
     let mut target_ports: Vec<u16> = Vec::new();
+    // Per requested host, so a multi-site task can see which instance covers
+    // which site instead of only the union of ports.
+    let mut host_ports: Vec<(String, Vec<u16>)> =
+        for_hosts.iter().map(|host| (host.clone(), Vec::new())).collect();
     if cdp_browsers.is_empty() {
         cli_println!("  None. Start a browser with --remote-debugging-port=<port> to attach to it.");
     } else {
@@ -30822,9 +30826,17 @@ async fn handle_discover(
                 "  {:<6} {:<9} {:<6} {:<44} {:<11} {:<16} {}",
                 b.port, b.family, pages, profile_label, auth_label, bound_label, attach_via
             );
-            let target_open = for_host
-                .map(|host| b.page_urls.iter().any(|url| url_matches_host(url, host)))
-                .unwrap_or(false);
+            let matched_hosts: Vec<String> = for_hosts
+                .iter()
+                .filter(|host| b.page_urls.iter().any(|url| url_matches_host(url, host)))
+                .cloned()
+                .collect();
+            let target_open = !matched_hosts.is_empty();
+            for slot in host_ports.iter_mut() {
+                if matched_hosts.iter().any(|host| *host == slot.0) {
+                    slot.1.push(b.port);
+                }
+            }
             if target_open {
                 target_ports.push(b.port);
             }
@@ -30841,17 +30853,48 @@ async fn handle_discover(
                 "browser_ws_url": b.browser_ws_url,
                 "headless": b.headless,
                 "has_target_host": target_open,
+                "target_hosts": if no_urls { Vec::new() } else { matched_hosts },
                 "sessions": bound.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>(),
                 "page_urls": if no_urls { Vec::new() } else { b.page_urls.clone() },
             }));
         }
-        if let Some(host) = for_host {
-            if target_ports.is_empty() {
+        for (host, ports) in &host_ports {
+            if ports.is_empty() {
                 cli_println!("  Target host {host}: no listed browser has it open.");
             } else {
                 cli_println!(
                     "  Target host {host}: already open in port(s) {}",
-                    target_ports
+                    ports
+                        .iter()
+                        .map(|port| port.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
+        }
+        // The answer a multi-site task actually wants: one instance that has
+        // every requested host open, so the whole job can run in one browser.
+        if for_hosts.len() > 1 {
+            let covering: Vec<u16> = cdp_browsers
+                .iter()
+                .filter(|b| {
+                    for_hosts
+                        .iter()
+                        .all(|host| b.page_urls.iter().any(|url| url_matches_host(url, host)))
+                })
+                .map(|b| b.port)
+                .collect();
+            if covering.is_empty() {
+                cli_println!(
+                    "  No single browser has all {} hosts open — a job that needs all of them \
+                     must open the missing pages itself.",
+                    for_hosts.len()
+                );
+            } else {
+                cli_println!(
+                    "  Port(s) with all {} hosts open: {}",
+                    for_hosts.len(),
+                    covering
                         .iter()
                         .map(|port| port.to_string())
                         .collect::<Vec<_>>()
@@ -31022,7 +31065,9 @@ async fn handle_discover(
             &managed_sessions,
             &managed_roots,
             &inv_extensions,
-            for_host,
+            &inv_rows,
+            for_hosts,
+            no_urls,
         )
     } else {
         serde_json::Value::Null
@@ -31118,6 +31163,21 @@ fn url_matches_host(url: &str, host: &str) -> bool {
             .unwrap_or(false)
 }
 
+/// Distinct hostnames across `urls`, in first-seen order, capped at `limit`.
+fn distinct_url_hosts(urls: &[String], limit: usize) -> Vec<String> {
+    let mut hosts: Vec<String> = Vec::new();
+    for host in urls.iter().filter_map(|url| url_host(url)) {
+        if hosts.len() >= limit {
+            break;
+        }
+        let host = host.to_ascii_lowercase();
+        if !hosts.contains(&host) {
+            hosts.push(host);
+        }
+    }
+    hosts
+}
+
 /// Profile layouts the browser uses when no `--user-data-dir` was chosen: the
 /// user's everyday Chrome/Edge installation.
 fn is_daily_browser_profile(normalized: &str) -> bool {
@@ -31188,7 +31248,9 @@ fn emit_channel_recommendation(
     managed_sessions: &[(String, String, String, String, String)],
     managed_roots: &[String],
     inv_extensions: &[BrowserExtensionStatus],
-    for_host: Option<&str>,
+    inv_rows: &[daemon::SystemBrowserRow],
+    for_hosts: &[String],
+    no_urls: bool,
 ) -> serde_json::Value {
     cli_println!();
     cli_println!("{}", DISCOVER_RECOMMENDATION_HEADER);
@@ -31207,10 +31269,18 @@ fn emit_channel_recommendation(
             )
         })
         .collect();
-    // An instance that already has the target host open is the best login
-    // signal available offline: it is the profile the human last logged into.
-    if let Some(host) = for_host {
-        dedicated_cdp.sort_by_key(|b| !b.page_urls.iter().any(|url| url_matches_host(url, host)));
+    // Instances that already have the requested host(s) open come first: an
+    // open tab is the best offline evidence of where the human logged in, and
+    // for a multi-site task the instance covering the most sites wins.
+    if !for_hosts.is_empty() {
+        dedicated_cdp.sort_by_key(|b| {
+            std::cmp::Reverse(
+                for_hosts
+                    .iter()
+                    .filter(|host| b.page_urls.iter().any(|url| url_matches_host(url, host)))
+                    .count(),
+            )
+        });
     }
     let healthy_managed: Vec<&String> = managed_sessions
         .iter()
@@ -31224,11 +31294,30 @@ fn emit_channel_recommendation(
     let default_profile_available = cdp_browsers.iter().any(|b| {
         classify_cdp_profile(b.user_data_dir.as_deref(), managed_roots).0 == "default profile"
     });
-    let extension_family = inv_extensions
+    // Every family that actually has the extension installed. Reporting only the
+    // first one made a machine with Chrome and Edge both equipped always say
+    // "attach --extension chrome", even when the site was open in Edge.
+    let extension_families: Vec<&str> = inv_extensions
         .iter()
-        .find(|ext| ext.supported && ext.extension_id.is_some())
-        .map(|ext| ext.family);
-    let daily_available = default_profile_available || extension_family.is_some();
+        .filter(|ext| ext.supported && ext.extension_id.is_some())
+        // The emitted value must be a channel `--extension` accepts, not the
+        // inventory's family name: Edge is `msedge`, and the relay is not
+        // exercised in Brave at all (`--extension brave` is refused).
+        .filter_map(|ext| daemon::channel_name_for_family(ext.family))
+        .filter(|channel| channel.starts_with("chrome") || channel.starts_with("msedge"))
+        .collect();
+    // A Chromium family that is installed, running, and exposes no debug port
+    // is somebody's normal browsing session. Without this, the hijack warning
+    // depended entirely on the extension being installed: a daily browser
+    // without it was invisible, so `avoid` never fired.
+    let daily_profile_running = inv_rows.iter().any(|row| {
+        matches!(row.family, "chrome" | "edge" | "brave")
+            && row.installed
+            && row.running_processes > 0
+            && row.debug_ports.is_empty()
+    });
+    let daily_available =
+        default_profile_available || !extension_families.is_empty() || daily_profile_running;
 
     cli_println!("  --- No login needed (public pages, docs, price checks) ---");
     cli_println!("");
@@ -31239,6 +31328,19 @@ fn emit_channel_recommendation(
             first.port,
             attach_reuse_note(&format!("http://localhost:{}", first.port))
         );
+        // Reusing it puts this task's tabs in the same browser as those pages.
+        // For a batch job that is a real cost, so name it instead of leaving
+        // the trade-off to the reader.
+        if !no_urls {
+            let hosts = distinct_url_hosts(&first.page_urls, 3);
+            if !hosts.is_empty() {
+                cli_println!(
+                    "    note: it already has {} open — for a batch job `open --headless` keeps \
+                     those tabs out of the crawl",
+                    hosts.join(", ")
+                );
+            }
+        }
     }
     if !healthy_managed.is_empty() {
         cli_println!("  🟡 -s {} goto <url>  (reuse healthy managed session)", healthy_managed[0]);
@@ -31271,14 +31373,16 @@ fn emit_channel_recommendation(
         had_something = true;
     }
     cli_println!("  🟡 state load <file>  (restore cookies from a saved state file)");
-    if let Some(family) = extension_family {
+    for family in &extension_families {
+        let family = *family;
         cli_println!(
             "  🟡 attach --extension {family}  (Browser4 Extension found in {}'s profile — \
              login lives in the daily browser; highest auth risk, lowest resource)",
             channel_browser_label(Some(family))
         );
         had_something = true;
-    } else if default_profile_available {
+    }
+    if extension_families.is_empty() && default_profile_available {
         cli_println!("  🟡 attach --extension [channel]  (login ONLY lives in the user's daily browser — highest auth risk, lowest resource)");
         had_something = true;
     }
@@ -31306,9 +31410,10 @@ fn emit_channel_recommendation(
             .collect();
         choices.extend(healthy_managed.iter().map(|name| format!("-s {name} goto <url>")));
         choices.push("state load <file>".to_string());
-        if let Some(family) = extension_family {
+        for family in &extension_families {
             choices.push(format!("attach --extension {family}"));
-        } else if default_profile_available {
+        }
+        if extension_families.is_empty() && default_profile_available {
             choices.push("attach --extension [channel]".to_string());
         }
         choices
@@ -31343,16 +31448,41 @@ fn emit_channel_recommendation(
         "detectability": {
             "headless_instances": headless_count,
         },
-        "for_host": for_host,
+        "for_host": for_hosts.first(),
+        "for_hosts": for_hosts,
+        "targets": for_hosts
+            .iter()
+            .map(|host| {
+                json!({
+                    "host": host,
+                    "ports": cdp_browsers
+                        .iter()
+                        .filter(|b| b.page_urls.iter().any(|url| url_matches_host(url, host)))
+                        .map(|b| b.port)
+                        .collect::<Vec<u16>>(),
+                })
+            })
+            .collect::<Vec<_>>(),
         "target_open_ports": cdp_browsers
             .iter()
             .filter(|b| {
-                for_host
-                    .map(|host| b.page_urls.iter().any(|url| url_matches_host(url, host)))
-                    .unwrap_or(false)
+                for_hosts
+                    .iter()
+                    .any(|host| b.page_urls.iter().any(|url| url_matches_host(url, host)))
             })
             .map(|b| b.port)
             .collect::<Vec<u16>>(),
+        "covering_ports": cdp_browsers
+            .iter()
+            .filter(|b| {
+                !for_hosts.is_empty()
+                    && for_hosts
+                        .iter()
+                        .all(|host| b.page_urls.iter().any(|url| url_matches_host(url, host)))
+            })
+            .map(|b| b.port)
+            .collect::<Vec<u16>>(),
+        "daily_browser_running": daily_available,
     })
 }
 
@@ -37577,8 +37707,32 @@ async fn run(
                 .get("no_urls")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            let for_host = tool_params.get("for_host").and_then(|v| v.as_str());
-            handle_discover(&client, &base_url, no_recommend, refresh, for_host, no_urls).await?;
+            // `--for-host` is repeatable: a multi-site task asks "which single
+            // browser already covers all of these", so every host must survive
+            // parsing (it becomes a JSON array when repeated).
+            let for_hosts: Vec<String> = match tool_params.get("for_hosts") {
+                Some(serde_json::Value::Array(values)) => values
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect(),
+                _ => tool_params
+                    .get("for_host")
+                    .and_then(|v| v.as_str())
+                    .map(|s| vec![s.trim().to_string()])
+                    .filter(|hosts| hosts.iter().all(|h| !h.is_empty()))
+                    .unwrap_or_default(),
+            };
+            handle_discover(
+                &client,
+                &base_url,
+                no_recommend,
+                refresh,
+                &for_hosts,
+                no_urls,
+            )
+            .await?;
         }
         "list" => {
             let browsers = tool_params
@@ -46111,6 +46265,24 @@ linkGroups:
         assert!(!url_matches_host("https://notexample.com/", "example.com"));
         assert!(!url_matches_host("about:blank", "example.com"));
         assert!(!url_matches_host("https://example.com/", ""));
+    }
+
+    #[test]
+    fn distinct_url_hosts_dedupes_orders_and_caps() {
+        let urls = vec![
+            "https://x.com/home".to_string(),
+            "https://X.com/other".to_string(),
+            "https://www.zhipin.com/web/geek/chat".to_string(),
+            "https://weibo.com/u/1".to_string(),
+            "about:blank".to_string(),
+        ];
+        assert_eq!(
+            distinct_url_hosts(&urls, 3),
+            vec!["x.com", "www.zhipin.com", "weibo.com"]
+        );
+        // The cap is what keeps the reuse note on one line.
+        assert_eq!(distinct_url_hosts(&urls, 1), vec!["x.com"]);
+        assert!(distinct_url_hosts(&[], 3).is_empty());
     }
 
     #[test]
