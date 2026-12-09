@@ -146,6 +146,8 @@ const boot = () => {
       'settings.theme.dark': '深色',
       'settings.system_config': '🛠 系统配置',
       'settings.system_config_hint': '运行时配置覆盖与系统信息',
+      'settings.skills': '🧩 技能管理',
+      'settings.skills_hint': '已注册技能与自动生成的草稿',
       'confirm.title': '确认',
       'confirm.cancel': '取消',
       'confirm.ok': '确认',
@@ -599,6 +601,8 @@ const boot = () => {
       'settings.theme.dark': 'Dark',
       'settings.system_config': '🛠 System configuration',
       'settings.system_config_hint': 'Runtime overrides and system info',
+      'settings.skills': '🧩 Skills',
+      'settings.skills_hint': 'Registered skills and auto-generated drafts',
       'confirm.title': 'Confirm',
       'confirm.cancel': 'Cancel',
       'confirm.ok': 'OK',
@@ -1988,6 +1992,8 @@ const boot = () => {
     $('linkPages').href = apiUrl('/pages.html');
     const systemConfig = $('linkSystemConfig');
     if (systemConfig) systemConfig.href = apiUrl('/config.html');
+    const skills = $('linkSkills');
+    if (skills) skills.href = apiUrl('/skills.html');
   }
 
   // ---------------------------------------------------------------------------
