@@ -37,6 +37,19 @@ class SystemControllerTest {
         assertFalse(items["data.dir"].isNullOrEmpty(), "the data directory is always resolvable")
         assertFalse(items["java.version"].isNullOrEmpty(), "the JVM version is always present")
         assertFalse(items["os"].isNullOrEmpty(), "the OS description is always present")
+        assertFalse(items["browser.channels"].isNullOrEmpty(), "the resolver registry always reports channels")
+        assertFalse(
+            items["browser.behavior.stealth.provider"].isNullOrEmpty(),
+            "the effective stealth provider is always resolved"
+        )
+        assertFalse(
+            items["browser.behavior.humanization.provider"].isNullOrEmpty(),
+            "the effective humanizer is always resolved"
+        )
+        assertEquals(
+            listOf("service", "browser", "agent", "storage", "runtime"),
+            readOnlyEntries(controller).map { it["group"] }.distinct()
+        )
     }
 
     @Test
@@ -62,8 +75,9 @@ class SystemControllerTest {
     }
 
     @Suppress("UNCHECKED_CAST")
-    private fun readOnlyItems(controller: SystemController): Map<String, String> {
-        val items = controller.config()["items"] as List<Map<String, String>>
-        return items.associate { it["key"]!! to it["value"]!! }
-    }
+    private fun readOnlyEntries(controller: SystemController): List<Map<String, String>> =
+        controller.config()["items"] as List<Map<String, String>>
+
+    private fun readOnlyItems(controller: SystemController): Map<String, String> =
+        readOnlyEntries(controller).associate { it["key"]!! to it["value"]!! }
 }

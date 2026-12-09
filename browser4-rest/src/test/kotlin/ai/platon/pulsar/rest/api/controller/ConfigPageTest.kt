@@ -62,7 +62,7 @@ class ConfigPageTest {
         assertTrue(page.contains("method: 'PUT'"), "a value is saved as a PUT override")
         assertTrue(page.contains("method: 'DELETE'"), "an override is cleared with DELETE")
         assertTrue(page.contains("?value="), "the override value travels as a query parameter")
-        assertTrue(html.contains("id=\"readonlyInfo\""), "the read-only configuration area is part of the shell")
+        assertTrue(html.contains("id=\"readonlyKeys\""), "the read-only configuration area is part of the shell")
     }
 
     @Test

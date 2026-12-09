@@ -52,12 +52,30 @@ const boot = () => {
       'cfg.runtime.empty': '当前后端没有可覆盖的配置项。',
       'cfg.readonly.title': '只读配置',
       'cfg.readonly.note': '后端进程的当前值，仅供查看，不能在页面修改。',
+      'cfg.readonly.group.service': '服务',
+      'cfg.readonly.group.browser': '浏览器',
+      'cfg.readonly.group.agent': '智能体',
+      'cfg.readonly.group.storage': '存储',
+      'cfg.readonly.group.runtime': '运行环境',
       'cfg.readonly.server_port': '服务端口',
+      'cfg.readonly.server_servlet_context_path': '上下文路径',
+      'cfg.readonly.browser4_async_timeout_seconds': '异步请求超时（秒）',
+      'cfg.readonly.mcp_http_enabled': 'MCP over HTTP',
       'cfg.readonly.browser_display_mode': '浏览器显示模式',
       'cfg.readonly.browser_profile_mode': '浏览器 Profile 模式',
+      'cfg.readonly.browser_stealth_enabled': '反检测注入',
+      'cfg.readonly.browser_channels': '可用浏览器通道',
+      'cfg.readonly.browser_behavior_stealth_provider': '生效的 Stealth Provider',
+      'cfg.readonly.browser_behavior_humanization_provider': '生效的交互拟人化 Provider',
+      'cfg.readonly.browser4_agent_sandbox': '沙箱后端',
+      'cfg.readonly.browser4_agent_workspace_isolation': '工作区隔离',
+      'cfg.readonly.browser4_agent_access': '默认访问级别',
       'cfg.readonly.data_dir': '数据目录',
       'cfg.readonly.java_version': 'Java 版本',
       'cfg.readonly.os': '操作系统',
+      'cfg.readonly.jvm_max_heap': 'JVM 最大堆',
+      'cfg.readonly.cpu_processors': 'CPU 核数',
+      'cfg.readonly.file_encoding': '默认字符编码',
       'cfg.runtime.configured': '配置文件值',
       'cfg.runtime.default': '内置默认值',
       'cfg.runtime.override': '当前覆盖值',
@@ -113,12 +131,30 @@ const boot = () => {
       'cfg.runtime.empty': 'This backend exposes no overridable configuration keys.',
       'cfg.readonly.title': 'Read-only configuration',
       'cfg.readonly.note': 'Current values of the backend process; shown for reference and cannot be edited here.',
+      'cfg.readonly.group.service': 'Service',
+      'cfg.readonly.group.browser': 'Browser',
+      'cfg.readonly.group.agent': 'Agent',
+      'cfg.readonly.group.storage': 'Storage',
+      'cfg.readonly.group.runtime': 'Runtime',
       'cfg.readonly.server_port': 'Server port',
+      'cfg.readonly.server_servlet_context_path': 'Context path',
+      'cfg.readonly.browser4_async_timeout_seconds': 'Async request timeout (s)',
+      'cfg.readonly.mcp_http_enabled': 'MCP over HTTP',
       'cfg.readonly.browser_display_mode': 'Browser display mode',
       'cfg.readonly.browser_profile_mode': 'Browser profile mode',
+      'cfg.readonly.browser_stealth_enabled': 'Stealth injection',
+      'cfg.readonly.browser_channels': 'Available browser channels',
+      'cfg.readonly.browser_behavior_stealth_provider': 'Effective stealth provider',
+      'cfg.readonly.browser_behavior_humanization_provider': 'Effective humanization provider',
+      'cfg.readonly.browser4_agent_sandbox': 'Sandbox backend',
+      'cfg.readonly.browser4_agent_workspace_isolation': 'Workspace isolation',
+      'cfg.readonly.browser4_agent_access': 'Default access preset',
       'cfg.readonly.data_dir': 'Data directory',
       'cfg.readonly.java_version': 'Java version',
       'cfg.readonly.os': 'Operating system',
+      'cfg.readonly.jvm_max_heap': 'JVM max heap',
+      'cfg.readonly.cpu_processors': 'CPU processors',
+      'cfg.readonly.file_encoding': 'Default file encoding',
       'cfg.runtime.configured': 'Configuration value',
       'cfg.runtime.default': 'Built-in default',
       'cfg.runtime.override': 'Current override',
@@ -360,17 +396,56 @@ const boot = () => {
     });
   }
 
+  /** Localize a key through [id], falling back to [fallback] when the dictionary has no entry. */
+  function i18nOrDefault(id, fallback) {
+    const dict = I18N[currentLang()] || I18N.zh;
+    return Object.prototype.hasOwnProperty.call(dict, id) ? dict[id] : fallback;
+  }
+
   /** Localize a read-only key reported by the backend; unknown keys stay verbatim. */
   function readonlyLabel(key) {
     const id = 'cfg.readonly.' + String(key || '').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-    const dict = I18N[currentLang()] || I18N.zh;
-    return Object.prototype.hasOwnProperty.call(dict, id) ? dict[id] : String(key || '');
+    return i18nOrDefault(id, String(key || ''));
   }
 
+  /** Read-only groups in display order; any group the backend adds later follows. */
+  const READONLY_GROUPS = ['service', 'browser', 'agent', 'storage', 'runtime'];
+
   function renderReadonly() {
-    const dl = $('readonlyInfo');
-    dl.replaceChildren();
-    state.readonly.forEach((item) => addRow(dl, readonlyLabel(item.key), text(item.value)));
+    const container = $('readonlyKeys');
+    container.replaceChildren();
+
+    const byGroup = new Map();
+    state.readonly.forEach((item) => {
+      const group = item.group || 'other';
+      if (!byGroup.has(group)) byGroup.set(group, []);
+      byGroup.get(group).push(item);
+    });
+
+    const order = READONLY_GROUPS.concat(
+      [...byGroup.keys()].filter((group) => !READONLY_GROUPS.includes(group))
+    );
+    order.forEach((group) => {
+      const items = byGroup.get(group);
+      if (!items) return;
+      const section = document.createElement('section');
+      section.className = 'config-group';
+      section.dataset.group = group;
+
+      const head = document.createElement('div');
+      head.className = 'group-head';
+      const title = document.createElement('h3');
+      title.textContent = i18nOrDefault('cfg.readonly.group.' + group, group);
+      head.appendChild(title);
+      section.appendChild(head);
+
+      const dl = document.createElement('dl');
+      dl.className = 'kv';
+      items.forEach((item) => addRow(dl, readonlyLabel(item.key), text(item.value)));
+      section.appendChild(dl);
+      container.appendChild(section);
+    });
+
     $('readonlyCard').classList.toggle('hidden', state.readonly.length === 0);
   }
 
