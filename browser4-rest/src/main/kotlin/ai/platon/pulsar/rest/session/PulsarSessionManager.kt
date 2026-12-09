@@ -809,6 +809,12 @@ class PulsarSessionManager(
      *   authorization for a visible side effect in a browser Browser4 does not
      *   own (`attach --create-tab`); the default is to refuse with
      *   [ToolErrorCode.ENDPOINT_NO_PAGE_TARGETS] and touch nothing.
+     * @param cdpFormat How a WebSocket [cdpEndpoint] is classified, from
+     *   `attach --cdp-format`: `auto` (default, infer from the path), `browser`
+     *   (drive it over the socket, path and query preserved) or `page` (reduce
+     *   to host:port and discover over HTTP). `browser` is what makes a hosted
+     *   provider's browser-level socket — `wss://provider/browser-run?token=…`,
+     *   no `/devtools/browser` path — attachable at all.
      * @return The created managed session with the external browser bound.
      * @throws AttachFailureException when the endpoint cannot host a session, or
      *   reports a browser family other than the requested channel's.
@@ -819,6 +825,7 @@ class PulsarSessionManager(
         capabilities: Map<String, String?>? = null,
         expectedChannel: String? = null,
         createTab: Boolean = false,
+        cdpFormat: String? = null,
     ): ManagedSession {
         require(cdpEndpoint != null || cdpPort != null) {
             "attach_browser requires either 'cdpEndpoint' (URL) or 'cdpPort' (number)"
@@ -827,17 +834,22 @@ class PulsarSessionManager(
         val normalizedCapabilities = normalizeCapabilities(capabilities = capabilities)
         val sessionId = normalizedCapabilities.getValue(SESSION_ID_CAPABILITY).toString()
 
+        // A browser-level WebSocket is a first-class endpoint: it is the only one
+        // Chrome's built-in remote debugging (chrome://inspect/#remote-debugging)
+        // publishes — that mode answers every /json* request with 404 — so it must
+        // be driven over the socket instead of probed over HTTP. The caller can
+        // also say so explicitly (`--cdp-format browser`), because a hosted
+        // provider's browser-level socket lives under its own route.
+        val format = normalizeCdpFormat(cdpFormat)
+        val browserWebSocketUrl = cdpEndpoint?.let { browserLevelWebSocketUrl(it, format) }
+
         val port = when {
             cdpPort != null -> cdpPort
+            browserWebSocketUrl != null -> webSocketPort(browserWebSocketUrl)
             cdpEndpoint != null -> parsePortFromEndpoint(cdpEndpoint)
             else -> throw IllegalArgumentException("No CDP endpoint or port provided")
         }
 
-        // A browser-level WebSocket is a first-class endpoint: it is the only one
-        // Chrome's built-in remote debugging (chrome://inspect/#remote-debugging)
-        // publishes — that mode answers every /json* request with 404 — so it must
-        // be driven over the socket instead of probed over HTTP.
-        val browserWebSocketUrl = cdpEndpoint?.let { browserLevelWebSocketUrl(it) }
         if (browserWebSocketUrl != null) {
             return createWebSocketAttachedSession(
                 sessionId = sessionId,
@@ -859,12 +871,19 @@ class PulsarSessionManager(
             ?: "http://127.0.0.1:$port"
         val verification = verifyCdpEndpoint(normalizedEndpoint)
         describeAttachFailure(normalizedEndpoint, verification, createTab = createTab)?.let { failure ->
+            // A WebSocket URL that was classified as page-level by its path is
+            // the one case where the failure is very likely our inference rather
+            // than the endpoint: name the flag that overrides it.
+            val hint = opaqueBrowserSocketHint(cdpEndpoint, format)
             // The code travels with the failure so the client branches on the
             // OBSERVED condition instead of inferring it from prose: "nothing is
             // listening" and "no page target" need different fixes, and neither
             // is a retryable browser rejection (which is what the generic CDP
             // rule inferred from the words "CDP endpoint").
-            throw AttachFailureException(failure, attachFailureCode(verification))
+            throw AttachFailureException(
+                if (hint == null) failure else "$failure. $hint",
+                attachFailureCode(verification)
+            )
         }
         // The requested channel vs the product that actually answered. Runs
         // before the session is created and before any driver exists, so a
@@ -1379,15 +1398,97 @@ class PulsarSessionManager(
          * are deliberately excluded: they carry a single tab and cannot answer
          * browser-level commands such as `Target.getTargets`. They keep going
          * through the HTTP-discovery path, which reuses their host:port.
+         *
+         * @param cdpFormat explicit classification (`attach --cdp-format`):
+         *   [CDP_FORMAT_BROWSER] drives any `ws(s)://` value over its socket —
+         *   which is how a hosted provider's browser-level socket under a
+         *   provider-specific path is attached — and [CDP_FORMAT_PAGE] forces
+         *   the HTTP-discovery path even when the path looks like a browser
+         *   socket. `null`/`auto` keeps the path heuristic.
          */
-        fun browserLevelWebSocketUrl(endpoint: String): String? {
+        fun browserLevelWebSocketUrl(endpoint: String, cdpFormat: String? = null): String? {
             val trimmed = endpoint.trim()
             if (!trimmed.startsWith("ws://") && !trimmed.startsWith("wss://")) return null
-            if (trimmed.contains("/devtools/browser")) return trimmed
-            // A bare root socket is browser-level too: engines such as lightpanda serve their
-            // whole CDP there (no /json paths, no /devtools/page sockets).
-            val path = runCatching { java.net.URI(trimmed).path }.getOrNull() ?: return null
-            return trimmed.takeIf { path.isEmpty() || path == "/" }
+            return when (normalizeCdpFormat(cdpFormat)) {
+                CDP_FORMAT_BROWSER -> trimmed
+                CDP_FORMAT_PAGE -> null
+                else -> {
+                    if (trimmed.contains("/devtools/browser")) return trimmed
+                    // A bare root socket is browser-level too: engines such as lightpanda serve
+                    // their whole CDP there (no /json paths, no /devtools/page sockets).
+                    val path = runCatching { java.net.URI(trimmed).path }.getOrNull() ?: return null
+                    trimmed.takeIf { path.isEmpty() || path == "/" }
+                }
+            }
+        }
+
+        /** `auto`: classify a WebSocket by its path. */
+        const val CDP_FORMAT_AUTO = "auto"
+
+        /** `browser`: drive the WebSocket itself as a browser-level socket. */
+        const val CDP_FORMAT_BROWSER = "browser"
+
+        /** `page`: reduce the WebSocket to host:port and discover over HTTP. */
+        const val CDP_FORMAT_PAGE = "page"
+
+        /**
+         * Normalize the `cdpFormat` argument (`attach --cdp-format`).
+         *
+         * A typo must not silently mean `auto`: the difference decides whether
+         * the caller's URL is driven or discarded, so an unknown word is an
+         * error that names the accepted ones.
+         */
+        fun normalizeCdpFormat(cdpFormat: String?): String {
+            val value = cdpFormat?.trim()?.lowercase().orEmpty()
+            if (value.isEmpty()) return CDP_FORMAT_AUTO
+            return when (value) {
+                CDP_FORMAT_AUTO, CDP_FORMAT_BROWSER, CDP_FORMAT_PAGE -> value
+                else -> throw IllegalArgumentException(
+                    "attach_browser: 'cdpFormat' must be one of " +
+                        "$CDP_FORMAT_AUTO, $CDP_FORMAT_BROWSER, $CDP_FORMAT_PAGE — received '$cdpFormat'"
+                )
+            }
+        }
+
+        /**
+         * The hint appended to a failed attach whose WebSocket URL was
+         * classified by path alone.
+         *
+         * Providers hand out browser-level sockets under their own routes
+         * (`wss://provider/browser-run?token=…`). Classified as page-level, such
+         * a URL is reduced to its host:port and probed over HTTP, so the attach
+         * times out with nothing pointing at the real cause.
+         *
+         * @return the hint, or `null` when the classification was explicit or
+         *   the URL is a Chrome route the heuristic knows
+         */
+        fun opaqueBrowserSocketHint(endpoint: String?, cdpFormat: String? = null): String? {
+            val trimmed = endpoint?.trim() ?: return null
+            if (normalizeCdpFormat(cdpFormat) != CDP_FORMAT_AUTO) return null
+            if (!trimmed.startsWith("ws://") && !trimmed.startsWith("wss://")) return null
+            // Already driven by the path heuristic (Chrome's route, or a bare root
+            // socket) — the classification is not the reason it failed.
+            if (browserLevelWebSocketUrl(trimmed, CDP_FORMAT_AUTO) != null) return null
+            return "The value was a WebSocket URL without Chrome's /devtools/browser/<id> path, so it " +
+                "was treated as a page-level socket and reduced to its host:port for HTTP " +
+                "discovery. If it is your provider's browser-level socket, attach over it " +
+                "explicitly with --cdp-format $CDP_FORMAT_BROWSER (attach_browser cdpFormat=" +
+                "$CDP_FORMAT_BROWSER)"
+        }
+
+        /**
+         * The port a browser-level WebSocket names, or its scheme default.
+         *
+         * A hosted endpoint can omit the port entirely (`wss://provider/browser-run`),
+         * and the port is only session bookkeeping here — the socket URL is what
+         * gets driven — so a missing port must not fail the attach.
+         */
+        fun webSocketPort(socketUrl: String): Int {
+            val trimmed = socketUrl.trim()
+            val uri = runCatching { URI(trimmed) }.getOrNull()
+            val explicit = uri?.port ?: -1
+            if (explicit > 0) return explicit
+            return if (trimmed.startsWith("wss://", ignoreCase = true)) 443 else 80
         }
 
         fun normalizeCdpEndpoint(endpoint: String, port: Int): String {
@@ -1402,16 +1503,16 @@ class PulsarSessionManager(
             return when {
                 trimmed.startsWith("http://") || trimmed.startsWith("https://") ->
                     trimmed.trimEnd('/')
-                trimmed.startsWith("ws://") -> {
-                    val withoutScheme = trimmed.removePrefix("ws://")
-                    val host = withoutScheme.substringBefore('/')
-                    "http://$host"
-                }
+                // A WebSocket endpoint's discovery URL shares its TLS setting: a
+                // `wss://` service was previously probed as `http://wss://…`
+                // (host "wss"), which only ever timed out.
+                trimmed.startsWith("ws://") -> "http://" + trimmed.removePrefix("ws://").substringBefore('/')
+                trimmed.startsWith("wss://") -> "https://" + trimmed.removePrefix("wss://").substringBefore('/')
                 else -> "http://$trimmed"
             }.let { base ->
                 // Ensure a port is present; ws/http endpoints may omit it.
                 val uri = URI(base)
-                if (uri.port > 0) base else "http://${uri.host ?: "127.0.0.1"}:$port"
+                if (uri.port > 0) base else "${uri.scheme ?: "http"}://${uri.host ?: "127.0.0.1"}:$port"
             }
         }
 

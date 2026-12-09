@@ -1412,11 +1412,15 @@ fn build_open_session_request(capabilities: Option<Value>, session_name: Option<
 /// for a concrete endpoint. The backend compares it with the product the
 /// endpoint reports and refuses a mismatch **before** binding anything, so a
 /// channel that resolves the other family leaves no session or claimed tab.
+///
+/// `cdp_format` carries an explicit `--cdp-format` choice; `None` omits the
+/// field so the backend keeps inferring the socket kind from the path.
 fn build_attach_browser_params(
     cdp_endpoint: &str,
     session_id: Option<&str>,
     channel: Option<&str>,
     create_tab: bool,
+    cdp_format: Option<CdpFormat>,
 ) -> Value {
     let requested = session_id
         .map(str::trim)
@@ -1431,6 +1435,11 @@ fn build_attach_browser_params(
     }
     if create_tab {
         params["createTab"] = json!(true);
+    }
+    // Only an explicit choice is sent: the default inference must keep working
+    // against a backend that does not know the field yet.
+    if let Some(format) = cdp_format {
+        params["cdpFormat"] = json!(format.as_str());
     }
     params
 }
@@ -2164,16 +2173,109 @@ async fn resolve_attached_session_id(
 // Attach command
 // ---------------------------------------------------------------------------
 
+/// How a `--cdp ws(s)://…` value is classified — `attach --cdp-format`.
+///
+/// The path alone cannot tell a hosted provider's browser-level socket from a
+/// page-level one: providers hand out browser-level sockets under their own
+/// routes (`wss://provider.example/browser-run?token=…`) instead of Chrome's
+/// `/devtools/browser/<uuid>`. [Browser] and [Page] let the caller state the
+/// answer instead of leaving it to the path heuristic in [Auto].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CdpFormat {
+    /// Infer from the path: `/devtools/browser/…` is a browser-level socket,
+    /// everything else is a host:port hint for `GET /json` discovery.
+    Auto,
+    /// Drive the value as a browser-level socket, verbatim — path and query
+    /// credential preserved.
+    Browser,
+    /// Treat it as a page-level socket: reduce to host:port and discover page
+    /// targets over `GET /json`.
+    Page,
+}
+
+impl CdpFormat {
+    /// Parse the `--cdp-format` value; anything but the three documented words
+    /// is refused so a typo cannot silently mean `auto`.
+    fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(CdpFormat::Auto),
+            "browser" => Ok(CdpFormat::Browser),
+            "page" => Ok(CdpFormat::Page),
+            other => Err(format!(
+                "Invalid --cdp-format: {other}\n\
+                 Accepted values: auto (infer from the URL path), browser (drive the WebSocket as a \
+                 browser-level socket, path and query preserved), page (reduce it to host:port and \
+                 discover pages over GET /json)."
+            )),
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            CdpFormat::Auto => "auto",
+            CdpFormat::Browser => "browser",
+            CdpFormat::Page => "page",
+        }
+    }
+}
+
+/// Whether `raw` is a WebSocket URL (the only input `--cdp-format` refines).
+fn is_ws_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed.starts_with("ws://") || trimmed.starts_with("wss://")
+}
+
+/// Whether a `ws(s)://` value must be driven over its own socket rather than
+/// reduced to host:port for HTTP discovery.
+fn drives_over_socket(raw: &str, format: CdpFormat) -> bool {
+    if !is_ws_url(raw) {
+        return false;
+    }
+    match format {
+        CdpFormat::Browser => true,
+        CdpFormat::Page => false,
+        CdpFormat::Auto => is_browser_level_ws_url(raw),
+    }
+}
+
+/// The hint appended to a failed CDP attach whose WebSocket URL was classified
+/// by path alone.
+///
+/// A hosted provider's browser-level socket usually lives under its own route
+/// (`wss://provider/browser-run?token=…`), which the path heuristic reads as a
+/// page-level socket: the URL is reduced to its host:port and probed over HTTP,
+/// so the attach fails with a timeout that says nothing about the real cause.
+/// Naming the flag turns that dead end into one command.
+fn opaque_browser_socket_hint(raw: Option<&str>, format: CdpFormat) -> Option<String> {
+    if format != CdpFormat::Auto {
+        return None;
+    }
+    let raw = raw?.trim();
+    if !is_ws_url(raw) || raw.contains("/devtools/") {
+        return None;
+    }
+    Some(format!(
+        "Hint: '{raw}' is a WebSocket URL without Chrome's /devtools/browser/<id> path, so it was \
+         treated as a page-level socket and reduced to its host:port for HTTP discovery. If it is \
+         your provider's browser-level socket, attach over it explicitly: \
+         browser4-cli attach --cdp '{raw}' --cdp-format browser"
+    ))
+}
+
 /// Resolve a `--cdp` argument value to a CDP HTTP endpoint URL.
 ///
 /// Accepts:
 /// - HTTP/HTTPS URL (passes through unchanged)
-/// - WebSocket URL (`ws://` / `wss://`) — extracts host:port as HTTP
+/// - WebSocket URL (`ws://` / `wss://`) — a browser-level socket passes through
+///   untouched; a page-level one extracts host:port as HTTP(S)
 /// - Bare port number (e.g. `"9222"`) — becomes `http://localhost:9222`
 /// - `host:port` (e.g. `"localhost:9222"`) — becomes `http://host:port`
 /// - Channel name (e.g. `"chrome"`, `"msedge"`) — resolved via process
 ///   scanning and port probing
-fn resolve_cdp_endpoint(raw: &str) -> Result<String, String> {
+///
+/// `format` decides how a WebSocket value is classified (see [CdpFormat]); it
+/// is what makes a hosted provider's opaque browser-level socket attachable.
+fn resolve_cdp_endpoint(raw: &str, format: CdpFormat) -> Result<String, String> {
     // Callers trim the `--cdp` value, but the resolver is total on its own too:
     // a padded URL must not fall through to the channel-name branch.
     let raw = raw.trim();
@@ -2188,21 +2290,23 @@ fn resolve_cdp_endpoint(raw: &str) -> Result<String, String> {
     // through untouched. Page-level sockets still reduce to their host:port,
     // where page targets are resolved over GET /json as before.
     if raw.starts_with("ws://") || raw.starts_with("wss://") {
-        if is_browser_level_ws_url(raw) {
-            return Ok(raw.trim().to_string());
+        if drives_over_socket(raw, format) {
+            return Ok(raw.to_string());
         }
-        // Strip the scheme prefix
-        let after_scheme = if raw.starts_with("ws://") {
-            raw.strip_prefix("ws://").unwrap()
+        // A `wss://` endpoint speaks TLS, so its discovery endpoint is `https://`.
+        // Mapping it to `http://` probed the plain-HTTP port of a TLS service and
+        // only ever timed out.
+        let (scheme, after_scheme) = if raw.starts_with("ws://") {
+            ("http", raw.strip_prefix("ws://").unwrap())
         } else {
-            raw.strip_prefix("wss://").unwrap()
+            ("https", raw.strip_prefix("wss://").unwrap())
         };
         // Strip path (everything after the first '/')
         let host_port = after_scheme.split('/').next().unwrap_or(after_scheme);
         if host_port.contains(':') {
-            return Ok(format!("http://{host_port}"));
+            return Ok(format!("{scheme}://{host_port}"));
         }
-        return Ok(format!("http://{host_port}:9222"));
+        return Ok(format!("{scheme}://{host_port}:9222"));
     }
 
     // Bare port number
@@ -3021,6 +3125,46 @@ fn validate_create_tab_flag(
     Ok(())
 }
 
+/// Reject `attach --cdp-format` where it cannot mean what it says.
+///
+/// The flag overrides how a WebSocket value is classified (`browser` = drive it
+/// over the socket, `page` = reduce it to host:port). It refines a WebSocket
+/// `--cdp` value only: a channel name, an `http(s)://` endpoint and a bare port
+/// are already unambiguous, and the extension transport has no CDP socket at
+/// all — accepting the flag there would look like it changed something.
+fn validate_cdp_format_flag(
+    cdp_format: Option<CdpFormat>,
+    cdp_raw: Option<&str>,
+    ext_raw: Option<&str>,
+) -> Result<(), String> {
+    let Some(format) = cdp_format else {
+        return Ok(());
+    };
+    if ext_raw.is_some() {
+        return Err(
+            "--cdp-format applies to --cdp only: the extension transport is not a CDP socket, so \
+             there is nothing to classify."
+                .to_string(),
+        );
+    }
+    let Some(raw) = cdp_raw else {
+        return Err(
+            "--cdp-format requires --cdp <ws-url>: it only says how a WebSocket endpoint is \
+             classified."
+                .to_string(),
+        );
+    };
+    if !is_ws_url(raw) {
+        return Err(format!(
+            "--cdp-format {} applies to a WebSocket endpoint only (got --cdp {raw}).\n\
+             A channel name, an http(s):// endpoint and a bare port are already unambiguous — drop \
+             --cdp-format, or pass the provider's ws:// / wss:// URL instead.",
+            format.as_str()
+        ));
+    }
+    Ok(())
+}
+
 /// `attach --list`: enumerate the local browsers started with
 /// `--remote-debugging-port`.
 ///
@@ -3031,7 +3175,7 @@ fn validate_create_tab_flag(
 fn handle_attach_list(parsed_args: &HashMap<String, Value>) -> Result<(), String> {
     // `--list` describes the machine, not a connection: silently ignoring a
     // transport flag next to it would be the very confusion this command fixes.
-    for flag in ["cdp", "endpoint", "extension"] {
+    for flag in ["cdp", "endpoint", "extension", "cdp-format"] {
         if parsed_args.get(flag).is_some() {
             return Err(format!(
                 "attach --list does not combine with --{flag}: it only enumerates the local \
@@ -3157,6 +3301,15 @@ async fn handle_attach(
         .and_then(|value| value.as_bool())
         .unwrap_or(false);
 
+    // --cdp-format: the caller's explicit classification of a WebSocket --cdp
+    // value. Needed because the path heuristic cannot tell a hosted provider's
+    // browser-level socket (`wss://provider/browser-run?token=…`) from a
+    // page-level one; without it such a URL was reduced to its host:port and
+    // probed over HTTP, which only ever timed out.
+    let cdp_format: Option<CdpFormat> = attach_option_value(parsed_args, "cdp-format")
+        .map(|raw| CdpFormat::parse(&raw))
+        .transpose()?;
+
     // The channel explicitly named by `--extension <channel>` (bare
     // `--extension` names none). Validated right here so a typo cannot silently
     // behave like a chrome request.
@@ -3194,6 +3347,8 @@ async fn handle_attach(
     // alone only switches servers — accepting the flag there would look like it
     // did something.
     validate_create_tab_flag(create_tab, cdp_raw, ext_raw.as_deref())?;
+
+    validate_cdp_format_flag(cdp_format, cdp_raw, ext_raw.as_deref())?;
 
     let effective_base_url = if let Some(endpoint) = endpoint_override {
         if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
@@ -3571,8 +3726,9 @@ async fn handle_attach(
     // Resolve the CDP endpoint — channel-name resolution uses blocking I/O
     // (process scanning, port probing via reqwest::blocking) and must run
     // outside the tokio async context to avoid runtime-drop panics.
+    let effective_format = cdp_format.unwrap_or(CdpFormat::Auto);
     let cdp_endpoint = if let Some(raw) = cdp_raw {
-        if is_browser_level_ws_url(raw) {
+        if drives_over_socket(raw, effective_format) {
             cli_println!(
                 "Attaching over the browser-level WebSocket: page targets are discovered with \
                  Target.getTargets on that socket (no /json discovery needed)."
@@ -3580,7 +3736,7 @@ async fn handle_attach(
         }
         let raw_owned = raw.to_string();
         let resolved = tokio::task::spawn_blocking(move || {
-            let endpoint = resolve_cdp_endpoint(&raw_owned)?;
+            let endpoint = resolve_cdp_endpoint(&raw_owned, effective_format)?;
             // A bare port normally means HTTP discovery. Chrome's built-in
             // remote debugging publishes only a browser-level socket and 404s on
             // `/json`, so upgrade that case to the socket instead of leaving the
@@ -3665,9 +3821,21 @@ async fn handle_attach(
         Some(requested_session_id),
         requested_cdp_channel.as_deref(),
         create_tab,
+        // Only a user-chosen format is forwarded; "auto" stays implicit so an
+        // older backend keeps its own inference.
+        cdp_format.filter(|format| *format != CdpFormat::Auto),
     );
 
-    let result = call_tool(client, &effective_base_url, "attach_browser", attach_params).await?;
+    let result = match call_tool(client, &effective_base_url, "attach_browser", attach_params).await
+    {
+        Ok(result) => result,
+        Err(error) => {
+            return Err(match opaque_browser_socket_hint(cdp_raw, effective_format) {
+                Some(hint) => format!("{error}\n{hint}"),
+                None => error,
+            })
+        }
+    };
 
     // Extract session ID from the response
     let (session_id, browser_name, browser_version, browser_family, created_tab) =
@@ -40666,11 +40834,11 @@ mod tests {
     #[test]
     fn resolve_cdp_endpoint_http_url_passes_through() {
         assert_eq!(
-            resolve_cdp_endpoint("http://localhost:9222").unwrap(),
+            resolve_cdp_endpoint("http://localhost:9222", CdpFormat::Auto).unwrap(),
             "http://localhost:9222"
         );
         assert_eq!(
-            resolve_cdp_endpoint("https://browser.example.com:9222").unwrap(),
+            resolve_cdp_endpoint("https://browser.example.com:9222", CdpFormat::Auto).unwrap(),
             "https://browser.example.com:9222"
         );
     }
@@ -40680,12 +40848,48 @@ mod tests {
         // A browser-level socket is attachable as-is: it is the only endpoint
         // Chrome's built-in remote debugging publishes.
         assert_eq!(
-            resolve_cdp_endpoint("ws://localhost:9222/devtools/browser/d7504e91-bbf6").unwrap(),
+            resolve_cdp_endpoint(
+                "ws://localhost:9222/devtools/browser/d7504e91-bbf6",
+                CdpFormat::Auto
+            )
+            .unwrap(),
             "ws://localhost:9222/devtools/browser/d7504e91-bbf6"
         );
         assert_eq!(
-            resolve_cdp_endpoint("  wss://cloud.example.com/devtools/browser/x  ").unwrap(),
+            resolve_cdp_endpoint("  wss://cloud.example.com/devtools/browser/x  ", CdpFormat::Auto)
+                .unwrap(),
             "wss://cloud.example.com/devtools/browser/x"
+        );
+    }
+
+    #[test]
+    fn resolve_cdp_endpoint_explicit_browser_format_keeps_an_opaque_provider_path() {
+        // A hosted provider exposes its browser-level socket under its own route
+        // and carries the credential in the query string. Classified by path it
+        // would be reduced to `https://host:9443`, i.e. probed as an HTTP
+        // endpoint that nothing answers — the reported timeout.
+        let opaque = "wss://browser.cloud.example.com:9443/browser-run?browser=kitesurf&token=abc";
+        assert_eq!(
+            resolve_cdp_endpoint(opaque, CdpFormat::Browser).unwrap(),
+            opaque
+        );
+        // …and the same value under the default inference is a host:port hint.
+        assert_eq!(
+            resolve_cdp_endpoint(opaque, CdpFormat::Auto).unwrap(),
+            "https://browser.cloud.example.com:9443"
+        );
+    }
+
+    #[test]
+    fn resolve_cdp_endpoint_explicit_page_format_overrides_a_browser_path() {
+        // The caller's word wins even when the path looks like a browser socket.
+        assert_eq!(
+            resolve_cdp_endpoint(
+                "ws://localhost:9222/devtools/browser/x",
+                CdpFormat::Page
+            )
+            .unwrap(),
+            "http://localhost:9222"
         );
     }
 
@@ -40694,24 +40898,26 @@ mod tests {
         // A page-level socket carries one tab and still goes through the
         // HTTP-discovery path, which reuses its host:port.
         assert_eq!(
-            resolve_cdp_endpoint("ws://localhost:9222/devtools/page/ABC").unwrap(),
+            resolve_cdp_endpoint("ws://localhost:9222/devtools/page/ABC", CdpFormat::Auto).unwrap(),
             "http://localhost:9222"
         );
         assert_eq!(
-            resolve_cdp_endpoint("ws://127.0.0.1:9223").unwrap(),
+            resolve_cdp_endpoint("ws://127.0.0.1:9223", CdpFormat::Auto).unwrap(),
             "http://127.0.0.1:9223"
         );
     }
 
     #[test]
-    fn resolve_cdp_endpoint_wss_url_converts_to_http() {
+    fn resolve_cdp_endpoint_wss_url_converts_to_https() {
+        // A `wss://` endpoint speaks TLS: its discovery endpoint is `https://`.
+        // Mapping it to `http://` probed the plain-HTTP port of a TLS service.
         assert_eq!(
-            resolve_cdp_endpoint("wss://localhost:9222").unwrap(),
-            "http://localhost:9222"
+            resolve_cdp_endpoint("wss://localhost:9443", CdpFormat::Auto).unwrap(),
+            "https://localhost:9443"
         );
         // ws without explicit port defaults to 9222
         assert_eq!(
-            resolve_cdp_endpoint("ws://localhost").unwrap(),
+            resolve_cdp_endpoint("ws://localhost", CdpFormat::Auto).unwrap(),
             "http://localhost:9222"
         );
     }
@@ -40719,11 +40925,11 @@ mod tests {
     #[test]
     fn resolve_cdp_endpoint_bare_port() {
         assert_eq!(
-            resolve_cdp_endpoint("9222").unwrap(),
+            resolve_cdp_endpoint("9222", CdpFormat::Auto).unwrap(),
             "http://localhost:9222"
         );
         assert_eq!(
-            resolve_cdp_endpoint("9223").unwrap(),
+            resolve_cdp_endpoint("9223", CdpFormat::Auto).unwrap(),
             "http://localhost:9223"
         );
     }
@@ -40731,18 +40937,56 @@ mod tests {
     #[test]
     fn resolve_cdp_endpoint_host_port() {
         assert_eq!(
-            resolve_cdp_endpoint("localhost:9222").unwrap(),
+            resolve_cdp_endpoint("localhost:9222", CdpFormat::Auto).unwrap(),
             "http://localhost:9222"
         );
         assert_eq!(
-            resolve_cdp_endpoint("192.168.1.5:9222").unwrap(),
+            resolve_cdp_endpoint("192.168.1.5:9222", CdpFormat::Auto).unwrap(),
             "http://192.168.1.5:9222"
         );
     }
 
     #[test]
     fn resolve_cdp_endpoint_invalid_port() {
-        assert!(resolve_cdp_endpoint("99999").is_err());
+        assert!(resolve_cdp_endpoint("99999", CdpFormat::Auto).is_err());
+    }
+
+    #[test]
+    fn cdp_format_parses_only_the_documented_words() {
+        assert_eq!(CdpFormat::parse("auto").unwrap(), CdpFormat::Auto);
+        assert_eq!(CdpFormat::parse(" BROWSER ").unwrap(), CdpFormat::Browser);
+        assert_eq!(CdpFormat::parse("Page").unwrap(), CdpFormat::Page);
+        let error = CdpFormat::parse("socket").unwrap_err();
+        assert!(
+            error.contains("Invalid --cdp-format: socket") && error.contains("browser"),
+            "a typo must be refused with the accepted values, got: {error}"
+        );
+    }
+
+    #[test]
+    fn opaque_browser_socket_hint_only_fires_for_an_unclassified_ws_url() {
+        let opaque = "wss://provider.example.com/browser-run?token=abc";
+        let hint = opaque_browser_socket_hint(Some(opaque), CdpFormat::Auto)
+            .expect("an opaque ws URL under auto classification needs the hint");
+        assert!(hint.contains("--cdp-format browser"), "got: {hint}");
+
+        // Chrome's own route is classified correctly already.
+        assert_eq!(
+            opaque_browser_socket_hint(
+                Some("ws://127.0.0.1:9222/devtools/browser/x"),
+                CdpFormat::Auto
+            ),
+            None
+        );
+        // An explicit decision has nothing to hint about.
+        assert_eq!(opaque_browser_socket_hint(Some(opaque), CdpFormat::Browser), None);
+        assert_eq!(opaque_browser_socket_hint(Some(opaque), CdpFormat::Page), None);
+        // Non-WebSocket inputs never reach the classification branch.
+        assert_eq!(
+            opaque_browser_socket_hint(Some("http://localhost:9222"), CdpFormat::Auto),
+            None
+        );
+        assert_eq!(opaque_browser_socket_hint(None, CdpFormat::Auto), None);
     }
 
     // -----------------------------------------------------------------------
@@ -42468,8 +42712,9 @@ mod tests {
     fn build_attach_browser_params_threads_named_session_id() {
         // Two named attaches must carry distinct session ids so the backend gives
         // them distinct sessions instead of one shared DEFAULT slot.
-        let good = build_attach_browser_params("http://127.0.0.1:2512", Some("good"), None, false);
-        let ch = build_attach_browser_params("http://127.0.0.1:1576", Some("ch"), None, false);
+        let good =
+            build_attach_browser_params("http://127.0.0.1:2512", Some("good"), None, false, None);
+        let ch = build_attach_browser_params("http://127.0.0.1:1576", Some("ch"), None, false, None);
         assert_eq!(good["cdpEndpoint"], json!("http://127.0.0.1:2512"));
         assert_eq!(good["sessionId"], json!("good"));
         assert_eq!(ch["sessionId"], json!("ch"));
@@ -42478,11 +42723,12 @@ mod tests {
 
     #[test]
     fn build_attach_browser_params_defaults_to_default_session_id() {
-        let params = build_attach_browser_params("http://127.0.0.1:9222", None, None, false);
+        let params = build_attach_browser_params("http://127.0.0.1:9222", None, None, false, None);
         assert_eq!(params["sessionId"], json!("default"));
 
         // Blank/whitespace names must not create an oddly-named session.
-        let blank = build_attach_browser_params("http://127.0.0.1:9222", Some("   "), None, false);
+        let blank =
+            build_attach_browser_params("http://127.0.0.1:9222", Some("   "), None, false, None);
         assert_eq!(blank["sessionId"], json!("default"));
     }
 
@@ -42497,18 +42743,22 @@ mod tests {
             Some("work"),
             Some("msedge"),
             false,
+            None,
         );
         assert_eq!(channel["channel"], json!("msedge"));
         assert_eq!(channel["cdpEndpoint"], json!("http://127.0.0.1:9222"));
         assert_eq!(channel["sessionId"], json!("work"));
 
-        let explicit = build_attach_browser_params("http://127.0.0.1:9222", None, None, false);
+        let explicit =
+            build_attach_browser_params("http://127.0.0.1:9222", None, None, false, None);
         assert!(explicit.get("channel").is_none());
 
         // A padded channel is sent trimmed; a blank one is omitted entirely.
-        let padded = build_attach_browser_params("http://127.0.0.1:9222", None, Some(" edge "), false);
+        let padded =
+            build_attach_browser_params("http://127.0.0.1:9222", None, Some(" edge "), false, None);
         assert_eq!(padded["channel"], json!("edge"));
-        let blank = build_attach_browser_params("http://127.0.0.1:9222", None, Some("  "), false);
+        let blank =
+            build_attach_browser_params("http://127.0.0.1:9222", None, Some("  "), false, None);
         assert!(blank.get("channel").is_none());
     }
 
@@ -42516,12 +42766,34 @@ mod tests {
     fn build_attach_browser_params_threads_create_tab_only_when_requested() {
         // `--create-tab` is the explicit authorization to open the first page
         // tab; an attach that did not pass it must not gain that ability.
-        let with_flag = build_attach_browser_params("http://127.0.0.1:9222", None, None, true);
+        let with_flag =
+            build_attach_browser_params("http://127.0.0.1:9222", None, None, true, None);
         assert_eq!(with_flag["createTab"], json!(true));
         assert_eq!(with_flag["cdpEndpoint"], json!("http://127.0.0.1:9222"));
 
-        let without = build_attach_browser_params("http://127.0.0.1:9222", None, None, false);
+        let without =
+            build_attach_browser_params("http://127.0.0.1:9222", None, None, false, None);
         assert!(without.get("createTab").is_none());
+    }
+
+    #[test]
+    fn build_attach_browser_params_threads_an_explicit_cdp_format() {
+        // The backend needs the caller's classification: it cannot tell a hosted
+        // provider's browser-level socket from a page-level one by path either.
+        let browser = build_attach_browser_params(
+            "wss://provider.example.com/browser-run?token=abc",
+            None,
+            None,
+            false,
+            Some(CdpFormat::Browser),
+        );
+        assert_eq!(browser["cdpFormat"], json!("browser"));
+
+        // The default inference is not sent at all, so an older backend keeps
+        // working exactly as before.
+        let auto =
+            build_attach_browser_params("http://127.0.0.1:9222", None, None, false, None);
+        assert!(auto.get("cdpFormat").is_none());
     }
 
     #[test]

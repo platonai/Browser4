@@ -946,6 +946,12 @@ pub fn all_commands() -> Vec<CommandDef> {
                     short: None,
                 },
                 OptionDef {
+                    name: "cdp-format",
+                    description: "How a WebSocket --cdp value is classified: auto (default, infer from the path), browser (drive it as a browser-level socket with its path and query preserved) or page (reduce it to host:port and discover pages over GET /json). Use browser for a hosted provider whose browser-level socket is not under /devtools/browser/<id>",
+                    is_bool: false,
+                    short: None,
+                },
+                OptionDef {
                     name: "endpoint",
                     description: "Remote Browser4 server endpoint URL (e.g. http://browser4-server:18182). Alone, switches the CLI to that server; cannot be combined with --extension, and a channel name is refused unless the endpoint is loopback",
                     is_bool: false,
@@ -11538,6 +11544,26 @@ mod tests {
         assert!(option.is_bool, "--create-tab takes no value");
         assert!(
             option.description.contains("no page target"),
+            "the option must explain when it applies: {}",
+            option.description
+        );
+    }
+
+    #[test]
+    fn test_attach_command_has_cdp_format_option() {
+        // `--cdp-format` overrides the WebSocket classification. Without a
+        // declared option the parser would treat `--cdp-format browser` as a
+        // stray flag and the opaque provider socket would be probed over HTTP.
+        let cmds = commands_map();
+        let cmd = cmds.get("attach").unwrap();
+        let option = cmd
+            .options
+            .iter()
+            .find(|o| o.key() == "cdp-format")
+            .expect("attach should have a --cdp-format option");
+        assert!(!option.is_bool, "--cdp-format takes a value");
+        assert!(
+            option.description.contains("/devtools/browser"),
             "the option must explain when it applies: {}",
             option.description
         );

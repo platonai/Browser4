@@ -374,6 +374,23 @@ Also accepts WebSocket URLs (`ws://localhost:9222/devtools/...`), bare ports (`-
 > over that socket (pages are discovered with `Target.getTargets`), which is what Chrome's built-in
 > remote debugging publishes. A *page-level* socket (`ws://…/devtools/page/<id>`) carries a single
 > tab and is treated as a host:port hint: page targets are resolved there over `GET /json`.
+>
+> **A provider socket under a nonstandard path needs `--cdp-format browser`.** The classification
+> above is a path heuristic: a hosted provider exposes its browser-level socket under its own route,
+> e.g. `wss://provider.example.com/browser-run?token=…`, which has no `/devtools/browser` segment.
+> Classified by path it would be reduced to `https://provider.example.com` and probed over `GET
+> /json`, so the attach times out with `ENDPOINT_UNREACHABLE` even though the socket is fine. State
+> the answer instead of leaving it to the path:
+>
+> ```bash
+> browser4-cli attach --cdp 'wss://provider.example.com/browser-run?token=…' --cdp-format browser
+> ```
+>
+> `--cdp-format` accepts `auto` (default; infer from the path), `browser` (drive the WebSocket as a
+> browser-level socket — path and query credential preserved) and `page` (reduce it to host:port and
+> discover pages over `GET /json`, which is what a page-level socket needs). It applies to a `ws://`
+> / `wss://` `--cdp` value only; a channel name, an `http(s)://` endpoint and a bare port are already
+> unambiguous. A `wss://` endpoint's HTTP fallback is `https://`, never `http://`.
 
 ### 3. Attach to a Remote Browser4 Server
 

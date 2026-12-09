@@ -2858,6 +2858,11 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
                 .to_string(),
         );
         lines.push(wrap_text(
+            "  - --cdp-format browser|page|auto overrides how a WebSocket --cdp value is classified when its path does not look like Chrome's. A hosted provider hands out a browser-level socket under its own route (wss://provider/browser-run?token=...); by path it is read as a page-level socket and reduced to its host:port, so the attach times out. --cdp-format browser drives that URL verbatim, path and query preserved (the backend receives cdpFormat=browser).",
+            "  ",
+            4,
+        ));
+        lines.push(wrap_text(
             "- For chrome://inspect/#remote-debugging mode, attach --extension is the supported path; a channel name reaches it only while the published port is live.",
             "  ",
             4,
@@ -2954,6 +2959,9 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
         lines.push("  #   Error: [ENDPOINT_NO_PAGE_TARGETS] attach_browser failed: ... has no page target".to_string());
         lines.push("  #   Fix: open a tab in that browser, or let Browser4 open one:".to_string());
         lines.push("  browser4-cli attach --cdp http://localhost:9222 --create-tab".to_string());
+        lines.push(String::new());
+        lines.push("  # A hosted provider's browser-level socket (no /devtools/browser path)".to_string());
+        lines.push("  browser4-cli attach --cdp 'wss://provider/browser-run?token=...' --cdp-format browser".to_string());
     }
 
     if cmd.name == "open" {
