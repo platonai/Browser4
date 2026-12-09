@@ -360,7 +360,8 @@ Also accessible via: `close`, `close all`, or `kill all`. The swarm session is i
 | `--sql <query>` | `swarm query` | X-SQL query template; `@file` reads from file |
 | `--seed-file <file>` | `swarm query` / `swarm submit` | Read target URLs from a file |
 | `--refresh` | `swarm query` | Re-fetch pages instead of reusing the cache |
-| `--wait` | `swarm query` | Block until all submitted jobs complete |
+| `--wait` | `swarm query` / `swarm submit` | Block until all submitted jobs complete |
+| `--wait-timeout <secs>` | `swarm query` / `swarm submit` | Max seconds to block with `--wait` (default: 300). Jobs keep running server-side after a timeout |
 
 ## Task Lifecycle States
 

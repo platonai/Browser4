@@ -4747,6 +4747,7 @@ pub fn all_commands() -> Vec<CommandDef> {
                 OptionDef { name: "load-options <opts>", description: "Extra LoadOptions appended verbatim (e.g. --load-options \"-requireNotBlank '#productTitle' -nMaxRetry 3 -expires 1d\"): page quality gates, cache freshness and retry control", is_bool: false, short: None },
                 OptionDef { name: "batch-id <id>", description: "Batch id stamped on every task of this submission (generated when omitted). Track the submission later with `swarm list --batch <id>`", is_bool: false, short: None },
                 OptionDef { name: "wait", description: "Block until all submitted jobs complete", is_bool: true, short: None },
+                OptionDef { name: "wait-timeout <secs>", description: "Max seconds to block with --wait (default: 300). Jobs keep running server-side after a timeout", is_bool: false, short: None },
             ],
             e2e_coverage: E2eCoverage::Tested,
             tool_name_fn: |_| "swarm_submit".to_string(),
@@ -4762,6 +4763,11 @@ pub fn all_commands() -> Vec<CommandDef> {
                 if let Some(v) = get_opt_str(args, "load-options") { p["loadOptions"] = json!(v); }
                 if let Some(v) = get_opt_str(args, "batch-id") { p["batchId"] = json!(v); }
                 if let Some(b) = get_bool(args, "wait") { p["wait"] = json!(b); }
+                if let Some(v) = get_opt_str(args, "wait-timeout") {
+                    if let Ok(secs) = v.parse::<u64>() {
+                        p["waitTimeout"] = json!(secs);
+                    }
+                }
                 p
             },
         },
@@ -4783,6 +4789,7 @@ pub fn all_commands() -> Vec<CommandDef> {
                 OptionDef { name: "load-options <opts>", description: "Extra LoadOptions appended verbatim (e.g. --load-options \"-requireNotBlank '#productTitle' -nMaxRetry 3 -expires 1d\"): page quality gates, cache freshness and retry control", is_bool: false, short: None },
                 OptionDef { name: "batch-id <id>", description: "Batch id stamped on every task of this submission (generated when omitted). Track the submission later with `swarm list --batch <id>`", is_bool: false, short: None },
                 OptionDef { name: "wait", description: "Block until all submitted jobs complete", is_bool: true, short: None },
+                OptionDef { name: "wait-timeout <secs>", description: "Max seconds to block with --wait (default: 300). Jobs keep running server-side after a timeout", is_bool: false, short: None },
             ],
             e2e_coverage: E2eCoverage::Excluded,
             tool_name_fn: |_| "swarm_query".to_string(),
@@ -4801,6 +4808,11 @@ pub fn all_commands() -> Vec<CommandDef> {
                 if let Some(v) = get_opt_str(args, "load-options") { p["loadOptions"] = json!(v); }
                 if let Some(v) = get_opt_str(args, "batch-id") { p["batchId"] = json!(v); }
                 if let Some(b) = get_bool(args, "wait") { p["wait"] = json!(b); }
+                if let Some(v) = get_opt_str(args, "wait-timeout") {
+                    if let Ok(secs) = v.parse::<u64>() {
+                        p["waitTimeout"] = json!(secs);
+                    }
+                }
                 p
             },
         },

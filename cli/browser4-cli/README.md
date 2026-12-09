@@ -281,7 +281,7 @@ extensions) are also possible via `open --profile` or PROTOTYPE mode. See
 | Command | Description |
 |---|---|
 | `swarm create` | Create a swarm scrape session with parallel browser contexts |
-| `swarm submit [url]` | Submit URL(s) or X-SQL payloads as scrape jobs (`--seed-file`, `--load-options`, `--batch-id`, `--wait`) |
+| `swarm submit [url]` | Submit URL(s) or X-SQL payloads as scrape jobs (`--seed-file`, `--load-options`, `--batch-id`, `--wait`, `--wait-timeout`) |
 | `swarm query <url>` | Submit an X-SQL query to extract structured data from a loaded webpage |
 | `swarm status <id>` | Check the status of a scrape job |
 | `swarm result <id>` | Get the result of a completed scrape job |

@@ -18887,7 +18887,9 @@ async fn handle_swarm_submit(
             })
             .collect();
         if !task_ids.is_empty() {
-            unsuccessful = swarm_wait_for_jobs(client, base_url, &task_ids, Some(&batch_id)).await?;
+            unsuccessful = swarm_wait_for_jobs(
+                client, base_url, &task_ids, Some(&batch_id), resolve_swarm_wait_timeout(tool_params),
+            ).await?;
         }
     }
 
@@ -19060,7 +19062,9 @@ async fn handle_swarm_query(
             })
             .collect();
         if !task_ids.is_empty() {
-            unsuccessful = swarm_wait_for_jobs(client, base_url, &task_ids, Some(&batch_id)).await?;
+            unsuccessful = swarm_wait_for_jobs(
+                client, base_url, &task_ids, Some(&batch_id), resolve_swarm_wait_timeout(tool_params),
+            ).await?;
         }
     } else {
         // Without --wait, jobs are submitted asynchronously. The user needs
@@ -20135,6 +20139,7 @@ async fn swarm_wait_for_jobs(
     base_url: &str,
     task_ids: &[String],
     batch_id: Option<&str>,
+    max_wait: std::time::Duration,
 ) -> Result<usize, String> {
     let total = task_ids.len();
     match batch_id {
@@ -20146,7 +20151,6 @@ async fn swarm_wait_for_jobs(
     }
 
     let poll_interval = std::time::Duration::from_secs(2);
-    let max_wait = std::time::Duration::from_secs(300); // 5-minute timeout
     let start = std::time::Instant::now();
 
     let mut completed = vec![false; total];
@@ -20154,15 +20158,17 @@ async fn swarm_wait_for_jobs(
     let mut last_report = start;
 
     loop {
-        let mut all_done = true;
         // Prefer the batch endpoint: one request reports every task of the batch
         // instead of N status calls per poll (a 100-URL batch used to make 100
-        // requests every 2 seconds).  Falls back to per-task polling when the
-        // batch id is unknown or the backend has no batch endpoint.
+        // requests every 2 seconds).  When it reports every one of our task ids,
+        // the per-task loop below is skipped entirely; it is only the fallback
+        // for batches the backend does not know (or has already evicted).
+        let mut batch_covered_all = false;
         if let Some(batch_id) = batch_id {
             if let Ok(payload) = get_swarm_batch_status(client, base_url, batch_id).await {
                 if let Ok(parsed) = serde_json::from_str::<Value>(&payload) {
                     if let Some(rows) = parsed.get("tasks").and_then(|v| v.as_array()) {
+                        let mut covered = 0;
                         for row in rows {
                             let Some(id) = row.get("id").and_then(|v| v.as_str()) else {
                                 continue;
@@ -20170,6 +20176,7 @@ async fn swarm_wait_for_jobs(
                             let Some(idx) = task_ids.iter().position(|t| t == id) else {
                                 continue;
                             };
+                            covered += 1;
                             if completed[idx] {
                                 continue;
                             }
@@ -20197,51 +20204,50 @@ async fn swarm_wait_for_jobs(
                                 };
                             }
                         }
+                        batch_covered_all = covered == total;
                     }
                 }
             }
         }
 
-        for (i, id) in task_ids.iter().enumerate() {
-            if completed[i] {
-                continue;
-            }
-            match get_swarm_status(client, base_url, id).await {
-                Ok(result) => {
-                    let parsed: Value = serde_json::from_str(&result).unwrap_or_default();
-                    // Terminal means the backend says so (isDone), or the task
-                    // reported an error status: a 200 statusCode is emitted when
-                    // the page's query starts, not when the task finishes.
-                    let status_code = parsed
-                        .get("statusCode")
-                        .and_then(|v| v.as_i64())
-                        .unwrap_or(0);
-                    if swarm_task_terminal(&parsed) {
-                        completed[i] = true;
-                        outcomes[i] = if status_code == 200 {
-                            TaskOutcome::Succeeded
-                        } else {
-                            TaskOutcome::Failed {
-                                code: status_code,
-                                message: parsed
-                                    .get("message")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
-                                    .to_string(),
-                            }
-                        };
-                    } else {
-                        all_done = false;
-                    }
+        if !batch_covered_all {
+            for (i, id) in task_ids.iter().enumerate() {
+                if completed[i] {
+                    continue;
                 }
-                Err(_) => {
+                match get_swarm_status(client, base_url, id).await {
+                    Ok(result) => {
+                        let parsed: Value = serde_json::from_str(&result).unwrap_or_default();
+                        // Terminal means the backend says so (isDone), or the task
+                        // reported an error status: a 200 statusCode is emitted when
+                        // the page's query starts, not when the task finishes.
+                        let status_code = parsed
+                            .get("statusCode")
+                            .and_then(|v| v.as_i64())
+                            .unwrap_or(0);
+                        if swarm_task_terminal(&parsed) {
+                            completed[i] = true;
+                            outcomes[i] = if status_code == 200 {
+                                TaskOutcome::Succeeded
+                            } else {
+                                TaskOutcome::Failed {
+                                    code: status_code,
+                                    message: parsed
+                                        .get("message")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("")
+                                        .to_string(),
+                                }
+                            };
+                        }
+                    }
                     // Keep waiting on transient errors
-                    all_done = false;
+                    Err(_) => {}
                 }
             }
         }
 
-        if all_done {
+        if completed.iter().all(|&done| done) {
             return report_swarm_wait_outcome(task_ids, &outcomes, start, total, batch_id);
         }
 
@@ -20311,6 +20317,26 @@ fn warn_on_hash_in_load_options(opts: &str) {
              Use an attribute selector instead, e.g. -requireNotBlank \"[id=productTitle]\"."
         );
     }
+}
+
+/// Resolve the `--wait` time budget for `swarm submit` / `swarm query`.
+///
+/// `--wait-timeout <secs>` wins, then `BROWSER4_CLI_SWARM_WAIT_TIMEOUT_SECS`,
+/// then the 300s default (the cap this command always had).  A swarm batch can
+/// legitimately take much longer than five minutes — one fetch per tab, several
+/// minutes per page — so scripts need a way to wait for the whole queue instead
+/// of silently getting a "still pending" exit code.
+fn resolve_swarm_wait_timeout(tool_params: &Value) -> std::time::Duration {
+    let secs = tool_params
+        .get("waitTimeout")
+        .and_then(|v| v.as_u64())
+        .or_else(|| {
+            std::env::var("BROWSER4_CLI_SWARM_WAIT_TIMEOUT_SECS")
+                .ok()
+                .and_then(|raw| raw.trim().parse::<u64>().ok())
+        })
+        .unwrap_or(300);
+    std::time::Duration::from_secs(secs)
 }
 
 /// Resolve the batch id for one `swarm submit` / `swarm query` invocation.
@@ -52641,7 +52667,8 @@ linkGroups:
         let base_url = "http://127.0.0.1:1"; // unused since list is empty
         let task_ids: Vec<String> = vec![];
 
-        let result = swarm_wait_for_jobs(&client, base_url, &task_ids, None).await;
+        let result =
+            swarm_wait_for_jobs(&client, base_url, &task_ids, None, std::time::Duration::from_secs(30)).await;
 
         assert!(
             result.is_ok(),
@@ -52696,7 +52723,8 @@ linkGroups:
         let base_url = spawn_swarm_status_done_server("swarm-task-1");
         let task_ids = vec!["swarm-task-1".to_string()];
 
-        let result = swarm_wait_for_jobs(&client, &base_url, &task_ids, None).await;
+        let result =
+            swarm_wait_for_jobs(&client, &base_url, &task_ids, None, std::time::Duration::from_secs(30)).await;
 
         assert!(
             result.is_ok(),
@@ -52710,7 +52738,9 @@ linkGroups:
         let client = crate::http::make_client();
         let base_url = "http://127.0.0.1:1"; // unused
 
-        let result = swarm_wait_for_jobs(&client, base_url, &[], None).await;
+        let result = swarm_wait_for_jobs(
+            &client, base_url, &[], None, std::time::Duration::from_secs(30),
+        ).await;
         assert!(result.is_ok());
     }
 
@@ -52753,7 +52783,8 @@ linkGroups:
         );
         let task_ids = vec!["t-fail-a".to_string(), "t-fail-b".to_string()];
 
-        let result = swarm_wait_for_jobs(&client, &base_url, &task_ids, None).await;
+        let result =
+            swarm_wait_for_jobs(&client, &base_url, &task_ids, None, std::time::Duration::from_secs(30)).await;
 
         assert!(result.is_ok(), "failed jobs must still end the wait cleanly");
     }
@@ -52762,6 +52793,45 @@ linkGroups:
     fn short_task_id_keeps_ids_addressable() {
         assert_eq!(short_task_id("1234567890abcdef"), "12345678");
         assert_eq!(short_task_id("abc"), "abc");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn swarm_wait_settles_from_batch_endpoint_without_per_task_polling() {
+        // Regression: even after the batch endpoint reported every task as
+        // terminal, the loop still issued one status request per unfinished
+        // task.  The server below answers exactly one request (the batch call);
+        // a per-task poll would find no listener and the wait would not settle
+        // within the short budget.
+        let client = crate::http::make_client();
+        let base_url = spawn_swarm_status_server(
+            r#"{"batchId":"b1","tasks":[{"id":"t1","statusCode":200,"isDone":true},{"id":"t2","statusCode":500,"isDone":true}]}"#,
+            1,
+        );
+        let task_ids = vec!["t1".to_string(), "t2".to_string()];
+        let start = std::time::Instant::now();
+
+        let failed = swarm_wait_for_jobs(
+            &client, &base_url, &task_ids, Some("b1"), std::time::Duration::from_secs(3),
+        ).await.expect("wait should settle from the batch response");
+
+        assert_eq!(failed, 1, "the 500 task must be reported as a failure");
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "batch state must settle the wait without per-task status polling"
+        );
+    }
+
+    #[test]
+    fn resolve_swarm_wait_timeout_prefers_flag_and_defaults_to_300() {
+        assert_eq!(
+            resolve_swarm_wait_timeout(&json!({ "waitTimeout": 45 })),
+            std::time::Duration::from_secs(45)
+        );
+        assert_eq!(
+            resolve_swarm_wait_timeout(&json!({})),
+            std::time::Duration::from_secs(300),
+            "the documented default wait is 300s"
+        );
     }
 
     // -----------------------------------------------------------------------
