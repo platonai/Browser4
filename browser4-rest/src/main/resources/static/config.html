@@ -46,6 +46,14 @@
     <div id="configKeys" class="keys"></div>
     <div id="configEmpty" class="empty hidden" data-i18n="cfg.runtime.empty">当前后端没有可覆盖的配置项。</div>
   </section>
+
+  <section class="card hidden" id="readonlyCard" aria-labelledby="readonlyTitle">
+    <div class="card-head">
+      <h2 id="readonlyTitle" data-i18n="cfg.readonly.title">只读配置</h2>
+    </div>
+    <p class="hint" data-i18n="cfg.readonly.note">后端进程的当前值，仅供查看，不能在页面修改。</p>
+    <dl id="readonlyInfo" class="kv"></dl>
+  </section>
 </main>
 
 <footer class="foot">

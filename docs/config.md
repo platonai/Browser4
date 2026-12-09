@@ -1286,6 +1286,12 @@ or through `PUT /api/config/{key}`. The override lives in backend memory, takes
 effect on the next task, and is cleared on restart. `draftsDir` is resolved when
 the backend starts and stays a JVM property only.
 
+The config page also renders a read-only block fed by `GET /api/system/config`:
+the listening port, the server-wide `browser.display.mode` / `browser.profile.mode`,
+the resolved data directory, and the JVM/OS versions. Those values describe the
+running process, so they are displayed for diagnostics and cannot be overridden
+from the page.
+
 * **`browser4.agent.skill.summary.enabled`** *(default: `false`)* — master switch.
   `false` (the default) makes every downstream step a no-op, so there is zero
   behaviour change unless explicitly enabled.

@@ -50,6 +50,14 @@ const boot = () => {
       'cfg.runtime.title': '运行时配置',
       'cfg.runtime.note': '只有后端白名单内的配置项可以覆盖；覆盖值立即生效，只保存在内存中，重启后回落到配置文件的值。',
       'cfg.runtime.empty': '当前后端没有可覆盖的配置项。',
+      'cfg.readonly.title': '只读配置',
+      'cfg.readonly.note': '后端进程的当前值，仅供查看，不能在页面修改。',
+      'cfg.readonly.server_port': '服务端口',
+      'cfg.readonly.browser_display_mode': '浏览器显示模式',
+      'cfg.readonly.browser_profile_mode': '浏览器 Profile 模式',
+      'cfg.readonly.data_dir': '数据目录',
+      'cfg.readonly.java_version': 'Java 版本',
+      'cfg.readonly.os': '操作系统',
       'cfg.runtime.configured': '配置文件值',
       'cfg.runtime.default': '内置默认值',
       'cfg.runtime.override': '当前覆盖值',
@@ -103,6 +111,14 @@ const boot = () => {
       'cfg.runtime.title': 'Runtime configuration',
       'cfg.runtime.note': 'Only backend-whitelisted keys can be overridden. An override is effective immediately, lives in memory only, and falls back to the configuration file after a restart.',
       'cfg.runtime.empty': 'This backend exposes no overridable configuration keys.',
+      'cfg.readonly.title': 'Read-only configuration',
+      'cfg.readonly.note': 'Current values of the backend process; shown for reference and cannot be edited here.',
+      'cfg.readonly.server_port': 'Server port',
+      'cfg.readonly.browser_display_mode': 'Browser display mode',
+      'cfg.readonly.browser_profile_mode': 'Browser profile mode',
+      'cfg.readonly.data_dir': 'Data directory',
+      'cfg.readonly.java_version': 'Java version',
+      'cfg.readonly.os': 'Operating system',
       'cfg.runtime.configured': 'Configuration value',
       'cfg.runtime.default': 'Built-in default',
       'cfg.runtime.override': 'Current override',
@@ -179,6 +195,7 @@ const boot = () => {
   const state = {
     backend: resolveBackend(),
     keys: [],
+    readonly: [],
     build: null,
     health: null,
     healthUp: null,
@@ -343,6 +360,20 @@ const boot = () => {
     });
   }
 
+  /** Localize a read-only key reported by the backend; unknown keys stay verbatim. */
+  function readonlyLabel(key) {
+    const id = 'cfg.readonly.' + String(key || '').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+    const dict = I18N[currentLang()] || I18N.zh;
+    return Object.prototype.hasOwnProperty.call(dict, id) ? dict[id] : String(key || '');
+  }
+
+  function renderReadonly() {
+    const dl = $('readonlyInfo');
+    dl.replaceChildren();
+    state.readonly.forEach((item) => addRow(dl, readonlyLabel(item.key), text(item.value)));
+    $('readonlyCard').classList.toggle('hidden', state.readonly.length === 0);
+  }
+
   /** Groups the page knows how to title, in display order. */
   const KNOWN_GROUPS = ['llm', 'agent', 'skill'];
 
@@ -473,14 +504,18 @@ const boot = () => {
     const refresh = $('refreshBtn');
     refresh.disabled = true;
     try {
-      const [health, build] = await Promise.all([
+      const [health, build, readonly] = await Promise.all([
         apiJson('/api/system/health'),
         apiJson('/api/system/build'),
+        // Older backends do not expose the read-only view; the page still works.
+        apiJson('/api/system/config').catch(() => null),
       ]);
       state.health = health;
       state.build = build;
+      state.readonly = readonly && Array.isArray(readonly.items) ? readonly.items : [];
       state.healthUp = !!(health && health.status === 'healthy');
       renderSystemInfo();
+      renderReadonly();
       await loadConfig();
       state.loaded = true;
       state.updatedAt = Date.now();
@@ -489,6 +524,8 @@ const boot = () => {
     } catch (error) {
       state.loaded = false;
       state.healthUp = false;
+      state.readonly = [];
+      renderReadonly();
       setHealth(false, error.message);
       showBanner(t('cfg.banner.unreachable').replace('{url}', state.backend) + ' ' + (error.message || ''));
       $('configEmpty').classList.add('hidden');
@@ -540,6 +577,7 @@ const boot = () => {
       if (state.loaded) {
         renderSystemInfo();
         renderKeys();
+        renderReadonly();
         renderUpdated();
       }
       setHealth(state.healthUp, state.backend);
