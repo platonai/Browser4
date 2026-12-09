@@ -1,5 +1,10 @@
 package ai.platon.pulsar.protocol.browser.resolver
 
+import ai.platon.pulsar.api.BrowserId
+import ai.platon.pulsar.api.model.BrowserSettings
+import ai.platon.pulsar.chrome.PulsarBrowser
+import ai.platon.pulsar.common.browser.BrowserType
+import ai.platon.pulsar.protocol.browser.lightpanda.LightpandaChromeService
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -29,5 +34,26 @@ class LightpandaServiceLoaderTest {
         val lp = BrowserBinaryResolverRegistry.all().firstOrNull { it.id == "lightpanda" }
         assertNotNull(lp, "lightpanda resolver should appear in Registry.all() via ServiceLoader")
         assertTrue(lp is LightpandaBinaryResolver, "Expected LightpandaBinaryResolver, got ${lp!!::class.qualifiedName}")
+    }
+
+    @Test
+    @DisplayName("connectCdp returns a browser driven over lightpanda's root WebSocket")
+    fun connectCdpUsesRootWebSocketTransport() {
+        val resolver = LightpandaBinaryResolver()
+        val browser = resolver.connectCdp(
+            BrowserId(java.nio.file.Files.createTempDirectory("lp-cdp-test"), BrowserType.DEFAULT),
+            "127.0.0.1",
+            9444,
+            BrowserSettings(),
+        )
+
+        assertTrue(browser is PulsarBrowser, "Expected PulsarBrowser, got ${browser::class.qualifiedName}")
+        assertEquals(9444, browser.port)
+        assertEquals("127.0.0.1", browser.host)
+        val chrome = (browser as PulsarBrowser).chrome
+        assertTrue(
+            chrome is LightpandaChromeService,
+            "Expected the lightpanda ChromeService, got ${chrome::class.qualifiedName}",
+        )
     }
 }

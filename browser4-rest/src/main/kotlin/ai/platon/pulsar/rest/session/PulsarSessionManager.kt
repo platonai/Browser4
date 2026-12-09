@@ -41,6 +41,7 @@ import ai.platon.pulsar.common.browser.BrowserType
 import ai.platon.pulsar.common.config.CapabilityTypes.BROWSER_CONTEXT_MODE
 import ai.platon.pulsar.common.serialize.json.pulsarObjectMapper
 import ai.platon.pulsar.core.api.PulsarSettings
+import ai.platon.pulsar.protocol.browser.attach.CdpBrowserConnectorRegistry
 import ai.platon.pulsar.protocol.browser.resolver.BrowserBinaryResolverRegistry
 import ai.platon.pulsar.skeleton.session.choosePageTab
 import kotlinx.coroutines.runBlocking
@@ -1125,10 +1126,15 @@ class PulsarSessionManager(
         // Constructing the wrapper must not leak a raw platform exception: the
         // caller needs the endpoint and what to do about it.
         val browser = try {
-            PulsarBrowser(
-                browserWebSocketUrl = browserWebSocketUrl,
-                settings = BrowserSettings()
-            )
+            val settings = BrowserSettings()
+            // A browser-engine plugin may own the endpoint: engines that serve their whole CDP
+            // on a single root socket (lightpanda) cannot use the page-socket transport.
+            CdpBrowserConnectorRegistry.find(browserWebSocketUrl)
+                ?.connect(browserWebSocketUrl, BrowserId.external(sessionId), settings)
+                ?: PulsarBrowser(
+                    browserWebSocketUrl = browserWebSocketUrl,
+                    settings = settings
+                )
         } catch (e: Exception) {
             throw AttachFailureException(
                 webSocketAttachFailure(browserWebSocketUrl, e),
@@ -1365,17 +1371,23 @@ class PulsarSessionManager(
 
         /**
          * The endpoint when it is a browser-level CDP WebSocket URL
-         * (`ws://host:port/devtools/browser/<uuid>`), else `null`.
+         * (`ws://host:port/devtools/browser/<uuid>` or a bare root socket
+         * `ws://host:port/`), else `null`.
          *
-         * Page-level sockets (`ws://…/devtools/page/<id>`) are deliberately
-         * excluded: they carry a single tab and cannot answer browser-level
-         * commands such as `Target.getTargets`. They keep going through the
-         * HTTP-discovery path, which reuses their host:port.
+         * A bare root socket is browser-level for engines that serve their whole
+         * CDP there (lightpanda). Page-level sockets (`ws://…/devtools/page/<id>`)
+         * are deliberately excluded: they carry a single tab and cannot answer
+         * browser-level commands such as `Target.getTargets`. They keep going
+         * through the HTTP-discovery path, which reuses their host:port.
          */
         fun browserLevelWebSocketUrl(endpoint: String): String? {
             val trimmed = endpoint.trim()
             if (!trimmed.startsWith("ws://") && !trimmed.startsWith("wss://")) return null
-            return trimmed.takeIf { it.contains("/devtools/browser") }
+            if (trimmed.contains("/devtools/browser")) return trimmed
+            // A bare root socket is browser-level too: engines such as lightpanda serve their
+            // whole CDP there (no /json paths, no /devtools/page sockets).
+            val path = runCatching { java.net.URI(trimmed).path }.getOrNull() ?: return null
+            return trimmed.takeIf { path.isEmpty() || path == "/" }
         }
 
         fun normalizeCdpEndpoint(endpoint: String, port: Int): String {

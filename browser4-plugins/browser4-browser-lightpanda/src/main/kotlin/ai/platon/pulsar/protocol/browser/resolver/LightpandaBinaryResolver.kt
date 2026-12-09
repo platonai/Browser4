@@ -1,6 +1,11 @@
 package ai.platon.pulsar.protocol.browser.resolver
 
+import ai.platon.pulsar.api.Browser
+import ai.platon.pulsar.api.BrowserId
+import ai.platon.pulsar.api.model.BrowserSettings
+import ai.platon.pulsar.chrome.PulsarBrowser
 import ai.platon.pulsar.common.config.ImmutableConfig
+import ai.platon.pulsar.protocol.browser.lightpanda.LightpandaChromeService
 import org.slf4j.LoggerFactory
 import java.nio.file.Files
 import java.nio.file.Path
@@ -104,6 +109,25 @@ class LightpandaBinaryResolver : BrowserBinaryResolver {
                 add("--cdp-max-connections"); add(it)
             }
         }
+    }
+
+    /**
+     * 用 lightpanda 自己的 CDP 传输接管连接。
+     *
+     * 工厂默认的 `PulsarBrowser(port)` 走 Chromium 的 HTTP 发现链路（`GET /json/list`、
+     * `PUT /json/new`），而 lightpanda 只提供根路径 `ws://host:port/` 的一条 WebSocket：
+     * `/json/new`、`/devtools/page/<id>`、`/devtools/browser/<id>` 全部 404，页面命令
+     * 必须带 `Target.attachToTarget(flatten)` 得到的 sessionId。因此这里返回
+     * [LightpandaChromeService] 包装的 [PulsarBrowser]，由它用单 socket + sessionId
+     * 建 driver。
+     */
+    override fun connectCdp(
+        browserId: BrowserId, cdpHost: String, cdpPort: Int, settings: BrowserSettings
+    ): Browser {
+        val browserWebSocketUrl = "ws://$cdpHost:$cdpPort/"
+        logger.info("Connecting lightpanda over its root CDP WebSocket: {}", browserWebSocketUrl)
+        val chrome = LightpandaChromeService(cdpHost, cdpPort, browserWebSocketUrl)
+        return PulsarBrowser(id = browserId, chrome = chrome, settings = settings, launcher = null)
     }
 
     // ---- 二进制查找 --------------------------------------------------------------------

@@ -210,7 +210,7 @@
         <!-- Language -->
         <javaVersion>17</javaVersion>
         <kotlin.version>2.3.21</kotlin.version>
-        <kotlin.coroutine.version>1.10.2</kotlin.coroutine.version>
+        <kotlin.coroutine.version>1.11.0</kotlin.coroutine.version>
         <maven.compiler.release>${javaVersion}</maven.compiler.release>
         <kotlin.compiler.jvmTarget>${javaVersion}</kotlin.compiler.jvmTarget>
 
