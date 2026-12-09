@@ -982,6 +982,14 @@ const boot = () => {
     if (document.title) document.title = t('page.title');
     const metaDesc = document.querySelector('meta[name="description"]');
     if (metaDesc) metaDesc.content = t('page.description');
+
+    // The run and result headings are owned by the view once a task exists: the model-written
+    // title (or the instruction standing in for it) replaced the `data-i18n` empty-state text,
+    // so re-render them from state instead of leaving the static translation in place.
+    refreshTaskHeading();
+    if (!$('resultCard').classList.contains('hidden')) {
+      renderResultHeading(state.resultWord, state.resultTaskId);
+    }
   }
 
   /** Set language and persist it. */
@@ -1186,6 +1194,9 @@ const boot = () => {
     taskText: '',
     /** The model-written title of the task in view (`task.titled`), or `''` until it arrives. */
     taskTitle: '',
+    /** What the heading shows while the model is still naming the task (the instruction, or a
+        placeholder label). Kept so a language switch can re-render the heading. */
+    pendingTitle: '',
     /** The group tool calls currently fold under: an intent row, or a plain head when the model stated none. */
     currentGroup: null,
     /** The outcome word of the result on screen (`done` / `failed` / `cancelled`), for late re-renders. */
@@ -1638,6 +1649,7 @@ const boot = () => {
     const text = shorten(title, 80);
     if (!text) return;
     state.taskTitle = text;
+    state.pendingTitle = '';
     const node = $('runTitle');
     node.textContent = text;
     node.classList.remove('pending', 'idle');
@@ -1650,6 +1662,7 @@ const boot = () => {
   /** The instruction stands in for the title while the model is still naming the task. */
   function showPendingTitle(instruction) {
     state.taskTitle = '';
+    state.pendingTitle = instruction || '';
     const node = $('runTitle');
     node.textContent = shorten(instruction, 80) || t('running');
     node.classList.remove('idle');
@@ -1676,6 +1689,7 @@ const boot = () => {
 
   function resetTaskTitle() {
     state.taskTitle = '';
+    state.pendingTitle = '';
     state.taskText = '';
     const node = $('runTitle');
     node.textContent = t('run.no_task');
@@ -1683,6 +1697,18 @@ const boot = () => {
     node.classList.add('idle');
     node.title = '';
     document.title = t('page.title');
+  }
+
+  /**
+   * Re-render the run heading from state after the dictionary changed.
+   *
+   * `#runTitle` carries `data-i18n="run.no_task"` for its first paint, so the static i18n
+   * pass would otherwise paint "no task yet" over a task that is in view.
+   */
+  function refreshTaskHeading() {
+    if (state.taskTitle) setTaskTitle(state.taskTitle);
+    else if (state.pendingTitle) showPendingTitle(state.pendingTitle);
+    else resetTaskTitle();
   }
 
   /** A file-name-safe form of the task title, for the downloaded report. */
