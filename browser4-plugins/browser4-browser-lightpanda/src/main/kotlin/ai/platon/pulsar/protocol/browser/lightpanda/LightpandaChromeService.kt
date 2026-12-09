@@ -111,7 +111,8 @@ class LightpandaChromeService(
     override fun activateTab(tab: BrowserTab) {
         // Activation only raises a window; a headless engine may not implement it, and that
         // must not fail the navigation that follows.
-        val targetId = tab.id ?: return
+        val targetId = tab.id
+        if (targetId.isBlank()) return
         tabConnections[targetId]?.let { connection ->
             runCatching { connection.command("Target.activateTarget", mapOf("targetId" to targetId)) }
                 .onFailure { logger.debug("lightpanda does not support Target.activateTarget: {}", it.message) }
@@ -119,7 +120,8 @@ class LightpandaChromeService(
     }
 
     override fun closeTab(tab: BrowserTab) {
-        val targetId = tab.id ?: return
+        val targetId = tab.id
+        if (targetId.isBlank()) return
         tabUrls.remove(targetId)
         val connection = tabConnections.remove(targetId) ?: return
         runCatching { connection.command("Target.closeTarget", mapOf("targetId" to targetId)) }
@@ -136,7 +138,7 @@ class LightpandaChromeService(
      * routing and their client-library id spaces.
      */
     override fun createDevTools(tab: BrowserTab, config: DevToolsConfig): ChromeDevToolsService {
-        val targetId = tab.id?.takeIf { it.isNotBlank() }
+        val targetId = tab.id.takeIf { it.isNotBlank() }
             ?: throw ChromeServiceException("lightpanda target has no id: ${tab.urlOrEmpty}")
         val connection = tabConnections[targetId]
             ?: throw ChromeServiceException(
