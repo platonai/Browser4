@@ -144,6 +144,8 @@ const boot = () => {
       'settings.theme.auto': '跟随系统',
       'settings.theme.light': '浅色',
       'settings.theme.dark': '深色',
+      'settings.system_config': '🛠 系统配置',
+      'settings.system_config_hint': '运行时配置覆盖与系统信息',
       'confirm.title': '确认',
       'confirm.cancel': '取消',
       'confirm.ok': '确认',
@@ -595,6 +597,8 @@ const boot = () => {
       'settings.theme.auto': 'Follow system',
       'settings.theme.light': 'Light',
       'settings.theme.dark': 'Dark',
+      'settings.system_config': '🛠 System configuration',
+      'settings.system_config_hint': 'Runtime overrides and system info',
       'confirm.title': 'Confirm',
       'confirm.cancel': 'Cancel',
       'confirm.ok': 'OK',
@@ -1982,6 +1986,8 @@ const boot = () => {
   function applyBackendLinks() {
     $('linkStatus').href = apiUrl('/status.html');
     $('linkPages').href = apiUrl('/pages.html');
+    const systemConfig = $('linkSystemConfig');
+    if (systemConfig) systemConfig.href = apiUrl('/config.html');
   }
 
   // ---------------------------------------------------------------------------

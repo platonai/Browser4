@@ -1280,6 +1280,12 @@ All are JVM system properties (set with `BROWSER4_SERVER_OPTS` or `-D…` when y
 start the backend). They are **not** read from `application.properties` — the
 entries there are documentation comments only.
 
+Except for `draftsDir`, every key above is also a runtime override: change it at
+`/config.html` (linked from the agent console settings, grouped under **Skills**)
+or through `PUT /api/config/{key}`. The override lives in backend memory, takes
+effect on the next task, and is cleared on restart. `draftsDir` is resolved when
+the backend starts and stays a JVM property only.
+
 * **`browser4.agent.skill.summary.enabled`** *(default: `false`)* — master switch.
   `false` (the default) makes every downstream step a no-op, so there is zero
   behaviour change unless explicitly enabled.
