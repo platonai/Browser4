@@ -3833,6 +3833,24 @@ pub fn all_commands() -> Vec<CommandDef> {
                     is_bool: true,
                     short: None,
                 },
+                OptionDef {
+                    name: "refresh",
+                    description: "Re-scan instead of reusing a client-side scan from the last 15s (BROWSER4_CLI_DISCOVER_CACHE_TTL_SECS, 0 disables the cache)",
+                    is_bool: true,
+                    short: None,
+                },
+                OptionDef {
+                    name: "for-host",
+                    description: "Prefer a running CDP browser that already has this host open (its session/login state is usually the one you need)",
+                    is_bool: false,
+                    short: None,
+                },
+                OptionDef {
+                    name: "no-urls",
+                    description: "Omit page and session URLs from the output (paths can identify documents and accounts)",
+                    is_bool: true,
+                    short: None,
+                },
             ],
             e2e_coverage: E2eCoverage::Tested,
             tool_name_fn: |_| String::new(),
@@ -3840,6 +3858,15 @@ pub fn all_commands() -> Vec<CommandDef> {
                 let mut params = json!({});
                 if let Some(true) = get_bool(args, "no-recommend") {
                     params["no_recommend"] = json!(true);
+                }
+                if let Some(true) = get_bool(args, "refresh") {
+                    params["refresh"] = json!(true);
+                }
+                if let Some(true) = get_bool(args, "no-urls") {
+                    params["no_urls"] = json!(true);
+                }
+                if let Some(host) = get_str(args, "for-host") {
+                    params["for_host"] = json!(host);
                 }
                 params
             },
@@ -6593,6 +6620,26 @@ mod tests {
                 cmd.name
             );
         }
+    }
+
+    #[test]
+    fn discover_forwards_host_privacy_and_refresh_flags() {
+        let cmd = commands_map()
+            .remove("discover")
+            .expect("discover command must be registered");
+        let args = HashMap::from([
+            ("no-recommend".to_string(), json!(true)),
+            ("refresh".to_string(), json!(true)),
+            ("no-urls".to_string(), json!(true)),
+            ("for-host".to_string(), json!("www.zhipin.com")),
+        ]);
+        let params = (cmd.tool_params_fn)(&args);
+        assert_eq!(params["no_recommend"], json!(true));
+        assert_eq!(params["refresh"], json!(true));
+        assert_eq!(params["no_urls"], json!(true));
+        assert_eq!(params["for_host"], json!("www.zhipin.com"));
+        // Absent flags stay absent, so `discover` keeps scanning and printing URLs.
+        assert_eq!((cmd.tool_params_fn)(&HashMap::new()), json!({}));
     }
 
     #[test]

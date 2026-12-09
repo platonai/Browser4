@@ -1686,7 +1686,8 @@ where
         .unwrap_or(false);
         if !ready {
             cli_println!(
-                "Detected stale extension session {} — attempting automatic reconnect...",
+                "Detected idle extension relay on session {} (the MV3 service worker sleeps when \
+                 inactive) — attempting automatic reconnect...",
                 session_id
             );
             let channel = state.browser_channel.clone();
@@ -2130,7 +2131,8 @@ async fn resolve_attached_session_id(
     // workflows stay alive.
     if state.kind == crate::state::SessionKind::ExtensionAttached {
         cli_println!(
-            "Detected stale extension session {} — attempting automatic reconnect...",
+            "Detected idle extension relay on session {} (the MV3 service worker sleeps when \
+                 inactive) — attempting automatic reconnect...",
             attached_id
         );
         let channel = state.browser_channel.clone();
@@ -2378,10 +2380,39 @@ fn resolve_extension_id_from(
 /// requested family comes first, and a directory is listed once.
 fn unpacked_extension_roots(channel: Option<&str>) -> Vec<std::path::PathBuf> {
     let edge_first = is_edge_channel(channel);
+    let scanned = scan_extension_roots();
+    extension_scan_roots(
+        scanned.edge_running,
+        scanned.chrome_running,
+        scanned.other_running,
+        scanned.chrome_root,
+        scanned.edge_root,
+        edge_first,
+    )
+}
 
+/// Family-classified user-data directories, collected once for every extension
+/// probe on this machine.
+///
+/// Scanning browser command lines is the expensive part, so
+/// [extension_installed_channels] (which family actually has the extension) and
+/// [unpacked_extension_roots] (the scan order for one family) share this.
+struct ExtensionScanRoots {
+    edge_running: Vec<std::path::PathBuf>,
+    chrome_running: Vec<std::path::PathBuf>,
+    other_running: Vec<std::path::PathBuf>,
+    chrome_root: Option<std::path::PathBuf>,
+    edge_root: Option<std::path::PathBuf>,
+    /// Whether a process of that family was seen at all.
+    chrome_process_running: bool,
+    edge_process_running: bool,
+}
+
+fn scan_extension_roots() -> ExtensionScanRoots {
     // Classify the running browsers by FAMILY, not by the order the OS happens
-    // to enumerate them. An unpacked extension gets a path-derived id, so a
-    // Chrome profile scanned first contributed Chrome's id to an
+    // to enumerate them. An extension loaded from a directory (or the store's
+    // path-derived sibling) can carry a different id per profile, so a Chrome
+    // profile scanned first contributed Chrome's id to an
     // `attach --extension msedge` run: Edge then opened a `chrome-extension://`
     // page for an extension it does not have, and the attach timed out.
     //
@@ -2390,17 +2421,26 @@ fn unpacked_extension_roots(channel: Option<&str>) -> Vec<std::path::PathBuf> {
     let mut edge_dirs: Vec<std::path::PathBuf> = Vec::new();
     let mut chrome_dirs: Vec<std::path::PathBuf> = Vec::new();
     let mut other_dirs: Vec<std::path::PathBuf> = Vec::new();
-    for line in crate::daemon::browser_processes_command_lines(&[
+    let lines = crate::daemon::browser_processes_command_lines(&[
         "msedge",
         "chrome",
         "microsoft edge",
         "microsoft-edge",
-    ]) {
-        let dirs = crate::daemon::parse_user_data_dirs_from_line(&line);
+    ]);
+    let mut chrome_process_running = false;
+    let mut edge_process_running = false;
+    for line in &lines {
+        let family = crate::daemon::browser_family_of_process_line(line);
+        match family {
+            Some("edge") => edge_process_running = true,
+            Some("chrome") => chrome_process_running = true,
+            _ => {}
+        }
+        let dirs = crate::daemon::parse_user_data_dirs_from_line(line);
         if dirs.is_empty() {
             continue;
         }
-        let bucket = match crate::daemon::browser_family_of_process_line(&line) {
+        let bucket = match family {
             Some("edge") => &mut edge_dirs,
             Some("chrome") => &mut chrome_dirs,
             _ => &mut other_dirs,
@@ -2413,14 +2453,73 @@ fn unpacked_extension_roots(channel: Option<&str>) -> Vec<std::path::PathBuf> {
     }
 
     let (chrome_root, edge_root) = conventional_user_data_roots();
-    extension_scan_roots(
-        edge_dirs,
-        chrome_dirs,
-        other_dirs,
+    ExtensionScanRoots {
+        edge_running: edge_dirs,
+        chrome_running: chrome_dirs,
+        other_running: other_dirs,
         chrome_root,
         edge_root,
-        edge_first,
+        chrome_process_running,
+        edge_process_running,
+    }
+}
+
+/// Browser channels whose profiles actually hold the Browser4 Extension, the
+/// best candidate first.
+///
+/// A bare `attach --extension` used to open the connect page in Chrome simply
+/// because Chrome is the first channel tried. On a machine where only Edge had
+/// the extension, that produced a session whose relay never answered and an
+/// error that read like "the extension is not installed" — while Edge was one
+/// `--extension msedge` away. Preferring a family that has the extension fixes
+/// the default, and naming both in the timeout makes the next step explicit.
+///
+/// Only the stable channels are returned: the extension is exercised in
+/// Chrome/Edge, and `unpacked_extension_roots` cannot tell a Beta profile from
+/// the stable one.
+fn extension_installed_channels() -> Vec<&'static str> {
+    let roots = scan_extension_roots();
+    let chrome_installed = {
+        let mut scanned = roots.chrome_running.clone();
+        scanned.extend(roots.chrome_root.clone());
+        find_browser4_extension(&scanned).is_some()
+    };
+    let edge_installed = {
+        let mut scanned = roots.edge_running.clone();
+        scanned.extend(roots.edge_root.clone());
+        find_browser4_extension(&scanned).is_some()
+    };
+
+    installed_channel_order(
+        chrome_installed,
+        edge_installed,
+        roots.chrome_process_running,
+        roots.edge_process_running,
     )
+}
+
+/// Order in which a bare `attach --extension` should try families that have the
+/// extension: a browser the user is running now outranks one that merely has it
+/// installed, and Chrome keeps its historic precedence when that does not
+/// decide.
+fn installed_channel_order(
+    chrome_installed: bool,
+    edge_installed: bool,
+    chrome_running: bool,
+    edge_running: bool,
+) -> Vec<&'static str> {
+    match (chrome_installed, edge_installed) {
+        (false, false) => Vec::new(),
+        (true, false) => vec!["chrome"],
+        (false, true) => vec!["msedge"],
+        (true, true) => {
+            if edge_running && !chrome_running {
+                vec!["msedge", "chrome"]
+            } else {
+                vec!["chrome", "msedge"]
+            }
+        }
+    }
 }
 
 /// Compose the scan order for a locally loaded extension: the requested
@@ -2544,6 +2643,13 @@ fn browser_extension_profiles(root: &std::path::Path) -> Vec<std::path::PathBuf>
 }
 
 /// The Browser4 Extension ID recorded in one browser profile, if any.
+///
+/// The recorded `path` is absolute for a *Load unpacked* extension, but the Web
+/// Store / Edge Add-ons installs record it **relative to the profile's
+/// `Extensions` directory** (`<id>/<version>_0`). Requiring an absolute path
+/// silently skipped every store install, which is how `discover` reported
+/// `EXTENSION=No` for an Edge that had the extension right there — and how a
+/// bare `attach --extension` fell back to Chrome, where the relay did not exist.
 fn browser4_extension_id_in_profile(profile: &std::path::Path) -> Option<String> {
     for prefs_file in ["Secure Preferences", "Preferences"] {
         let preferences = profile.join(prefs_file);
@@ -2567,8 +2673,14 @@ fn browser4_extension_id_in_profile(profile: &std::path::Path) -> Option<String>
             if path_str.is_empty() || id.len() != 32 {
                 continue;
             }
-            let path = std::path::PathBuf::from(path_str);
-            if !path.is_absolute() || !path.is_dir() {
+            let recorded = std::path::PathBuf::from(path_str);
+            let path = if recorded.is_absolute() {
+                recorded
+            } else {
+                // `<profile>/Extensions/<id>/<version>_0` — the store layout.
+                profile.join("Extensions").join(recorded)
+            };
+            if !path.is_dir() {
                 continue;
             }
             let manifest_ok = std::fs::read_to_string(path.join("manifest.json"))
@@ -2609,7 +2721,10 @@ fn stale_attach_message(state: &CliState, attached_id: &str) -> String {
             "\n\nNote: Navigating to chrome:// internal pages \
              (chrome://version, chrome://settings, etc.) may \
              cause the extension connection to drop. After such \
-             navigation, re-attach with `attach --extension`.",
+             navigation, re-attach with `attach --extension`.\n\
+             An MV3 service worker that sleeps when idle also drops the relay; \
+             that case reconnects automatically, so this message means the \
+             reconnect did not succeed.",
         );
     }
     msg
@@ -2663,12 +2778,22 @@ async fn auto_reattach_extension(
         return ExtensionReconnect::Unavailable;
     };
 
+    // A session recorded before the connected family was known names no
+    // channel; the reconnect page then has to go to a browser that actually has
+    // the extension, exactly like a bare `attach --extension`.
+    let detected_channel: Option<&'static str> = if channel.is_none() {
+        extension_installed_channels().into_iter().next()
+    } else {
+        None
+    };
+    let page_channel: Option<&str> = channel.or(detected_channel);
+
     let client_info = json!({"name": "browser4-cli"}).to_string();
     let client_encoded = urlencoding::encode(&client_info);
     let ws_encoded = urlencoding::encode(&ws_endpoint);
     let mut connect_url = format!(
         "chrome-extension://{}/connect.html?mcpRelayUrl={}&client={}",
-        resolve_browser4_extension_id(channel),
+        resolve_browser4_extension_id(page_channel),
         ws_encoded,
         client_encoded,
     );
@@ -2680,13 +2805,13 @@ async fn auto_reattach_extension(
             connect_url.push_str(&urlencoding::encode(&token));
         }
     }
-    if !open_url_in_browser(&connect_url, channel) {
+    if !open_url_in_browser(&connect_url, page_channel) {
         // The reattach is best effort, but the user has to open the page in the
         // right browser — silently polling a page nobody opened wastes 30s and
         // can let the OTHER browser's extension reconnect underneath them.
         eprintln!(
             "⚠  Could not open the extension connect page in {} — open it there to reconnect:",
-            channel_browser_label(channel)
+            channel_browser_label(page_channel)
         );
         eprintln!("  {connect_url}");
     }
@@ -3112,7 +3237,18 @@ async fn handle_attach(
         // Already validated above: --extension never coexists with --cdp or
         // --endpoint, and a named channel is a known browser channel.
         let channel = requested_extension_channel.clone();
-        let extension_id = resolve_browser4_extension_id(channel.as_deref());
+
+        // Which families actually have the extension installed. A bare
+        // `--extension` must open the connect page in one of THOSE: Chrome-first
+        // opened it in a browser without the extension while the only working
+        // relay sat in Edge, and the timeout then read like "the extension is
+        // missing".
+        let installed_channels = extension_installed_channels();
+        let detected_channel: Option<&'static str> = installed_channels.first().copied();
+        // The requested channel wins; otherwise the detected family decides both
+        // the extension id's scan order and the browser that opens the page.
+        let page_channel: Option<&str> = channel.as_deref().or(detected_channel);
+        let extension_id = resolve_browser4_extension_id(page_channel);
 
         let mut attach_params = json!({ "extension": true });
         if let Some(ref ch) = channel {
@@ -3184,31 +3320,38 @@ async fn handle_attach(
         cli_println!(
             "Relay endpoint: {} (browser channel: {}, extension: {})",
             ws_endpoint,
-            channel.as_deref().unwrap_or("default"),
+            page_channel.unwrap_or("default"),
             extension_id
         );
 
         // Open the connect page in the browser the channel names. Without a
-        // channel Chrome, then Edge, then the OS default handler is used — the
+        // channel the family whose profile holds the extension is used (falling
+        // back to Chrome, then Edge, then the OS default handler) — the
         // extension that answers then decides, and the verified family is
         // recorded below.
         if has_token {
             cli_println!("Using BROWSER4_EXTENSION_TOKEN for automatic approval.");
         }
-        let opened = open_url_in_browser(&connect_url, channel.as_deref());
+        let opened = open_url_in_browser(&connect_url, page_channel);
         if opened {
-            match channel.as_deref() {
-                Some(ch) => cli_println!(
+            match (channel.as_deref(), page_channel) {
+                (Some(ch), _) => cli_println!(
                     "Opened the extension connect page in {} ({}).",
                     channel_browser_label(Some(ch)),
                     ch
                 ),
-                None => cli_println!(
+                (None, Some(ch)) => cli_println!(
+                    "Opened the extension connect page in {} ({}) — the Browser4 Extension is \
+                     installed in that browser's profile.",
+                    channel_browser_label(Some(ch)),
+                    ch
+                ),
+                (None, None) => cli_println!(
                     "Opened the extension connect page — approve the connection in the browser \
                      that shows it."
                 ),
             }
-        } else if let Some(ch) = channel.as_deref() {
+        } else if let Some(ch) = page_channel {
             // Never claim the page was opened when the requested browser could
             // not be launched: the user has to open it in THAT browser, or the
             // extension in another browser answers first and the session ends
@@ -3232,26 +3375,23 @@ async fn handle_attach(
         loop {
             let elapsed = poll_start.elapsed();
             if elapsed >= timeout {
-                let where_to_approve = match channel.as_deref() {
+                let diagnosis = extension_timeout_diagnosis(page_channel, &installed_channels);
+                let retry_line = match extension_retry_channel(page_channel, &installed_channels)
+                {
                     Some(ch) => format!(
-                        "The Browser4 Extension must be installed and enabled in {} — the connect \
-                         page printed above has to be opened in that browser.",
-                        channel_browser_label(Some(ch))
+                        "Session {session_id} is still pending — re-run \
+                         `browser4-cli attach --extension {ch}` to try again."
                     ),
-                    None => "Make sure the Browser4 Chrome Extension is installed and enabled in \
-                             the browser where you approved the connection."
-                        .to_string(),
+                    None => format!(
+                        "Session {session_id} is still pending; install the extension, then re-run \
+                         `browser4-cli attach --extension`."
+                    ),
                 };
                 return Err(format!(
-                    "Timed out waiting for the extension to connect after {:.0}s.\n{}\n\
-                     Session {} is still pending — re-run `attach --extension{}` to try again.",
+                    "Timed out waiting for the extension to connect after {:.0}s.\n{}\n{}",
                     elapsed.as_secs(),
-                    where_to_approve,
-                    session_id,
-                    channel
-                        .as_deref()
-                        .map(|ch| format!(" {ch}"))
-                        .unwrap_or_default()
+                    diagnosis,
+                    retry_line
                 ));
             }
 
@@ -3439,9 +3579,19 @@ async fn handle_attach(
             );
         }
         let raw_owned = raw.to_string();
-        let resolved = tokio::task::spawn_blocking(move || resolve_cdp_endpoint(&raw_owned))
-            .await
-            .map_err(|e| format!("CDP endpoint resolution failed: {e}"))?;
+        let resolved = tokio::task::spawn_blocking(move || {
+            let endpoint = resolve_cdp_endpoint(&raw_owned)?;
+            // A bare port normally means HTTP discovery. Chrome's built-in
+            // remote debugging publishes only a browser-level socket and 404s on
+            // `/json`, so upgrade that case to the socket instead of leaving the
+            // user with an endpoint that fails every request.
+            Ok::<String, String>(match raw_owned.trim().parse::<u16>() {
+                Ok(port) => daemon::upgrade_explicit_port_endpoint(port, endpoint),
+                Err(_) => endpoint,
+            })
+        })
+        .await
+        .map_err(|e| format!("CDP endpoint resolution failed: {e}"))?;
         resolved?
     } else {
         return Err(
@@ -3795,6 +3945,81 @@ fn channel_browser_label(channel: Option<&str>) -> &'static str {
         Some(_) => "Google Chrome",
         None => "the default browser",
     }
+}
+
+/// Why an extension attach timed out, worded so the next step is a concrete
+/// command rather than "the extension must be broken".
+///
+/// Three cases must stay distinct — collapsing them was issue #669, where a
+/// Chrome-first connect page in a browser without the extension read as "the
+/// extension is not installed":
+/// - the page was opened in a scanned family that does NOT hold the extension,
+///   while another family does → name that family;
+/// - no profile holds the extension at all → installing it is the answer;
+/// - the page was opened in a family that DOES hold it → an idle MV3 worker or
+///   a window that is not in front, not a missing relay.
+fn extension_timeout_diagnosis(
+    page_channel: Option<&str>,
+    installed_channels: &[&'static str],
+) -> String {
+    let Some(ch) = page_channel else {
+        return format!(
+            "No browser profile on this machine records the Browser4 Extension. Install it in the \
+             browser you want to drive:\n  {}",
+            browser4_extension_install_url()
+        );
+    };
+
+    // Only the stable channels are scanned, so only they can be declared
+    // extension-free; a beta/dev channel may hold it under its own profile.
+    let scanned = matches!(ch, "chrome" | "msedge");
+    let has_extension = installed_channels.iter().any(|installed| *installed == ch);
+    if scanned && !has_extension {
+        if installed_channels.is_empty() {
+            return format!(
+                "No browser profile on this machine records the Browser4 Extension. Install it in \
+                 {}:\n  {}",
+                channel_browser_label(Some(ch)),
+                browser4_extension_install_url()
+            );
+        }
+        let labels: Vec<&str> = installed_channels
+            .iter()
+            .map(|installed| channel_browser_label(Some(installed)))
+            .collect();
+        return format!(
+            "The Browser4 Extension was not found in {}'s profile; it was found in: {}.",
+            channel_browser_label(Some(ch)),
+            labels.join(", ")
+        );
+    }
+
+    format!(
+        "No Browser4 Extension answered in {}. The connect page printed above was opened there — \
+         bring that window to the front and open it. An MV3 service worker that went to sleep \
+         answers as soon as the page loads; a disabled extension never does.",
+        channel_browser_label(Some(ch))
+    )
+}
+
+/// The channel a timed-out extension attach should be retried with, or `None`
+/// when installing the extension is the only next step.
+///
+/// A retry must go to a browser that HAS the extension; re-running the same
+/// command against a family whose profile does not hold it can only time out
+/// again.
+fn extension_retry_channel<'a>(
+    page_channel: Option<&'a str>,
+    installed_channels: &[&'static str],
+) -> Option<&'a str> {
+    let page_scanned = matches!(page_channel, Some("chrome") | Some("msedge"));
+    let page_has_extension = page_channel
+        .map(|ch| installed_channels.iter().any(|installed| *installed == ch))
+        .unwrap_or(false);
+    if page_scanned && !page_has_extension {
+        return installed_channels.first().copied();
+    }
+    page_channel
 }
 
 async fn handle_open(
@@ -7515,11 +7740,27 @@ struct SequentialPoolSnapshot {
     rotation_dirs: Vec<String>,
 }
 
+/// The cheap half of the inventory: rows and their extension scans, from an
+/// already-collected process scan.
+///
+/// `discover` and `list --browsers` share this so neither pays for a second OS
+/// process query.  `profile_modes` is deliberately not part of it: it walks both
+/// profile trees on disk and only `list --browsers` renders it.
+fn browser_inventory_rows(
+    process_lines: &[String],
+    debuggable: &[daemon::DiscoveredBrowser],
+) -> (Vec<daemon::SystemBrowserRow>, Vec<BrowserExtensionStatus>) {
+    let rows = daemon::system_browser_inventory_from(process_lines, debuggable);
+    let extensions = browser_extension_statuses(&rows);
+    (rows, extensions)
+}
+
 /// Collect everything `list --browsers` reports.  Blocking: call it from the
 /// blocking pool, never from the async runtime's own thread.
 fn browser_inventory_snapshot() -> BrowserInventorySnapshot {
-    let rows = daemon::discover_system_browser_inventory();
-    let extensions = browser_extension_statuses(&rows);
+    let process_lines = daemon::browser_processes_command_lines(&daemon::system_browser_process_names());
+    let debuggable = daemon::discover_debuggable_browsers_from(&process_lines);
+    let (rows, extensions) = browser_inventory_rows(&process_lines, &debuggable);
 
     let dirs = daemon::profile_mode_dirs();
     let default_exists = dirs.default_context_dir.is_dir();
@@ -7714,11 +7955,12 @@ impl BrowserExtensionStatus {
 /// to the program, which no conventional location covers), then the
 /// conventional per-user profile root of the family.
 fn browser_extension_statuses(rows: &[daemon::SystemBrowserRow]) -> Vec<BrowserExtensionStatus> {
-    let (chrome_root, edge_root) = conventional_user_data_roots();
-
     rows.iter()
         .map(|row| {
-            if row.family == "firefox" {
+            // Only Chromium families can load the extension; Firefox has no
+            // Chrome extension support and ego-lite is refused by
+            // `validate_attach_flags`, so neither may advertise Yes/No.
+            if matches!(row.family, "firefox" | "ego-lite") {
                 return BrowserExtensionStatus {
                     family: row.family,
                     supported: false,
@@ -7732,12 +7974,7 @@ fn browser_extension_statuses(rows: &[daemon::SystemBrowserRow]) -> Vec<BrowserE
                 .iter()
                 .map(std::path::PathBuf::from)
                 .collect();
-            let conventional = match row.family {
-                "chrome" => chrome_root.clone(),
-                "edge" => edge_root.clone(),
-                _ => None,
-            };
-            roots.extend(conventional);
+            roots.extend(daemon::conventional_profile_root(row.family));
 
             let found = find_browser4_extension(&roots);
             BrowserExtensionStatus {
@@ -8279,6 +8516,21 @@ fn list_session_status(
             .unwrap_or("Stale"),
         None => "Unknown",
     }
+}
+
+/// Wording for a stale extension session in `status`.
+///
+/// An extension session reports `Stale` both when the MV3 service worker went
+/// idle (the relay WebSocket drops; it comes back automatically) and when the
+/// extension is truly missing from the browser. Only the reconnect attempt can
+/// tell them apart, so the note names both instead of letting "Stale" read as a
+/// broken extension (issue #669).
+fn extension_stale_status_note(status: &str, is_extension: bool) -> Option<&'static str> {
+    (is_extension && status == "Stale").then_some(
+        "the extension relay is disconnected — an MV3 service worker that went idle is the usual \
+         cause, and the next command reconnects it automatically; only if that reconnect fails is \
+         the extension missing or disabled in that browser",
+    )
 }
 
 fn list_session_next_open_action(
@@ -29556,15 +29808,18 @@ fn upgrade_spawn_advice(err: &std::io::Error) -> &'static str {
 /// fail with a "file locked" error when the binary is running; the error is
 /// surfaced and the runtime upgrade proceeds regardless.
 ///
-/// All failures are non-fatal — a warning is printed and the runtime upgrade continues.
-async fn upgrade_cli_binary(tag: Option<&str>) {
+/// `Err(reason)` means the CLI binary itself is still on the old version.  The
+/// runtime upgrade is independent and still runs, but the caller must not exit
+/// 0: reporting success here is exactly how `upgrade` used to claim it had
+/// upgraded while `status` still showed the previous CLI version.
+async fn upgrade_cli_binary(tag: Option<&str>) -> Result<(), String> {
     // Test / e2e isolation: never touch npm or execute the real install scripts.
     if self_upgrade_skip_requested() {
         eprintln!(
             "Skipping browser4-cli self-upgrade ({} is set).",
             CLI_SELF_UPGRADE_SKIP_ENV
         );
-        return;
+        return Ok(());
     }
 
     // ── 0. Already at (or above) the target version? ──
@@ -29588,7 +29843,7 @@ async fn upgrade_cli_binary(tag: Option<&str>) {
             if let Some(note) = note {
                 eprintln!("{note}");
             }
-            return;
+            return Ok(());
         }
         eprintln!("Upgrading browser4-cli {VERSION} -> {target}...");
     }
@@ -29621,7 +29876,7 @@ async fn upgrade_cli_binary(tag: Option<&str>) {
         match result {
             Ok(Ok(output)) if output.status.success() => {
                 cli_println!("✅ browser4-cli upgraded via npm.");
-                return;
+                return Ok(());
             }
             Ok(Ok(output)) => {
                 let stderr = String::from_utf8_lossy(&output.stderr);
@@ -29671,12 +29926,12 @@ async fn upgrade_cli_binary(tag: Option<&str>) {
                 eprintln!("   Run it manually from an elevated PowerShell:");
                 eprintln!("     irm https://browser4.oss-cn-beijing.aliyuncs.com/scripts/install-browser4-cli.ps1 | iex");
                 eprintln!("   The runtime upgrade will still proceed.");
-                return;
+                return Err(format!("could not download the install script: {e}"));
             }
             Err(e) => {
                 eprintln!("⚠  Install-script download task failed: {e}");
                 eprintln!("   The runtime upgrade will still proceed.");
-                return;
+                return Err(format!("install-script download task failed: {e}"));
             }
         }
 
@@ -29698,7 +29953,7 @@ async fn upgrade_cli_binary(tag: Option<&str>) {
             match result {
                 Ok(Ok(output)) if output.status.success() => {
                     cli_println!("✅ browser4-cli upgraded via install script.");
-                    return;
+                    return Ok(());
                 }
                 Ok(Ok(output)) => {
                     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -29717,7 +29972,7 @@ async fn upgrade_cli_binary(tag: Option<&str>) {
                         eprintln!("   or install the latest version manually from https://browser4.io.");
                     }
                     eprintln!("   The runtime upgrade will still proceed.");
-                    return;
+                    return Err("the install script failed".to_string());
                 }
                 Ok(Err(e)) => {
                     // Spawn failed for this shell — remember it and try the
@@ -29727,21 +29982,24 @@ async fn upgrade_cli_binary(tag: Option<&str>) {
                 Err(e) => {
                     eprintln!("⚠  Failed to run install script (task error): {e}");
                     eprintln!("   The runtime upgrade will still proceed.");
-                    return;
+                    return Err(format!("failed to run the install script: {e}"));
                 }
             }
         }
 
-        match last_spawn_error {
+        let reason = match last_spawn_error {
             Some(e) => {
                 eprintln!("⚠  Failed to run install script: {e}");
                 eprintln!("   {}", upgrade_spawn_advice(&e));
+                format!("could not run the install script: {e}")
             }
             None => {
                 eprintln!("⚠  Install script did not run (no usable PowerShell found).");
+                "no usable PowerShell was found to run the install script".to_string()
             }
-        }
+        };
         eprintln!("   The runtime upgrade will still proceed.");
+        return Err(reason);
     }
     #[cfg(not(windows))]
     {
@@ -29764,6 +30022,7 @@ async fn upgrade_cli_binary(tag: Option<&str>) {
         match result {
             Ok(Ok(output)) if output.status.success() => {
                 cli_println!("✅ browser4-cli upgraded via install script.");
+                return Ok(());
             }
             Ok(Ok(output)) => {
                 let stderr = String::from_utf8_lossy(&output.stderr);
@@ -29774,6 +30033,7 @@ async fn upgrade_cli_binary(tag: Option<&str>) {
                 };
                 eprintln!("⚠  Install script failed: {combined}");
                 eprintln!("   The runtime upgrade will still proceed.");
+                return Err("the install script failed".to_string());
             }
             Ok(Err(e)) => {
                 // Missing curl / bash / sh on a minimal system
@@ -29781,15 +30041,18 @@ async fn upgrade_cli_binary(tag: Option<&str>) {
                 if msg.to_lowercase().contains("not found") {
                     eprintln!("⚠  Cannot run install script: curl and bash are required.");
                     eprintln!("   Install npm first, or run the install script manually.");
-                } else {
-                    eprintln!("⚠  Failed to run install script: {e}");
-                    eprintln!("   {}", upgrade_spawn_advice(&e));
+                    eprintln!("   The runtime upgrade will still proceed.");
+                    return Err("curl and bash are required to run the install script".to_string());
                 }
+                eprintln!("⚠  Failed to run install script: {e}");
+                eprintln!("   {}", upgrade_spawn_advice(&e));
                 eprintln!("   The runtime upgrade will still proceed.");
+                return Err(format!("could not run the install script: {e}"));
             }
             Err(e) => {
                 eprintln!("⚠  Failed to spawn shell: {e}");
                 eprintln!("   The runtime upgrade will still proceed.");
+                return Err(format!("failed to spawn a shell for the install script: {e}"));
             }
         }
     }
@@ -29803,8 +30066,11 @@ async fn handle_upgrade(tool_params: &Value) -> Result<(), String> {
         .unwrap_or(false);
 
     // ── 1. Upgrade the CLI binary itself ──
-    // This is non-fatal: if it fails we still attempt the runtime upgrade.
-    upgrade_cli_binary(tag).await;
+    // A failure is recorded here and reported at the end: the runtime upgrade
+    // is independent, so it still runs, but the command must not exit 0 —
+    // silently reporting success is how `upgrade` used to finish while `status`
+    // still showed the previous CLI version.
+    let cli_upgrade = upgrade_cli_binary(tag).await;
 
     // ── 2. Upgrade the runtime ──
 
@@ -29883,7 +30149,26 @@ async fn handle_upgrade(tool_params: &Value) -> Result<(), String> {
         }
     }
 
-    Ok(())
+    // The runtime is current, but the CLI binary is not: exit non-zero so a
+    // scripted `upgrade` cannot mistake this for a completed upgrade.
+    finish_upgrade(cli_upgrade)
+}
+
+/// Fold the CLI self-upgrade outcome into the `upgrade` command's result.
+///
+/// A failed self-upgrade still lets the runtime step run, but it must not end
+/// as a success: `Command::Upgrade` reported "upgraded" while `status` kept
+/// showing the previous CLI version whenever the install script silently left
+/// the old binary in place.
+fn finish_upgrade(cli_upgrade: Result<(), String>) -> Result<(), String> {
+    match cli_upgrade {
+        Ok(()) => Ok(()),
+        Err(reason) => Err(format!(
+            "browser4-cli itself was NOT upgraded: {reason}.\n   \
+             The runtime upgrade completed; close all browser4-cli processes and \
+             re-run 'browser4-cli upgrade' to finish."
+        )),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -30193,9 +30478,13 @@ async fn run_update_agent(tag: &str, self_upgrade: bool) {
     }
 
     let result: Result<(), String> = async {
-        // `full` policy: self-upgrade the CLI binary first (best-effort).
+        // `full` policy: self-upgrade the CLI binary first (best-effort — the
+        // prefetch is a background hint, and a failure is retried on the next
+        // auto-update pass).
         if self_upgrade {
-            upgrade_cli_binary(Some(tag)).await;
+            if let Err(reason) = upgrade_cli_binary(Some(tag)).await {
+                eprintln!("Auto-update: browser4-cli binary was not upgraded: {reason}");
+            }
         }
         let runtime = install_browser4_runtime(Some(tag), false).await?;
         ensure_aot_cache_trained(&runtime);
@@ -30421,26 +30710,68 @@ async fn handle_discover(
     client: &Client,
     base_url: &str,
     no_recommend: bool,
+    refresh: bool,
+    for_host: Option<&str>,
+    no_urls: bool,
 ) -> Result<(), String> {
     let sessions_timeout_secs = discover_sessions_timeout_secs();
+    // Preload the backend section while the client-side scan runs.  The two are
+    // independent and the backend call is bounded, so the command costs
+    // max(scan, backend) instead of their sum — on a machine where the backend
+    // is down, the failed probe previously queued behind an 11 s scan.
+    let sessions_task = {
+        let client = client.clone();
+        let base_url = base_url.to_string();
+        tokio::spawn(async move {
+            call_tool_with_timeout_override(
+                &client,
+                &base_url,
+                "list_sessions",
+                json!({}),
+                Some(sessions_timeout_secs),
+            )
+            .await
+        })
+    };
+
     // Client-side probes use reqwest::blocking (CDP discovery), which creates
     // its own tokio runtime internally — it must not run inside the current
     // runtime's async context or you get "Cannot drop a runtime in a context
     // where blocking is not allowed". spawn_blocking puts it on the blocking
     // thread pool exactly like attach --list does.
-    let snapshot = tokio::task::spawn_blocking(|| {
-        let cdp_browsers = daemon::discover_debuggable_browsers();
-        let inventory = browser_inventory_snapshot();
-        (cdp_browsers, inventory)
+    let snapshot = tokio::task::spawn_blocking(move || {
+        // One process scan, one probe batch, shared by both sections below.
+        let snapshot = daemon::collect_discovery_snapshot(refresh);
+        let (rows, extensions) = browser_inventory_rows(&snapshot.process_lines, &snapshot.debuggable);
+        // Resolved here because `profile_mode_dirs` walks the temp tree; the
+        // classification must not repeat that per browser row.
+        let managed_roots = browser4_managed_profile_roots();
+        (
+            snapshot.debuggable,
+            rows,
+            extensions,
+            snapshot.cache_age,
+            managed_roots,
+        )
     })
     .await
     .map_err(|e| format!("client-side discovery failed: {e}"))?;
 
-    let (cdp_browsers, inv_snapshot) = snapshot;
+    let (cdp_browsers, inv_rows, inv_extensions, cache_age, managed_roots) = snapshot;
 
     // ---- Section 1: CDP browsers (client-side, always works) ----
     cli_println!("== CDP-ready browsers (client-side scan) ==");
+    if let Some(age) = cache_age {
+        // Say so: a reused listing can lag a browser that was just launched or
+        // closed, and the agent must know how to force a fresh scan.
+        cli_println!(
+            "  (reused a scan from {:.0}s ago — pass --refresh to re-scan)",
+            age.as_secs_f64()
+        );
+    }
     cli_println!();
+    let mut cdp_json: Vec<serde_json::Value> = Vec::new();
+    let mut target_ports: Vec<u16> = Vec::new();
     if cdp_browsers.is_empty() {
         cli_println!("  None. Start a browser with --remote-debugging-port=<port> to attach to it.");
     } else {
@@ -30449,15 +30780,29 @@ async fn handle_discover(
             "PORT", "FAMILY", "PAGES", "PROFILE", "AUTH", "SESSION", "ATTACH-VIA"
         );
         for b in &cdp_browsers {
-            let pages = b
-                .page_targets
-                .map(|c| c.to_string())
-                .unwrap_or_else(|| "-".to_string());
-            let (profile_label, auth_label) = classify_cdp_profile(b.user_data_dir.as_deref());
-            let attach_via = if b.family == "ego-lite" {
-                "attach --cdp ego-lite"
+            let pages = if b.websocket_only {
+                // No `/json` listing: pages are enumerated over the browser
+                // socket by the driver, so the count is unknown here.
+                "ws".to_string()
             } else {
-                &format!("attach --cdp {}", b.port)
+                b.page_targets
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| "-".to_string())
+            };
+            let (profile_label, auth_label) =
+                classify_cdp_profile(b.user_data_dir.as_deref(), &managed_roots);
+            let attach_via = if b.websocket_only {
+                // `attach --cdp <port>` builds an HTTP endpoint, which the
+                // built-in debugging mode does not serve; the channel resolves
+                // the browser socket through DevToolsActivePort instead.
+                match daemon::channel_name_for_family(b.family) {
+                    Some(channel) => format!("attach --cdp {channel}"),
+                    None => format!("attach --cdp {}", b.port),
+                }
+            } else if b.family == "ego-lite" {
+                "attach --cdp ego-lite".to_string()
+            } else {
+                format!("attach --cdp {}", b.port)
             };
             // The CLI sessions already bound to this port.  Without this column
             // "which session am I driving?" costs a `list` + a `status` + a guess
@@ -30477,6 +30822,42 @@ async fn handle_discover(
                 "  {:<6} {:<9} {:<6} {:<44} {:<11} {:<16} {}",
                 b.port, b.family, pages, profile_label, auth_label, bound_label, attach_via
             );
+            let target_open = for_host
+                .map(|host| b.page_urls.iter().any(|url| url_matches_host(url, host)))
+                .unwrap_or(false);
+            if target_open {
+                target_ports.push(b.port);
+            }
+            cdp_json.push(json!({
+                "port": b.port,
+                "family": b.family,
+                "pages": b.page_targets,
+                "profile": profile_label,
+                "auth": auth_label,
+                "user_data_dir": b.user_data_dir,
+                "browser": b.browser,
+                "attach_via": attach_via,
+                "websocket_only": b.websocket_only,
+                "browser_ws_url": b.browser_ws_url,
+                "headless": b.headless,
+                "has_target_host": target_open,
+                "sessions": bound.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>(),
+                "page_urls": if no_urls { Vec::new() } else { b.page_urls.clone() },
+            }));
+        }
+        if let Some(host) = for_host {
+            if target_ports.is_empty() {
+                cli_println!("  Target host {host}: no listed browser has it open.");
+            } else {
+                cli_println!(
+                    "  Target host {host}: already open in port(s) {}",
+                    target_ports
+                        .iter()
+                        .map(|port| port.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
         }
     }
 
@@ -30485,10 +30866,11 @@ async fn handle_discover(
     cli_println!("== Browser family inventory (client-side scan) ==");
     cli_println!();
     cli_println!(
-        "  {:<12} {:<9} {:<8} {:<13} {:<11}",
-        "FAMILY", "INSTALLED", "RUNNING", "DEBUG PORT", "EXTENSION"
+        "  {:<12} {:<9} {:<8} {:<13} {:<15}",
+        "FAMILY", "INSTALLED", "RUNNING", "DEBUG PORT", "EXT_PROFILE_SCAN"
     );
-    for (row, ext) in inv_snapshot.rows.iter().zip(inv_snapshot.extensions.iter()) {
+    let mut inventory_json: Vec<serde_json::Value> = Vec::new();
+    for (row, ext) in inv_rows.iter().zip(inv_extensions.iter()) {
         let installed = if row.installed { "Yes" } else { "No" };
         let running = if row.running_processes > 0 { "Yes" } else { "No" };
         let ports = if row.debug_ports.is_empty() {
@@ -30502,10 +30884,38 @@ async fn handle_discover(
         };
         let ext_label = ext.table_cell();
         cli_println!(
-            "  {:<12} {:<9} {:<8} {:<13} {:<11}",
+            "  {:<12} {:<9} {:<8} {:<13} {:<15}",
             row.family, installed, running, ports, ext_label
         );
+        inventory_json.push(json!({
+            "family": row.family,
+            "installed": row.installed,
+            "running_processes": row.running_processes,
+            "debug_ports": row.debug_ports,
+            "cdp_reachable": row.cdp_reachable,
+            "cdp_identity": row.cdp_identity,
+            "page_targets": row.page_targets,
+            "extension": {
+                "supported": ext.supported,
+                "installed": ext.extension_id.is_some(),
+                "id": ext.extension_id,
+                "profile": ext.profile.as_ref().map(|p| p.display().to_string()),
+            },
+        }));
     }
+    cli_println!();
+    cli_println!(
+        "  EXT_PROFILE_SCAN = the Browser4 Extension found in that family's on-disk profile \
+         (client-side scan),"
+    );
+    cli_println!(
+        "  NOT the live relay. A healthy `extension` session below is the proof that the relay \
+         answers;"
+    );
+    cli_println!(
+        "  a browser whose EXT_PROFILE_SCAN is Yes can still show a sleeping MV3 worker until the \
+         next command."
+    );
 
     // ---- Section 3: Managed sessions (needs backend — graceful skip) ----
     //
@@ -30513,17 +30923,11 @@ async fn handle_discover(
     // the agent's channel-selection preflight. A backend that is slow (or wedged on
     // `list_sessions`) must not hold the first model request for the CLI's default 30 s HTTP
     // timeout — the section degrades to one skip line instead.
-    let managed_sessions: Vec<(String, String, String, String, String)> =
-        match call_tool_with_timeout_override(
-            client,
-            base_url,
-            "list_sessions",
-            json!({}),
-            Some(sessions_timeout_secs),
-        )
+    let managed_sessions: Vec<(String, String, String, String, String)> = match sessions_task
         .await
-        {
-            Ok(result) => {
+        .map_err(|e| format!("managed sessions probe failed: {e}"))?
+    {
+        Ok(result) => {
             let records = parse_backend_session_records(&result);
             cli_println!();
             cli_println!("== Browser4 managed sessions ==");
@@ -30533,6 +30937,7 @@ async fn handle_discover(
                 Vec::new()
             } else {
                 let mut summary = Vec::new();
+                let mut saw_idle_extension = false;
                 cli_println!(
                     "  {:<36} {:<14} {:<20} {:<10} {}",
                     "SESSION ID", "KIND", "BROWSER", "HEALTH", "LAST URL"
@@ -30550,20 +30955,50 @@ async fn handle_discover(
                         .as_deref()
                         .or(r.browser_family.as_deref())
                         .unwrap_or("?");
-                    let health = r
-                        .healthy
-                        .map(|h| if h { "healthy".to_string() } else { "unhealthy".to_string() })
-                        .unwrap_or_else(|| "stale".to_string());
+                    let is_extension = r.kind.as_deref() == Some("EXTENSION_ATTACHED");
+                    let health = match r.healthy {
+                        Some(true) => "healthy".to_string(),
+                        // An extension session is unhealthy when its relay
+                        // WebSocket is gone. That is normally the MV3 service
+                        // worker going to sleep (it wakes on the next page load),
+                        // not a broken install — name it so it is not confused
+                        // with a missing relay/CDP endpoint.
+                        Some(false) if is_extension => {
+                            saw_idle_extension = true;
+                            "relay idle".to_string()
+                        }
+                        Some(false) => "unhealthy".to_string(),
+                        None if is_extension => {
+                            saw_idle_extension = true;
+                            "no relay".to_string()
+                        }
+                        None => "stale".to_string(),
+                    };
                     let url = r.url.clone().unwrap_or_else(|| "-".to_string());
                     // Character-aware: byte slicing panicked on a CJK URL whose 47th byte is
                     // inside a character, and this table is printed by `discover` on a machine
                     // whose pages are often not ASCII.
-                    let url_display = truncate_for_table(&url, 48);
+                    let url_display = if no_urls {
+                        "-".to_string()
+                    } else {
+                        truncate_for_table(&url, 48)
+                    };
                     cli_println!(
                         "  {:<36} {:<14} {:<20} {:<10} {}",
                         r.session_id, conn, browser, health, url_display
                     );
                     summary.push((r.session_id.clone(), conn.to_string(), browser.to_string(), health, url));
+                }
+                if saw_idle_extension {
+                    cli_println!();
+                    cli_println!(
+                        "  `relay idle` / `no relay` on an extension session is normally the MV3 \
+                         service worker asleep;"
+                    );
+                    cli_println!(
+                        "  the next command reconnects it automatically. Re-attach only if that \
+                         reconnect fails."
+                    );
                 }
                 summary
             }
@@ -30581,33 +31016,169 @@ async fn handle_discover(
     };
 
     // ---- Section 4: recommended channel by task type ----
-    if !no_recommend {
-        emit_channel_recommendation(&cdp_browsers, &managed_sessions);
-    }
+    let recommendation = if !no_recommend {
+        emit_channel_recommendation(
+            &cdp_browsers,
+            &managed_sessions,
+            &managed_roots,
+            &inv_extensions,
+            for_host,
+        )
+    } else {
+        serde_json::Value::Null
+    };
+
+    // `discover --json`: one stable payload for agents with the same data the
+    // tables print. `cache_age_secs` is how old the reused client-side scan is
+    // (`null` when this run scanned), so a caller can decide to `--refresh`.
+    json_field("cdp_browsers", serde_json::Value::Array(cdp_json));
+    json_field("browser_inventory", serde_json::Value::Array(inventory_json));
+    json_field(
+        "sessions",
+        serde_json::Value::Array(
+            managed_sessions
+                .iter()
+                .map(|(session_id, kind, browser, health, url)| {
+                    json!({
+                        "session_id": session_id,
+                        "kind": kind,
+                        "browser": browser,
+                        "health": health,
+                        // `--no-urls`: a path can identify a document or account.
+                        "url": if no_urls { serde_json::Value::Null } else { json!(url) },
+                    })
+                })
+                .collect(),
+        ),
+    );
+    json_field("recommendation", recommendation);
+    json_field(
+        "cache_age_secs",
+        json!(cache_age.map(|age| age.as_secs_f64())),
+    );
 
     Ok(())
 }
 
-/// Classify a CDP browser's profile path into a human-readable label and
-/// its authorization tier (the second decision dimension).
+/// Normalized path for comparing profile directories across platforms.
 ///
-/// - `"default profile"` → authorization 🟡 (user's daily browser, risky to hijack)
-/// - anything else       → authorization 🟢 (dedicated automation browser)
-fn classify_cdp_profile(user_data_dir: Option<&str>) -> (&'static str, &'static str) {
-    match user_data_dir {
-        // Chrome/Edge default profile sits under `.../Chrome/User Data` or
-        // `.../Edge/User Data` — no `--user-data-dir` flag was passed when it
-        // started, so CDP would have been opened against the user's daily
-        // browser. This is authorization 🟡 (hijack risk).
-        Some(dir) if dir.contains("Chrome/User Data") || dir.contains("Edge/User Data") => {
-            ("default profile", "🟡 risky")
-        }
-        // Anything else was started with an explicit --user-data-dir → dedicated
-        // automation browser → authorization 🟢.
-        Some(_) => ("dedicated (custom)", "🟢 ok"),
-        // No path reported — cannot tell; treat as risky to be conservative.
-        None => ("(unknown)", "🟡 unknown"),
+/// Windows reports `\`, macOS/Linux `/`; comparing raw strings is exactly how
+/// the daily-profile guard stopped working on Windows (#669 follow-up).
+fn normalize_profile_path(dir: &str) -> String {
+    dir.replace('\\', "/")
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
+}
+
+/// The profile roots Browser4 itself creates (`DEFAULT` context dir and the
+/// `SEQUENTIAL` rotation pool).
+///
+/// Resolved once per `discover` run: [daemon::profile_mode_dirs] walks the temp
+/// tree to locate the pool, so it must not run per browser row.
+fn browser4_managed_profile_roots() -> Vec<String> {
+    let dirs = daemon::profile_mode_dirs();
+    let mut roots = vec![normalize_profile_path(
+        &dirs.default_context_dir.display().to_string(),
+    )];
+    if let Some(pool) = dirs.sequential_pool_dir {
+        roots.push(normalize_profile_path(&pool.display().to_string()));
     }
+    roots
+}
+
+/// Whether `normalized` sits inside one of `roots`.
+fn profile_is_under(normalized: &str, roots: &[String]) -> bool {
+    roots.iter().any(|root| {
+        !root.is_empty()
+            && (normalized == root || normalized.starts_with(&format!("{root}/")))
+    })
+}
+
+/// Whether `url` belongs to `host` (scheme, path, query and port ignored).
+fn url_matches_host(url: &str, host: &str) -> bool {
+    let host = host
+        .trim()
+        .trim_start_matches(|c: char| c.is_whitespace())
+        .trim_end_matches('/')
+        .to_ascii_lowercase();
+    if host.is_empty() {
+        return false;
+    }
+    let Some((_, rest)) = url.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    let authority = authority.to_ascii_lowercase();
+    authority == host
+        || authority
+            .split(':')
+            .next()
+            .map(|bare| bare == host)
+            .unwrap_or(false)
+}
+
+/// Profile layouts the browser uses when no `--user-data-dir` was chosen: the
+/// user's everyday Chrome/Edge installation.
+fn is_daily_browser_profile(normalized: &str) -> bool {
+    const SUFFIXES: &[&str] = &[
+        "/google/chrome/user data",
+        "/google/chrome beta/user data",
+        "/google/chrome dev/user data",
+        "/google/chrome for testing/user data",
+        "/microsoft/edge/user data",
+        "/microsoft/edge beta/user data",
+        "/microsoft/edge dev/user data",
+        "/microsoft/edge canary/user data",
+        // macOS / Linux roots: `…/Google/Chrome`, `~/.config/google-chrome`.
+        "/google/chrome",
+        "/google chrome",
+        "/google-chrome",
+        "/google-chrome-beta",
+        "/chromium",
+        "/microsoft/edge",
+        "/microsoft-edge",
+        "/microsoft-edge-beta",
+    ];
+    SUFFIXES.iter().any(|suffix| normalized.ends_with(suffix))
+}
+
+/// Classify a CDP browser's profile path into a human-readable label and its
+/// authorization tier (the second decision dimension).
+///
+/// - inside a Browser4-managed root → 🟢 safe automation resource
+/// - a browser's default profile → 🟡 risky (the user's daily logins)
+/// - any other custom dir → 🟡 (dedicated, but ownership is unknown — it may be
+///   a hand-made profile with logins)
+/// - no path at all → 🟡 unknown
+///
+/// Only a Browser4-managed directory is safe enough for 🟢: a custom
+/// `--user-data-dir` used to be labelled "dedicated → 🟢", which made the
+/// recommendation treat a user's private profile as disposable.
+fn classify_cdp_profile(
+    user_data_dir: Option<&str>,
+    managed_roots: &[String],
+) -> (&'static str, &'static str) {
+    let Some(dir) = user_data_dir else {
+        return ("(unknown)", "🟡 unknown");
+    };
+    let normalized = normalize_profile_path(dir);
+    if profile_is_under(&normalized, managed_roots) {
+        return ("browser4-managed", "🟢 ok");
+    }
+    if is_daily_browser_profile(&normalized) {
+        return ("default profile", "🟡 risky");
+    }
+    ("custom (not Browser4)", "🟡 custom")
+}
+
+/// A profile that is safe to reuse without touching the user's daily browser.
+///
+/// Browser4-managed profiles obviously qualify; a custom profile is also a
+/// dedicated resource (it was created for automation), but it is a weaker
+/// tier — see [classify_cdp_profile].
+fn cdp_profile_is_dedicated(label: &str) -> bool {
+    label == "browser4-managed" || label.starts_with("custom")
 }
 
 /// Print the effective-tier recommendation for login-needed vs no-login
@@ -30615,7 +31186,10 @@ fn classify_cdp_profile(user_data_dir: Option<&str>) -> (&'static str, &'static 
 fn emit_channel_recommendation(
     cdp_browsers: &[daemon::DiscoveredBrowser],
     managed_sessions: &[(String, String, String, String, String)],
-) {
+    managed_roots: &[String],
+    inv_extensions: &[BrowserExtensionStatus],
+    for_host: Option<&str>,
+) -> serde_json::Value {
     cli_println!();
     cli_println!("{}", DISCOVER_RECOMMENDATION_HEADER);
     cli_println!("");
@@ -30625,20 +31199,36 @@ fn emit_channel_recommendation(
     cli_println!("  ✗ = do not pick (hijacks user's daily browser when it buys nothing)");
     cli_println!("");
 
-    let dedicated_cdp: Vec<&daemon::DiscoveredBrowser> = cdp_browsers
+    let mut dedicated_cdp: Vec<&daemon::DiscoveredBrowser> = cdp_browsers
         .iter()
         .filter(|b| {
-            classify_cdp_profile(b.user_data_dir.as_deref()).1.starts_with("🟢")
+            cdp_profile_is_dedicated(
+                classify_cdp_profile(b.user_data_dir.as_deref(), managed_roots).0,
+            )
         })
         .collect();
+    // An instance that already has the target host open is the best login
+    // signal available offline: it is the profile the human last logged into.
+    if let Some(host) = for_host {
+        dedicated_cdp.sort_by_key(|b| !b.page_urls.iter().any(|url| url_matches_host(url, host)));
+    }
     let healthy_managed: Vec<&String> = managed_sessions
         .iter()
         .filter(|(_, _, _, health, _)| health == "healthy")
         .map(|(name, _, _, _, _)| name)
         .collect();
-    let daily_available = cdp_browsers
+    // A browser that may hold the user's real logins: a default profile was
+    // found, or some family's profile records the Browser4 Extension. A bare
+    // `(unknown)` is not proof — it used to make the hijack warning fire on
+    // machines that only had automation browsers.
+    let default_profile_available = cdp_browsers.iter().any(|b| {
+        classify_cdp_profile(b.user_data_dir.as_deref(), managed_roots).0 == "default profile"
+    });
+    let extension_family = inv_extensions
         .iter()
-        .any(|b| classify_cdp_profile(b.user_data_dir.as_deref()).1.starts_with("🟡"));
+        .find(|ext| ext.supported && ext.extension_id.is_some())
+        .map(|ext| ext.family);
+    let daily_available = default_profile_available || extension_family.is_some();
 
     cli_println!("  --- No login needed (public pages, docs, price checks) ---");
     cli_println!("");
@@ -30681,7 +31271,14 @@ fn emit_channel_recommendation(
         had_something = true;
     }
     cli_println!("  🟡 state load <file>  (restore cookies from a saved state file)");
-    if daily_available {
+    if let Some(family) = extension_family {
+        cli_println!(
+            "  🟡 attach --extension {family}  (Browser4 Extension found in {}'s profile — \
+             login lives in the daily browser; highest auth risk, lowest resource)",
+            channel_browser_label(Some(family))
+        );
+        had_something = true;
+    } else if default_profile_available {
         cli_println!("  🟡 attach --extension [channel]  (login ONLY lives in the user's daily browser — highest auth risk, lowest resource)");
         had_something = true;
     }
@@ -30690,6 +31287,73 @@ fn emit_channel_recommendation(
         cli_println!("    open --headed, let the human log in once, then persist it");
         cli_println!("    (-s <name> keeps the profile; state save captures cookies for later)");
     }
+
+    // Machine-readable form of the same decision, so an agent does not parse
+    // the prose above.
+    let no_login: Vec<String> = {
+        let mut choices: Vec<String> = dedicated_cdp
+            .iter()
+            .map(|b| format!("attach --cdp {}", b.port))
+            .collect();
+        choices.extend(healthy_managed.iter().map(|name| format!("-s {name} goto <url>")));
+        choices.push("open --headless <url>".to_string());
+        choices
+    };
+    let login: Vec<String> = {
+        let mut choices: Vec<String> = dedicated_cdp
+            .iter()
+            .map(|b| format!("attach --cdp {}", b.port))
+            .collect();
+        choices.extend(healthy_managed.iter().map(|name| format!("-s {name} goto <url>")));
+        choices.push("state load <file>".to_string());
+        if let Some(family) = extension_family {
+            choices.push(format!("attach --extension {family}"));
+        } else if default_profile_available {
+            choices.push("attach --extension [channel]".to_string());
+        }
+        choices
+    };
+    // Detectability is the third dimension the tier labels above do not cover:
+    // a headless instance can be refused or challenged by bot-protected sites
+    // long before authorization matters.
+    let headless_count = cdp_browsers.iter().filter(|b| b.headless).count();
+    if headless_count > 0 {
+        cli_println!();
+        cli_println!(
+            "  ⚠ {headless_count} headless instance(s): bot-protected sites flag headless mode \
+             — prefer a headed instance."
+        );
+    }
+
+    json!({
+        "no_login": {
+            "primary": no_login.first(),
+            "alternatives": no_login,
+            "avoid": if daily_available {
+                vec!["attach --extension".to_string()]
+            } else {
+                Vec::new()
+            },
+        },
+        "login": {
+            "primary": login.first(),
+            "alternatives": login,
+            "nothing_logged_in": !had_something,
+        },
+        "detectability": {
+            "headless_instances": headless_count,
+        },
+        "for_host": for_host,
+        "target_open_ports": cdp_browsers
+            .iter()
+            .filter(|b| {
+                for_host
+                    .map(|host| b.page_urls.iter().any(|url| url_matches_host(url, host)))
+                    .unwrap_or(false)
+            })
+            .map(|b| b.port)
+            .collect::<Vec<u16>>(),
+    })
 }
 
 async fn handle_status(
@@ -30884,6 +31548,17 @@ async fn handle_status(
         cli_println!("  Name: {}", name);
         cli_println!("  Session ID: {}", sid);
         cli_println!("  Status: {}", status);
+        // A stale extension session is not the same failure as a missing relay:
+        // the MV3 service worker sleeps when idle and the next command wakes it.
+        let extension_session = state.kind == crate::state::SessionKind::ExtensionAttached
+            || record
+                .and_then(|r| r.kind.as_deref())
+                .map(|kind| kind == "EXTENSION_ATTACHED")
+                .unwrap_or(false);
+        let status_note = extension_stale_status_note(status, extension_session);
+        if let Some(note) = status_note {
+            cli_println!("  Status note: {}", note);
+        }
         cli_println!("  Display: {}", display);
         cli_println!("  Connection: {}", conn);
         cli_println!("  Next open: {}", next_open);
@@ -30893,6 +31568,7 @@ async fn handle_status(
                 "name": name,
                 "session_id": sid,
                 "status": status,
+                "status_note": status_note,
                 "display_mode": display.to_lowercase(),
                 "connection": conn,
                 "next_open": next_open,
@@ -36893,7 +37569,16 @@ async fn run(
                 .get("no_recommend")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            handle_discover(&client, &base_url, no_recommend).await?;
+            let refresh = tool_params
+                .get("refresh")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let no_urls = tool_params
+                .get("no_urls")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let for_host = tool_params.get("for_host").and_then(|v| v.as_str());
+            handle_discover(&client, &base_url, no_recommend, refresh, for_host, no_urls).await?;
         }
         "list" => {
             let browsers = tool_params
@@ -39543,8 +40228,7 @@ mod tests {
     /// don't race with each other or with other tests that read `current_dir`.
     static CWD_MUTEX: Mutex<()> = Mutex::new(());
 
-    fn test_temp_dir() -> TempDir {
-        let root = std::env::temp_dir()
+    fn test_temp_dir() -> TempDir {        let root = std::env::temp_dir()
             .join("browser4")
             .join("browser4-cli")
             .join("main-tests");
@@ -45401,6 +46085,93 @@ linkGroups:
         );
         assert!(!session_is_active_in_records(&records, "session-1"));
         assert!(session_is_active_in_records(&records, "session-2"));
+    }
+
+    #[test]
+    fn extension_stale_status_note_explains_mv3_instead_of_a_broken_extension() {
+        let note = extension_stale_status_note("Stale", true).expect("stale extension has a note");
+        assert!(note.contains("MV3 service worker"), "{note}");
+        assert!(note.contains("reconnect"), "{note}");
+
+        // Only extension sessions get the note; a stale CDP session and an
+        // active extension are different states.
+        assert!(extension_stale_status_note("Stale", false).is_none());
+        assert!(extension_stale_status_note("Active", true).is_none());
+        assert!(extension_stale_status_note("Unknown", true).is_none());
+    }
+
+    #[test]
+    fn url_matches_host_ignores_scheme_port_userinfo_and_path() {
+        assert!(url_matches_host("https://example.com/a/b?q=1", "example.com"));
+        assert!(url_matches_host(
+            "http://user:pw@Example.COM:8080/x",
+            "example.com"
+        ));
+        assert!(url_matches_host("https://x.test/", "x.test/"));
+        assert!(!url_matches_host("https://notexample.com/", "example.com"));
+        assert!(!url_matches_host("about:blank", "example.com"));
+        assert!(!url_matches_host("https://example.com/", ""));
+    }
+
+    #[test]
+    fn classify_cdp_profile_recognises_daily_profiles_on_every_platform() {
+        // The old check compared "Chrome/User Data" against a Windows path that
+        // uses `\`, so the user's daily browser was labelled a dedicated
+        // automation profile (🟢) on every Windows machine.
+        let cases = [
+            r"C:\Users\me\AppData\Local\Google\Chrome\User Data",
+            r"C:\Users\me\AppData\Local\Microsoft\Edge\User Data",
+            "/Users/me/Library/Application Support/Google/Chrome",
+            "/Users/me/Library/Application Support/Microsoft/Edge",
+            "/home/me/.config/google-chrome",
+            "/home/me/.config/microsoft-edge",
+            // A trailing separator must not defeat the match.
+            r"D:\Users\me\AppData\Local\Google\Chrome\User Data\",
+        ];
+        for dir in cases {
+            assert_eq!(
+                ("default profile", "🟡 risky"),
+                classify_cdp_profile(Some(dir), &[]),
+                "{dir}"
+            );
+        }
+    }
+
+    #[test]
+    fn classify_cdp_profile_only_marks_browser4_roots_as_safe() {
+        let roots = vec!["d:/browser4/app/browser/chrome/default".to_string()];
+
+        assert_eq!(
+            ("browser4-managed", "🟢 ok"),
+            classify_cdp_profile(
+                Some(r"D:\browser4\app\browser\chrome\default\PULSAR_CHROME"),
+                &roots
+            )
+        );
+        // A sibling whose name merely starts with the root's name is NOT inside
+        // it — a prefix check without the separator would have said it was.
+        assert_eq!(
+            ("custom (not Browser4)", "🟡 custom"),
+            classify_cdp_profile(Some(r"D:\browser4\app\browser\chrome\default2"), &roots)
+        );
+        // A hand-made profile may hold real logins: never advertise it as 🟢.
+        assert_eq!(
+            ("custom (not Browser4)", "🟡 custom"),
+            classify_cdp_profile(Some(r"C:\playwright\profile"), &roots)
+        );
+        assert_eq!(
+            ("(unknown)", "🟡 unknown"),
+            classify_cdp_profile(None, &roots)
+        );
+    }
+
+    #[test]
+    fn cdp_profile_tiers_drive_dedicated_and_daily_buckets() {
+        // Dedicated: reuse is fine, no new process.
+        assert!(cdp_profile_is_dedicated("browser4-managed"));
+        assert!(cdp_profile_is_dedicated("custom (not Browser4)"));
+        assert!(!cdp_profile_is_dedicated("default profile"));
+        assert!(!cdp_profile_is_dedicated("(unknown)"));
     }
 
     #[test]
@@ -53268,6 +54039,98 @@ linkGroups:
     }
 
     #[test]
+    fn browser4_extension_is_found_with_the_store_relative_path() {
+        // A Web Store / Edge Add-ons install records `path` RELATIVE to the
+        // profile's Extensions directory (`<id>/<version>_0`), not absolute.
+        // Requiring an absolute path skipped every store install, so `discover`
+        // reported EXTENSION=No for an Edge that had it right there and a bare
+        // `attach --extension` fell back to Chrome (issue #669).
+        let id = "a".repeat(32);
+        let temp = test_temp_dir();
+        let root = temp.path().join("User Data");
+        let profile = root.join("Default");
+        let extension_dir = profile.join("Extensions").join(&id).join("0.2.2_0");
+        std::fs::create_dir_all(&extension_dir).unwrap();
+        std::fs::write(
+            extension_dir.join("manifest.json"),
+            r#"{"name":"Browser4 Extension","version":"0.2.2"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            profile.join("Secure Preferences"),
+            format!(r#"{{"extensions":{{"settings":{{"{id}":{{"path":"{id}/0.2.2_0"}}}}}}}}"#),
+        )
+        .unwrap();
+
+        assert_eq!(Some(id), detect_unpacked_extension_id(&[root]));
+    }
+
+    #[test]
+    fn installed_channel_order_prefers_an_installed_and_running_family() {
+        // Nothing installed: nothing to try.
+        assert!(installed_channel_order(false, false, true, true).is_empty());
+        // Only Edge has it — the case from the issue, where Chrome-first was wrong.
+        assert_eq!(vec!["msedge"], installed_channel_order(false, true, true, true));
+        assert_eq!(vec!["chrome"], installed_channel_order(true, false, true, true));
+        // Both installed: the browser the user is running now wins, and Chrome
+        // keeps its historic precedence when that does not decide.
+        assert_eq!(vec!["msedge", "chrome"], installed_channel_order(true, true, false, true));
+        assert_eq!(vec!["chrome", "msedge"], installed_channel_order(true, true, true, false));
+        assert_eq!(vec!["chrome", "msedge"], installed_channel_order(true, true, true, true));
+    }
+
+    #[test]
+    fn extension_timeout_diagnosis_names_the_browser_that_has_the_extension() {
+        // The page was opened in Chrome, which has no extension, while Edge does:
+        // the fix is the explicit command, not a reinstall.
+        let wrong_browser = extension_timeout_diagnosis(Some("chrome"), &["msedge"]);
+        assert!(wrong_browser.contains("Microsoft Edge"), "{wrong_browser}");
+        assert!(
+            wrong_browser.contains("not found in Google Chrome"),
+            "{wrong_browser}"
+        );
+        assert!(
+            !wrong_browser.contains("Install it"),
+            "must not imply the extension is missing everywhere: {wrong_browser}"
+        );
+        // ... and the retry names the browser that has it, instead of repeating
+        // the command that can only time out again.
+        assert_eq!(
+            Some("msedge"),
+            extension_retry_channel(Some("chrome"), &["msedge"])
+        );
+
+        // Nothing installed anywhere: installing IS the answer, and there is
+        // nothing useful to retry.
+        let absent = extension_timeout_diagnosis(Some("msedge"), &[]);
+        assert!(absent.contains("No browser profile"), "{absent}");
+        assert!(absent.contains("Install it"), "{absent}");
+        assert_eq!(None, extension_retry_channel(Some("msedge"), &[]));
+
+        // The extension is in the browser the page was opened in: an idle MV3
+        // worker is the likely cause, not a missing relay.
+        let idle = extension_timeout_diagnosis(Some("msedge"), &["msedge"]);
+        assert!(idle.contains("MV3 service worker"), "{idle}");
+        assert!(idle.contains("Microsoft Edge"), "{idle}");
+        assert_eq!(
+            Some("msedge"),
+            extension_retry_channel(Some("msedge"), &["msedge"])
+        );
+
+        // A beta/dev channel is never declared extension-free from the stable
+        // scan, so it keeps its own retry target.
+        assert_eq!(
+            Some("chrome-beta"),
+            extension_retry_channel(Some("chrome-beta"), &["msedge"])
+        );
+
+        // No browser could be picked at all.
+        let none = extension_timeout_diagnosis(None, &[]);
+        assert!(none.contains("Install it"), "{none}");
+        assert_eq!(None, extension_retry_channel(None, &[]));
+    }
+
+    #[test]
     fn dir_size_and_files_sums_nested_files() {
         let temp = test_temp_dir();
         let root = temp.path().join("tree");
@@ -54489,6 +55352,22 @@ linkGroups:
     // -----------------------------------------------------------------------
     // CLI self-upgrade (upgrade_cli_binary) tests
     // -----------------------------------------------------------------------
+
+    #[test]
+    fn failed_cli_upgrade_makes_the_upgrade_command_fail() {
+        // The runtime step may already have run; a self-upgrade failure must
+        // still surface as an error, otherwise `upgrade` exits 0 while `status`
+        // keeps reporting the old CLI version.
+        let err = finish_upgrade(Err("the install script failed".to_string())).unwrap_err();
+        assert!(err.contains("NOT upgraded"), "got: {err}");
+        assert!(err.contains("the install script failed"), "got: {err}");
+        assert!(err.contains("browser4-cli upgrade"), "got: {err}");
+    }
+
+    #[test]
+    fn successful_or_skipped_cli_upgrade_keeps_the_command_successful() {
+        assert!(finish_upgrade(Ok(())).is_ok());
+    }
 
     #[test]
     fn npm_command_names_prefer_cmd_shim_on_windows() {

@@ -206,9 +206,13 @@ when resolving a locally loaded (unpacked) extension id, so Chrome's dev-mode id
 used to open an Edge connect page. If the requested browser is not installed, the CLI
 says so and prints the URL to open by hand (for example `⚠ Could not launch Microsoft Edge — open this URL in Microsoft Edge to authorize the connection: chrome-extension://<id>/connect.html?mcpRelayUrl=...`).
 
-A bare `attach --extension` (no channel) deliberately uses Chrome first, then Edge, then
-the OS default browser — nothing was requested, so the extension that answers decides.
-The channel recorded for the session is then the **actual** family, not a guess.
+A bare `attach --extension` (no channel) picks the family whose **profile actually holds
+the Browser4 Extension** (a browser the user is running right now wins, then Chrome, then
+Edge), and only falls back to Chrome → Edge → the OS default browser when no profile shows
+the extension. Nothing was requested, so the extension that answers still decides, and the
+channel recorded for the session is the **actual** family, not a guess. When the attach
+times out, the error names the browsers that do have the extension and the exact command to
+re-run (`attach --extension msedge`) instead of implying the extension is not installed.
 
 **Session listings also show the real browser:**
 
@@ -240,6 +244,44 @@ browser4-cli discover
 #     9222  chrome  3      dedicated (custom)  🟢 ok  ego      attach --cdp 9222
 #   ... (browser inventory + managed sessions + recommendation) ...
 ```
+
+`discover --for-host <host>` marks which listed CDP browser already has that host open and
+puts it first in the login recommendation — an instance that already has the target open is
+the profile the human last logged into. `discover --no-urls` drops page and session URLs from
+both the table and the JSON (path segments can identify documents or accounts).
+`headless` is detected from argv (`--headless[=new]`), never from the UA, and surfaces as a
+`⚠ N headless instance(s)` note plus `recommendation.detectability.headless_instances`.
+
+The client-side scan (process command lines + one probe per debug port) is reused for 15 s
+(`BROWSER4_CLI_DISCOVER_CACHE_TTL_SECS`, `0` disables it); a reused run says so, and
+`discover --refresh` forces a fresh scan. Ports are probed concurrently, and the bounded
+managed-sessions probe starts before the scan, so the command costs the slower of the two
+rather than their sum.
+
+With the global `--json` flag the same data is machine-readable: `cdp_browsers` (`port`,
+`family`, `pages`, `profile`, `auth`, `attach_via`, `websocket_only`, `browser_ws_url`,
+`headless`, `has_target_host`, `sessions`, `page_urls`),
+`browser_inventory` (per family: `installed`, `running_processes`, `debug_ports`,
+`cdp_reachable`, `cdp_identity`, `page_targets`, `extension`), `sessions`, `recommendation`
+(`no_login` / `login`: `primary`, `alternatives`, `nothing_logged_in`, plus `avoid`), and
+`cache_age_secs` (`null` when this run scanned). `recommendation` is `null` with
+`--no-recommend`.
+
+The `PROFILE` column separates three ownership cases, and only the first is 🟢:
+`browser4-managed` (inside Browser4's own profile roots), `default profile` (the browser's
+everyday install — 🟡 risky), and `custom (not Browser4)` (a `--user-data-dir` someone else
+chose — 🟡 dedicated but its ownership is unknown). `(unknown)` means no `--user-data-dir`
+was reported and cannot be treated as proof that a daily browser exists.
+
+A browser where the user enabled Chrome's built-in remote debugging
+(`chrome://inspect/#remote-debugging`) carries **no** `--remote-debugging-port` flag; it is
+listed from its published `DevToolsActivePort`, `PAGES` shows `ws`, and `ATTACH-VIA` names the
+channel (`attach --cdp chrome`) because a bare port attach builds an HTTP endpoint that this
+mode does not serve. `attach --cdp <port>` applies the same check: when the port
+serves no `/json` but a `DevToolsActivePort` file publishes a browser socket for
+it, the socket is used automatically. The scannable families include Brave
+(identified by process name — its UA reports Chrome) and Edge under its
+macOS/Linux spellings (`Microsoft Edge`, `microsoft-edge`).
 
 The **SESSION** column lists the CLI session(s) already bound to that port. Re-attach that
 name (`-s ego attach --cdp 9222`) rather than creating a second session for the same browser —
