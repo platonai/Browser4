@@ -30,10 +30,7 @@ Browser automation CLI for AI agents — Chrome/Chromium via CDP with accessibil
 
 ```
 0. DISCOVER    browser4-cli discover                 # → one-shot inventory: CDP browsers + family state + managed sessions + recommended channel
-              # Or — run the three probes yourself when you need the raw data for something specific:
-              browser4-cli attach --list              # → browsers on this machine with CDP ports + profile dir
-              browser4-cli list                       # → existing Browser4 sessions and their health
-              browser4-cli status                     # → default session: which browser, which page
+              # raw data when you need a specific slice: attach --list | list | status (same commands as the template's Step 0)
    PURPOSE: answer "can I attach/reuse instead of launching something new?" — zero disturbance
               # Inside `agent run` the engine runs `discover` BEFORE the first model round and gates b4.run on b4.selectChannel(command, reason) — `attach`/`open` live only there. See references/agent.md § Browser channel selection.
 1. CHOOSE      Walk the precedence below top to bottom — a later rule never overrides an earlier one.
