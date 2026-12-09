@@ -339,12 +339,17 @@ browser4-cli pdf --filename page.pdf
 | Aliyun Qwen | `OPENAI_API_KEY`, `OPENAI_MODEL_NAME`, `OPENAI_BASE_URL` |
 
 ```bash
+# Linux / macOS
 export DEEPSEEK_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
+
+# Windows PowerShell
+$env:DEEPSEEK_API_KEY = "sk-xxxxxxxxxxxxxxxxxxxxxxxx"
 ```
 
 > 只配置**一个**提供商。当存在多个提供商 key 时，按 Browser4 自己的提供商顺序先命中的那个生效——
 > 该顺序声明在 `browser4-core/browser4-resources/src/main/resources/config/llm/providers.json`，
 > 因此残留的 `DEEPSEEK_API_KEY` 会静默压过 `OPENAI_*`，而 `OPENAI_API_KEY` 会压过 `GROQ_API_KEY`。
+> 内置的 21 家提供商均可使用，完整目录见 [提供商列表](docs/config.md#providers)。
 > `browser4-cli doctor` 会显示最终生效的 key（`Selected key`）和后端实际请求的模型
 > （`Active model`）。详见 [LLM 配置](docs/config.md#which-provider-is-used)。
 
@@ -426,7 +431,11 @@ export BROWSER4_CLI_NAVIGATION_TIMEOUT_SECS=300
 
 2. **配置你的 LLM API key**
 
-   > 编辑 [application.properties](application.properties) 并添加 API key，或者通过环境变量配置。支持的提供商和变量名见上文 [LLM 配置](#llm-配置)。
+   > 把 key 放进启动后端进程的环境变量中，或写入后端会读取的配置文件。源码 checkout 可直接使用
+   > 项目根目录的 [application.properties](application.properties)；安装版 CLI 应使用
+   > `~/.browser4/config/conf-enabled/application-private.properties` —— `browser4-cli doctor --fix`
+   > 会在该位置生成一份全部注释掉的模板。后端只在启动时读取一次配置，改完文件需重启后端。
+   > 支持的提供商和变量名见上文 [LLM 配置](#llm-配置)。
 
 3. **构建项目**
    ```shell

@@ -15,6 +15,26 @@ Properties can be set in two ways (in order of precedence):
 
 Property names use dots (e.g. `openrouter.api.key`). For environment variables, uppercase and replace dots with underscores: `OPENROUTER_API_KEY`.
 
+```bash
+# Linux / macOS — current shell
+export DEEPSEEK_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
+
+# Windows PowerShell — current session
+$env:DEEPSEEK_API_KEY = "sk-xxxxxxxxxxxxxxxxxxxxxxxx"
+
+# Windows PowerShell — persist for newly started processes (restart the backend afterwards)
+setx DEEPSEEK_API_KEY "sk-xxxxxxxxxxxxxxxxxxxxxxxx"
+```
+
+Inside a `.properties` file always write the dotted form (`deepseek.api.key=sk-...`). An
+environment-style line (`DEEPSEEK_API_KEY=sk-...`) is accepted too — the backend rewrites it
+to the dotted name at startup — but that rewrite is a compatibility path, not a shell: use the
+dotted form in files.
+
+There is no `browser4-cli config set` key for provider credentials: the `config` command covers
+CLI defaults (`server`, `timeout`, `proxy`, `session`) and the two agent token limits only.
+Set a key through the environment or the properties file.
+
 The backend reads these files at startup, so **restart the backend** after editing
 `~/.browser4/config/conf-enabled/application-private.properties`:
 `browser4-cli stop`, then any command (e.g. `browser4-cli open <url>`) starts it again with
@@ -24,7 +44,14 @@ the new configuration.
 `browser4-cli doctor --fix` writes a **commented template** there — every provider commented
 out, so it changes nothing until you uncomment one block and add a real key. The template
 ships inside the runtime; the `--fix` step only materializes and enables it, and it never
-overwrites a file you already edited.
+overwrites a file you already edited. When the file already exists (for example a half-filled
+copy from an earlier setup), `--fix` leaves it untouched — edit that file, or move it aside
+and re-run `doctor --fix` for a fresh template.
+
+> 🔐 Treat a provider key as a credential: never paste it into a chat, an issue, a commit or a
+> shared terminal transcript. `doctor` prints key **names** (`Selected key: DEEPSEEK_API_KEY`),
+> never values, and the backend log line reports the key variable the same way — but shell
+> history, a saved command or a pasted log can still leak the value itself.
 
 ## Which provider is used?
 
@@ -110,8 +137,9 @@ When nothing is configured yet, the same line names the file to create and how:
 ```
 
 `Selected key` + `Active model` are the authoritative answer to "where do my requests go?".
-The backend log line `Using LLM provider | provider=… model=… baseUrl=… apiKey=…` carries the
-same information (see `browser4-cli doctor --verbose`).
+The backend log line `Using LLM provider | provider=… model=… baseUrl=… apiKey=<key name>`
+carries the same information (see `browser4-cli doctor --verbose`). It reports the name of the
+winning key variable (e.g. `apiKey=DEEPSEEK_API_KEY`), never the secret value.
 
 ## Providers
 
@@ -1577,6 +1605,8 @@ The routing follows the detection order, not the key you added last. Work throug
 6. **Let the tooling create the file.** `browser4-cli doctor --fix` writes a commented
    template to `~/.browser4/config/conf-enabled/application-private.properties` (it never
    overwrites an existing file) and prints the path, so the location never has to be guessed.
+   If the file is already there, edit it in place — `--fix` will not replace a half-filled
+   copy left over from an earlier setup.
 
 ### "✓ LLM is configured" but every LLM command fails
 

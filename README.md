@@ -302,7 +302,11 @@ AI-powered commands such as `extract`, `summarize`, `chat`, `agent run`, and X-S
 | Aliyun Qwen | `OPENAI_API_KEY`, `OPENAI_MODEL_NAME`, `OPENAI_BASE_URL` |
 
 ```bash
+# Linux / macOS
 export DEEPSEEK_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
+
+# Windows PowerShell
+$env:DEEPSEEK_API_KEY = "sk-xxxxxxxxxxxxxxxxxxxxxxxx"
 ```
 
 > Configure **one** provider. When several provider keys are present, the first one in
@@ -310,6 +314,8 @@ export DEEPSEEK_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
 > `browser4-core/browser4-resources/src/main/resources/config/llm/providers.json`, so a
 > leftover `DEEPSEEK_API_KEY` silently wins over `OPENAI_*`, while `OPENAI_API_KEY` wins
 > over `GROQ_API_KEY`.
+> Any of the 21 bundled providers works; the whole catalog is listed under
+> [Providers](docs/config.md#providers).
 > `browser4-cli doctor` prints the key that won (`Selected key`) and the model the backend
 > will request (`Active model`). See [LLM configuration](docs/config.md#which-provider-is-used).
 
@@ -402,7 +408,13 @@ The runtime bundle is stored separately in a platform-conventional application-d
 
 2. **Configure your LLM API key**
 
-   > Edit [application.properties](application.properties) and add your API key, or set environment variables. See [LLM Configuration](#llm-configuration) for supported providers and variable names.
+   > Set the key in the environment of the process that starts the backend, or write it to the
+   > config file the backend reads. A source checkout can use the project-root
+   > [application.properties](application.properties); an installed CLI should use
+   > `~/.browser4/config/conf-enabled/application-private.properties` — `browser4-cli doctor --fix`
+   > creates a commented template there. The backend reads configuration once at startup, so
+   > restart it after editing a file. See [LLM Configuration](#llm-configuration) for supported
+   > providers and variable names.
 
 3. **Build the project**
    ```shell

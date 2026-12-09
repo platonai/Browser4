@@ -20,6 +20,11 @@ Agent commands require an LLM API key, which must be visible to the **Browser4 b
 | OpenAI-compatible | `OPENAI_API_KEY`, `OPENAI_MODEL_NAME`, `OPENAI_BASE_URL` |
 | Aliyun Qwen (DashScope) | `OPENAI_API_KEY`, `OPENAI_MODEL_NAME`, `OPENAI_BASE_URL` |
 
+The table covers the common entries. The bundled catalog has 21 providers — adding Anthropic,
+Gemini, Groq, Moonshot, Zhipu, MiniMax, Tencent Hunyuan, Baidu Qianfan, Together, Mistral,
+xAI, Perplexity, Fireworks, Baichuan, Yi and StepFun — with their exact variable names,
+default model and base URL in [Providers](../../../docs/config.md#providers).
+
 ```bash
 # Set in the environment of the process that runs the backend server.
 export DEEPSEEK_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
@@ -29,6 +34,31 @@ export DEEPSEEK_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
 > `llm.provider.deny.list=deepseek` excludes one. See [LLM configuration](../../../docs/config.md#which-provider-is-used).
 
 If no valid LLM key is configured, `agent run` fails fast with a clear error.
+
+### Missing key — agent playbook
+
+When the user asks you to configure an LLM key, or an AI command failed with
+`LLM API key is not configured`, work through these steps and keep the secret in the user's
+hands:
+
+1. `browser4-cli doctor` — read `Configured keys`, `Selected key` and `Active model`. No key
+   at all means "configure one"; a key listed but not the expected one means a leftover key is
+   winning (see [which provider is used](../../../docs/config.md#which-provider-is-used)).
+2. `browser4-cli doctor --fix` — materialize the commented template and give the user its path
+   (`~/.browser4/config/conf-enabled/application-private.properties`). When the file already
+   exists `--fix` leaves it untouched, so edit that file instead of expecting a fresh one.
+3. Ask the user to paste the key into that file (dotted form, exactly one provider) or to
+   export it in the shell that starts the backend. Never ask for the key in chat, never echo
+   it, and never place it in a command that lands in shell history or a log.
+4. `browser4-cli stop`, then run any command so the backend restarts and re-reads the file.
+5. `browser4-cli doctor` again — confirm `Selected key` / `Active model` — then retry the
+   original AI command.
+
+`browser4-cli config set` cannot store provider credentials (it covers CLI defaults and the
+agent token limits only), so do not reach for it as a shortcut. When you drive Browser4 over
+MCP instead of the CLI, the backend is a long-lived process you did not start: you can
+diagnose and instruct, but the key must be set by whoever starts that backend — and a
+reconnect does not re-read it, only a backend restart does.
 
 ## Quick Start
 
