@@ -179,8 +179,10 @@ class AgentConsolePageTest {
         // The run panel no longer flexes its way to match the result — both sections are in
         // a column but the run asks for auto height, so the result gets the stretch.
         assertTrue(page.contains(".run {") && page.contains("flex: 0 0 auto"), "run asks for no extra height")
-        assertTrue(page.contains(".run-body {") && page.contains("max-height: 260px; overflow: auto"),
-            "when opened, the run body is bounded so the result remains the primary column")
+        assertTrue(page.contains(".run-body {") && page.contains("max-height: 260px; overflow: hidden"),
+            "when opened, the run body is bounded and clips — its own scrollbar would sit beside the log's")
+        assertTrue(page.contains(".run-body {") && page.contains("min-height: 120px; overflow: auto"),
+            "the step log itself is the one scroller the auto-follow code drives")
         // The only entry point to peek at the process is the run panel header itself; the
         // result hero no longer carries a toggle button (it was removed for visual clarity).
         assertTrue(page.contains("id=\"runToggle\""), "the run panel header toggles minimal on click")
@@ -278,6 +280,11 @@ class AgentConsolePageTest {
         assertTrue(page.contains("status.title"), "the status envelope names a task attached after the step")
         assertTrue(page.contains("showPendingTitle("), "the instruction stands in until the title exists")
         assertTrue(page.contains("task.title || task.instruction"), "a session's task rows are named the same way")
+        // Switching tasks inside one session swaps the result card without touching the live
+        // run's naming: the heading must follow the task the result belongs to, otherwise it
+        // keeps showing the newest task's title.
+        assertTrue(page.contains("function titleStateFor("), "one helper resolves the title of the task in view")
+        assertTrue(page.contains("state.resultTaskId = ownerTaskId"), "each rendered result records its own task")
     }
 
     @Test
@@ -440,6 +447,23 @@ class AgentConsolePageTest {
         assertTrue(page.contains("b4.agent.web.sidebar"), "sidebar prefs need their own storage key")
         assertTrue(page.contains("sidebarGroups"), "folded workspaces are remembered per group")
         assertTrue(page.contains("localStorage"), "layout prefs are client-side")
+    }
+
+    @Test
+    @DisplayName("a workspace with more than five sessions folds the rest behind a toggle")
+    fun consolePageFoldsLongSessionLists() {
+        // History is never aged out of the sidebar, so a busy workspace can list dozens of
+        // sessions; five stay visible and the rest fold, with the choice remembered.
+        assertTrue(page.contains("const SIDEBAR_SESSION_LIMIT = 5;"), "five is the fold threshold")
+        assertTrue(page.contains("function sessionRowsFor("), "one helper decides how many rows a group shows")
+        assertTrue(page.contains("function toggleSessionOverflow("), "the toggle is its own action")
+        assertTrue(page.contains("state.sidebarExpanded"), "the expansion is remembered per group")
+        assertTrue(page.contains("'sidebar.sessions.more'"), "the fold says how much is hidden")
+        assertTrue(page.contains("'sidebar.sessions.less'"), "and how to fold it back")
+        assertTrue(
+            page.contains("session.sessionId === state.session"),
+            "the session being viewed must not hide behind the toggle",
+        )
     }
 
     @Test

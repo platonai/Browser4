@@ -422,6 +422,8 @@ const boot = () => {
       'sidebar.empty_detail': '还没有会话。提交一个任务，它就会出现在这里；指定了 --workspace 的会话会归到对应的工作区。',
       'sidebar.ws.temporary_hint': '没有指定工作区（agent run --workspace）的会话：每次任务写在自己的临时目录里',
       'sidebar.ws.title': '工作区 {path}',
+      'sidebar.sessions.more': '还有 {count} 个会话',
+      'sidebar.sessions.less': '收起',
       'sidebar.unavailable': '会话列表暂时读不到：{reason}',
       'time.just_now': '刚刚',
       'time.minutes_ago': '{count} 分钟前',
@@ -871,6 +873,8 @@ const boot = () => {
       'sidebar.empty_detail': 'No sessions yet. Submit a task and it appears here; sessions started with --workspace are grouped under that workspace.',
       'sidebar.ws.temporary_hint': 'Sessions without a workspace (agent run --workspace): each task writes into its own temporary directory',
       'sidebar.ws.title': 'Workspace {path}',
+      'sidebar.sessions.more': '{count} more sessions',
+      'sidebar.sessions.less': 'Show less',
       'sidebar.unavailable': 'Cannot read the session list right now: {reason}',
       'time.just_now': 'just now',
       'time.minutes_ago': '{count} min ago',
@@ -999,6 +1003,8 @@ const boot = () => {
   const STORE_EFFORT = 'b4.agent.web.effort';
   /** How often the workspace/session tree refreshes while the tab is visible. */
   const SIDEBAR_REFRESH_MS = 15000;
+  /** Sessions shown per workspace group before the rest fold behind a "more" toggle. */
+  const SIDEBAR_SESSION_LIMIT = 5;
   /** Palette choice: `auto` (follow the OS), `light` or `dark`. */
   const STORE_THEME = 'b4.agent.web.theme';
 
@@ -1152,6 +1158,8 @@ const boot = () => {
     runMinimal: true,
     /** Folded workspace groups, keyed by group id (persisted with [STORE_SIDEBAR]). */
     sidebarGroups: {},
+    /** Groups whose session list is expanded past [SIDEBAR_SESSION_LIMIT], keyed by group id. */
+    sidebarExpanded: {},
     /** Whether the floating composer dock is shrunk down to a one-row pill. */
     composerMinimized: false,
     /** The workspace new tasks run in: an absolute directory, or `''` for the per-task default. */
@@ -1174,6 +1182,9 @@ const boot = () => {
     currentGroup: null,
     /** The outcome word of the result on screen (`done` / `failed` / `cancelled`), for late re-renders. */
     resultWord: 'done',
+    /** Which task the rendered result belongs to, so its heading names that task even while
+        the live run keeps its own title (see [titleStateFor]). */
+    resultTaskId: null,
     /** When non-null, the result panel is showing a historical task fetched on demand.
         `state.taskId` still points to the active/latest task; this is purely a view override. */
     viewingTaskId: null,
@@ -1625,7 +1636,7 @@ const boot = () => {
     node.title = state.taskText || text;
     document.title = text + ' · Browser4';
     // A short task can finish before its title does: the result is already on screen.
-    if (!$('resultCard').classList.contains('hidden')) renderResultHeading(state.resultWord);
+    if (!$('resultCard').classList.contains('hidden')) renderResultHeading(state.resultWord, state.resultTaskId);
   }
 
   /** The instruction stands in for the title while the model is still naming the task. */
@@ -1652,7 +1663,7 @@ const boot = () => {
     if (!value || state.taskText) return;
     state.taskText = value;
     $('runTitle').title = value;
-    if (state.taskTitle && !$('resultCard').classList.contains('hidden')) renderResultHeading(state.resultWord);
+    if (state.taskTitle && !$('resultCard').classList.contains('hidden')) renderResultHeading(state.resultWord, state.resultTaskId);
   }
 
   function resetTaskTitle() {
@@ -2853,11 +2864,28 @@ const boot = () => {
   }
 
   /**
+   * Title + instruction of the task a rendered result belongs to.
+   *
+   * Switching tasks inside a session (`jumpToTask`) renders another task's result while the
+   * live run keeps its own naming in `state.taskTitle` / `state.taskText`. The heading must
+   * follow the result on screen, so a task that is not the live one is read from the session
+   * tree — the same rows the sidebar and the dot rail label themselves with.
+   */
+  function titleStateFor(taskId) {
+    const owner = taskId || state.resultTaskId || state.viewingTaskId || state.taskId;
+    if (owner && owner !== state.taskId) {
+      const known = findKnownTask(owner);
+      return { title: (known && known.title) || '', text: (known && known.instruction) || '' };
+    }
+    return { title: state.taskTitle, text: state.taskText };
+  }
+
+  /**
    * The outcome hero: state icon, status pill, the task's title and, under it, the
    * instruction the title stands for. Rendered on its own so a title that arrives after
    * the result (a short task, a slow naming request) refreshes it in place.
    */
-  function renderResultHeading(word) {
+  function renderResultHeading(word, taskId) {
     const kind = { done: 'ok', failed: 'err', cancelled: 'warn' }[word] || 'warn';
     const card = $('resultCard');
     card.classList.toggle('is-failed', word === 'failed');
@@ -2870,16 +2898,17 @@ const boot = () => {
     icon.textContent = { done: '✓', failed: '✕', cancelled: '⏹' }[word] || '·';
     icon.title = statusText(word);
     // The model's title names the task; without one the instruction does, more quietly.
+    const view = titleStateFor(taskId);
     const heading = $('resultTitle');
-    heading.textContent = state.taskTitle || shorten(state.taskText, 80) || t('result.title');
-    heading.classList.toggle('fallback', !state.taskTitle);
-    heading.title = state.taskText || '';
+    heading.textContent = view.title || shorten(view.text, 80) || t('result.title');
+    heading.classList.toggle('fallback', !view.title);
+    heading.title = view.text || '';
     // The instruction stays visible under the title, so the outcome is never read out of
     // context once a short model-written title replaces it in the heading.
     const taskLine = $('resultTaskLine');
-    const instruction = (state.taskText || '').trim();
-    taskLine.textContent = state.taskTitle && instruction ? shorten(instruction, 140) : '';
-    taskLine.title = state.taskTitle ? instruction : '';
+    const instruction = (view.text || '').trim();
+    taskLine.textContent = view.title && instruction ? shorten(instruction, 140) : '';
+    taskLine.title = view.title ? instruction : '';
     taskLine.hidden = !taskLine.textContent;
   }
 
@@ -2923,8 +2952,9 @@ const boot = () => {
     show(card, true);
 
     const word = status ? statusWord(status) : (state.failure ? 'failed' : 'done');
+    state.resultTaskId = ownerTaskId || null;
     state.resultWord = word;
-    renderResultHeading(word);
+    renderResultHeading(word, state.resultTaskId);
 
     const failureText = (state.failure && state.failure.text) ||
       (status && status.message) || t('result.failure.fallback');
@@ -3382,6 +3412,7 @@ const boot = () => {
     state.failure = null;
     state.source = 'idle';
     state.resultRevealed = false;
+    state.resultTaskId = null;
     state.finalModelText = null;
     state.finishedAt = null;
     state.replayingFinished = false;
@@ -3491,6 +3522,7 @@ const boot = () => {
     writeStore(STORE_SIDEBAR, JSON.stringify({
       collapsed: !!state.sidebarCollapsed,
       groups: state.sidebarGroups || {},
+      expanded: state.sidebarExpanded || {},
     }));
   }
 
@@ -3517,6 +3549,7 @@ const boot = () => {
     // it once writes the preference, and we always respect what the user last chose.
     state.sidebarCollapsed = prefs.collapsed === undefined ? true : !!prefs.collapsed;
     state.sidebarGroups = prefs.groups && typeof prefs.groups === 'object' ? prefs.groups : {};
+    state.sidebarExpanded = prefs.expanded && typeof prefs.expanded === 'object' ? prefs.expanded : {};
     applySidebarLayout();
   }
 
@@ -4150,7 +4183,19 @@ const boot = () => {
         wrap.appendChild(path);
       }
       const body = el('div', 'ws-body');
-      group.sessions.forEach((session) => body.appendChild(sessionRow(session)));
+      sessionRowsFor(group).forEach((session) => body.appendChild(sessionRow(session)));
+      if ((group.sessions || []).length > SIDEBAR_SESSION_LIMIT) {
+        const expanded = sessionsExpanded(group);
+        const hidden = group.sessions.length - SIDEBAR_SESSION_LIMIT;
+        const more = el('button', 'ws-more');
+        more.type = 'button';
+        more.textContent = expanded
+          ? t('sidebar.sessions.less')
+          : t('sidebar.sessions.more', { count: hidden });
+        more.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+        more.addEventListener('click', () => toggleSessionOverflow(group));
+        body.appendChild(more);
+      }
       wrap.appendChild(body);
       tree.appendChild(wrap);
     });
@@ -4158,6 +4203,29 @@ const boot = () => {
     tree.scrollTop = scrollTop;
     // Rebuild the dot rail — active session/task info may have just changed.
     renderTaskNav();
+  }
+
+  /** Whether a group shows every session or only the newest [SIDEBAR_SESSION_LIMIT]. */
+  function sessionsExpanded(group) {
+    const pref = (state.sidebarExpanded || {})[group.id];
+    if (pref === true || pref === false) return pref;
+    // Never hide the session the operator is looking at behind the toggle.
+    const index = (group.sessions || []).findIndex((session) => session.sessionId === state.session);
+    return index >= SIDEBAR_SESSION_LIMIT;
+  }
+
+  /** The rows a group renders: every session when expanded, else the newest ones. */
+  function sessionRowsFor(group) {
+    const sessions = group.sessions || [];
+    return sessionsExpanded(group) ? sessions : sessions.slice(0, SIDEBAR_SESSION_LIMIT);
+  }
+
+  function toggleSessionOverflow(group) {
+    // Store the explicit choice so it survives the refresh, including "collapse" while the
+    // active session sits beyond the limit (an auto-expanded group would otherwise ignore it).
+    state.sidebarExpanded[group.id] = !sessionsExpanded(group);
+    writeSidebarPrefs();
+    renderSessionTree();
   }
 
   /** The friendly name of a session: the **first (oldest)** task in that session, once
