@@ -1,12 +1,15 @@
-package ai.platon.pulsar.protocol.browser.lightpanda
+package ai.platon.pulsar.browser.compat.patch.lightpanda
 
 import ai.platon.pulsar.api.model.DevToolsConfig
+import ai.platon.pulsar.chrome.Transport
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
+import java.net.URI
+import java.util.function.Consumer
 
 /**
  * Pure-message tests for the lightpanda CDP bridge: session tagging and the reflection bridge
@@ -44,21 +47,24 @@ class LightpandaCdpConnectionTest {
     }
 
     @Test
-    @DisplayName("BaseChromeBridge can build a WebSocket transport from pulsar-browser")
-    fun bridgeBuildsTransport() {
-        val transport = BaseChromeBridge.newTransport()
-        assertNotNull(transport)
-        assertTrue(!transport.isOpen, "A fresh transport must not report itself open")
-    }
-
-    @Test
     @DisplayName("BaseChromeBridge can build a devtools session over caller-supplied transports")
     fun bridgeBuildsDevTools() {
-        val browserTransport = BaseChromeBridge.newTransport()
-        val pageTransport = BaseChromeBridge.newTransport()
         val devTools = BaseChromeBridge.newChromeDevTools(
-            browserTransport, pageTransport, DevToolsConfig(),
+            StubTransport(), StubTransport(), DevToolsConfig(),
         )
         assertNotNull(devTools, "The base devtools session must accept the two transports")
+    }
+
+    /** The devtools session must not require a live socket to be constructed. */
+    private class StubTransport : Transport {
+        override val isOpen: Boolean get() = true
+
+        override fun connect(uri: URI) = Unit
+
+        override suspend fun send(message: String) = Unit
+
+        override fun addMessageHandler(consumer: Consumer<String>) = Unit
+
+        override fun close() = Unit
     }
 }

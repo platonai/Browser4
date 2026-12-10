@@ -1,7 +1,7 @@
 ---
 name: browser4-cli
 title: "Browser Automation with browser4-cli"
-description: "Automates browser interactions for web testing, form filling, screenshots, and data extraction. Use when the user needs to navigate websites, interact with web pages, fill forms, take screenshots, test web applications, or extract information from web pages."
+description: "Automates browser interactions for web testing, form filling, screenshots, and data extraction. Use when the user needs to navigate websites, interact with web pages, fill forms, take screenshots, test web applications, or extract information from web pages. Also covers non-standard engines (lightpanda, moli, obscura) — read the per-engine reference before use."
 tags:
   - browser
   - automation
@@ -15,6 +15,7 @@ tier: decision
 # Browser Automation with browser4-cli
 
 Browser automation CLI for AI agents — Chrome/Chromium via CDP with accessibility-tree snapshots.
+Non-standard engines (lightpanda, moli, obscura) are supported with engine-specific limits: **read the engine's reference before use** (§2).
 
 **Decision layer only.** Every topic links to a deep dive; load only what the task needs ([§7 Reference Map](#7-reference-map)).
 
@@ -138,6 +139,24 @@ Refs are **ephemeral** — treat them as single-use handles:
 
 > GUI-less environments (CI, Docker) degrade `--headed` to headless — say the retry ran headless instead of claiming a visible window.
 
+### Non-standard Browser Engines (lightpanda, moli, obscura)
+
+**Standard** = Chromium-based (Chrome, Edge, Brave, ego-lite, cloakbrowser). Every other engine is
+**non-standard**: it speaks CDP, but its HTTP-status reporting, accessibility tree, layout and tab
+coverage are **engine-specific**. Never generalize one engine's limits or workarounds to another.
+
+**Mandatory: before using a non-standard engine, read that engine's reference.**
+
+| Engine | Read before use | Verification status |
+|---|---|---|
+| **lightpanda** | [browser-lightpanda.md](references/browser-lightpanda.md) | **E2E verified**: every page reports `200` (no `Network.*` events); `snapshot` fails and refs do not exist → CSS selectors + content gates. |
+| **moli** | [browser-moli.md](references/browser-moli.md) | **Resolver integrated, not E2E verified**: heavy pages are limited to 1 concurrent page (1.1.28); HTTP status / AX support must be probed. |
+| **obscura** | [browser-obscura.md](references/browser-obscura.md) | **Resolver integrated, not E2E verified**: has its own stealth (Browser4 does not double-inject); HTTP status / AX support must be probed. |
+
+Selection is a **backend** decision (`browser.channel=<engine>`) or
+`attach --cdp '<ws-url>' --cdp-format browser --create-tab`; `open --channel` is Chromium-only.
+Index and probe procedure: [non-standard-browsers.md](references/non-standard-browsers.md).
+
 ### Browser Source & Connection
 
 **Walk the five rules in order — a later rule never overrides an earlier one, and resource cost never buys away authorization.**
@@ -162,6 +181,7 @@ Anti-detection → `open --channel ego-lite` or `open --channel cloakbrowser`; a
 - **ego-lite and cloakbrowser** own their anti-detection — Browser4 never injects stealth.js, but human-like input still applies. ego-lite is **CDP only; no extension transport**; cloakbrowser is a stealth Chromium you install yourself (`~/.cloakbrowser/chromium-*` or `-Dcloakbrowser.path`).
 - **`close` semantics differ by type:** `open` sessions terminate the browser process; attach sessions only disconnect and close the tab they drove. Display mode (`--headless`/`--headed`) is fixed at session creation — `close` first to change it.
 - **`attach --extension` is the only path to Chrome's default profile.** Chrome refuses debug ports on its default profile, so `attach --cdp` always connects to an isolated profile with no shared logins.
+- **`--cdp-format` overrides how a `ws://` `--cdp` value is classified.** `auto` (default) infers from the path — `/devtools/browser/<id>` is browser-level, anything else is reduced to host:port for HTTP discovery. `browser` drives the socket verbatim (path and query preserved), which is what a hosted provider's socket or an engine that serves CDP only on its root path needs: `attach --cdp 'ws://127.0.0.1:9411/' --cdp-format browser --create-tab`. `page` forces HTTP discovery even for a `/devtools/browser` path.
 
 See [browser-modes.md](references/browser-modes.md) for the full three-axis matrix; [attach.md](references/attach.md) for attach transport details and close/disconnect semantics.
 
@@ -267,6 +287,7 @@ A trap index — broad warnings that apply across the whole skill or most of it.
 |---|---|---|
 | **🔴 Top trap: launching when something already exists** | Three Browser4 sessions or a dedicated CDP browser are already running, but you `open` again — disturbance, login wall (isolated profile = no existing cookies), resource waste. `close` + `open` on a reusable session is the same mistake with a slower bill: its cookies, localStorage and tab history are gone | Run §0 DISCOVER (`attach --list`, `list`, `status`) **before** every new browser task, then walk the precedence in §1 from the top; `goto` on the healthy session instead of `close` + `open` |
 | **🔴 Hijacking the user's daily browser when logins are not needed** | `attach --extension` opens a relay tab in the user's daily Chrome/Edge and can observe their tabs — it creates no process, but it drives an `AUTH=🟡 risky` resource, so rule 2 forbids it for a task that does not need that profile's logins. `attach --cdp` cannot substitute for those logins: Chrome refuses debug ports on its default profile, so it always connects to an isolated `--user-data-dir` and lands on a login wall | `attach --extension` only when the task **explicitly needs** the user's logged-in default profile — it is the **only** path to Chrome's default profile logins. For public-page tasks prefer `open --headless` — a new process with no user-state footprint. A bound `SESSION` is evidence the browser was used there, not proof of a login |
+| **Non-standard engine treated like Chrome** | Engine-specific coverage: lightpanda (verified) has no `Network.*` events (`200` for 404s) and no AX tree; moli/obscura are not E2E verified and may differ | Read the engine's reference before use ([lightpanda](references/browser-lightpanda.md), [moli](references/browser-moli.md), [obscura](references/browser-obscura.md)); probe status/AX instead of assuming Chrome or copying another engine's workaround |
 | **Brittle CSS selectors** | A selector tied to today's markup breaks when the site changes its HTML | Discover with `htmlsnapshot inspect` / `summary`; scenario docs are patterns, not recipes |
 | **`wait` semantics** | `wait <sel>` / `--text` / `--url` / `--fn` exits non-zero when the condition never becomes true, while `wait --load networkidle` only proves the network went quiet — a JS-rendered result page can still be empty | Poll the element that carries the result (`wait "<result-selector>"`); treat `--load networkidle` as a settled-network check, not a ready-page check |
 | **Page still empty right after `goto`** | The automatic post-navigation wait only covers the DOM going quiet, capped by `browser.navigation.settle.ms` (default `1000`, env `BROWSER4_NAVIGATION_SETTLE_MS`, `0` disables) — a lazy-loading SPA can render after it | Follow with `wait "<css>"` / `eval --wait-selector` for the element that carries the result |
@@ -291,7 +312,7 @@ Organized by task — follow the link that matches what you're trying to do; thi
 
 **Core / distilled quick reference:** [quickstart.md](references/quickstart.md) — compressed resident version embedded in the CLI engine prompt; system prompt refreshes this file, full detail stays in SKILL.md.
 
-**Interact with pages (accessibility tree & element refs):** [snapshot.md](references/snapshot.md) — `snapshot`, `snapshot grep`, `-v`, `--auto-diff`, `-i` interactive-only mode (drops draggable/hover-only refs); [tabs.md](references/tabs.md) — tab GUID forms, `--json` envelope, last-tab rule; [upload.md](references/upload.md) — upload local files to `<input type="file">`; [frames.md](references/frames.md) — iframes: switching, scope resets on navigation.
+**Interact with pages (accessibility tree & element refs):** [snapshot.md](references/snapshot.md) — `snapshot`, `snapshot grep`, `-v`, `--auto-diff`, `-i` interactive-only mode (drops draggable/hover-only refs); [tabs.md](references/tabs.md) — tab GUID forms, `--json` envelope, last-tab rule; [upload.md](references/upload.md) — upload local files to `<input type="file">`; [frames.md](references/frames.md) — iframes: switching, scope resets on navigation; [non-standard-browsers.md](references/non-standard-browsers.md) — mandatory index and probe procedure for non-Chromium engines, with per-engine docs: [lightpanda](references/browser-lightpanda.md) (E2E verified), [moli](references/browser-moli.md) and [obscura](references/browser-obscura.md) (resolver only, not E2E verified).
 
 **Extract data from pages:** [htmlsnapshot.md](references/htmlsnapshot.md) — `get`, `get all`, `query`, `summary`, `inspect`, `readability`, `algorithms`, `--expires`; [eval.md](references/eval.md) — `eval`, `eval --ref`, input options, `--await`, arrow-function rule; [x-sql.md](references/x-sql.md) — X-SQL function reference (DOM, STR, ARRAY namespaces); [decision-trees.md](references/decision-trees.md) — extraction method, bulk/scale, WebMiner, X-SQL quickstart; [scrape-formats.md](references/scrape-formats.md) — one capture → many formats in one document; [quick-patterns.md](references/quick-patterns.md) — proven interact/verify/extract recipes; scenario walkthroughs: [htmlsnapshot-scenarios.md](references/htmlsnapshot-scenarios.md) (specialized: [advanced](references/htmlsnapshot-scenarios-advanced.md), [amazon](references/htmlsnapshot-scenarios-amazon.md), [audit](references/htmlsnapshot-scenarios-audit.md), [extraction](references/htmlsnapshot-scenarios-extraction.md)).
 

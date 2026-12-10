@@ -79,6 +79,13 @@ browser4-cli crawl --seed-file urls.txt -d 0 -a @loadopts.txt   # or: --args-std
 > short options still refuse a `-`-leading value, and an unbound `-a` value is read as a positional
 > seed URL (`Invalid crawl URL '-timeout 30m' (command argument)` means the option never bound).
 
+> **On lightpanda (verified), every page reports HTTP `200`** — a 404 or a DNS failure included,
+> because it emits no `Network.*` events. Do not use `statusCode` to count successful pages; require
+> the content that only a real page has, e.g. `-a "-requireNotBlank '.product-title'"`. Crawl also has
+> no ARIA refs on lightpanda, so `-ol` must be a CSS selector. **moli/obscura are not E2E verified**:
+> read [browser-moli.md](browser-moli.md) / [browser-obscura.md](browser-obscura.md) and probe the
+> status before applying this rule. Index: [non-standard-browsers.md](non-standard-browsers.md).
+
 ### X-SQL from stdin or a file
 
 ```bash

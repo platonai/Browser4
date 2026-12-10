@@ -1,10 +1,11 @@
-package ai.platon.pulsar.protocol.browser.resolver
+package ai.platon.pulsar.browser.compat.patch.lightpanda
 
 import ai.platon.pulsar.api.BrowserId
 import ai.platon.pulsar.api.model.BrowserSettings
 import ai.platon.pulsar.chrome.PulsarBrowser
 import ai.platon.pulsar.common.browser.BrowserType
-import ai.platon.pulsar.protocol.browser.lightpanda.LightpandaChromeService
+import ai.platon.pulsar.protocol.browser.resolver.BrowserBinaryResolver
+import ai.platon.pulsar.protocol.browser.resolver.BrowserBinaryResolverRegistry
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue

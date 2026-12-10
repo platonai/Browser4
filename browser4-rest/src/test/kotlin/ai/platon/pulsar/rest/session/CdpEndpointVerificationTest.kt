@@ -343,10 +343,10 @@ class CdpEndpointVerificationTest {
         assertEquals(null, PulsarSessionManager.browserLevelWebSocketUrl("127.0.0.1:9222"))
         assertEquals(null, PulsarSessionManager.browserLevelWebSocketUrl(""))
 
-        // A bare root socket is browser-level for engines that serve their whole CDP
-        // there (lightpanda): no /json paths, no /devtools/page sockets.
-        assertEquals("ws://127.0.0.1:9405/", PulsarSessionManager.browserLevelWebSocketUrl("ws://127.0.0.1:9405/"))
-        assertEquals("ws://127.0.0.1:9405", PulsarSessionManager.browserLevelWebSocketUrl("  ws://127.0.0.1:9405 "))
+        // A bare root socket is not a Chrome route: the core leaves it alone and only a
+        // `compat.patch` provider may claim it (see attach_browser's compat hook).
+        assertEquals(null, PulsarSessionManager.browserLevelWebSocketUrl("ws://127.0.0.1:9405/"))
+        assertEquals(null, PulsarSessionManager.browserLevelWebSocketUrl("  ws://127.0.0.1:9405 "))
     }
 
     @Test
