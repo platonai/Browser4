@@ -2401,7 +2401,18 @@ class PulsarSessionManager(
                     } else {
                         logger.warn("Concurrent cached session {} is unhealthy, creating a replacement", sessionId)
                     }
-                    createManagedSession(sessionId, capabilities)
+                    // The replacement must keep what the session was CREATED with —
+                    // above all its browser channel. Rebuilding it from the current
+                    // request alone silently turned a moli session into a Chrome one
+                    // whenever a caller addressed the session only by id (a crawl
+                    // does exactly that), so the crawl ran on the wrong engine while
+                    // the moli session was reported as the fetch session. Requested
+                    // capabilities still win, so an explicit override on the
+                    // re-creating call is honored.
+                    val inherited = LinkedHashMap<String, String?>()
+                    existingSession.capabilities?.let { inherited.putAll(it) }
+                    inherited.putAll(capabilities)
+                    createManagedSession(sessionId, inherited)
                 }
             }
         }!!
