@@ -969,6 +969,12 @@ pub fn all_commands() -> Vec<CommandDef> {
                     is_bool: true,
                     short: None,
                 },
+                OptionDef {
+                    name: "cdp-format",
+                    description: "How a WebSocket --cdp value is classified: auto (default, infer from the path), browser (drive it as a browser-level socket with its path and query preserved) or page (reduce it to host:port and discover pages over GET /json). Use browser for a hosted provider whose browser-level socket is not under /devtools/browser/<id>",
+                    is_bool: false,
+                    short: None,
+                },
             ],
             e2e_coverage: E2eCoverage::Tested,
             tool_name_fn: |_| "attach_browser".to_string(),

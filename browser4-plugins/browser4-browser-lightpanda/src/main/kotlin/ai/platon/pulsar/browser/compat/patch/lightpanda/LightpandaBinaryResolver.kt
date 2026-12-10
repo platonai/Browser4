@@ -1,11 +1,11 @@
-package ai.platon.pulsar.protocol.browser.resolver
+package ai.platon.pulsar.browser.compat.patch.lightpanda
 
 import ai.platon.pulsar.api.Browser
 import ai.platon.pulsar.api.BrowserId
 import ai.platon.pulsar.api.model.BrowserSettings
 import ai.platon.pulsar.chrome.PulsarBrowser
 import ai.platon.pulsar.common.config.ImmutableConfig
-import ai.platon.pulsar.protocol.browser.lightpanda.LightpandaChromeService
+import ai.platon.pulsar.protocol.browser.resolver.BrowserBinaryResolver
 import org.slf4j.LoggerFactory
 import java.nio.file.Files
 import java.nio.file.Path

@@ -352,6 +352,31 @@ See [CI stabilization notes](docs-dev/copilot/ci-stabilization-4.13.x.md) before
 
 ## Development Patterns
 
+### Browser-specific compatibility code: `ai.platon.pulsar.browser.compat.patch` only
+
+A **standard browser** is any Chromium-based browser (Chrome, Edge, Brave,
+PulsarChrome, …). Every other engine (lightpanda, moli, obscura, …) is
+**non-standard**.
+
+1. **Chromium semantics come first.** Do not change Browser4 core behaviour or
+   semantics on behalf of a non-standard engine without separate approval. When
+   the engine cannot provide something Chromium provides (HTTP status codes,
+   accessibility tree, page-socket transport, …), leave the core as it is and
+   deal with it in the compatibility code, in documentation, or in the caller's
+   own assertions.
+2. **Everything compatibility-related lives under `ai.platon.pulsar.browser.compat.patch`.**
+   All browser-specific compatibility patches, workarounds, protocol
+   adaptations, and behavioural overrides MUST reside under that package — one
+   sub-package per engine, e.g. `ai.platon.pulsar.browser.compat.patch.lightpanda`.
+   This includes transport shims, target/session-id remapping, discovery
+   fallbacks, capability degradation and event synthesis.
+3. **Core stays clean.** Browser core, the CDP driver, and agent
+   implementations MUST NOT contain browser-specific compatibility hacks: no
+   `if (browser is Lightpanda)` branches, no engine-specific parsing, retries or
+   fallbacks inline. They may only expose one generic extension point that the
+   `compat.patch` implementation registers into (and whose default is a `null` /
+   no-op result, so a standard browser is unaffected).
+
 ### CLI command naming: spaced form preferred
 
 New CLI commands must use the **spaced name** style (`verb noun`) — e.g.

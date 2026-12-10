@@ -1,4 +1,4 @@
-package ai.platon.pulsar.protocol.browser.lightpanda
+package ai.platon.pulsar.browser.compat.patch.lightpanda
 
 import ai.platon.pulsar.api.model.BrowserTab
 import ai.platon.pulsar.api.model.ChromeVersion
@@ -10,6 +10,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import org.slf4j.LoggerFactory
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * [ChromeService] for lightpanda, whose CDP server speaks **one** WebSocket (the root path)
@@ -45,9 +46,21 @@ class LightpandaChromeService(
     /** Liveness and `Browser.getVersion` only; never owns a target. */
     private val control = LightpandaCdpConnection(browserWebSocketUrl)
 
-    /** Target id -> the socket that created it (and therefore the only socket that can attach). */
-    private val tabConnections = ConcurrentHashMap<String, LightpandaCdpConnection>()
-    private val tabUrls = ConcurrentHashMap<String, String>()
+    /**
+     * One live tab: the target id is only meaningful **within** [connection], so the map is
+     * keyed by [id], a service-local unique key. Lightpanda restarts both target ids and CDP
+     * session ids at `1` on every connection (`FID-0000000001` / `SID-1`), so keying tabs by
+     * `targetId` made each new tab overwrite (and leak) the previous one.
+     */
+    private class TabHandle(
+        val id: String,
+        val targetId: String,
+        val connection: LightpandaCdpConnection,
+        @Volatile var url: String,
+    )
+
+    private val tabs = ConcurrentHashMap<String, TabHandle>()
+    private val tabSequence = AtomicLong()
 
     private val closed = AtomicBoolean()
     private val versionInfo: ChromeVersion by lazy { loadVersion() }
@@ -71,10 +84,10 @@ class LightpandaChromeService(
      * Tabs created by this service. Lightpanda does not expose other clients' targets: each
      * CDP connection has its own context, so there is no server-wide target list to return.
      */
-    override fun listTabs(): Array<BrowserTab> = tabConnections.keys.map { targetId ->
+    override fun listTabs(): Array<BrowserTab> = tabs.values.map { handle ->
         BrowserTab().apply {
-            id = targetId
-            url = tabUrls[targetId] ?: ""
+            id = handle.id
+            url = handle.url
             type = PAGE_TARGET_TYPE
         }
     }.toTypedArray()
@@ -95,10 +108,10 @@ class LightpandaChromeService(
             val targetId = result.get("targetId")?.takeIf { it.isTextual }?.asText()
                 ?: throw ChromeServiceException("Target.createTarget returned no targetId: $result")
 
-            tabConnections[targetId] = connection
-            tabUrls[targetId] = url
+            val handle = TabHandle("lightpanda-tab-${tabSequence.incrementAndGet()}", targetId, connection, url)
+            tabs[handle.id] = handle
             return BrowserTab().apply {
-                id = targetId
+                id = handle.id
                 this.url = url
                 type = PAGE_TARGET_TYPE
             }
@@ -111,22 +124,16 @@ class LightpandaChromeService(
     override fun activateTab(tab: BrowserTab) {
         // Activation only raises a window; a headless engine may not implement it, and that
         // must not fail the navigation that follows.
-        val targetId = tab.id
-        if (targetId.isBlank()) return
-        tabConnections[targetId]?.let { connection ->
-            runCatching { connection.command("Target.activateTarget", mapOf("targetId" to targetId)) }
-                .onFailure { logger.debug("lightpanda does not support Target.activateTarget: {}", it.message) }
-        }
+        val handle = tabs[tab.id] ?: return
+        runCatching { handle.connection.command("Target.activateTarget", mapOf("targetId" to handle.targetId)) }
+            .onFailure { logger.debug("lightpanda does not support Target.activateTarget: {}", it.message) }
     }
 
     override fun closeTab(tab: BrowserTab) {
-        val targetId = tab.id
-        if (targetId.isBlank()) return
-        tabUrls.remove(targetId)
-        val connection = tabConnections.remove(targetId) ?: return
-        runCatching { connection.command("Target.closeTarget", mapOf("targetId" to targetId)) }
-            .onFailure { logger.debug("Failed to close lightpanda target {}: {}", targetId, it.message) }
-        runCatching { connection.close() }
+        val handle = tabs.remove(tab.id) ?: return
+        runCatching { handle.connection.command("Target.closeTarget", mapOf("targetId" to handle.targetId)) }
+            .onFailure { logger.debug("Failed to close lightpanda target {}: {}", handle.targetId, it.message) }
+        runCatching { handle.connection.close() }
     }
 
     /**
@@ -138,34 +145,31 @@ class LightpandaChromeService(
      * routing and their client-library id spaces.
      */
     override fun createDevTools(tab: BrowserTab, config: DevToolsConfig): ChromeDevToolsService {
-        val targetId = tab.id.takeIf { it.isNotBlank() }
-            ?: throw ChromeServiceException("lightpanda target has no id: ${tab.urlOrEmpty}")
-        val connection = tabConnections[targetId]
+        val handle = tabs[tab.id]
             ?: throw ChromeServiceException(
-                "lightpanda target '$targetId' was not created by this service; " +
+                "lightpanda target '${tab.id}' was not created by this service; " +
                     "lightpanda scopes targets to the CDP connection that created them"
             )
         val timeoutMillis = config.readTimeout.toMillis().coerceAtLeast(1_000)
 
         return try {
-            val sessionId = connection.attach(targetId, timeoutMillis)
+            val sessionId = handle.connection.attach(handle.targetId, timeoutMillis)
             BaseChromeBridge.newChromeDevTools(
-                connection.browserTransport(),
-                connection.sessionTransport(sessionId),
+                handle.connection.browserTransport(),
+                handle.connection.sessionTransport(sessionId),
                 config,
             )
         } catch (e: Exception) {
             throw ChromeServiceException(
-                "Failed to open a CDP session for lightpanda target '$targetId': ${e.message}", e
+                "Failed to open a CDP session for lightpanda target '${handle.targetId}': ${e.message}", e
             )
         }
     }
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        tabConnections.values.forEach { runCatching { it.close() } }
-        tabConnections.clear()
-        tabUrls.clear()
+        tabs.values.forEach { runCatching { it.connection.close() } }
+        tabs.clear()
         runCatching { control.close() }
     }
 

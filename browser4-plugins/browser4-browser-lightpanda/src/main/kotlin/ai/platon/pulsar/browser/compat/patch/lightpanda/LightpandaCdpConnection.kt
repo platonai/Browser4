@@ -1,13 +1,15 @@
-package ai.platon.pulsar.protocol.browser.lightpanda
+package ai.platon.pulsar.browser.compat.patch.lightpanda
 
 import ai.platon.pulsar.chrome.Transport
 import ai.platon.pulsar.chrome.util.ChromeIOException
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
-import kotlinx.coroutines.runBlocking
 import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.WebSocket
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
@@ -48,16 +50,18 @@ internal fun sessionIdOf(raw: String): String? =
  * socket is `ws://host:port/`. Page commands on that socket are routed by
  * `Target.attachToTarget(flatten = true)`'s `sessionId`.
  *
- * This class owns one such socket and exposes it as two [Transport]s shaped the way
- * `ChromeDevToolsImpl` expects:
+ * The socket is a JDK [WebSocket] rather than the base `KtorTransport`:
  *
- * - [browserTransport] carries browser-level traffic (no `sessionId`),
- * - [sessionTransport] tags everything it sends with one target's `sessionId` and only
- *   forwards that target's responses/events back.
+ * - the base transport classes are `internal` to `pulsar-browser`, so a plugin cannot use
+ *   them at compile time (see [BaseChromeBridge]);
+ * - a JDK socket needs no coroutine dispatcher, so control commands can block on their
+ *   response from whatever thread the backend happens to be on. A `runBlocking` bridge over
+ *   a coroutine-based transport deadlocks when it runs on the same dispatcher that has to
+ *   deliver the response (observed as `Target.createTarget timed out` during `open`).
  *
  * Control commands (`Target.getTargets`, `Target.createTarget`, `Target.attachToTarget`)
- * issued by this class use ids far above the range a client library (which starts at 1)
- * would allocate, so the two id spaces never collide on the shared socket.
+ * issued here use ids far above the range a client library (which starts at 1) would
+ * allocate, so the two id spaces never collide on the shared socket.
  */
 internal class LightpandaCdpConnection(
     private val browserWebSocketUrl: String,
@@ -71,15 +75,15 @@ internal class LightpandaCdpConnection(
         const val FIRST_CONTROL_ID = 1_000_000_000L
     }
 
-    private val transport: Transport = BaseChromeBridge.newTransport()
+    private val client: HttpClient = HttpClient.newBuilder().build()
     private val controlIds = AtomicLong(FIRST_CONTROL_ID)
     private val pending = ConcurrentHashMap<Long, CompletableFuture<JsonNode>>()
     private val consumers = CopyOnWriteArrayList<MessageConsumer>()
 
     @Volatile
-    private var connected = false
+    private var socket: WebSocket? = null
 
-    fun isOpen(): Boolean = connected && runCatching { transport.isOpen }.getOrDefault(false)
+    fun isOpen(): Boolean = socket?.let { !it.isOutputClosed } == true
 
     /**
      * Open the socket. Idempotent; every later call is a no-op.
@@ -89,10 +93,13 @@ internal class LightpandaCdpConnection(
      * driving a dead connection.
      */
     fun connect() {
-        if (connected) return
-        transport.connect(URI.create(browserWebSocketUrl))
-        transport.addMessageHandler(Consumer { raw -> dispatch(raw) })
-        connected = true
+        if (isOpen()) return
+        val listener = Listener()
+        val opened = client.newWebSocketBuilder()
+            .buildAsync(URI.create(browserWebSocketUrl), listener)
+            .get(defaultTimeoutMillis, TimeUnit.MILLISECONDS)
+        socket = opened
+        opened.request(1)
     }
 
     /**
@@ -136,7 +143,7 @@ internal class LightpandaCdpConnection(
         val future = CompletableFuture<JsonNode>()
         pending[id] = future
         try {
-            runBlocking { transport.send(CDP_JSON.writeValueAsString(request)) }
+            sendBlocking(CDP_JSON.writeValueAsString(request), timeoutMillis)
             val response = try {
                 future.get(timeoutMillis, TimeUnit.MILLISECONDS)
             } catch (e: TimeoutException) {
@@ -159,12 +166,14 @@ internal class LightpandaCdpConnection(
     fun sessionTransport(sessionId: String): Transport = FilteredTransport(sessionId)
 
     override fun close() {
-        connected = false
+        val current = socket
+        socket = null
         val closed = ChromeIOException("CDP connection closed: $browserWebSocketUrl", null, false)
         pending.values.forEach { it.completeExceptionally(closed) }
         pending.clear()
         consumers.clear()
-        runCatching { transport.close() }
+        runCatching { current?.sendClose(WebSocket.NORMAL_CLOSURE, "closing") }
+        runCatching { client.close() }
     }
 
     private fun dispatch(raw: String) {
@@ -191,9 +200,47 @@ internal class LightpandaCdpConnection(
         }
     }
 
-    private suspend fun sendWithSession(raw: String, sessionId: String?) {
-        if (!connected) connect()
-        transport.send(if (sessionId == null) raw else injectSessionId(raw, sessionId))
+    private fun sendBlocking(raw: String, timeoutMillis: Long = defaultTimeoutMillis) {
+        val target = socket ?: throw ChromeIOException(
+            "CDP connection is not open: $browserWebSocketUrl", null, false
+        )
+        try {
+            target.sendText(raw, true).get(timeoutMillis, TimeUnit.MILLISECONDS)
+        } catch (e: Exception) {
+            throw ChromeIOException("Failed to send a CDP message to $browserWebSocketUrl: ${e.message}", e, isOpen())
+        }
+    }
+
+    private fun sendWithSession(raw: String, sessionId: String?) {
+        sendBlocking(if (sessionId == null) raw else injectSessionId(raw, sessionId))
+    }
+
+    private inner class Listener : WebSocket.Listener {
+        private val partial = StringBuilder()
+
+        override fun onOpen(webSocket: WebSocket) {
+            webSocket.request(1)
+        }
+
+        override fun onText(webSocket: WebSocket, data: CharSequence, last: Boolean): CompletionStage<*>? {
+            partial.append(data)
+            if (last) {
+                val raw = partial.toString()
+                partial.setLength(0)
+                dispatch(raw)
+            }
+            webSocket.request(1)
+            return null
+        }
+
+        override fun onClose(webSocket: WebSocket, statusCode: Int, reason: String): CompletionStage<*>? {
+            socket = null
+            return null
+        }
+
+        override fun onError(webSocket: WebSocket, error: Throwable) {
+            socket = null
+        }
     }
 
     private inner class FilteredTransport(private val sessionId: String?) : Transport {
