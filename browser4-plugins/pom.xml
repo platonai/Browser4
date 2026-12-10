@@ -35,6 +35,7 @@
         <module>browser4-swarm</module>
         <module>browser4-profile-import</module>
         <module>browser4-summary-demo</module>
+        <module>browser4-memory</module>
 
         <!-- Browser binary resolvers and alternative behavior providers, discovered through
              java.util.ServiceLoader. Packaged into the default distribution, but nothing in the

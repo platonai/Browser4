@@ -1539,6 +1539,7 @@ $localRepo = Resolve-MavenLocalRepository -mavenCommand $mvnCmd
 # Membership rules and the exclusion rationale live in the section comment above.
 $defaultBundledPlugins = @(
     'browser4-swarm',
+    'browser4-memory',
     'browser4-images',
     'browser4-markdown',
     'browser4-media',
