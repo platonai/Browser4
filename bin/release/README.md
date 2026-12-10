@@ -45,6 +45,14 @@ node bin/version.mjs cli auto --dry-run  # Preview CLI bump
 node bin/version.mjs check             # Full version consistency check
 ```
 
+**Locked plugin versions.** A plugin under `browser4-plugins/` that declares its
+own `<version>` owns that version: it only moves when the plugin code changes.
+`sync`, `bump`, `auto` and `release` snapshot those versions (and every pin that
+points at such a plugin — root `dependencyManagement`, the PDK BOM, test pins)
+and restore them after the global rewrite; `check` accepts a plugin version that
+differs from `VERSION`, but requires a pin on a plugin to match the plugin's own
+version.
+
 ### `bump-version.ps1` → `version.mjs bump`
 
 **Deprecated.** Use `node bin/version.mjs bump <part>` instead.
@@ -193,7 +201,10 @@ actually trigger and monitor.
   materializes the next release's winget manifest (same generator the `bump`
   command uses), then commits and pushes it as
   `Auto-bump version to X.Y.(Z+1)-SNAPSHOT` — so the next release starts from
-  the next patch. It then fast-forwards `main` to the new
+  the next patch. Plugins under `browser4-plugins/` keep their own
+  `pom.xml` `<version>` (only the `<parent>` reference follows the repo), and
+  pins pointing at such a plugin keep the plugin version: a plugin version only
+  moves when the plugin code changes. It then fast-forwards `main` to the new
   tip and pushes it, so main carries the release **and** the bump commit instead
   of drifting behind. Pass `-SkipVersionBump` to disable the bump (main is still
   left at the release commit by `trigger-release.ps1`).

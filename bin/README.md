@@ -199,6 +199,16 @@ Browser4 uses a single VERSION file as the source of truth across all modules.
   depends on `${project.version}` — as the 2026-11-08 nightly did after a
   maintenance-branch merge. Runs in `ci.yml` and `nightly.yml` before the build.
 
+**Locked plugin versions:**
+
+A plugin under `browser4-plugins/` that declares its own `<version>` owns that
+version — it only moves when the plugin code changes. Every version-changing
+command (`sync`, `bump`, `auto`, `release`) snapshots those values and every pin
+that points at such a plugin (root `dependencyManagement`, the PDK BOM, test
+pins) and restores them after the global rewrite, so a repo bump no longer
+renames all 17 plugins. `check` accepts a plugin version that differs from
+`VERSION`, but a pin on a plugin must match the plugin's own version.
+
 Replaces the previous `version.sh`, `version.ps1`, `bump-version.ps1`,
 `bump-version-patch.ps1`, `update-versions.sh`, and `sync-version.js` scripts.
 

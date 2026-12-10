@@ -313,6 +313,70 @@ try {
 }
 
 # ---------------------------------------------------------------------------
+# Locked plugin versions.
+#
+# A plugin under browser4-plugins/ that declares its own <version> ships on its
+# own cadence.  The bump used to move it (and every pin on it) with the repo:
+# v4.17.4 -> v4.17.6 renamed all 17 plugins although none of them had changed.
+# The check must therefore accept a plugin version that differs from VERSION,
+# while a pin that points at the plugin must match the *plugin's* version.
+# ---------------------------------------------------------------------------
+Write-Host "`n=== locked plugin versions ===" -ForegroundColor Cyan
+
+$pluginFixtureRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("b4-version-plugin-fixture-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $pluginFixtureRoot -Force | Out-Null
+
+try {
+    Set-Content -Path (Join-Path $pluginFixtureRoot 'VERSION') -Value $ExpectedVersion -Encoding utf8NoBOM
+
+    New-FixturePom -Path (Join-Path $pluginFixtureRoot 'pom.xml') `
+        -ArtifactId 'browser4' `
+        -OwnVersion $ExpectedVersion `
+        -Modules @('browser4-plugins', 'tests')
+
+    New-FixturePom -Path (Join-Path (Join-Path $pluginFixtureRoot 'browser4-plugins') 'pom.xml') `
+        -ArtifactId 'browser4-plugins' `
+        -ParentArtifactId 'browser4' `
+        -ParentVersion $ExpectedVersion `
+        -Modules @('demo')
+
+    # The plugin pins 4.14.3 while the repo is at 4.16.4-SNAPSHOT.
+    New-FixturePom -Path (Join-Path (Join-Path $pluginFixtureRoot 'browser4-plugins/demo') 'pom.xml') `
+        -ArtifactId 'browser4-demo' `
+        -ParentArtifactId 'browser4-plugins' `
+        -ParentVersion $ExpectedVersion `
+        -OwnVersion '4.14.3'
+
+    New-FixturePom -Path (Join-Path (Join-Path $pluginFixtureRoot 'tests') 'pom.xml') `
+        -ArtifactId 'browser4-tests' `
+        -ParentArtifactId 'browser4' `
+        -ParentVersion $ExpectedVersion `
+        -PinnedInRepoDependency @('browser4-demo@4.14.3')
+
+    $result = Invoke-VersionCheck -FixtureRoot $pluginFixtureRoot
+    Write-Check -Name 'a plugin that pins its own version passes the check' `
+        -Ok ($result.ExitCode -eq 0) -Detail $result.Output
+    Write-Check -Name 'the check reports how many plugin versions are locked' `
+        -Ok ($result.Output -match '1 locked plugin version') -Detail $result.Output
+
+    # A pin on the plugin must follow the plugin, not VERSION.
+    New-FixturePom -Path (Join-Path (Join-Path $pluginFixtureRoot 'tests') 'pom.xml') `
+        -ArtifactId 'browser4-tests' `
+        -ParentArtifactId 'browser4' `
+        -ParentVersion $ExpectedVersion `
+        -PinnedInRepoDependency @("browser4-demo@$StaleVersion")
+
+    $result = Invoke-VersionCheck -FixtureRoot $pluginFixtureRoot
+    Write-Check -Name 'a pin that drifts from the plugin version fails the check' `
+        -Ok ($result.ExitCode -ne 0) -Detail $result.Output
+    Write-Check -Name 'the failure names the plugin version as the expectation' `
+        -Ok ($result.Output -match "browser4-demo:$([regex]::Escape($StaleVersion)) \(expected 4\.14\.3\)") `
+        -Detail $result.Output
+} finally {
+    Remove-Item -Recurse -Force $pluginFixtureRoot -ErrorAction SilentlyContinue
+}
+
+# ---------------------------------------------------------------------------
 # The post-release bump must also sync the CLI version track.
 #
 # `mvn versions:set` only rewrites <version> elements, and the CLI derives its
@@ -352,6 +416,28 @@ Write-Check -Name 'bump skips the winget manifest for rc bumps' `
     -Ok ($versionScriptText -match '(?s)if \(!isRcBump\) \{\s*console\.log\(""\);\s*console\.log\(.Materializing the winget manifest') `
     -Detail 'prereleases ship no installer, so the generator must be behind !isRcBump'
 
+# ---------------------------------------------------------------------------
+# Every global version rewrite must leave the locked plugin versions alone.
+#
+# `mvn versions:set -DprocessAllModules` (sync/bump/auto) and the blanket string
+# replacement in `release` both rewrite the plugin poms and the pins that point
+# at them, so each path has to snapshot and restore that state.
+# ---------------------------------------------------------------------------
+Write-Host "`n=== bump: locked plugin versions are preserved ===" -ForegroundColor Cyan
+
+$restoreCalls = ([regex]::Matches($versionScriptText, 'restoreLockedPluginVersions\(lockedPluginState\)')).Count
+Write-Check -Name 'every global rewrite restores the locked plugin versions' `
+    -Ok ($restoreCalls -ge 4) `
+    -Detail "found $restoreCalls of 4 (sync, release, bump, auto)"
+
+Write-Check -Name 'the snapshot is taken before mvn versions:set runs' `
+    -Ok ($versionScriptText -match '(?s)const lockedPluginState = captureLockedPluginState\(\);.*?versions:set') `
+    -Detail 'captureLockedPluginState() must run before the pom files are rewritten'
+
+Write-Check -Name 'a plugin pom own version is rewritten in the header only' `
+    -Ok ($versionScriptText -match 'POM_HEADER_END' -and $versionScriptText -match 'function setPomOwnVersion') `
+    -Detail 'setPomOwnVersion must not touch parent/dependency <version> elements'
+
 # Behavioural: the dry-run plan is what an operator reads before bumping.
 # Skipped on main/master — cmdBump refuses to run there by design.
 $currentBranch = (& git -C (Split-Path -Parent (Split-Path -Parent $ScriptDir)) rev-parse --abbrev-ref HEAD 2>$null)
@@ -367,6 +453,8 @@ if ($currentBranch -eq 'main' -or $currentBranch -eq 'master') {
         -Detail $planText
     Write-Check -Name 'bump --dry-run plan names the winget manifest' `
         -Ok ($planText -match 'winget manifest') -Detail $planText
+    Write-Check -Name 'bump --dry-run plan states that locked plugin versions stay pinned' `
+        -Ok ($planText -match 'locked plugin versions') -Detail $planText
 }
 
 Write-Host ''

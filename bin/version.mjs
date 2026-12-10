@@ -623,6 +623,9 @@ function cmdSync(args) {
 
   if (!checkOnly) {
     if (!dryRun) {
+      // versions:set also rewrites the plugin poms and every pin on a plugin
+      // artifact; snapshot them so they can be put back unchanged.
+      const lockedPluginState = captureLockedPluginState();
       const isWindows = process.platform === "win32";
       const mvnCmd = isWindows ? join(REPO_ROOT, "mvnw.cmd") : join(REPO_ROOT, "mvnw");
       const mvnArgs = [
@@ -644,12 +647,14 @@ function cmdSync(args) {
           });
         }
         console.log("  Synced all pom.xml files to " + version);
+        restoreLockedPluginVersions(lockedPluginState);
       } catch (e) {
         console.error("ERROR: Maven versions:set failed:", e.message);
         process.exit(1);
       }
     } else {
       console.log("  [DRY-RUN] mvnw versions:set -DnewVersion=" + version + " -DprocessAllModules -DgenerateBackupPoms=false");
+      console.log("  [DRY-RUN] keep the locked plugin versions under browser4-plugins/ unchanged");
     }
   } else {
     // --check: verify all pom.xml files match VERSION
@@ -877,6 +882,142 @@ function readPomProjectVersion(pomPath) {
   return readPomFacts(pomPath).version;
 }
 
+/** Directory whose modules pin their own artifact version. */
+const LOCKED_PLUGIN_TREE = "browser4-plugins";
+
+/**
+ * A plugin module owns its version: `browser4-plugins/<module>/pom.xml` ships
+ * on its own cadence, so a repo version bump must not move it.  Every module in
+ * that tree that declares its own <version> is such a plugin.
+ */
+function isLockedPluginRelPath(relPath) {
+  return relPath.split(/[\\/]/)[0] === LOCKED_PLUGIN_TREE;
+}
+
+/**
+ * Locked plugin artifacts and the version each one pins: artifactId → version.
+ *
+ * The pin is what `version.mjs check` compares dependency pins against and what
+ * the bump restores afterwards.  A repo version bump used to move every plugin
+ * (and every pin on it) even when the plugin code had not changed — v4.17.4 →
+ * v4.17.6 republished all 17 plugins, which is exactly what the "Locked plugin
+ * version" comment in each plugin pom promises not to happen.
+ */
+function readLockedPluginVersions(facts = collectReactorPoms() || []) {
+  const locked = new Map();
+  for (const f of facts) {
+    if (f.version !== null && f.artifactId && isLockedPluginRelPath(f.relPath)) {
+      locked.set(f.artifactId, f.version);
+    }
+  }
+  return locked;
+}
+
+/**
+ * Snapshot everything a global version rewrite must leave alone:
+ *   1. each locked plugin's own <version>;
+ *   2. every literal pin on a locked plugin artifact — root dependencyManagement
+ *      entries, the PDK BOM, test-scope pins.
+ *
+ * `mvn versions:set -DprocessAllModules` rewrites both (it also updates
+ * dependency/dependencyManagement versions of reactor artifacts), and the
+ * post-release bump in monitor-release.ps1 replaces the version string in every
+ * tracked pom.  Callers take this snapshot first and restore it afterwards.
+ */
+function captureLockedPluginState() {
+  const facts = collectReactorPoms() || [];
+  const locked = readLockedPluginVersions(facts);
+  const ownVersions = facts
+    .filter((f) => f.version !== null && isLockedPluginRelPath(f.relPath))
+    .map((f) => ({ relPath: f.relPath, version: f.version }));
+  const pins = [];
+  for (const f of facts) {
+    for (const d of f.dependencyVersions || []) {
+      if (locked.has(d.artifactId)) {
+        pins.push({ relPath: f.relPath, artifactId: d.artifactId, version: d.version });
+      }
+    }
+  }
+  return { ownVersions, pins };
+}
+
+/**
+ * Rewrite a pom's own project <version> — the header one after <parent> —
+ * leaving parent and dependency <version> elements alone.
+ *
+ * Returns true when the file was rewritten.
+ */
+function setPomOwnVersion(pomPath, version) {
+  const content = readFileSync(pomPath, "utf-8");
+  const parentMatch = content.match(/<parent>[\s\S]*?<\/parent>/);
+  const headerStart = parentMatch ? parentMatch.index + parentMatch[0].length : 0;
+  const afterParent = content.slice(headerStart);
+  const headerEnd = afterParent.search(POM_HEADER_END);
+  const header = headerEnd === -1 ? afterParent : afterParent.slice(0, headerEnd);
+  const current = header.match(/<version>([^<]*)<\/version>/);
+  if (!current || current[1] === version) return false;
+  const updatedHeader = header.replace(current[0], `<version>${version}</version>`);
+  writeFileSync(
+    pomPath,
+    content.slice(0, headerStart) +
+      updatedHeader +
+      (headerEnd === -1 ? "" : afterParent.slice(headerEnd))
+  );
+  return true;
+}
+
+/**
+ * Rewrite the literal <version> of a <dependency> (or dependencyManagement
+ * entry) on `artifactId` back to `version`.  Returns true when it changed.
+ */
+function restorePomDependencyPin(pomPath, artifactId, version) {
+  const content = readFileSync(pomPath, "utf-8");
+  const artifactPattern = new RegExp(`<artifactId>${escapeRegex(artifactId)}</artifactId>`);
+  let changed = false;
+  const updated = content.replace(/<dependency>[\s\S]*?<\/dependency>/g, (block) => {
+    if (!artifactPattern.test(block)) return block;
+    const current = block.match(/<version>([^<]*)<\/version>/);
+    if (!current || current[1] === version) return block;
+    changed = true;
+    return block.replace(/<version>[^<]*<\/version>/, `<version>${version}</version>`);
+  });
+  if (changed) writeFileSync(pomPath, updated);
+  return changed;
+}
+
+/**
+ * Put the pinned plugin state back after a global rewrite.
+ *
+ * Returns the list of rewrites performed (empty when everything already
+ * matched), so callers can report what stayed pinned.
+ */
+function restoreLockedPluginVersions(state) {
+  const restored = [];
+  for (const { relPath, version } of state.ownVersions) {
+    try {
+      if (setPomOwnVersion(join(REPO_ROOT, relPath), version)) {
+        restored.push(`${relPath} = ${version}`);
+      }
+    } catch (e) {
+      console.error(`WARNING: could not keep ${relPath} pinned at ${version}: ${e.message}`);
+    }
+  }
+  for (const { relPath, artifactId, version } of state.pins) {
+    try {
+      if (restorePomDependencyPin(join(REPO_ROOT, relPath), artifactId, version)) {
+        restored.push(`${relPath} pin ${artifactId}:${version}`);
+      }
+    } catch (e) {
+      console.error(`WARNING: could not keep the ${artifactId} pin in ${relPath}: ${e.message}`);
+    }
+  }
+  if (restored.length > 0) {
+    console.log(`  Kept ${restored.length} locked plugin version reference(s) pinned:`);
+    for (const line of restored) console.log(`    ${line}`);
+  }
+  return restored;
+}
+
 /**
  * Walk the Maven reactor from the root pom through its <modules> and return
  * the facts of every pom that actually takes part in the build.
@@ -945,20 +1086,15 @@ function checkPomVersions(expectedVersion) {
   // verify they resolve their parent (browser4-pdk) at the current version,
   // but we do not flag the plugin's own <version> element.
   const lockedPluginRelPaths = new Set(
-    facts.filter((f) => f.relPath.split(/[\\/]/)[0] === "browser4-plugins").map((f) => f.relPath)
+    facts.filter((f) => isLockedPluginRelPath(f.relPath)).map((f) => f.relPath)
   );
 
-  // The same lock applies to anything that *depends* on a locked plugin: the
-  // artifact really is published at its own version, so a pin such as
-  // `browser4-swarm:4.14.3` in browser4-rest-tests is correct, not drift.  Without
-  // this carve-out the checker demanded ${project.version} (4.17.0-SNAPSHOT), a
-  // coordinate the reactor never produces — the build then failed to resolve it.
-  const lockedPluginArtifacts = new Set(
-    facts
-      .filter((f) => lockedPluginRelPaths.has(f.relPath))
-      .map((f) => f.artifactId)
-      .filter(Boolean)
-  );
+  // Anything that *depends* on a locked plugin must pin the plugin's own
+  // version (e.g. `browser4-swarm:4.14.3` in browser4-rest-tests): that is the
+  // coordinate the reactor produces, so demanding ${project.version} would
+  // fail resolution.  A pin at any *other* version is drift, and is reported
+  // below against the plugin's version instead of the repo version.
+  const lockedPluginVersions = readLockedPluginVersions(facts);
 
   for (const f of facts) {
     if (
@@ -984,17 +1120,29 @@ function checkPomVersions(expectedVersion) {
       });
     }
     const stalePins = (f.dependencyVersions || [])
-      .filter(
-        (d) =>
-          inRepoArtifacts.has(d.artifactId) &&
-          !lockedPluginArtifacts.has(d.artifactId) &&
-          d.version !== expectedVersion
-      )
-      .map((d) => `${d.artifactId}:${d.version}`);
+      .filter((d) => {
+        if (!inRepoArtifacts.has(d.artifactId)) return false;
+        // A pin on a locked plugin artifact must match that plugin's own
+        // version, not the repo version.
+        if (lockedPluginVersions.has(d.artifactId)) {
+          return d.version !== lockedPluginVersions.get(d.artifactId);
+        }
+        return d.version !== expectedVersion;
+      })
+      .map((d) => ({
+        artifactId: d.artifactId,
+        version: d.version,
+        expected: lockedPluginVersions.has(d.artifactId)
+          ? lockedPluginVersions.get(d.artifactId)
+          : expectedVersion,
+      }));
     if (stalePins.length > 0) {
+      const details = [
+        ...new Set(stalePins.map((d) => `${d.artifactId}:${d.version} (expected ${d.expected})`)),
+      ];
       problems.push({
         relPath: f.relPath,
-        message: `in-repo dependency pinned to ${[...new Set(stalePins)].join(", ")} (expected ${expectedVersion})`,
+        message: `in-repo dependency pinned to ${details.join(", ")}`,
       });
     }
     // 4. a <properties> entry pinning the PDK BOM version.  It is invisible to
@@ -1035,7 +1183,13 @@ function checkAllPomVersions(expectedVersion) {
       checkItem(f.relPath, "failed", messages.join("; "));
       process.exitCode = 1;
     } else if (f.version !== null) {
-      checkItem(f.relPath, "passed", f.version);
+      // A plugin owns its version, so report the pin instead of implying it
+      // should match the repo version.
+      checkItem(
+        f.relPath,
+        "passed",
+        isLockedPluginRelPath(f.relPath) ? `locked ${f.version}` : f.version
+      );
     } else {
       // Inherits its version from an in-repo parent — verified above.
       checkItem(f.relPath, "passed", `inherits ${f.parent?.version ?? "version"}`);
@@ -1064,6 +1218,7 @@ function cmdRelease() {
   }
 
   // Replace in pom.xml, README.md, README.zh.md, llm-config.md
+  const lockedPluginState = captureLockedPluginState();
   const filePatterns = ["pom.xml", "llm-config.md", "README.md", "README.zh.md"];
   for (const pattern of filePatterns) {
     const files = findFiles(REPO_ROOT, pattern, 8);
@@ -1076,6 +1231,11 @@ function cmdRelease() {
       }
     }
   }
+
+  // The blanket replacement above also stripped the -SNAPSHOT from locked
+  // plugin poms and from every pin on them; those versions only move when the
+  // plugin code changes, so restore them.
+  restoreLockedPluginVersions(lockedPluginState);
 
   // Sync CLI files (Cargo.toml, package.json) to the release version
   console.log("Syncing CLI files to release version...");
@@ -1209,6 +1369,7 @@ async function cmdBump(args) {
     console.log("The following actions would be performed:");
     console.log(`  1. Update VERSION file: '${snapshotVersion}' -> '${nextSnapshot}'`);
     console.log(`  2. Run Maven versions:set -DnewVersion=${nextSnapshot} on all modules`);
+    console.log("     (locked plugin versions under browser4-plugins/ and the pins on them stay unchanged)");
     console.log(`  3. Update root pom.xml <tag>: 'v${version}' -> 'v${nextVersion}'`);
     console.log(`  4. Update <browser4.pdk.bom.version> in browser4-pdk/pom.xml; '${snapshotVersion}' -> '${nextSnapshot}'`);
     console.log("  5. Sync the CLI track (cli/package.json, cli/browser4-cli/Cargo.toml, Cargo.lock)");
@@ -1236,6 +1397,10 @@ async function cmdBump(args) {
 
   // Update VERSION file
   writeFileSync(join(REPO_ROOT, "VERSION"), nextSnapshot + "\n");
+
+  // versions:set also rewrites the plugin poms and every pin on a plugin
+  // artifact; snapshot them so they can be put back unchanged.
+  const lockedPluginState = captureLockedPluginState();
 
   // Run Maven versions:set
   const isWindows = process.platform === "win32";
@@ -1278,6 +1443,10 @@ async function cmdBump(args) {
     } catch { /* best-effort revert */ }
     process.exit(1);
   }
+
+  // Put the locked plugin versions (and the pins on them) back: an unchanged
+  // plugin must not get a new version on every repo bump.
+  restoreLockedPluginVersions(lockedPluginState);
 
   // Update root pom.xml <tag> (read actual value first so a drifted tag
   // cannot silently fail to update).
@@ -1602,6 +1771,10 @@ async function cmdAuto(args) {
   // ---- Apply bump ----
   writeFileSync(join(REPO_ROOT, "VERSION"), nextSnapshot + "\n");
 
+  // versions:set also rewrites the plugin poms and every pin on a plugin
+  // artifact; snapshot them so they can be put back unchanged.
+  const lockedPluginState = captureLockedPluginState();
+
   // Run Maven versions:set
   const isWindows = process.platform === "win32";
   const mvnCmd = isWindows ? join(REPO_ROOT, "mvnw.cmd") : join(REPO_ROOT, "mvnw");
@@ -1640,6 +1813,9 @@ async function cmdAuto(args) {
     } catch { /* best-effort revert */ }
     process.exit(1);
   }
+
+  // Put the locked plugin versions (and the pins on them) back.
+  restoreLockedPluginVersions(lockedPluginState);
 
   // Update root pom.xml <tag> (read actual value first so a drifted tag
   // cannot silently fail to update).
@@ -1756,7 +1932,14 @@ function cmdCheck() {
   //     ${project.version}.
   const { facts: pomFacts, problems: pomProblems } = checkPomVersions(versionFileVersion);
   if (pomProblems.length === 0) {
-    checkItem("module pom versions", "passed", `${pomFacts.length} pom.xml scanned`);
+    // Plugin poms under browser4-plugins/ own their version; report how many
+    // are pinned so a green check is not mistaken for "everything follows
+    // VERSION".
+    const lockedPlugins = readLockedPluginVersions(pomFacts).size;
+    const detail = lockedPlugins > 0
+      ? `${pomFacts.length} pom.xml scanned, ${lockedPlugins} locked plugin version(s)`
+      : `${pomFacts.length} pom.xml scanned`;
+    checkItem("module pom versions", "passed", detail);
   } else {
     for (const p of pomProblems) {
       checkItem(p.relPath, "failed", p.message);
