@@ -537,6 +537,57 @@ class XSQLScrapeHyperlinkTest {
         assertNull(link.response.resultSet, "a fetch with no bytes must not produce a result set")
     }
 
+    @Test
+    @DisplayName("rows whose data columns are all empty fail the task instead of reporting success")
+    fun allEmptyRowsFailTheTask() {
+        // A query that runs on a page that was fetched fine but whose selectors match nothing
+        // returns a row of empty strings.  The crawl judges that page failed; a swarm task must
+        // not report it as a completed 200 with no data.
+        val html = "<html><body><h3>title</h3></body></html>"
+        val link = XSQLHyperlink(
+            ScrapeRequest("select x from load_and_select('https://example.com', ':root')"),
+            ScrapeAPIUtils.normalize("select x from load_and_select('https://example.com', ':root')"),
+            sessionThatRuns(resultSetOf(listOf("x"), listOf(""))),
+        )
+        val page = fetchedPage(html)
+
+        link.extract(page, document(html))
+        fireLoaded(link, page)
+
+        val response = link.response
+        assertTrue(response.isDone, "the task must reach a terminal state")
+        assertEquals(ResourceStatus.SC_EXPECTATION_FAILED, response.statusCode)
+        assertTrue(
+            response.message?.contains("every field is empty") == true,
+            "the empty extraction must explain itself: ${response.message}"
+        )
+        assertEquals(
+            listOf(mapOf("x" to "")), response.resultSet,
+            "the row is kept as evidence of the empty extraction"
+        )
+    }
+
+    @Test
+    @DisplayName("a row with at least one non-empty field still succeeds")
+    fun partiallyEmptyRowsSucceed() {
+        val html = "<html><body><h3>title</h3></body></html>"
+        val link = XSQLHyperlink(
+            ScrapeRequest("select t, n from load_and_select('https://example.com', ':root')"),
+            ScrapeAPIUtils.normalize("select t, n from load_and_select('https://example.com', ':root')"),
+            sessionThatRuns(resultSetOf(listOf("t", "n"), listOf("title", ""))),
+        )
+        val page = fetchedPage(html)
+
+        link.extract(page, document(html))
+        fireLoaded(link, page)
+
+        val response = link.response
+        assertTrue(response.isDone, "a task with data must complete")
+        assertEquals(ResourceStatus.SC_OK, response.statusCode)
+        assertNull(response.message, "a task with data must not carry a failure message")
+        assertEquals(listOf(mapOf("t" to "title", "n" to "")), response.resultSet)
+    }
+
     /** A one-row result set, as the engine would hand it back for the statement under test. */
     private fun resultSetOf(columns: List<String>, row: List<String>): SimpleResultSet =
         SimpleResultSet().apply {

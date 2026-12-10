@@ -263,6 +263,30 @@ object ScrapeAPIUtils {
         return allowedScrapeUDFs.any { it in s }
     }
 
+    /**
+     * True when [rows] carries at least one value beyond the page-identifying columns.
+     *
+     * A query whose selectors match nothing still returns a row — `dom_first_text` of a
+     * missing element is `""`, not a missing row — so a non-empty row set is not proof of
+     * extracted data.  Both backends must report that case as an extraction failure instead
+     * of handing the caller an empty result that looks successful, which is why the rule
+     * lives here rather than in either caller.
+     *
+     * Columns naming a url/uri/base are excluded: they identify the page the row came from
+     * rather than extract anything from it, so they are the one thing an empty extraction
+     * still fills in.
+     */
+    fun hasExtractedData(rows: List<Map<String, Any?>>?): Boolean {
+        return rows.orEmpty().any { row ->
+            row.any { (key, value) ->
+                !key.contains("url", ignoreCase = true) &&
+                    !key.contains("uri", ignoreCase = true) &&
+                    !key.contains("base", ignoreCase = true) &&
+                    value != null && value.toString().isNotBlank()
+            }
+        }
+    }
+
     @Throws(IllegalArgumentException::class)
     fun checkSql(sql: String): String {
         return try {
