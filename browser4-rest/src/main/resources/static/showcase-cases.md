@@ -3164,7 +3164,7 @@ Tell me its image address plus its actual width and height.
 *Locate the main story column*
 
 - **难度**: 🟡 Medium
-- **技术栈**: 按宽高找块 + 锁定正文 + 报出位置 / Match by size + lock the body + report position
+- **技术栈**: 按版式筛选 + 三个条件同时命中 + 报出选择器 / Filter by layout + three traits at once + report the selector
 
 **描述**: 正文主栏通常又宽、又靠左、文字又多。把这三个特点合在一起,就能把它找出来。
 
@@ -3173,19 +3173,19 @@ Tell me its image address plus its actual width and height.
 **Prompt**:
 
 ```
-打开 https://news.ycombinator.com,这是 Hacker News 的首页。
-页面中间那块正文通常又宽、又靠左、文字又多。
-帮我把这块主内容找出来。
-告诉我它的宽度、左边缘位置、有多少字。
+打开 https://www.theguardian.com/international,这是《卫报》国际版首页。
+正文主栏通常又宽、又靠左、文字又多。
+请用 X-SQL + PowerCSS 按版式筛选:在 div 里找宽度大于 400、左边距大于 100、文字超过 500 字的元素。
+告诉我命中元素的宽度、左边缘位置、字符数,以及它对应的 CSS 选择器。
 ```
 
 *English prompt*
 
 ```
-Open https://news.ycombinator.com — the Hacker News homepage.
-The main content in the middle is usually wide, left-aligned, and text-heavy.
-Find that main block.
-Tell me its width, its left edge position, and how many characters it holds.
+Open https://www.theguardian.com/international — the Guardian's international homepage.
+The main story column is usually wide, left-aligned, and text-heavy.
+Use X-SQL + PowerCSS to filter by layout: among divs, keep those wider than 400px, with a left edge beyond 100px, and more than 500 characters of text.
+Tell me the matched element's width, left edge, character count, and its CSS selector.
 ```
 
 ---
