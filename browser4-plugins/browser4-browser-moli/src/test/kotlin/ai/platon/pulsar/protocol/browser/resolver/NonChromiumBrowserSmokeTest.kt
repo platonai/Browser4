@@ -9,13 +9,13 @@ import ai.platon.browser4.common.B4Constants.BROWSER_CHANNEL
 import ai.platon.pulsar.protocol.browser.impl.DefaultBrowserFactory
 import ai.platon.pulsar.protocol.browser.impl.NonChromiumBrowser
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import org.opentest4j.TestAbortedException
 import java.nio.file.Path
-import kotlin.test.assertNotNull
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 
 /**
  * 三款非 Chromium 浏览器的端到端冒烟测试。
@@ -26,6 +26,12 @@ import kotlin.test.assertFalse
  *    否则 factory 会默认选 Chrome resolver 然后走 Chromium 启动路径，
  *    而永远不会触发 isChromiumBased=false 的 ProcessBuilder 分支。
  * 3. Browser 实例 close() 不抛异常
+ *
+ * **位置**：本类必须和至少一个 resolver 插件 jar 同模块运行。resolver 通过
+ * ServiceLoader 从各自独立的插件 jar 发现，而插件依赖 browser4-protocol，
+ * 因此 browser4-protocol 无法反向依赖插件（Maven 循环依赖）——放在那里时
+ * ServiceLoader 找不到任何 resolver，所有用例只能绿色 Abort。本类所在的
+ * moli 插件模块把 lightpanda / obscura 插件声明为 test 依赖，三个引擎都能被发现。
  *
  * **Graceful skip**：任何一款浏览器在当前机器上找不到二进制，
  * 对应的测试直接 Abort（绿色）。这样 nightly CI 上即使 runner 没装

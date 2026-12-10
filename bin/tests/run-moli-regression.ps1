@@ -10,20 +10,21 @@
     Run the moli minimal regression set (the non-Chromium channel).
 
 .DESCRIPTION
-    Runs the five tests selected in
+    Runs the four tests selected in
     docs-dev/copilot/moli-browser-test-matrix-2026-12-10.md §5:
 
-      1. NonChromiumBrowserSmokeTest  (browser4-protocol)   — launch + close
+      1. NonChromiumBrowserSmokeTest  (browser4-browser-moli) — launch + close
       2. CrawlXSqlE2ETest             (browser4-rest-tests) — crawl + X-SQL
       3. CommandXSqlTest              (browser4-rest-tests) — single-page X-SQL
       4. CrawlLinkDiscoveryTest       (browser4-rest-tests) — depth discovery
 
-    SwarmCrawlFixtureTest is intentionally not in the default set: on moli the
-    swarm raw-url submit path (which wraps the url as
-    `select dom_base_uri(dom) ... from load_and_select(...)`) ends with status
-    417 / an empty row, although the same query works through the scrape and
-    crawl paths. Run it explicitly with `-Only SwarmCrawlFixtureTest` when
-    working on that gap.
+    SwarmCrawlFixtureTest is not in the default set because the swarm stage adds
+    minutes to a serial-engine run. Its raw-url submit path (which wraps the url
+    as `select dom_base_uri(dom) ... from load_and_select(...)`) used to end with
+    status 417 / an empty row; that was the url-only bug in
+    ScrapeAPIUtils.hasExtractedData, fixed on 2026-12-10 and covered by
+    SwarmCrawlFixtureTest (3/3) and SwarmControllerE2ETest (5/5) on Chrome. Run
+    it explicitly with `-Only SwarmCrawlFixtureTest`.
 
     moli is a serial engine (maxConcurrentPages = 1) and always headless, so the
     REST stage is slow: budget minutes, not seconds.
@@ -34,11 +35,13 @@
     properties to the forked test JVM, which is where the Spring test server
     reads them.
 
-    NOTE: NonChromiumBrowserSmokeTest discovers its resolver through
-    ServiceLoader. The moli plugin ships as a separate jar and is not a test
-    dependency of browser4-protocol (that would be a reactor cycle), so the three
-    launch cases abort (green skip) unless the plugin jar happens to be on that
-    module's test classpath. The REST stage is the effective moli regression.
+    NOTE: NonChromiumBrowserSmokeTest discovers its resolvers through
+    ServiceLoader, so it runs in the moli plugin module (whose resolver jar is on
+    its own test classpath) rather than in browser4-protocol — the plugins depend
+    on the protocol, so hosting it there would be a Maven cycle and every case
+    would abort as a green skip. The moli module also declares the lightpanda and
+    obscura plugins as test dependencies, so all three engines run when their
+    binaries are installed. The REST stage additionally exercises moli end to end.
 
 .PARAMETER Only
     Restrict the REST stage to the given Surefire class patterns, e.g.
@@ -86,9 +89,9 @@ try {
         '-Dmoli.block-private-networks=false'
     )
 
-    # --- Stage 1: protocol smoke (launch + close) --------------------------
+    # --- Stage 1: plugin smoke (launch + close) ----------------------------
     Write-Host '== Stage 1: NonChromiumBrowserSmokeTest =='
-    & $mvnCmd -B -pl browser4-core/browser4-protocol -am test `
+    & $mvnCmd -B -pl browser4-plugins/browser4-browser-moli -am test `
         '-Dtest=NonChromiumBrowserSmokeTest' @surefireArgs @moliArgs
     if ($LASTEXITCODE -ne 0) { throw "NonChromiumBrowserSmokeTest failed (exit $LASTEXITCODE)" }
 

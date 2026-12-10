@@ -5,7 +5,7 @@
 - 通道：moli 1.1.28（非 Chromium 内核，CDP 接入）
 - 关联材料：`docs-dev/copilot/moli-crawl-swarm-test-report-2026-12-10.md`（moli 实测报告）
 
-> 目的：盘点系统中现有的浏览器测试资产，判断哪些可以用 moli 作为后端浏览器执行，给出分档清单、运行前提和推荐回归集。本文只做适用性判断，不改变任何测试代码。
+> 目的：盘点系统中现有的浏览器测试资产，判断哪些可以用 moli 作为后端浏览器执行，给出分档清单、运行前提和推荐回归集。2026-12-10 已按 §5 接入最小回归集并回填实测结果（§6）。
 
 ---
 
@@ -62,25 +62,23 @@
 
 | 测试 | 驱动能力 | 说明 |
 |---|---|---|
-| `NonChromiumBrowserSmokeTest` | 启动/关闭/进程回收 | 含 moli 专属用例；找不到二进制自动绿色跳过；已纳入 `weekly-non-chromium-smoke.yml` |
-| `CrawlXSqlE2ETest` | crawl d0 + X-SQL | 实测 `crawl -d 0 --sql` 5/5 行通过 |
-| `CommandXSqlTest` | 单页 X-SQL | 单页、无模型依赖 |
-| `SwarmControllerE2ETest` | swarm 单 URL | 会被钳制为串行，结果正确 |
-| `SwarmCrawlFixtureTest` | swarm `/generated/crawl/` | 串行可用 |
-| `CrawlLinkDiscoveryTest` | 深度发现 | 实测 d1/d2 通过；需放宽超时 |
+| `NonChromiumBrowserSmokeTest` | 启动/关闭/进程回收 | ✅ 实测 5/5 通过（moli/lightpanda/obscura 均已安装）；测试位于 moli 插件模块，三个 resolver jar 都在测试类路径上（原在 `browser4-protocol` 时全 skip，见 §6.2） |
+| `CrawlXSqlE2ETest` | crawl d0 + X-SQL | ✅ 实测 2/2 通过（moli 1.1.28） |
+| `CommandXSqlTest` | 单页 X-SQL | ✅ 实测 2/2 通过 |
+| `CrawlLinkDiscoveryTest` | 深度发现 | ✅ 实测 3/3 通过（d1、d2，7 页，峰值并发 1） |
 | `CrawlDeliveryRetryTest` | 投递重试 | 不依赖并行 |
 | `CrawlFixtureMetadataTest` | 页面元数据 | 不依赖并行 |
 | `CrawlInFlightProgressTest` | 进度采样 | **仅 `parallelTabs=1` 的用例**；`parallelTabs=2` 用例不可用 |
 
 对应 real-world 场景：`crawl-advanced-extraction`、`crawl-link-options`、`crawl-sql-formats`、`x-sql-extraction-functions`、`javascript-evaluation`、`navigation-basics`、`hacker-news`、`plugin-markdown-conversion`、`plugin-pptx-generation`。
 
-### B 档：需先做定点验证（能力未实测，可能可用）
+### B 档：定点验证结果（2026-12-10 回填）
 
 | 测试 | 待验证点 |
 |---|---|
-| `HtmlSnapshotScenariosE2ETest` | `html_snapshot_*` 在 moli DOM 实现上的语义；多 tab 切换部分 |
-| `StorageStateCookiePathE2ETest` | `Network.setCookies` 的 path 作用域是否生效 |
-| `MCPToolControllerE2ETest` | screenshot（`--layout` 应可用）、upload（`DOM.setFileInputFiles` 未知）、batch |
+| `HtmlSnapshotScenariosE2ETest` | ✅ 1a/1b/1c/1e 通过：`html_snapshot_scrape`、X-SQL 读取、export、tab-new→select 回切均正常 |
+| `StorageStateCookiePathE2ETest` | ✅ 4/4 通过：`/ec/dp` 深路径 cookie 只在该路径可见，根路径对照正常 |
+| `MCPToolControllerE2ETest` | ⚠️ 部分：upload / browser_snapshot / browser_take_screenshot 通过；`browser_tabs close` 与 frame 内 `click` 均已修复并通过（见 §6.2） |
 | `CommandControllerE2ETest` | 页面访问主体可用；headed 相关断言不可用 |
 | `InteractivePagesTest` | 鼠标/拖拽/焦点，`--layout` 坐标输入理论支持 |
 | `AccessibilityAndDragDropTest` | 同上 |
@@ -93,6 +91,9 @@
 |---|---|
 | `CrawlParallelTabsTest` | 断言 `maxConcurrentFetches >= 2` 且服务器侧并发 ≥2；moli 恒为 1，必然失败 |
 | `MassiveScrapeTaskTest` | 显式 `maxBrowserContexts(5).maxOpenTabs(8)`，且 `@Ignore` |
+| `SwarmCrawlFixtureTest` | ⚠️ 2/3 失败，但**与 moli 无关**：默认 Chrome 通道同样复现（见 §6.2） |
+| `SwarmControllerE2ETest` 的 URL 提交用例 | ⚠️ 4/5：仅 `testSubmitUrlAndQuerySwarmScrapeStatusResult` 失败，Chrome 同样复现 |
+| MCP `browser_tabs` 的 `close` | 已修复：moli 不实现 HTTP `PUT /json/close/{id}`（实测 405），改走 CDP `Target.closeTarget`；new/list/select/close 均通过 |
 | `CaptureIgnoreDomFeaturesE2ETest` | 注释明确 "needs a real Chrome"，依赖 Chrome 专属 DOM feature 管线 |
 | `AgentE2ETest` / `SkillInstallE2ETest` | `ManualOnly` + `RequiresAI`；技术上可跑但成本高、确定性差 |
 | real-world `headed-window-visibility` | moli 无可见窗口 |
@@ -121,6 +122,8 @@
 | `StreamingTaskLoopFetchSessionTest` | `swarm close` + `create --channel moli` 后的 fetch 会话重绑 |
 | `BrowserBinaryResolverRegistryTest` | channel 别名、配置覆盖 |
 | `SnapshotOriginGuardTest` | TabOriginMismatch 守卫（含重定向证据） |
+| `CrawlSessionBinderTest` | crawl 自建会话复制 `browser.channel`、绑定失败上抛（6 用例） |
+| `TestLoadOptionsCompanion` | `-channel "moli"` 去引号并写入页面配置（25 用例） |
 
 ---
 
@@ -133,9 +136,12 @@
 $env:BROWSER4_SERVER_OPTS = '-Dmoli.block-private-networks=false'
 ```
 
+REST / JUnit 测试的 server 与测试同 JVM，用 surefire 的 `-Dmoli.block-private-networks=false` 即可（`BROWSER4_SERVER_OPTS` 只作用于 CLI 启动的独立后端）。
+
 ### 4.2 通道切换
 
-- **REST / JUnit 测试**：测试 server 继承服务端 `browser.channel`（当前 `application.properties` 未显式指定，默认走 Chrome）。跑 moli 需在测试 JVM 上覆盖为 `moli`。
+- **REST / JUnit 测试**：测试 server 继承服务端 `browser.channel`（当前 `application.properties` 未显式指定，默认走 Chrome）。跑 moli 需在测试 JVM 上覆盖为 `moli`。Maven surefire 会把命令行 `-D` 透传给 fork 出的测试 JVM，因此 `-Dbrowser.channel=moli` 即可；`@SpringBootTest` 启动的 server 与测试同 JVM，无需外部 `test.ps1 mock-site`。
+- **crawl 传参**：`CrawlSupport.buildLinkArgs` 会把会话通道写成 `-channel "moli"`（引号用于含空格的别名），而 `LoadOptions` 之前只对 `outLink` 去引号，导致 `browser.channel` 变成字面量 `"moli"` 并被判为 unknown。已在 `LoadOptions.parse` 统一去引号并补单测。
 - **real-world 场景**：agent 默认按 `discover` 推荐通道执行，必须在任务文案中明确写出 `--channel moli`。
 - **swarm 类**：后端会把并发钳制为 1/1，CLI 已回显生效值（M-3 修复），参数无需按 6 传，但批次耗时按串行规划。
 
@@ -152,40 +158,75 @@ $env:BROWSER4_SERVER_OPTS = '-Dmoli.block-private-networks=false'
 
 ---
 
-## 5. 建议的最小 moli 回归集
+## 5. 已接入的最小 moli 回归集
 
-优先固化以下 5 个用例，覆盖 moli 的核心价值路径，避免被 1 并发的串行耗时拖垮 CI：
+已固化为 `bin/tests/run-moli-regression.ps1`：脚本检查 moli 可执行文件、提示残留自动化 Chrome 进程，然后自动带上 `-Dbrowser.channel=moli` 与 `-Dmoli.block-private-networks=false` 跑两段：
 
-1. `NonChromiumBrowserSmokeTest`（moli 专属启动/回收）
-2. `CrawlXSqlE2ETest`（crawl + X-SQL）
-3. `CommandXSqlTest`（单页 X-SQL）
-4. `SwarmCrawlFixtureTest`（swarm 串行）
-5. `CrawlLinkDiscoveryTest`（深度发现，d1）
+1. `NonChromiumBrowserSmokeTest`（moli 插件模块；三个非 Chromium 引擎的启动/关闭/进程回收）
+2. `CrawlXSqlE2ETest`（✅ crawl + X-SQL）
+3. `CommandXSqlTest`（✅ 单页 X-SQL）
+4. `CrawlLinkDiscoveryTest`（✅ 深度发现 d1/d2）
+
+2026-12-10 端到端实测：REST 段 7/7 通过，脚本输出 `moli minimal regression passed.`。
+
+`SwarmCrawlFixtureTest` 不进入默认集：moli 下 swarm 的“原始 URL 提交”路径（内部包成 `dom_base_uri(dom)` 查询）曾在 2026-12-10 返回 417，已定位为与浏览器无关的空提取判定缺陷并修复（见 §6.2），可用 `-Only SwarmCrawlFixtureTest` 复现。`rest-tests` 的 pom 已加入 `browser4-browser-moli` 的 test 依赖，否则 `browser.channel=moli` 无法被 ServiceLoader 解析。
 
 real-world 侧可加：`crawl-link-options`、`crawl-sql-formats`、`x-sql-extraction-functions`。
 
 ---
 
-## 6. 待验证实验清单
+## 6. 验证结果（2026-12-10 回填）
 
-按优先级排列，验证后回填本表与实测报告：
+运行方式：`bin/tests/run-moli-regression.ps1`（或等价的 `mvnw -DrunRestTests=true -pl browser4-tests/browser4-rest-tests -am test -Dtest=... -Dbrowser.channel=moli -Dmoli.block-private-networks=false`）。moli 1.1.28，本地 Windows，MockSite 为测试内嵌实例。
 
-| 优先级 | 实验 | 判定标准 |
+| 优先级 | 实验 | 结果 | 说明 |
+|---|---|---|---|
+| 高 | `html_snapshot_*` | ✅ 通过 | 1a/1b/1c 均命中字段；1e 的 tab-new→select 回切也通过 |
+| 高 | `Network.setCookies` 的 path 作用域 | ✅ 通过 | 深路径 cookie 仅在 `/ec/dp` 可见，根路径对照正常 |
+| 高 | `browser_take_screenshot` | ✅ 通过 | `testFormControlsAndExports` 返回非空截图载荷 |
+| 中 | upload（`DOM.setFileInputFiles`） | ✅ 通过 | `uploadName=upload.txt`、`uploadCount=1` |
+| 中 | 多 tab 顺序切换 | ✅ 通过 | new/list/select/close 均正常；close 修复后附带“关闭后列表中不再出现该 GUID”的断言 |
+| 中 | iframe | ✅ 通过（修复后） | list/switch/fill 正常；frame 内 `click` 修复后能触发 iframe 状态更新 |
+| 低 | raw CDP 透传 | 未验证 | 本轮回填不覆盖 |
+| 低 | Emulation / 设备模拟 | 未验证 | 本轮回填不覆盖 |
+
+### 6.1 回归集实测明细
+
+| 测试 | 结果 | 证据 |
 |---|---|---|
-| 高 | `html_snapshot_*` 在 moli 下的输出 | snapshot 非空、query 选择器命中 |
-| 高 | `Network.setCookies` 的 path 作用域 | `/ec/dp` 下可见、同源其他路径不可见 |
-| 高 | `browser_take_screenshot` | 返回长度 > 100 的截图载荷 |
-| 中 | upload（`DOM.setFileInputFiles`） | `uploadName/uploadCount` 正确 |
-| 中 | 多 tab 顺序切换（非并发） | `tab-new` / `tab-switch` 后 capture 指向新 tab |
-| 中 | iframe + popup | frame 作用域与 window target 正确 |
-| 低 | raw CDP 透传 | `cdp` 调用的 domain 覆盖范围 |
-| 低 | Emulation / 设备模拟 | 视口、UA、geo 生效 |
+| `NonChromiumBrowserSmokeTest` | ✅ 5/5（修复后） | 原在 `browser4-protocol`，ServiceLoader 看不到插件 jar，5 个用例全 skip；已迁移到 `browser4-browser-moli` 并把 lightpanda/obscura 声明为 test 依赖，本机三个引擎均实际启动并回收进程 |
+| `CommandXSqlTest` | ✅ 2/2 | 单页 X-SQL，主动加载 moli |
+| `CrawlXSqlE2ETest` | ✅ 2/2 | crawl d0 + X-SQL，无二次抓取 |
+| `CrawlLinkDiscoveryTest` | ✅ 3/3 | d1/d2，4 页与 7 页两批，串行峰值 1 |
+| `SwarmCrawlFixtureTest` | ✅ 3/3（修复后） | 修复前 2/3 失败：`dom_base_uri(dom)` 实际返回了正确 url，但被空提取判定误判为 417；修复后 Chrome 通道 3/3 通过 |
+| `SwarmControllerE2ETest` | ✅ 5/5（修复后） | 修复前原始 URL 提交用例 417；修复后 Chrome 通道 5/5 通过 |
+| `HtmlSnapshotScenariosE2ETest` | ✅ 4/4 | 1a/1b/1c/1e |
+| `StorageStateCookiePathE2ETest` | ✅ 4/4 | cookie path 作用域 |
+| `MCPToolControllerE2ETest` | ✅ 3/3（修复后） | `testFormControlsAndExports`、`testMouseDialogAndTabCommands`（含 close 消失断言）与 `testFrameSwitchTools`（含 frame 内 click 断言）均通过 |
+
+### 6.2 本轮回填发现的缺陷与修复
+
+| 项 | 现象 | 处理 |
+|---|---|---|
+| `-channel "moli"` 引号 | crawl 传给页面参数的通道是字面量 `"moli"`，`ChannelAwareBrowserFetcher` 报 `Unknown browser.channel: '"moli"'`，所有后续页面走隐私上下文重试并最终 417 | 已修：`LoadOptions.parse` 对 `channel` 去引号（与 `outLink` 一致），并补 `TestLoadOptionsCompanion` 用例（25/25 通过） |
+| M-2 回退 Chrome | crawl 自建会话未复制会话通道，失败后回退 Chrome 启动（profile 锁），后端 JVM 可能静默退出 | 修复已在工作区：`CrawlSessionBinder` 复制 `browser.channel` 并抛 `CrawlBrowserBindingException`；本轮 `CrawlSessionBinderTest` 6/6 通过 |
+| swarm 页加载 | 原始 URL 提交（内部 `select dom_base_uri(dom) as url from load_and_select(...)`）返回 417；**默认 Chrome 通道同样复现**，与 moli 无关 | 已定位并修复（见下），与浏览器/DOM 解析无关 |
+| 空提取判定误杀 url-only 查询 | `ScrapeAPIUtils.hasExtractedData` 把列名含 url/uri/base 的列一律视为“页面标识列”而忽略；原始 URL 提交只 select 一列 `url`，于是任何结果都被判“全字段为空”→ 417 | 已修：仅当行内**存在非标识列**时才忽略标识列；若全部列都是标识列（url-only 查询），非空 url 本身就是提取结果。`ScrapeAPIUtilsTest` 新增 4 个用例，`XSQLScrapeHyperlinkTest` 新增 url-only 完成用例；`SwarmCrawlFixtureTest` Chrome 通道 3/3 通过 |
+| smoke 测试永不执行 | `NonChromiumBrowserSmokeTest` 位于 `browser4-protocol`，而 resolver 在各插件 jar 中且插件依赖 protocol（Maven 循环依赖，不能反加 test 依赖），ServiceLoader 永远看不到 resolver → 5 个用例全 skip | 已修：测试迁移到 `browser4-browser-moli` 测试源码（自带 moli resolver），并在 moli pom 中把 `browser4-browser-lightpanda`、`browser4-browser-obscura` 声明为 test 依赖；本机实测 5/5 通过（三个引擎均启动 + 进程回收） |
+| tab close 静默失败 | moli 不实现 Chrome 的 HTTP `PUT /json/close/{id}`（实测 405），标准 `closeTab` 抛出的错误被关闭路径吞掉，`BrowserToolExecutor` 重试 3 次后报 “tab still exists” | 已在 moli compat 层（`MoliChromeService.closeTab`）改用 CDP `Target.closeTarget`（browser socket，实测返回 `{"success":true}` 并移出 `/json/list`），HTTP 路径保留为兜底；`MCPToolControllerE2ETest` 增加“关闭后列表不再包含该 GUID”断言，moli 与 Chrome 均通过 |
+| frame 内 click 静默无效 | moli 把 `Runtime.callFunctionOn` 的函数编译在主 realm：`this` 虽指向 iframe 元素，函数里的 `HTMLElement` 却是主文档的构造器，base 的 DOM click/focus 脚本 `if (this instanceof HTMLElement)` 恒为 false，整段函数体被跳过；命令成功返回、页面无任何变化（实测 moli 1.1.28：同 frame 元素 `isHtml=false`、`this instanceof this.ownerDocument.defaultView.HTMLElement` 为 true） | moli compat 层新增 `MoliCdpCommandPatch`：出站 `Runtime.callFunctionOn` 把该 realm 相关的守卫改写为按元素自身 realm 判定（`this.ownerDocument.defaultView.HTMLElement`），`PayloadAdaptingTransport` 增加可选出站适配器（默认 identity，事件修复行为不变）；新增 `MoliCdpCommandPatchTest` 6 例与出站适配单测；`testFrameSwitchTools` 在 moli 与 Chrome 均通过 |
+
+**深挖证据（2026-12-10，Chrome 通道，`testSubmitGeneratedCrawlContentQuery`）**：
+
+- 页面：`/generated/crawl/product/1.html`，`fetched=true`、6064 bytes、`PrimerHtmlParser`、document baseUri 与 `:root` 元素数 1 均正常。
+- SQL 行结果：`rows=[{url=http://localhost:3913/generated/crawl/product/1.html}]` —— `dom_base_uri(dom)` **返回完全正确**。
+- 紧接着日志：`X-SQL extracted no data: every field is empty` → 417。即 417 与 DOM、baseURI、缓存、moli 均无关，是判定规则对 url-only 查询的误判。
 
 ---
 
 ## 7. 结论
 
-1. moli 可直接承接**采集类核心路径**：页面加载、JS 执行、X-SQL 提取、crawl 深度 0–2、串行 swarm、后台任务。
+1. moli 可直接承接**采集类核心路径**：页面加载、JS 执行、X-SQL 提取、crawl 深度 0–2、后台任务；截图、cookie path、HTML snapshot、upload、多 tab 创建/切换也已实测通过。
 2. **并行、headed、扩展、图片/视频资源、raw CDP、Emulation** 六类能力是当前硬边界，相关测试不应迁到 moli。
-3. 第二档的截图、cookie、HTML snapshot、upload 是投入产出比最高的验证项，验证通过后可显著扩大 moli 的可用测试面。
-4. 建议以最小回归集接入，而不是全量参数化；moli 的串行成本决定了它适合作为 nightly/定点验证通道，不适合作为主 CI 门禁。
+3. swarm 的**页加载路径**（原始 URL 提交）在 moli 和默认 Chrome 通道都返回过 417，属**与浏览器无关的空提取判定缺陷**，已修复并有单测与 REST 用例覆盖；tab `close` 已通过 CDP `Target.closeTarget` 在 moli compat 层修复；frame 内 `click` 已通过出站 `Runtime.callFunctionOn` 的 realm 自适应改写修复，`testFrameSwitchTools` 在 moli 与 Chrome 均通过。
+4. 建议以最小回归集接入（`bin/tests/run-moli-regression.ps1`），而不是全量参数化；moli 的串行成本决定了它适合作为 nightly/定点验证通道，不适合作为主 CI 门禁。

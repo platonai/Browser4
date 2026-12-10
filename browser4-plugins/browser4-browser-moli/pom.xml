@@ -54,5 +54,24 @@
             <artifactId>junit-jupiter-params</artifactId>
             <scope>test</scope>
         </dependency>
+
+        <!-- NonChromiumBrowserSmokeTest launches all three non-Chromium engines
+             through DefaultBrowserFactory, and each resolver is discovered from
+             its own plugin jar. This module is the one that hosts that test (the
+             protocol module cannot depend on the plugins without a Maven cycle),
+             so the sibling resolver jars must be on the test classpath. The
+             engines skip gracefully when their binary is not installed. -->
+        <dependency>
+            <groupId>ai.platon.pulsar</groupId>
+            <artifactId>browser4-browser-lightpanda</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>ai.platon.pulsar</groupId>
+            <artifactId>browser4-browser-obscura</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 </project>

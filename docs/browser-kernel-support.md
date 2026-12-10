@@ -114,6 +114,18 @@ browser4-cli open --channel cloakbrowser https://example.com
 对比 4.11.34 及更早：每个这类事件都会打一条完整栈（一次 Amazon 采集实测 3282 条），把真正的失败埋掉。
 上游修复见 platonai/Browser4base `2a84b0aaa`（v4.11.36），产品侧记录见 issue #664 / I2。
 
+### CDP 命令容错（moli 1.1.28 实测）
+
+moli 的 `Runtime.callFunctionOn` 把函数编译在主 frame 的 realm，即使 `objectId` 来自同源
+iframe：函数里的 `HTMLElement` 是主文档构造器，`this` 却是子 frame 元素，于是
+`this instanceof HTMLElement` 恒为 false。base 的 DOM click/focus 脚本正是用这个守卫，
+结果 frame 内 `click` 命令成功返回但页面无变化（fill 不走坐标/守卫，所以正常）。
+
+moli 兼容层（`ai.platon.pulsar.browser.compat.patch.moli.MoliCdpCommandPatch`）在出站
+`PayloadAdaptingTransport` 中把该守卫改写为按元素自身 realm 判定
+（`this.ownerDocument.defaultView.HTMLElement`），与 Chrome 的 per-realm 编译语义一致；
+其他命令与函数内容原样透传。核心与 CDP driver 不含任何引擎分支。
+
 ### 纯配置驱动的非 Chromium 通道
 
 如果不想写 Kotlin，也可以通过配置让 `ConfigDrivenBrowserResolver` 走非 Chromium 路径：
@@ -282,7 +294,7 @@ Browser4 的 stealth 层包含 page-world stealth.js 和 launch-time UA 重写�
 
 ## 九、测试覆盖
 
-`NonChromiumBrowserSmokeTest` 覆盖三款非 Chromium 浏览器的端到端冒烟：
+`NonChromiumBrowserSmokeTest` 覆盖三款非 Chromium 浏览器的端到端冒烟（测试位于 `browser4-browser-moli` 模块：resolver 只能从插件 jar 通过 ServiceLoader 发现，而插件依赖 `browser4-protocol`，所以 protocol 不能反向依赖插件；moli 模块把 lightpanda / obscura 插件声明为 test 依赖）：
 
 | 验证项 | 说明 |
 |---|---|

@@ -588,6 +588,31 @@ class XSQLScrapeHyperlinkTest {
         assertEquals(listOf(mapOf("t" to "title", "n" to "")), response.resultSet)
     }
 
+    @Test
+    @DisplayName("a query that only selects the page url completes with data")
+    fun urlOnlyQueryCompletesWithData() {
+        // The raw-URL swarm submission interpolates exactly this statement, and the url the page
+        // resolves to is the whole extraction.  Judging such a row as "every field is empty"
+        // turned every raw-URL submission into a 417.
+        val html = "<html><body><h3>title</h3></body></html>"
+        val sql = "select dom_base_uri(dom) as url from load_and_select('https://example.com', ':root')"
+        val link = XSQLHyperlink(
+            ScrapeRequest(sql),
+            ScrapeAPIUtils.normalize(sql),
+            sessionThatRuns(resultSetOf(listOf("url"), listOf("https://example.com"))),
+        )
+        val page = fetchedPage(html)
+
+        link.extract(page, document(html))
+        fireLoaded(link, page)
+
+        val response = link.response
+        assertTrue(response.isDone, "the task must reach a terminal state")
+        assertEquals(ResourceStatus.SC_OK, response.statusCode, "the page url is the extracted data")
+        assertNull(response.message, "an extraction with data must not carry a failure message")
+        assertEquals(listOf(mapOf("url" to "https://example.com")), response.resultSet)
+    }
+
     /** A one-row result set, as the engine would hand it back for the statement under test. */
     private fun resultSetOf(columns: List<String>, row: List<String>): SimpleResultSet =
         SimpleResultSet().apply {

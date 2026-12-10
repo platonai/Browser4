@@ -163,6 +163,7 @@ pwsh ./b4w.ps1 swarm status <404 任务的 task id>   # 期望失败，实际 20
 ### 7.1 M-1：swarm 全空提取判失败
 
 - 共享判定：`ScrapeAPIUtils.hasExtractedData(rows)`（`browser4-agent-tools`），语义与 crawl 完全一致——只要存在一个非 url/uri/base 且有值的字段即视为有数据。
+- 2026-12-10 后续修复（url-only 误判）：上述规则会把“只 select 页面标识列”的查询判成空提取——原始 URL 提交正是 `select dom_base_uri(dom) as url`，导致所有原始 URL 提交返回 417（与浏览器无关，Chrome/moli 同样复现）。现规则为：行内存在非标识列时忽略标识列（原语义不变）；**若全部列都是标识列，非空值本身即算提取成功**。`ScrapeAPIUtilsTest` 增 4 例，`XSQLScrapeHyperlinkTest` 增 url-only 用例，`SwarmCrawlFixtureTest` 3/3 通过。
 - `CrawlXSql` 改为复用该函数（行为不变），`XSQLScrapeHyperlink.executeXSQL` 在查询成功后调用同一函数：行非空但全字段为空时置 `SC_EXPECTATION_FAILED`，消息 `The X-SQL extracted no data: every field is empty for '<url>'.`，行数据保留作为证据。
 - 单测：`XSQLScrapeHyperlinkTest` 新增“全空失败 / 部分有值成功”两个用例；`CrawlXSqlTest` 保持通过。
 - moli 实测（新后端，单 URL）：

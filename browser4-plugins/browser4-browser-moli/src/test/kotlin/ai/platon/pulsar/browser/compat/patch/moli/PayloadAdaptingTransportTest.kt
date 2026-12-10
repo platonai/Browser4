@@ -48,7 +48,7 @@ class PayloadAdaptingTransportTest {
     @DisplayName("incoming frames are repaired before the consumer sees them")
     fun repairsIncomingFrames() {
         val delegate = RecordingTransport()
-        val transport = PayloadAdaptingTransport(delegate) { "repaired:$it" }
+        val transport = PayloadAdaptingTransport(delegate, { "repaired:$it" })
         val received = mutableListOf<String>()
         transport.addMessageHandler(Consumer { received += it })
 
@@ -62,7 +62,7 @@ class PayloadAdaptingTransportTest {
     @DisplayName("outgoing commands are delegated untouched")
     fun delegatesOutgoingCommands() {
         val delegate = RecordingTransport()
-        val transport = PayloadAdaptingTransport(delegate) { "repaired:$it" }
+        val transport = PayloadAdaptingTransport(delegate, { "repaired:$it" })
 
         runBlocking { transport.send("""{"id":1,"method":"Page.enable"}""") }
 
@@ -70,10 +70,21 @@ class PayloadAdaptingTransportTest {
     }
 
     @Test
+    @DisplayName("outgoing commands are repaired before the delegate sends them")
+    fun repairsOutgoingCommands() {
+        val delegate = RecordingTransport()
+        val transport = PayloadAdaptingTransport(delegate, { "repaired:$it" }) { "command:$it" }
+
+        runBlocking { transport.send("""{"id":1,"method":"Page.enable"}""") }
+
+        assertEquals(listOf("""command:{"id":1,"method":"Page.enable"}"""), delegate.sent)
+    }
+
+    @Test
     @DisplayName("connect, reconnect, close and isOpen are delegated")
     fun delegatesLifecycle() {
         val delegate = RecordingTransport()
-        val transport = PayloadAdaptingTransport(delegate) { it }
+        val transport = PayloadAdaptingTransport(delegate, { it })
 
         val uri = URI.create("ws://127.0.0.1:9222/devtools/page/1")
         transport.connect(uri)
