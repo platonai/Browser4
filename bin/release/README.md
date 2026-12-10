@@ -53,6 +53,12 @@ and restore them after the global rewrite; `check` accepts a plugin version that
 differs from `VERSION`, but requires a pin on a plugin to match the plugin's own
 version.
 
+`release` only keeps versions that are already **final**: a plugin still on
+`X.Y.Z-SNAPSHOT` is finalized with everything else (`X.Y.Z`). Restoring the
+snapshot would leave `X.Y.Z-SNAPSHOT` plugin jars in an `X.Y.Z` reactor, which
+the Maven release build no longer resolves; `release` now also fails loudly when
+any reactor pom still carries `-SNAPSHOT` after the rewrite.
+
 ### `bump-version.ps1` → `version.mjs bump`
 
 **Deprecated.** Use `node bin/version.mjs bump <part>` instead.

@@ -159,10 +159,19 @@ $propertiesBlock$modulesBlock$pinnedBlock$dependencyBlock
 function Invoke-VersionCheck {
     param([string]$FixtureRoot)
 
+    return Invoke-VersionScript -FixtureRoot $FixtureRoot -Arguments @('check')
+}
+
+function Invoke-VersionScript {
+    param(
+        [string]$FixtureRoot,
+        [string[]]$Arguments
+    )
+
     $previous = $env:BROWSER4_VERSION_REPO_ROOT
     $env:BROWSER4_VERSION_REPO_ROOT = $FixtureRoot
     try {
-        $output = & node $VersionScript check 2>&1 | ForEach-Object { "$_" }
+        $output = & node $VersionScript @Arguments 2>&1 | ForEach-Object { "$_" }
         return [pscustomobject]@{
             ExitCode = $LASTEXITCODE
             Output   = ($output -join "`n")
@@ -377,6 +386,125 @@ try {
 }
 
 # ---------------------------------------------------------------------------
+# `release` must finalize SNAPSHOT plugin versions.
+#
+# A plugin whose own version is still the repo's `-SNAPSHOT` is not a released
+# coordinate: keeping it pinned through `release` left a 4.17.6 reactor with
+# 4.17.6-SNAPSHOT plugin jars, and the Maven build no longer resolved.  Only a
+# plugin that already carries a final version may stay pinned across a release.
+# ---------------------------------------------------------------------------
+Write-Host "`n=== release: SNAPSHOT plugin versions are finalized ===" -ForegroundColor Cyan
+
+$releaseFixtureRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("b4-version-release-fixture-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $releaseFixtureRoot -Force | Out-Null
+
+try {
+    Set-Content -Path (Join-Path $releaseFixtureRoot 'VERSION') -Value $ExpectedVersion -Encoding utf8NoBOM
+
+    New-FixturePom -Path (Join-Path $releaseFixtureRoot 'pom.xml') `
+        -ArtifactId 'browser4' `
+        -OwnVersion $ExpectedVersion `
+        -Modules @('browser4-plugins', 'browser4-pdk') `
+        -PinnedInRepoDependency @("browser4-snapshot-plugin@$ExpectedVersion", 'browser4-stable-plugin@4.14.3')
+
+    New-FixturePom -Path (Join-Path (Join-Path $releaseFixtureRoot 'browser4-plugins') 'pom.xml') `
+        -ArtifactId 'browser4-plugins' `
+        -ParentArtifactId 'browser4' `
+        -ParentVersion $ExpectedVersion `
+        -Modules @('browser4-snapshot-plugin', 'browser4-stable-plugin')
+
+    New-FixturePom -Path (Join-Path (Join-Path $releaseFixtureRoot 'browser4-plugins/browser4-snapshot-plugin') 'pom.xml') `
+        -ArtifactId 'browser4-snapshot-plugin' `
+        -ParentArtifactId 'browser4-pdk' `
+        -ParentVersion $ExpectedVersion `
+        -OwnVersion $ExpectedVersion
+
+    New-FixturePom -Path (Join-Path (Join-Path $releaseFixtureRoot 'browser4-plugins/browser4-stable-plugin') 'pom.xml') `
+        -ArtifactId 'browser4-stable-plugin' `
+        -ParentArtifactId 'browser4-pdk' `
+        -ParentVersion $ExpectedVersion `
+        -OwnVersion '4.14.3'
+
+    New-FixturePom -Path (Join-Path (Join-Path $releaseFixtureRoot 'browser4-pdk') 'pom.xml') `
+        -ArtifactId 'browser4-pdk' `
+        -ParentArtifactId 'browser4' `
+        -ParentVersion $ExpectedVersion `
+        -OwnVersion $ExpectedVersion `
+        -PdkBomVersion $ExpectedVersion
+
+    # cmdRelease() always syncs the CLI track, so the fixture needs it.
+    New-Item -ItemType Directory -Path (Join-Path $releaseFixtureRoot 'cli/browser4-cli') -Force | Out-Null
+    $releasePackageJson = @'
+{
+  "name": "browser4-cli",
+  "version": "4.16.4"
+}
+'@
+    Set-Content -Path (Join-Path $releaseFixtureRoot 'cli/package.json') `
+        -Value $releasePackageJson -Encoding utf8NoBOM
+    $releaseCargoToml = @'
+[package]
+name = "browser4-cli"
+version = "4.16.4"
+'@
+    Set-Content -Path (Join-Path $releaseFixtureRoot 'cli/browser4-cli/Cargo.toml') `
+        -Value $releaseCargoToml -Encoding utf8NoBOM
+
+    $releaseResult = Invoke-VersionScript -FixtureRoot $releaseFixtureRoot -Arguments @('release')
+    Write-Check -Name 'release exits successfully on a mixed plugin fleet' `
+        -Ok ($releaseResult.ExitCode -eq 0) -Detail $releaseResult.Output
+
+    $releaseVersion = '4.16.4'
+
+    $versionFile = (Get-Content -LiteralPath (Join-Path $releaseFixtureRoot 'VERSION') -Raw).Trim()
+    Write-Check -Name 'release finalizes VERSION' `
+        -Ok ($versionFile -eq $releaseVersion) -Detail "VERSION = $versionFile"
+
+    $snapshotPluginPom = Get-Content -LiteralPath `
+        (Join-Path $releaseFixtureRoot 'browser4-plugins/browser4-snapshot-plugin/pom.xml') -Raw
+    Write-Check -Name 'release finalizes a SNAPSHOT plugin own version' `
+        -Ok ($snapshotPluginPom -match "<version>$([regex]::Escape($releaseVersion))</version>" -and
+             $snapshotPluginPom -notmatch ([regex]::Escape($ExpectedVersion))) `
+        -Detail $snapshotPluginPom
+
+    $stablePluginPom = Get-Content -LiteralPath `
+        (Join-Path $releaseFixtureRoot 'browser4-plugins/browser4-stable-plugin/pom.xml') -Raw
+    Write-Check -Name 'release keeps an already-final plugin version pinned' `
+        -Ok ($stablePluginPom -match '<version>4\.14\.3</version>') -Detail $stablePluginPom
+    Write-Check -Name 'release still moves the pinned plugin parent to the release version' `
+        -Ok ($stablePluginPom -match "<version>$([regex]::Escape($releaseVersion))</version>") `
+        -Detail $stablePluginPom
+
+    $releaseRootPom = Get-Content -LiteralPath (Join-Path $releaseFixtureRoot 'pom.xml') -Raw
+    Write-Check -Name 'release finalizes the pin on a SNAPSHOT plugin' `
+        -Ok ($releaseRootPom -match "<artifactId>browser4-snapshot-plugin</artifactId>\s*<version>$([regex]::Escape($releaseVersion))</version>") `
+        -Detail $releaseRootPom
+    Write-Check -Name 'release keeps the pin on an already-final plugin' `
+        -Ok ($releaseRootPom -match '<artifactId>browser4-stable-plugin</artifactId>\s*<version>4\.14\.3</version>') `
+        -Detail $releaseRootPom
+
+    $releasePdkPom = Get-Content -LiteralPath (Join-Path $releaseFixtureRoot 'browser4-pdk/pom.xml') -Raw
+    Write-Check -Name 'release finalizes <browser4.pdk.bom.version>' `
+        -Ok ($releasePdkPom -match "<browser4\.pdk\.bom\.version>$([regex]::Escape($releaseVersion))</browser4\.pdk\.bom\.version>") `
+        -Detail $releasePdkPom
+
+    $leftoverPoms = Get-ChildItem -LiteralPath $releaseFixtureRoot -Recurse -Filter 'pom.xml' |
+        Select-String -Pattern $ExpectedVersion -SimpleMatch
+    Write-Check -Name 'no pom keeps the pre-release SNAPSHOT version after release' `
+        -Ok ($null -eq $leftoverPoms) -Detail (($leftoverPoms | ForEach-Object { "$($_.Path):$($_.LineNumber): $($_.Line)" }) -join "`n")
+
+    $postReleaseCheck = Invoke-VersionScript -FixtureRoot $releaseFixtureRoot -Arguments @('check')
+    Write-Check -Name 'the released tree passes the version consistency check' `
+        -Ok ($postReleaseCheck.ExitCode -eq 0) -Detail $postReleaseCheck.Output
+
+    $secondRelease = Invoke-VersionScript -FixtureRoot $releaseFixtureRoot -Arguments @('release')
+    Write-Check -Name 'release is idempotent on an already-final tree' `
+        -Ok ($secondRelease.ExitCode -eq 0) -Detail $secondRelease.Output
+} finally {
+    Remove-Item -Recurse -Force $releaseFixtureRoot -ErrorAction SilentlyContinue
+}
+
+# ---------------------------------------------------------------------------
 # The post-release bump must also sync the CLI version track.
 #
 # `mvn versions:set` only rewrites <version> elements, and the CLI derives its
@@ -425,10 +553,22 @@ Write-Check -Name 'bump skips the winget manifest for rc bumps' `
 # ---------------------------------------------------------------------------
 Write-Host "`n=== bump: locked plugin versions are preserved ===" -ForegroundColor Cyan
 
-$restoreCalls = ([regex]::Matches($versionScriptText, 'restoreLockedPluginVersions\(lockedPluginState\)')).Count
+$restoreCalls = ([regex]::Matches($versionScriptText, 'restoreLockedPluginVersions\((lockedPluginState|releaseState)\)')).Count
 Write-Check -Name 'every global rewrite restores the locked plugin versions' `
     -Ok ($restoreCalls -ge 4) `
     -Detail "found $restoreCalls of 4 (sync, release, bump, auto)"
+
+Write-Check -Name 'release restores only the already-final locked versions' `
+    -Ok ($versionScriptText -match 'restoreLockedPluginVersions\(releaseState\)') `
+    -Detail 'release must call releaseLockedPluginState() before restoring; a SNAPSHOT plugin is finalized'
+
+Write-Check -Name 'release finalizes the still-snapshot locked versions' `
+    -Ok ($versionScriptText -match 'finalizeSnapshotLockedVersions\(snapshotState, version\)') `
+    -Detail 'release must repair a tree that still carries a -SNAPSHOT plugin version'
+
+Write-Check -Name 'release refuses to leave a SNAPSHOT version in the reactor' `
+    -Ok ($versionScriptText -match 'assertNoSnapshotReactorVersions\(') `
+    -Detail 'a release build must not mix final and -SNAPSHOT artifacts'
 
 Write-Check -Name 'the snapshot is taken before mvn versions:set runs' `
     -Ok ($versionScriptText -match '(?s)const lockedPluginState = captureLockedPluginState\(\);.*?versions:set') `

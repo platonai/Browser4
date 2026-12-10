@@ -985,6 +985,104 @@ function restorePomDependencyPin(pomPath, artifactId, version) {
   return changed;
 }
 
+/** True when a version is a released (non-`-SNAPSHOT`) coordinate. */
+function isFinalVersion(version) {
+  return !String(version).endsWith("-SNAPSHOT");
+}
+
+/**
+ * Locked state a *release* may keep pinned: only versions that are already
+ * final (no `-SNAPSHOT`).
+ *
+ * `release` is the one rewrite that finalizes the project version
+ * (`4.17.6-SNAPSHOT` -> `4.17.6`).  A locked plugin version that is itself a
+ * SNAPSHOT is not a released coordinate: it is the repo's own snapshot that a
+ * previous bump happened to move, and putting it back would leave
+ * `4.17.6-SNAPSHOT` plugin jars inside a `4.17.6` reactor.  A plugin also
+ * cannot be published as a SNAPSHOT by a release run.  Such versions are
+ * finalized with everything else; only plugins that already carry a final
+ * version (their own release) and the pins pointing at them stay pinned.
+ */
+function releaseLockedPluginState(state) {
+  return {
+    ownVersions: state.ownVersions.filter((entry) => isFinalVersion(entry.version)),
+    pins: state.pins.filter((entry) => isFinalVersion(entry.version)),
+  };
+}
+
+/** The locked plugin versions (and pins) a release has to finalize. */
+function snapshotLockedPluginState(state) {
+  return {
+    ownVersions: state.ownVersions.filter((entry) => !isFinalVersion(entry.version)),
+    pins: state.pins.filter((entry) => !isFinalVersion(entry.version)),
+  };
+}
+
+/**
+ * Rewrite every still-snapshot locked plugin version (and pin on it) to the
+ * release version.
+ *
+ * The blanket string replacement in `cmdRelease` already does this when VERSION
+ * changes, but running it again makes `release` idempotent: a tree that is
+ * already on `4.17.6` but still carries a `4.17.6-SNAPSHOT` plugin (the state
+ * the v4.17.6 tag was in) is repaired instead of failing the reactor assert.
+ */
+function finalizeSnapshotLockedVersions(state, releaseVersion) {
+  const finalized = [];
+  for (const { relPath, version } of state.ownVersions) {
+    try {
+      if (setPomOwnVersion(join(REPO_ROOT, relPath), releaseVersion)) {
+        finalized.push(`${relPath}: ${version} -> ${releaseVersion}`);
+      }
+    } catch (e) {
+      console.error(`WARNING: could not finalize ${relPath} (${version}): ${e.message}`);
+    }
+  }
+  for (const { relPath, artifactId, version } of state.pins) {
+    try {
+      if (restorePomDependencyPin(join(REPO_ROOT, relPath), artifactId, releaseVersion)) {
+        finalized.push(`${relPath} pin ${artifactId}: ${version} -> ${releaseVersion}`);
+      }
+    } catch (e) {
+      console.error(
+        `WARNING: could not finalize the ${artifactId} pin in ${relPath}: ${e.message}`
+      );
+    }
+  }
+  return finalized;
+}
+
+/**
+ * Fail loudly when a release rewrite still leaves a SNAPSHOT version in the
+ * reactor.  Mixing `X.Y.Z` artifacts with `X.Y.Z-SNAPSHOT` ones in one release
+ * build is exactly the inconsistency that made the v4.17.3/v4.17.6 release
+ * Maven reactor fail to load; catching it here reports the offending pom
+ * instead of a downstream resolver error.
+ */
+function assertNoSnapshotReactorVersions(releaseVersion) {
+  const offenders = [];
+  for (const fact of collectReactorPoms() || []) {
+    if (fact.version && fact.version.endsWith("-SNAPSHOT")) {
+      offenders.push(`${fact.relPath}: own version ${fact.version}`);
+    }
+    if (fact.parent && fact.parent.version && fact.parent.version.endsWith("-SNAPSHOT")) {
+      offenders.push(`${fact.relPath}: parent ${fact.parent.artifactId} ${fact.parent.version}`);
+    }
+  }
+  if (offenders.length > 0) {
+    console.error(
+      `ERROR: release ${releaseVersion} still has SNAPSHOT versions in the reactor:`
+    );
+    for (const line of offenders) {
+      console.error(`  ${line}`);
+    }
+    console.error(
+      "A release build must contain only final versions; fix the version rewrite before tagging."
+    );
+    process.exit(1);
+  }
+}
+
 /**
  * Put the pinned plugin state back after a global rewrite.
  *
@@ -1160,6 +1258,27 @@ function checkPomVersions(expectedVersion) {
     }
   }
 
+  // 5. A final (release) tree must not keep a locked plugin on a SNAPSHOT
+  //    version.  The v4.17.6 release rewrite finalized every pom but restored
+  //    the SNAPSHOT plugin versions, leaving 4.17.6-SNAPSHOT plugin jars in a
+  //    4.17.6 reactor; the Maven build then failed to resolve them.  Snapshot
+  //    plugin versions are fine while VERSION itself is a snapshot — never in
+  //    a release tree.
+  if (!expectedVersion.endsWith("-SNAPSHOT")) {
+    for (const f of facts) {
+      if (
+        lockedPluginRelPaths.has(f.relPath) &&
+        f.version &&
+        f.version.endsWith("-SNAPSHOT")
+      ) {
+        problems.push({
+          relPath: f.relPath,
+          message: `SNAPSHOT plugin version ${f.version} in a ${expectedVersion} release tree`,
+        });
+      }
+    }
+  }
+
   return { facts, problems };
 }
 
@@ -1233,9 +1352,24 @@ function cmdRelease() {
   }
 
   // The blanket replacement above also stripped the -SNAPSHOT from locked
-  // plugin poms and from every pin on them; those versions only move when the
-  // plugin code changes, so restore them.
-  restoreLockedPluginVersions(lockedPluginState);
+  // plugin poms and from every pin on them.  A plugin that already carries a
+  // final version keeps it (its code did not change); a plugin still sitting on
+  // the repo's SNAPSHOT is finalized with the rest of the reactor — a release
+  // cannot ship SNAPSHOT-named artifacts or mix them with final ones.
+  const releaseState = releaseLockedPluginState(lockedPluginState);
+  const snapshotState = snapshotLockedPluginState(lockedPluginState);
+  if (snapshotState.ownVersions.length > 0 || snapshotState.pins.length > 0) {
+    console.log(
+      `  Finalizing ${snapshotState.ownVersions.length} SNAPSHOT plugin version(s) ` +
+        `and ${snapshotState.pins.length} pin(s) with the release ` +
+        `(only already-final plugin versions stay locked).`
+    );
+    for (const line of finalizeSnapshotLockedVersions(snapshotState, version)) {
+      console.log(`    ${line}`);
+    }
+  }
+  restoreLockedPluginVersions(releaseState);
+  assertNoSnapshotReactorVersions(version);
 
   // Sync CLI files (Cargo.toml, package.json) to the release version
   console.log("Syncing CLI files to release version...");
