@@ -366,3 +366,50 @@ The live view is a convenience over a task that keeps running server-side, so th
 
   The distinction matters: a task cannot outlive its backend, so "may still be running" sent an operator looking for something that no longer exists after a backend crash. Any HTTP answer counts as alive, including a 503 from a starting Spring context — it still proves a process owns the port.
 
+## The goal and the plan (`/goal`)
+
+Every agent task runs under a **goal**: the instruction it was submitted with. The goal is
+engine state, not part of the message history, so it is re-rendered into **every** model
+request — compaction, repair rounds and hours of elapsed time cannot make the run forget
+what it was asked to do. A task may also record what it intends to do with the `goal.plan`
+tool (a short plan of steps with `done`/`dropped` status), and a completion report that
+leaves a declared step open is rejected instead of accepted as "done".
+
+```bash
+browser4-cli agent run -i            # then, inside the session:
+#   /goal                          the goal, the plan and the steps still owed
+#   /goal --json                   the same facts as one JSON object
+#   /goal --task <id>              another task of this session
+#   /goal <text>                   replace the running task's goal
+```
+
+`/goal` prints the goal text with its revision and origin (`goal r2 · replaced by the
+operator`), the plan's progress (`2/4 done, 1 dropped, 1 pending`), every step with its
+marker (`✔` done, `✖` dropped with the reason that closes it, `▢` pending), the `done when:`
+acceptance items when the run declared them, and a warning when steps are still open. The
+supervision panel carries the same fact as one line (`goal  <text> · plan 2/5`).
+
+Replacing the goal is the **operator's channel only**: no tool and no prompt lets the model
+reach it, which is what makes "the run does not drift" a property of the engine rather than
+a hope about the model. The change is applied at the next round boundary, announced to the
+model as a user turn, and recorded as a `goal.changed` step; the plan survives it (the plan
+is progress, the goal is the target), so the run continues from where it was toward a
+different target. A run cannot move its own goal: no tool and no prompt reaches the channel.
+An unattended `agent run` has nobody typing at it either, so its goal moves only when an
+operator explicitly replaces it over the API (`POST /api/commands/{id}/goal`, `command.goal`);
+an unknown or finished task is refused with `accepted=false` and the reason.
+
+The same target is served without the CLI:
+
+| Surface | Shape |
+|---|---|
+| REST | `GET /api/commands/{id}/goal` → `{taskId, goal, isDone}`; `POST /api/commands/{id}/goal` `{text, reason?}` → `{accepted, message, amendmentId, revision}` |
+| MCP | `command.goal(id)` reads, `command.goal(id, text)` replaces |
+| Status envelope | `goal` on every `command_status` / `agent status` / `agent supervise` |
+
+Configuration (`docs/config.md`): `browser4.agent.goal.mode` (`pinned` default, `off` restores
+the pre-goal-mode engine), `browser4.agent.goal.maxChars` (800), `browser4.agent.goal.maxSteps`
+(12), `browser4.agent.goal.reassertEveryRounds` (6) and `browser4.agent.finish.planCheck`
+(`reject`, `warn` logs only). Design and residual risks:
+`docs-dev/copilot/agent-goal-mode.md`.
+
