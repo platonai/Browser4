@@ -632,8 +632,8 @@
           },
           "descHtml": false,
           "prompt": {
-            "zh": "目标 ASIN: B0D1XNGKWE (AirPods Pro 第 2 代 USB-C 版)。\n\n在 amazon.com、amazon.co.uk、amazon.de、amazon.co.jp 四个站点搜索该 ASIN，\n每个站采集：当前价（注意不同币种符号）、原价、Prime 状态、评论数、评分。\n如果搜索结果页找不到，直接打开对应域名的 /dp/B0D1XNGKWE 详情页。\n\n汇总成对比表，并说明哪个站最便宜以及价差有多大。",
-            "en": "Target ASIN: B0D1XNGKWE (AirPods Pro 2nd gen, USB-C).\n\nSearch for this ASIN on amazon.com, amazon.co.uk, amazon.de, and amazon.co.jp.\nOn each site collect: current price (observe local currency symbol), list price, Prime flag, review count, rating.\nIf not found in SERP, open https://www.<domain>/dp/B0D1XNGKWE directly.\n\nSummarize in a comparison table. State which marketplace is cheapest and the price spread."
+            "zh": "目标 ASIN: B0CHWRXH8B (AirPods Pro 第 2 代 USB-C 版)。\n\n在 amazon.com、amazon.co.uk、amazon.de、amazon.co.jp 四个站点搜索该 ASIN，\n每个站采集：当前价（注意不同币种符号）、原价、Prime 状态、评论数、评分。\n如果搜索结果页找不到，直接打开对应域名的 /dp/B0CHWRXH8B 详情页。\n\n汇总成对比表，并说明哪个站最便宜以及价差有多大。",
+            "en": "Target ASIN: B0CHWRXH8B (AirPods Pro 2nd gen, USB-C).\n\nSearch for this ASIN on amazon.com, amazon.co.uk, amazon.de, and amazon.co.jp.\nOn each site collect: current price (observe local currency symbol), list price, Prime flag, review count, rating.\nIf not found in SERP, open https://www.<domain>/dp/B0CHWRXH8B directly.\n\nSummarize in a comparison table. State which marketplace is cheapest and the price spread."
           },
           "difficulty": "hard",
           "tech": {
@@ -695,8 +695,8 @@
           },
           "descHtml": false,
           "prompt": {
-            "zh": "目标 ASIN: B0D1XNGKWE (AirPods Pro 2)。\n\n从 https://www.amazon.com/product-reviews/B0D1XNGKWE/ 开始，\n按 \"Most recent\" 排序，连续翻页抓取前 50 条评论（去重后），\n每条采集：评分、标题、评论者昵称、日期、正文、Verified Purchase 标记、Vine 标记、helpful_count。\n合并写入 reviews_AirPodsPro2.json。\n\n最后输出：Vine 评论占比、Verified Purchase 占比、评分分布（4–5 星 vs 3 星及以下）、评分 4 星以下的评论标题列表。",
-            "en": "Target ASIN: B0D1XNGKWE (AirPods Pro 2).\n\nStart from https://www.amazon.com/product-reviews/B0D1XNGKWE/, sort by \"Most recent\", paginate, and scrape the first 50 unique reviews.\nEach review: rating, title, reviewer nickname, date, body, Verified Purchase flag, Vine flag, helpful_count.\nMerge and dedupe, write reviews_AirPodsPro2.json.\n\nFinally report: Vine review share, Verified Purchase share, rating distribution (4–5 stars vs 3 and below), and list titles of reviews below 4 stars."
+            "zh": "目标 ASIN: B0CHWRXH8B (AirPods Pro 2)。\n\n从 https://www.amazon.com/product-reviews/B0CHWRXH8B/ 开始，\n按 \"Most recent\" 排序，连续翻页抓取前 50 条评论（去重后），\n每条采集：评分、标题、评论者昵称、日期、正文、Verified Purchase 标记、Vine 标记、helpful_count。\n合并写入 reviews_AirPodsPro2.json。\n\n最后输出：Vine 评论占比、Verified Purchase 占比、评分分布（4–5 星 vs 3 星及以下）、评分 4 星以下的评论标题列表。",
+            "en": "Target ASIN: B0CHWRXH8B (AirPods Pro 2).\n\nStart from https://www.amazon.com/product-reviews/B0CHWRXH8B/, sort by \"Most recent\", paginate, and scrape the first 50 unique reviews.\nEach review: rating, title, reviewer nickname, date, body, Verified Purchase flag, Vine flag, helpful_count.\nMerge and dedupe, write reviews_AirPodsPro2.json.\n\nFinally report: Vine review share, Verified Purchase share, rating distribution (4–5 stars vs 3 and below), and list titles of reviews below 4 stars."
           },
           "difficulty": "hard",
           "tech": {
@@ -716,8 +716,8 @@
           },
           "descHtml": false,
           "prompt": {
-            "zh": "每小时巡检以下 5 个 ASIN 在 amazon.com 的价格，巡检 24 次：\n  B0D1XNGKWE — AirPods Pro 2\n  B0CHWRXH8B — Apple AirPods 3\n  B0CQKQ5374 — Sony WH-1000XM5\n  B09YHN9LG  — Bose QuietComfort Ultra\n  B08N5WRWNW — AirPods Max\n\n每次巡检记录 current_price、list_price、Prime 状态，追加写入 price_log.jsonl。\n若某 ASIN 价格变动，打印告警：[ALERT] <ASIN> price changed: old=$X → new=$Y。\n24 次后汇总：描述价格变化趋势、列出哪些 ASIN 发生过变动及幅度。",
-            "en": "Poll the following 5 ASINs on amazon.com hourly, 24 runs in total:\n  B0D1XNGKWE — AirPods Pro 2\n  B0CHWRXH8B — Apple AirPods 3\n  B0CQKQ5374 — Sony WH-1000XM5\n  B09YHN9LG  — Bose QuietComfort Ultra\n  B08N5WRWNW — AirPods Max\n\nEach run record current_price, list_price, and Prime status, appending to price_log.jsonl.\nAlert on any price change: [ALERT] <ASIN> price changed: old=$X → new=$Y.\nAfter 24 runs, describe the price-change trend and list which ASINs moved and by how much."
+            "zh": "每小时巡检以下 5 个 ASIN 在 amazon.com 的价格，巡检 24 次：\n  B0CHWRXH8B — AirPods Pro 2 (USB-C)\n  B0HJBFTL8S — Apple AirPods 5\n  B0CQKQ5374 — Sony WH-1000XM5\n  B09YHN9LG  — Bose QuietComfort Ultra\n  B08N5WRWNW — AirPods Max\n\n每次巡检记录 current_price、list_price、Prime 状态，追加写入 price_log.jsonl。\n若某 ASIN 价格变动，打印告警：[ALERT] <ASIN> price changed: old=$X → new=$Y。\n24 次后汇总：描述价格变化趋势、列出哪些 ASIN 发生过变动及幅度。",
+            "en": "Poll the following 5 ASINs on amazon.com hourly, 24 runs in total:\n  B0CHWRXH8B — AirPods Pro 2 (USB-C)\n  B0HJBFTL8S — Apple AirPods 5\n  B0CQKQ5374 — Sony WH-1000XM5\n  B09YHN9LG  — Bose QuietComfort Ultra\n  B08N5WRWNW — AirPods Max\n\nEach run record current_price, list_price, and Prime status, appending to price_log.jsonl.\nAlert on any price change: [ALERT] <ASIN> price changed: old=$X → new=$Y.\nAfter 24 runs, describe the price-change trend and list which ASINs moved and by how much."
           },
           "difficulty": "hard",
           "tech": {

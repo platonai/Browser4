@@ -820,11 +820,11 @@ Export as best_sellers_headphones.json (shape [{rank, title, price, rating, revi
 **Prompt**:
 
 ```
-目标 ASIN: B0D1XNGKWE (AirPods Pro 第 2 代 USB-C 版)。
+目标 ASIN: B0CHWRXH8B (AirPods Pro 第 2 代 USB-C 版)。
 
 在 amazon.com、amazon.co.uk、amazon.de、amazon.co.jp 四个站点搜索该 ASIN，
 每个站采集：当前价（注意不同币种符号）、原价、Prime 状态、评论数、评分。
-如果搜索结果页找不到，直接打开对应域名的 /dp/B0D1XNGKWE 详情页。
+如果搜索结果页找不到，直接打开对应域名的 /dp/B0CHWRXH8B 详情页。
 
 汇总成对比表，并说明哪个站最便宜以及价差有多大。
 ```
@@ -832,11 +832,11 @@ Export as best_sellers_headphones.json (shape [{rank, title, price, rating, revi
 *English prompt*
 
 ```
-Target ASIN: B0D1XNGKWE (AirPods Pro 2nd gen, USB-C).
+Target ASIN: B0CHWRXH8B (AirPods Pro 2nd gen, USB-C).
 
 Search for this ASIN on amazon.com, amazon.co.uk, amazon.de, and amazon.co.jp.
 On each site collect: current price (observe local currency symbol), list price, Prime flag, review count, rating.
-If not found in SERP, open https://www.<domain>/dp/B0D1XNGKWE directly.
+If not found in SERP, open https://www.<domain>/dp/B0CHWRXH8B directly.
 
 Summarize in a comparison table. State which marketplace is cheapest and the price spread.
 ```
@@ -931,9 +931,9 @@ Do not sign in and do not actually place an order. Close the session when done.
 **Prompt**:
 
 ```
-目标 ASIN: B0D1XNGKWE (AirPods Pro 2)。
+目标 ASIN: B0CHWRXH8B (AirPods Pro 2)。
 
-从 https://www.amazon.com/product-reviews/B0D1XNGKWE/ 开始，
+从 https://www.amazon.com/product-reviews/B0CHWRXH8B/ 开始，
 按 "Most recent" 排序，连续翻页抓取前 50 条评论（去重后），
 每条采集：评分、标题、评论者昵称、日期、正文、Verified Purchase 标记、Vine 标记、helpful_count。
 合并写入 reviews_AirPodsPro2.json。
@@ -944,9 +944,9 @@ Do not sign in and do not actually place an order. Close the session when done.
 *English prompt*
 
 ```
-Target ASIN: B0D1XNGKWE (AirPods Pro 2).
+Target ASIN: B0CHWRXH8B (AirPods Pro 2).
 
-Start from https://www.amazon.com/product-reviews/B0D1XNGKWE/, sort by "Most recent", paginate, and scrape the first 50 unique reviews.
+Start from https://www.amazon.com/product-reviews/B0CHWRXH8B/, sort by "Most recent", paginate, and scrape the first 50 unique reviews.
 Each review: rating, title, reviewer nickname, date, body, Verified Purchase flag, Vine flag, helpful_count.
 Merge and dedupe, write reviews_AirPodsPro2.json.
 
@@ -970,8 +970,8 @@ Finally report: Vine review share, Verified Purchase share, rating distribution 
 
 ```
 每小时巡检以下 5 个 ASIN 在 amazon.com 的价格，巡检 24 次：
-  B0D1XNGKWE — AirPods Pro 2
-  B0CHWRXH8B — Apple AirPods 3
+  B0CHWRXH8B — AirPods Pro 2 (USB-C)
+  B0HJBFTL8S — Apple AirPods 5
   B0CQKQ5374 — Sony WH-1000XM5
   B09YHN9LG  — Bose QuietComfort Ultra
   B08N5WRWNW — AirPods Max
@@ -985,8 +985,8 @@ Finally report: Vine review share, Verified Purchase share, rating distribution 
 
 ```
 Poll the following 5 ASINs on amazon.com hourly, 24 runs in total:
-  B0D1XNGKWE — AirPods Pro 2
-  B0CHWRXH8B — Apple AirPods 3
+  B0CHWRXH8B — AirPods Pro 2 (USB-C)
+  B0HJBFTL8S — Apple AirPods 5
   B0CQKQ5374 — Sony WH-1000XM5
   B09YHN9LG  — Bose QuietComfort Ultra
   B08N5WRWNW — AirPods Max
