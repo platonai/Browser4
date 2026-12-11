@@ -6,6 +6,7 @@ import ai.platon.pulsar.chrome.PulsarBrowser
 import org.slf4j.LoggerFactory
 import java.util.ServiceConfigurationError
 import java.util.ServiceLoader
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 连接一个**外部已存在**的 CDP 端点（`attach --cdp ws://…`）的扩展点。
@@ -30,6 +31,18 @@ interface CdpBrowserConnector {
      * attach 前依次询问所有连接器。
      */
     fun supports(browserWebSocketUrl: String): Boolean
+
+    /**
+     * 端点自证身份，在 [supports] 命中后调用。
+     *
+     * 有些引擎的端点形态与 Chromium 无法区分（例如整个 CDP 都跑在根 socket 上），
+     * 只看 URL 会把 Chromium 的端点交给错误的连接器。这类连接器在这里做一次
+     * **只读探测**（如 `Browser.getVersion`）并返回结果。
+     *
+     * 默认 `true`：不覆写的连接器行为与从前一致，标准浏览器（没有连接器认领）
+     * 完全不受影响。返回 false 时注册表继续询问下一个连接器。
+     */
+    fun verify(browserWebSocketUrl: String): Boolean = true
 
     /**
      * 构造一个能驱动 [browserWebSocketUrl] 的浏览器。
@@ -57,12 +70,18 @@ object CdpBrowserConnectorRegistry {
     @Volatile
     private var cache: List<CdpBrowserConnector>? = null
 
+    /** 宿主显式注册的加载器（插件目录动态安装的 jar），见 [registerProviderClassLoader]。 */
+    private val extraClassLoaders: MutableSet<ClassLoader> = ConcurrentHashMap.newKeySet()
+
     /** 认领 [browserWebSocketUrl] 的连接器，没有则返回 null（沿用默认链路）。 */
     fun find(browserWebSocketUrl: String): CdpBrowserConnector? =
         all().firstOrNull { connector ->
             runCatching { connector.supports(browserWebSocketUrl) }
                 .onFailure { logger.warn("CDP connector '{}' failed to classify {}: {}", connector.id, browserWebSocketUrl, it.message) }
-                .getOrDefault(false)
+                .getOrDefault(false) &&
+                runCatching { connector.verify(browserWebSocketUrl) }
+                    .onFailure { logger.warn("CDP connector '{}' failed to verify {}: {}", connector.id, browserWebSocketUrl, it.message) }
+                    .getOrDefault(false)
         }
 
     fun all(): List<CdpBrowserConnector> {
@@ -80,10 +99,33 @@ object CdpBrowserConnectorRegistry {
         synchronized(this) { cache = null }
     }
 
+    /**
+     * 注册一个额外的 provider 加载器（运行时 `plugins/` 目录），并丢弃已缓存的连接器列表。
+     *
+     * 与 [ai.platon.pulsar.protocol.browser.resolver.BrowserBinaryResolverRegistry] 同样的原因：
+     * 宿主的插件 jar 由独立 classloader 加载，attach 请求所在线程的 contextClassLoader
+     * 未必是它，只靠 TCCL 会让插件里的连接器看不见。
+     */
+    fun registerProviderClassLoader(loader: ClassLoader) {
+        if (extraClassLoaders.add(loader)) {
+            logger.info("Registered CDP connector class loader: {}", loader)
+            resetForTest()
+        }
+    }
+
+    /** 注销一个加载器并丢弃缓存；插件目录卸载时调用。 */
+    fun unregisterProviderClassLoader(loader: ClassLoader) {
+        if (extraClassLoaders.remove(loader)) {
+            logger.info("Unregistered CDP connector class loader: {}", loader)
+            resetForTest()
+        }
+    }
+
     private fun discover(): List<CdpBrowserConnector> {
         val loaders = LinkedHashSet<ClassLoader>()
         CdpBrowserConnectorRegistry::class.java.classLoader?.let { loaders += it }
         Thread.currentThread().contextClassLoader?.let { loaders += it }
+        loaders += extraClassLoaders
 
         val found = loaders.flatMap { loader -> loadFrom(loader) }.distinctBy { it.id }
         logger.info("Discovered CDP browser connectors: {}", found.map { it.id })

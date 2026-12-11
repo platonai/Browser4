@@ -37,6 +37,7 @@ import ai.platon.pulsar.rest.session.ManagedSession
 import ai.platon.pulsar.rest.session.AuthCheckService
 import ai.platon.pulsar.rest.session.PulsarSessionManager
 import ai.platon.pulsar.rest.session.SessionCloseReport
+import ai.platon.pulsar.rest.session.SessionKind
 import ai.platon.pulsar.rest.session.SessionStatus
 import ai.platon.pulsar.common.brief
 import ai.platon.pulsar.common.serialize.json.pulsarObjectMapper
@@ -842,9 +843,28 @@ class MCPToolController(
         // Navigate operation is handled in the client side
 
         logger.info("MCP open_session: created session {}", session.sessionId)
+        // Report the *effective* concurrency, not the requested one: a swarm session on an
+        // engine that serves one page at a time (e.g. moli) is clamped by
+        // `PulsarSessionManager`, and a client that echoed its own request would plan a
+        // parallel batch that actually runs serially.
+        val payload = linkedMapOf<String, Any?>("sessionId" to session.sessionId)
+        if (session.kind == SessionKind.SWARM) {
+            effectiveSwarmLimits(session.capabilities)?.let { payload["concurrency"] = it }
+        }
         return ResponseEntity.ok(
-            textResponse("""{"sessionId":"${session.sessionId}"}""")
+            textResponse(pulsarObjectMapper().writeValueAsString(payload))
         )
+    }
+
+    /**
+     * The swarm session's effective (post-clamp) concurrency limits, or null when the
+     * session does not carry any — an ordinary browser session is not a swarm pool.
+     * */
+    private fun effectiveSwarmLimits(capabilities: Map<String, String?>?): Map<String, String?>? {
+        if (capabilities == null) return null
+        val keys = listOf("channel", "maxOpenTabs", "maxBrowserContexts")
+        val limits = keys.mapNotNull { key -> capabilities[key]?.let { key to it } }.toMap()
+        return limits.takeIf { it.isNotEmpty() }
     }
 
     private fun handleCloseSession(request: MCPToolCallRequest): ResponseEntity<MCPToolCallResponse> {

@@ -18747,6 +18747,50 @@ fn extract_readable_agent_status(status: &Value) -> String {
 const SWARM_DEFAULT_MAX_OPEN_TABS: &str = "8";
 const SWARM_DEFAULT_MAX_BROWSER_CONTEXTS: &str = "2";
 
+/// Resolve the swarm limits to echo back — the effective values the backend reports
+/// (post-clamp), falling back to the requested ones — and explain a clamp.
+///
+/// The backend lowers `maxOpenTabs`/`maxBrowserContexts` to the engine's
+/// concurrent-page ceiling (moli loads one page at a time), and echoing the request
+/// made a 6×2 request look like a 6-way pool that actually runs serially (M-3).
+fn swarm_effective_limits(
+    requested_tabs: &str,
+    requested_contexts: &str,
+    concurrency: Option<&Value>,
+) -> (String, String, Option<String>) {
+    let effective = |key: &str, requested: &str| -> String {
+        concurrency
+            .and_then(|c| c.get(key))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(requested)
+            .to_string()
+    };
+    let tabs = effective("maxOpenTabs", requested_tabs);
+    let contexts = effective("maxBrowserContexts", requested_contexts);
+    if tabs == requested_tabs && contexts == requested_contexts {
+        return (tabs, contexts, None);
+    }
+    let engine = concurrency
+        .and_then(|c| c.get("channel"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|ch| format!("the '{ch}' engine"))
+        .unwrap_or_else(|| "the engine".to_string());
+    let capacity = tabs
+        .parse::<u64>()
+        .ok()
+        .zip(contexts.parse::<u64>().ok())
+        .map(|(tabs, contexts)| format!("{} page(s) at a time", tabs * contexts))
+        .unwrap_or_else(|| format!("contexts={contexts}, max-tabs={tabs}"));
+    let note = format!(
+        "Effective concurrency: {} — requested contexts={}, max-tabs={}; {} caps concurrent \
+         page loads, so the backend clamped the session. Plan batch timeouts for that limit.",
+        capacity, requested_contexts, requested_tabs, engine
+    );
+    (tabs, contexts, Some(note))
+}
+
 /// One-line report of the terminal swarm tasks `swarm create` auto-cleaned.
 ///
 /// The non-interactive path prunes completed/failed tasks from prior sessions
@@ -18953,13 +18997,31 @@ async fn handle_swarm_create(
             .unwrap_or(default)
             .to_string()
     };
+    // The backend reports the *effective* (post-clamp) limits. Echoing the requested
+    // values made `--max-open-tabs 6 --max-browser-contexts 2` on a single-page engine
+    // look like a 6-way pool while the batch actually ran serially (M-3).
+    let effective_concurrency = serde_json::from_str::<Value>(&result)
+        .ok()
+        .and_then(|v| v.get("concurrency").cloned());
+    let requested_tabs = cap_str("maxOpenTabs", SWARM_DEFAULT_MAX_OPEN_TABS);
+    let requested_contexts = cap_str("maxBrowserContexts", SWARM_DEFAULT_MAX_BROWSER_CONTEXTS);
+    let (effective_tabs, effective_contexts, clamp_note) = swarm_effective_limits(
+        &requested_tabs,
+        &requested_contexts,
+        effective_concurrency.as_ref(),
+    );
     cli_println!(
         "Swarm session created: {} (display={}, contexts={}, max-tabs={})",
         session_id,
         cap_str("displayMode", "HEADLESS"),
-        cap_str("maxBrowserContexts", SWARM_DEFAULT_MAX_BROWSER_CONTEXTS),
-        cap_str("maxOpenTabs", SWARM_DEFAULT_MAX_OPEN_TABS)
+        effective_contexts,
+        effective_tabs
     );
+    if let Some(note) = clamp_note {
+        cli_println!("  {}", note);
+        json_field("effective_max_open_tabs", json!(effective_tabs));
+        json_field("effective_max_browser_contexts", json!(effective_contexts));
+    }
     // A pinned profile reuses one Chrome user-data directory, and a directory can only be
     // used by one browser process at a time — the backend forces a single browser context.
     // Say so, otherwise the "contexts=2" echoed above reads as if the pin had no effect.
@@ -26765,11 +26827,31 @@ async fn handle_code_command(
         }
     }
 
+    // --- Resolve --script-file for code shell ---
+    if command == "code-shell" {
+        let script_file = tool_params
+            .get("scriptFile")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        if let Some(fp) = script_file {
+            if tool_params.get("script").is_some() {
+                return Err("--script and --script-file are mutually exclusive: pass the script inline or from a file".to_string());
+            }
+            let content = std::fs::read_to_string(&fp)
+                .map_err(|e| format!("Failed to read script file '{}': {e}", fp))?;
+            if let Value::Object(ref mut m) = tool_params {
+                m.insert("script".to_string(), json!(content));
+                m.remove("scriptFile");
+            }
+        }
+    }
+
     // --- Strip CLI-only flags before sending to server ---
     if let Value::Object(ref mut m) = tool_params {
         m.remove("stdin");
         m.remove("file");
         m.remove("base64");
+        m.remove("scriptFile");
     }
 
     // --- Call the server directly (no session required) ---
@@ -53870,6 +53952,50 @@ linkGroups:
         // A non-agent task is never dropped by `agent list --clear`.
         assert!(!agent_clear_drops_task(&task("crawl", "completed"), false));
         assert!(!agent_clear_drops_task(&task("crawl", "completed"), true));
+    }
+
+    // -----------------------------------------------------------------------
+    // swarm_effective_limits tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn swarm_effective_limits_echoes_the_backends_clamped_values() {
+        let concurrency = json!({
+            "channel": "moli",
+            "maxOpenTabs": "1",
+            "maxBrowserContexts": "1",
+        });
+
+        let (tabs, contexts, note) = swarm_effective_limits("6", "2", Some(&concurrency));
+
+        assert_eq!(tabs, "1", "the echoed tab count must be the effective one");
+        assert_eq!(contexts, "1", "the echoed context count must be the effective one");
+        let note = note.expect("a clamp must be explained");
+        assert!(note.contains("1 page(s) at a time"), "{note}");
+        assert!(note.contains("the 'moli' engine"), "{note}");
+        assert!(note.contains("requested contexts=2, max-tabs=6"), "{note}");
+    }
+
+    #[test]
+    fn swarm_effective_limits_is_silent_when_nothing_was_clamped() {
+        let concurrency = json!({
+            "channel": "chrome",
+            "maxOpenTabs": "6",
+            "maxBrowserContexts": "2",
+        });
+
+        let (tabs, contexts, note) = swarm_effective_limits("6", "2", Some(&concurrency));
+
+        assert_eq!((tabs.as_str(), contexts.as_str()), ("6", "2"));
+        assert!(note.is_none(), "an unclamped session needs no explanation: {note:?}");
+    }
+
+    #[test]
+    fn swarm_effective_limits_falls_back_to_the_request_without_a_backend_report() {
+        let (tabs, contexts, note) = swarm_effective_limits("6", "2", None);
+
+        assert_eq!((tabs.as_str(), contexts.as_str()), ("6", "2"));
+        assert!(note.is_none());
     }
 
     // -----------------------------------------------------------------------

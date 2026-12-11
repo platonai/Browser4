@@ -1,5 +1,10 @@
 package ai.platon.pulsar.protocol.browser.resolver
 
+import ai.platon.pulsar.api.Browser
+import ai.platon.pulsar.api.BrowserId
+import ai.platon.pulsar.api.model.BrowserSettings
+import ai.platon.pulsar.browser.compat.patch.moli.MoliChromeService
+import ai.platon.pulsar.chrome.PulsarBrowser
 import ai.platon.pulsar.common.config.ImmutableConfig
 import org.slf4j.LoggerFactory
 import java.nio.file.Files
@@ -70,6 +75,31 @@ class MoliBinaryResolver : BrowserBinaryResolver {
      * 但事件修复不等于并发上限解除，上游建议仍是单进程一页。
      */
     override val maxConcurrentPages: Int? = 1
+
+    /**
+     * 接管 CDP 连接：沿用标准 HTTP 发现链路（moli 提供 `json/list`、`json/version` 等端点），
+     * 但把 DevTools 会话建在 moli 兼容层提供的 transport 上。
+     *
+     * moli 的 `Network.requestWillBeSent` 缺少 schema 必填的 `request.initialPriority`，
+     * 基座事件分发器会整条丢弃该事件，导致网络空闲等待、响应状态判定等能力在 moli 上缺数据。
+     * 修复只发生在 moli 引擎侧（`ai.platon.pulsar.browser.compat.patch.moli`），不修改
+     * 基座的 CDP schema，符合仓库的浏览器兼容代码规范。
+     */
+    override fun connectCdp(
+        browserId: BrowserId, cdpHost: String, cdpPort: Int, settings: BrowserSettings
+    ): Browser? {
+        // The standard service owns HTTP tab discovery; only the DevTools sessions need the
+        // engine-specific payload repair.
+        val discovery = PulsarBrowser(cdpPort, settings)
+        try {
+            val service = MoliChromeService(discovery.chrome)
+            logger.info("Creating moli browser with CDP event repair | {}:{}", cdpHost, cdpPort)
+            return PulsarBrowser(browserId, service, settings, null)
+        } catch (e: Exception) {
+            runCatching { discovery.close() }
+            throw e
+        }
+    }
 
     override fun resolveBinary(config: ImmutableConfig?): Path? {
         // 1. 显式配置优先

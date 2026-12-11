@@ -345,6 +345,28 @@ class CodingAgentShell(
         const val MAX_OUTPUT_CHARS = 200_000
 
         /**
+         * Soft limits for an inline `command` string.
+         *
+         * The whole command is handed to `cmd.exe /c` (Windows) or `sh -c` (POSIX) as one argv:
+         * Windows dies at 8,191 characters with a localized "命令行太长。" and no actionable hint,
+         * POSIX at ~128 KiB per argument. The margin absorbs the launcher prefix and keeps the
+         * refusal away from the exact OS edge; a script that large belongs in a file (`script=`).
+         */
+        const val WINDOWS_COMMAND_LINE_SOFT_LIMIT = 7_500
+        const val POSIX_COMMAND_LINE_SOFT_LIMIT = 100_000
+
+        /** Interpreter prefix selected by script extension; an unknown extension falls through. */
+        private val SCRIPT_INTERPRETERS = mapOf(
+            "sh" to "sh",
+            "bash" to "bash",
+            "py" to "python",
+            "js" to "node",
+            "mjs" to "node",
+            "cjs" to "node",
+            "ps1" to "pwsh -NoProfile -File",
+        )
+
+        /**
          * How long to wait for a captured pipe to reach EOF after the process exited.
          * A detached grandchild can keep the write end open (see [awaitCapturedOutput]).
          */
@@ -856,6 +878,7 @@ class CodingAgentShell(
         if (command.isBlank()) {
             return "Error: Command must not be blank."
         }
+        commandShapeViolation(command)?.let { return "Error: " + it }
 
         val violation = validateCommand(normalizeShellCommand(command))
         if (violation != null) {
@@ -907,6 +930,9 @@ class CodingAgentShell(
         if (command.isBlank()) {
             return ShellResult("", command, -1, "", "Command must not be blank.", 0)
         }
+        commandShapeViolation(command)?.let {
+            return ShellResult("", command, -1, "", it, 0)
+        }
 
         val violation = validateCommand(normalizeShellCommand(command))
         if (violation != null) {
@@ -936,6 +962,152 @@ class CodingAgentShell(
         } catch (e: Exception) {
             ShellResult(sessionId, command, -1, "", e.message ?: "Unknown error", 0)
         }
+    }
+
+    /**
+     * Execute a script **file** instead of an inline command line.
+     *
+     * The script text never travels on the command line: the interpreter is started with the
+     * file path as its argument. That removes two defects of the inline form — the platform
+     * command-line limit (Windows ≈8 KB) and `cmd.exe /c` running only the first line of a
+     * multi-line string while still reporting `exit 0`.
+     *
+     * `coding.shell(script=…, scriptPath=…)` writes the text to the workspace first and calls
+     * this method. The file is still subject to this shell's guards: the interpreter prefix goes
+     * through the same tier/operator checks as a command, and the path must exist, be a regular
+     * file, stay inside the allowed scope and avoid protected/credential locations.
+     *
+     * @param scriptPath workspace-relative (or absolute inside the allowed scope) script file
+     * @param interpreter interpreter prefix such as `python` or `pwsh -NoProfile -File`; `null`
+     *   derives it from the file extension (see [interpreterPrefixFor])
+     * @param timeoutSeconds timeout in seconds (default: 120, max: 600)
+     * @param workingDir working directory override, exactly as [execute]
+     * @return formatted execution result, or an `Error:` line when nothing was run
+     */
+    suspend fun executeFile(
+        scriptPath: String,
+        interpreter: String? = null,
+        timeoutSeconds: Long = defaultTimeoutSeconds,
+        workingDir: String? = null,
+    ): String {
+        if (!isExecutionAllowed()) {
+            return "Error: " + execDisabledRefusal()
+        }
+        if (scriptPath.isBlank()) {
+            return "Error: Script path must not be blank."
+        }
+
+        val raw = runCatching { Path.of(scriptPath) }.getOrNull()
+            ?: return "Error: Invalid script path '$scriptPath'."
+        val resolved = (if (raw.isAbsolute) raw else canonicalBaseDir.resolve(scriptPath)).normalize()
+        if (!allowExternalAccess && !resolved.startsWith(canonicalBaseDir)) {
+            return "Error: script '$scriptPath' is outside the allowed workspace — " +
+                outsideWorkspaceHint(resolved)
+        }
+        protectedRoots.firstOrNull { resolved.startsWith(it) }?.let { root ->
+            return "Error: script '$scriptPath' is inside protected directory " +
+                "'${canonicalBaseDir.relativize(root).toString().replace('\\', '/')}' — " +
+                "put the script in the workspace (or .b4scratch/) instead"
+        }
+        if (SensitivePaths.isRefused(resolved, sensitiveRoots, resolvedReadableRoots)) {
+            return "Error: script '$scriptPath' resolves to a credential location ($resolved)"
+        }
+        if (!Files.exists(resolved)) {
+            return "Error: Script not found: $scriptPath"
+        }
+        if (!Files.isRegularFile(resolved)) {
+            return "Error: Script path is not a regular file: $scriptPath"
+        }
+
+        val prefix = interpreterPrefixFor(resolved, interpreter)
+            ?: return "Error: cannot execute '$scriptPath' on this platform — a .bat/.cmd script " +
+                "needs Windows; pass interpreter=… or use .sh/.py"
+        val prefixViolation = validateCommand(normalizeShellCommand(prefix))
+        if (prefixViolation != null) {
+            return "Error: " + commandRefusal(prefixViolation)
+        }
+        operatorScopeViolation(normalizeShellCommand(prefix))?.let { return "Error: " + it }
+        recordScopeAdvisories(normalizeShellCommand(prefix))
+
+        val command = "$prefix ${quoteScriptPath(resolved)}"
+        val effectiveTimeout = timeoutSeconds.coerceIn(1, MAX_TIMEOUT_SECONDS)
+        val sessionId = "devshell-${sessionCounter.incrementAndGet()}"
+        val dir = resolveWorkingDir(workingDir)
+
+        return try {
+            val result = withContext(Dispatchers.IO) {
+                runCommand(sessionId, command, effectiveTimeout, dir, emptyMap())
+            }
+            results[sessionId] = result
+            formatResult(result)
+        } catch (e: IOException) {
+            "Error: I/O failure for '$scriptPath' — ${e.message ?: ""}"
+        } catch (e: SecurityException) {
+            "Error: Permission denied for '$scriptPath' — ${e.message ?: ""}"
+        } catch (e: WorkspaceEscapeException) {
+            throw e  // propagate so the caller reports the boundary, not a generic I/O error
+        } catch (e: WorkspaceDirMissingException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn("Unexpected error executing script '$scriptPath'", e)
+            "Error: Unexpected error executing '$scriptPath' — ${e.message ?: ""}"
+        }
+    }
+
+    /**
+     * Interpreter prefix for [script]: an explicit `interpreter` wins, otherwise the extension
+     * decides, and an unknown extension falls back to the platform shell (the same shell an
+     * inline command gets). Returns `null` when the file type cannot run here (`.bat`/`.cmd`
+     * outside Windows).
+     */
+    internal fun interpreterPrefixFor(script: Path, interpreter: String?): String? {
+        interpreter?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        val ext = script.fileName.toString().substringAfterLast('.', "").lowercase()
+        SCRIPT_INTERPRETERS[ext]?.let { return it }
+        if (ext == "bat" || ext == "cmd") {
+            return if (isWindowsHost()) "cmd.exe /c" else null
+        }
+        return if (isWindowsHost()) "cmd.exe /c" else "sh"
+    }
+
+    /** Quote a script path for the platform shell the composed command is handed to. */
+    private fun quoteScriptPath(path: Path): String {
+        val text = path.toString()
+        return if (isWindowsHost()) {
+            "\"$text\""
+        } else {
+            "'" + text.replace("'", "'\\''") + "'"
+        }
+    }
+
+    /**
+     * Refuse an inline command the platform cannot execute faithfully.
+     *
+     * Both shapes used to be reported as success or as an opaque localized OS error:
+     * - Windows `cmd.exe /c` truncates a multi-line string at the first line and still exits 0;
+     * - over the command-line limit the process fails with "命令行太长。" / `CreateProcess error=206`.
+     *
+     * Nothing has run when this returns non-null; the message says so and points at a script
+     * file, which has neither limit.
+     */
+    private fun commandShapeViolation(command: String): String? {
+        val windows = isWindowsHost()
+        if (windows && (command.contains('\n') || command.contains('\r'))) {
+            return "The command contains a line break, and cmd.exe /c stops at the first line — " +
+                "only the first line would run, so nothing was executed. Pass the whole text as " +
+                "coding.shell(script=\"…\", scriptPath=\".b4scratch/job.cmd\") (it is written to a " +
+                "file and run as a whole), or join the lines with '&'."
+        }
+        val limit = if (windows) WINDOWS_COMMAND_LINE_SOFT_LIMIT else POSIX_COMMAND_LINE_SOFT_LIMIT
+        if (command.length > limit) {
+            val platform = if (windows) "Windows (cmd.exe)" else "POSIX"
+            val ext = if (windows) "cmd" else "sh"
+            return "The command is ${command.length} characters, over the $platform command-line " +
+                "limit (~$limit) — nothing was executed. Write it once with " +
+                "coding.shell(script=\"…\", scriptPath=\".b4scratch/job.$ext\") (or coding.write) " +
+                "and run the file instead."
+        }
+        return null
     }
 
     fun readOutput(sessionId: String): String {

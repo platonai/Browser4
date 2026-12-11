@@ -840,8 +840,16 @@ class PulsarSessionManager(
         // be driven over the socket instead of probed over HTTP. The caller can
         // also say so explicitly (`--cdp-format browser`), because a hosted
         // provider's browser-level socket lives under its own route.
+        //
+        // Endpoints the core does not classify may still be claimed by a
+        // `compat.patch` provider (a non-Chromium engine that serves its whole CDP
+        // on a root socket). The core only asks the registry — the probe and the
+        // transport live in the patch, and a standard browser is unaffected
+        // because no patch claims its endpoints.
         val format = normalizeCdpFormat(cdpFormat)
-        val browserWebSocketUrl = cdpEndpoint?.let { browserLevelWebSocketUrl(it, format) }
+        val browserWebSocketUrl = cdpEndpoint?.let { endpoint ->
+            browserLevelWebSocketUrl(endpoint, format) ?: compatClaimedEndpoint(endpoint, format)
+        }
 
         val port = when {
             cdpPort != null -> cdpPort
@@ -1118,6 +1126,24 @@ class PulsarSessionManager(
                 candidate.sessionId to boundPort
             }.getOrNull()
         }
+
+    /**
+     * An endpoint a `compat.patch` provider claims, for a non-Chromium engine whose whole
+     * CDP lives on a URL the core does not classify as browser-level.
+     *
+     * The core deliberately knows Chrome's routes only; it asks the registry and lets the
+     * patch decide ([CdpBrowserConnectorRegistry.find] probes the endpoint itself). A
+     * standard browser is unaffected: no patch claims its endpoints, so the classification
+     * result stays exactly what the Chrome heuristic produced.
+     *
+     * @return the trimmed endpoint when a patch claims it, otherwise null
+     */
+    private fun compatClaimedEndpoint(endpoint: String, cdpFormat: String): String? {
+        if (cdpFormat != CDP_FORMAT_AUTO) return null
+        val trimmed = endpoint.trim()
+        if (!trimmed.startsWith("ws://") && !trimmed.startsWith("wss://")) return null
+        return trimmed.takeIf { CdpBrowserConnectorRegistry.find(it) != null }
+    }
 
     /**
      * Bind a session to a browser reached through its **browser-level CDP
@@ -1413,11 +1439,7 @@ class PulsarSessionManager(
                 CDP_FORMAT_BROWSER -> trimmed
                 CDP_FORMAT_PAGE -> null
                 else -> {
-                    if (trimmed.contains("/devtools/browser")) return trimmed
-                    // A bare root socket is browser-level too: engines such as lightpanda serve
-                    // their whole CDP there (no /json paths, no /devtools/page sockets).
-                    val path = runCatching { java.net.URI(trimmed).path }.getOrNull() ?: return null
-                    trimmed.takeIf { path.isEmpty() || path == "/" }
+                    if (trimmed.contains("/devtools/browser")) trimmed else null
                 }
             }
         }
@@ -1466,8 +1488,8 @@ class PulsarSessionManager(
             val trimmed = endpoint?.trim() ?: return null
             if (normalizeCdpFormat(cdpFormat) != CDP_FORMAT_AUTO) return null
             if (!trimmed.startsWith("ws://") && !trimmed.startsWith("wss://")) return null
-            // Already driven by the path heuristic (Chrome's route, or a bare root
-            // socket) — the classification is not the reason it failed.
+            // Already driven by the path heuristic (Chrome's /devtools/browser route) —
+            // the classification is not the reason it failed.
             if (browserLevelWebSocketUrl(trimmed, CDP_FORMAT_AUTO) != null) return null
             return "The value was a WebSocket URL without Chrome's /devtools/browser/<id> path, so it " +
                 "was treated as a page-level socket and reduced to its host:port for HTTP " +
@@ -2379,7 +2401,18 @@ class PulsarSessionManager(
                     } else {
                         logger.warn("Concurrent cached session {} is unhealthy, creating a replacement", sessionId)
                     }
-                    createManagedSession(sessionId, capabilities)
+                    // The replacement must keep what the session was CREATED with —
+                    // above all its browser channel. Rebuilding it from the current
+                    // request alone silently turned a moli session into a Chrome one
+                    // whenever a caller addressed the session only by id (a crawl
+                    // does exactly that), so the crawl ran on the wrong engine while
+                    // the moli session was reported as the fetch session. Requested
+                    // capabilities still win, so an explicit override on the
+                    // re-creating call is honored.
+                    val inherited = LinkedHashMap<String, String?>()
+                    existingSession.capabilities?.let { inherited.putAll(it) }
+                    inherited.putAll(capabilities)
+                    createManagedSession(sessionId, inherited)
                 }
             }
         }!!

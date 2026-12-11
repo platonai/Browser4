@@ -123,6 +123,13 @@ of chaining the commands on one line: each step keeps its own quoting and its ow
 the script can branch on an earlier step's output. The CLI's own `batch` subcommand is
 deprecated — it still runs, but it is not advertised and says so on stderr.
 
+A **multi-line or large** script should not be inlined at all: `coding.shell(script=…,
+scriptPath=".b4scratch/job.sh")` writes it and runs the file in one call (`code shell --script
+"…"` / `--script-file job.py` from the CLI). The text never touches the command line, so
+Windows' ~8 KB limit does not apply and `cmd.exe /c` no longer executes only the first line
+while reporting success. The extension selects the interpreter (`.sh`, `.py`, `.js`, `.ps1`,
+`.bat/.cmd`), and `interpreter=…` overrides it.
+
 ## Errors & Recovery
 
 | Symptom | Cause | Fix |
@@ -209,6 +216,7 @@ fails in the other:
 | `b4.run(args=…, stdin=…)` | the same, but the payload is written to the child's stdin | nothing parses the payload: `b4.run(args="eval --stdin --json", stdin="document.title")` needs no quoting at all, and the command line stays in the no-shell subset. Prefer this over inlining a script/quoted argument |
 | `coding.shell` | `cmd.exe` | POSIX tools (`head`, `sed`) and `$()` fail; pipes/redirection are restricted |
 | `coding.shell` inline scripts | allowed — the body is a script, not a command line | `powershell -Command …` / `bash -c …` run as written in every mode; the body is still checked for blocked patterns, deny lists, credential paths, protected writes and the runtime vetoes (`--unrestricted` lifts the tier on the command line as well) |
+| `coding.shell(script=…)` | the script file is executed by its interpreter | multi-line and large scripts run in full; the command line only carries the interpreter + path, so the ~8 KB Windows limit and the first-line-only behaviour do not apply |
 
 Observed 2026-10-28 (20-product supervision run): an unquoted `@.b4scratch/x-asin.sql`
 inside `b4.run` produced 18 `ParserError`s — and the Chinese parse error came back as

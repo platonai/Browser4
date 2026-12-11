@@ -70,6 +70,101 @@ class CodingToolExecutorTest {
         }
 
         @Test
+        @DisplayName("shell with script writes through the file system and executes the file")
+        fun testShellScriptWritesAndExecutes() = runBlocking {
+            coEvery { fs.writeFile(any(), any()) } returns "✓ Wrote 7 chars to .b4scratch/x.sh"
+            coEvery { shell.executeFile(any(), any(), any(), any()) } returns "✓ devshell-1"
+
+            val tc = ToolCall(
+                domain = "coding",
+                method = "shell",
+                arguments = mutableMapOf(
+                    "script" to "echo hi",
+                    "scriptPath" to ".b4scratch/x.sh",
+                    "interpreter" to "sh",
+                    "timeoutSeconds" to 30,
+                    "workingDir" to "/project",
+                )
+            )
+
+            val result = executor.callFunctionOn(tc, target)
+
+            coVerify { fs.writeFile(".b4scratch/x.sh", "echo hi") }
+            coVerify { shell.executeFile(".b4scratch/x.sh", "sh", 30L, "/project") }
+            assertEquals("✓ devshell-1", result.value)
+        }
+
+        @Test
+        @DisplayName("shell with script defaults to a .b4scratch destination")
+        fun testShellScriptDefaultPath() = runBlocking {
+            coEvery { fs.writeFile(any(), any()) } returns "✓ Wrote"
+            coEvery { shell.executeFile(any(), any(), any(), any()) } returns "✓ devshell-2"
+
+            val tc = ToolCall(
+                domain = "coding",
+                method = "shell",
+                arguments = mutableMapOf("script" to "echo hi")
+            )
+
+            executor.callFunctionOn(tc, target)
+
+            val windows = System.getProperty("os.name").lowercase().contains("win")
+            val expectedSuffix = if (windows) ".cmd" else ".sh"
+            coVerify {
+                fs.writeFile(
+                    match { it.startsWith(".b4scratch/shell-") && it.endsWith(expectedSuffix) },
+                    "echo hi",
+                )
+            }
+            coVerify { shell.executeFile(match { it.endsWith(expectedSuffix) }, null, 120L, null) }
+        }
+
+        @Test
+        @DisplayName("command and script are mutually exclusive")
+        fun testShellCommandAndScriptAreExclusive() = runBlocking {
+            val tc = ToolCall(
+                domain = "coding",
+                method = "shell",
+                arguments = mutableMapOf("command" to "echo hi", "script" to "echo hi")
+            )
+
+            val result = executor.callFunctionOn(tc, target)
+
+            assertNotNull(result.exception)
+            assertTrue(result.exception?.cause?.message?.contains("mutually exclusive") == true, "${result.exception}")
+            coVerify(exactly = 0) { fs.writeFile(any(), any()) }
+        }
+
+        @Test
+        @DisplayName("shell requires command or script")
+        fun testShellRequiresCommandOrScript() = runBlocking {
+            val tc = ToolCall(domain = "coding", method = "shell", arguments = mutableMapOf())
+
+            val result = executor.callFunctionOn(tc, target)
+
+            assertNotNull(result.exception)
+            assertTrue(result.exception?.cause?.message?.contains("Missing required parameter 'command'") == true)
+        }
+
+        @Test
+        @DisplayName("a failed script write is returned and the file is not executed")
+        fun testShellScriptWriteFailureShortCircuits() = runBlocking {
+            val refusal = "Error: PATH_OUTSIDE_WORKSPACE — path escapes the workspace"
+            coEvery { fs.writeFile(any(), any()) } returns refusal
+
+            val tc = ToolCall(
+                domain = "coding",
+                method = "shell",
+                arguments = mutableMapOf("script" to "echo hi", "scriptPath" to "../escape.sh")
+            )
+
+            val result = executor.callFunctionOn(tc, target)
+
+            assertEquals(refusal, result.value)
+            coVerify(exactly = 0) { shell.executeFile(any(), any(), any(), any()) }
+        }
+
+        @Test
         @DisplayName("shellOutput calls shell.readOutput with sessionId")
         fun testShellOutput() = runBlocking {
             every { shell.readOutput(any()) } returns "session output"

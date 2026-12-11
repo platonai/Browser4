@@ -87,7 +87,11 @@ browser4-cli swarm create [--profile-mode SEQUENTIAL|TEMPORARY] [--max-open-tabs
 > engine: a 2-page batch runs back-to-back (~30 s + ~30 s), not in parallel. This is not a
 > Browser4 misjudgement: Moli's team confirmed in issue #664 that one process handles one
 > active page, and that real parallelism requires one process per worker. The clamp plus the
-> fetcher gate already prevent the empty-200 pages seen in the original report.
+> fetcher gate already prevent the empty-200 pages seen in the original report. `swarm create`
+> prints the **effective** values it actually got — `contexts=1, max-tabs=1` for a 6×2 request
+> on moli — and adds an `Effective concurrency: …` line explaining the clamp (`--json` carries
+> `effective_max_open_tabs` / `effective_max_browser_contexts`). Plan batch timeouts for the
+> effective limit, not the requested one.
 
 
 The session persists until `browser4-cli swarm close` or `close`.
@@ -138,6 +142,13 @@ afterwards — no need to remember individual task uuids.
 > `--wait` reports the batch id in its summary.
 
 > **Important:** Without `--sql`, `swarm submit` only fetches and loads the page — no data columns are extracted. The `resultSet` contains a single `url` row per submitted URL (a fetch-confirmation marker), and `pageContentBytes` confirms the page content was fetched. For structured data extraction, use `swarm query --sql @query.sql` instead.
+
+> **Empty extraction is a failed job:** a `--sql` query that returns rows but whose every
+> extracted field is empty (the selectors matched nothing) ends the task as failed —
+> `status 417`, `The X-SQL extracted no data: every field is empty for '<url>'` — the same rule
+> `crawl` applies, so `--wait` exits `6` instead of reporting an empty batch as success. A row
+> with at least one non-empty field still succeeds, and a query that legitimately returns no
+> rows is not an extraction failure.
 
 > **Tip:** Use `--wait` to avoid manual polling for short-lived jobs. The CLI prints a progress summary when all jobs reach a terminal state.
 

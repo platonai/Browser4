@@ -30,10 +30,7 @@ default model and base URL in [Providers](../../../docs/config.md#providers).
 export DEEPSEEK_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
 ```
 
-> The key must reach the backend server process, not just your CLI shell: `browser4-cli doctor` confirms "✓ LLM is configured", and `doctor --fix` writes a commented template (`~/.browser4/config/conf-enabled/application-private.properties`) without touching an existing file. Configure **exactly one** provider — leftover keys compete in Browser4's provider order (`deepseek` wins over `openai`, which wins over `groq`); `doctor` names the winner (`Selected key`) and the model (`Active model`), and
-> `llm.provider.deny.list=deepseek` excludes one. See [LLM configuration](../../../docs/config.md#which-provider-is-used).
-
-If no valid LLM key is configured, `agent run` fails fast with a clear error.
+> The key must reach the backend server process, not just your CLI shell: `browser4-cli doctor` confirms "✓ LLM is configured", and `doctor --fix` writes a commented template (`~/.browser4/config/conf-enabled/application-private.properties`) without touching an existing file. Configure **exactly one** provider — leftover keys compete in Browser4's provider order (`deepseek` > `openai` > `groq`); `doctor` names the winner (`Selected key`) and the model (`Active model`), and `llm.provider.deny.list=deepseek` excludes one. See [LLM configuration](../../../docs/config.md#which-provider-is-used). Without a valid key, `agent run` fails fast with a clear error.
 
 ### Missing key — agent playbook
 
@@ -87,11 +84,10 @@ reader fell behind). `--json` returns the same facts as one object.
 ### The full audit trail: `agent trace`
 
 The step log is a **summary** — bounded, previewed, safe to follow live. `agent trace <task-id>`
-reads the **audit trail** the run wrote to disk: the exact prompt the model saw in each round
-(every message, every tool request), one line per executed tool with its complete arguments and
-complete output, the provider's usage per request, the page timeline, and the compaction ledger.
-It is keyed by the agent's own uuid on the backend, so the task id was useless for finding it
-before the mapping existed — which is why the command exists at all.
+reads the **audit trail** the run wrote to disk: the exact prompt the model saw in each round,
+one line per executed tool with complete arguments and output, the provider's usage per request,
+the page timeline and the compaction ledger. It is keyed by the agent's own uuid on the backend
+(hence the task-id → trace mapping this command exists for).
 
 ```bash
 browser4-cli agent trace <task-id>                                  # what the run left behind
@@ -100,21 +96,17 @@ browser4-cli agent trace <task-id> --file cli-tool-trace.jsonl --offset 200 --li
 browser4-cli agent trace <task-id> --json                           # the served envelope
 ```
 
-Without `--file` it lists the artifacts (name, size, last write) and the run directory. With
-`--file` it prints the artifact's lines **verbatim** with a `lines 1-200 of 3401` header and, when
-there is more, the `--offset` that continues. `--json` prints what the backend served, so a script
-never parses the table.
+Without `--file` it lists the artifacts (name, size, last write) and the run directory; with
+`--file` it prints the lines **verbatim** with a `lines 1-200 of 3401` header and the `--offset`
+that continues. `--json` prints what the backend served, so a script never parses the table.
 
 Credential-bearing values are redacted **when the trace is written** (tool arguments and outputs,
-typed values for password fields, URL query parameters, and every prompt message) and **again when
-it is read**, so a password typed into a form does not appear in the output. A missing trace is a
-loud error with its two causes: tracing was off for that run
-(`AgentConfig.logInferenceToFile=false`), or the retention policy
-(`browser4.agent.trace.retentionDays`, default 7) already removed it.
-
-> The endpoint behind it is public too: `GET /api/commands/{id}/trace` (list) and
-> `GET /api/commands/{id}/trace/file?name=&offset=&limit=` (page; the `*.jsonl` streams and the
-> `cli-prompt/*.request.json` dumps). Any MCP-only client or dashboard reads the same files.
+typed values for password fields, URL query parameters, every prompt message) and **again when it
+is read**, so a typed password never appears in the output. A missing trace is a loud error with
+its two causes: tracing was off (`AgentConfig.logInferenceToFile=false`), or the retention policy
+(`browser4.agent.trace.retentionDays`, default 7) already removed it. The endpoints are public
+too — `GET /api/commands/{id}/trace` (list) and `GET /api/commands/{id}/trace/file?name=&offset=&limit=`
+(page) — so any MCP-only client or dashboard reads the same files.
 
 ## When to Use
 
@@ -438,50 +430,9 @@ requirements and step-stream failure handling are in
 
 ## The goal and the plan (`/goal`)
 
-Every agent task runs under a **goal**: the instruction it was submitted with. The goal is
-engine state, not part of the message history, so it is re-rendered into **every** model
-request — compaction, repair rounds and hours of elapsed time cannot make the run forget
-what it was asked to do. A task may also record what it intends to do with the `goal.plan`
-tool (a short plan of steps with `done`/`dropped` status), and a completion report that
-leaves a declared step open is rejected instead of accepted as "done".
-
-```bash
-browser4-cli agent run -i            # then, inside the session:
-#   /goal                          the goal, the plan and the steps still owed
-#   /goal --json                   the same facts as one JSON object
-#   /goal --task <id>              another task of this session
-#   /goal <text>                   replace the running task's goal
-```
-
-`/goal` prints the goal text with its revision and origin (`goal r2 · replaced by the
-operator`), the plan's progress (`2/4 done, 1 dropped, 1 pending`), every step with its
-marker (`✔` done, `✖` dropped with the reason that closes it, `▢` pending), the `done when:`
-acceptance items when the run declared them, and a warning when steps are still open. The
-supervision panel carries the same fact as one line (`goal  <text> · plan 2/5`).
-
-Replacing the goal is the **operator's channel only**: no tool and no prompt lets the model
-reach it, which is what makes "the run does not drift" a property of the engine rather than
-a hope about the model. The change is applied at the next round boundary, announced to the
-model as a user turn, and recorded as a `goal.changed` step; the plan survives it (the plan
-is progress, the goal is the target), so the run continues from where it was toward a
-different target. A run cannot move its own goal: no tool and no prompt reaches the channel.
-An unattended `agent run` has nobody typing at it either, so its goal moves only when an
-operator explicitly replaces it over the API (`POST /api/commands/{id}/goal`, `command.goal`);
-an unknown or finished task is refused with `accepted=false` and the reason.
-
-The same target is served without the CLI:
-
-| Surface | Shape |
-|---|---|
-| REST | `GET /api/commands/{id}/goal` → `{taskId, goal, isDone}`; `POST /api/commands/{id}/goal` `{text, reason?}` → `{accepted, message, amendmentId, revision}` |
-| MCP | `command.goal(id)` reads, `command.goal(id, text)` replaces |
-| Status envelope | `goal` on every `command_status` / `agent status` / `agent supervise` |
-
-Configuration (`docs/config.md`): `browser4.agent.goal.mode` (`pinned` default, `off` restores
-the pre-goal-mode engine), `browser4.agent.goal.maxChars` (800), `browser4.agent.goal.maxSteps`
-(12), `browser4.agent.goal.reassertEveryRounds` (6) and `browser4.agent.finish.planCheck`
-(`reject`, `warn` logs only). Design and residual risks:
-`docs-dev/copilot/agent-goal-mode.md`.
+Every task runs under a **goal** with an optional plan, rendered into every model request and
+replaceable only by the operator. The `/goal` command, the REST/MCP surfaces and the
+configuration keys are in [agent-progress-sessions.md](agent-progress-sessions.md#the-goal-and-the-plan-goal).
 
 ## Flags
 

@@ -21,7 +21,7 @@
 
     <groupId>ai.platon.pulsar</groupId>
     <artifactId>browser4-pdk-bom</artifactId>
-    <version>4.17.6-SNAPSHOT</version>
+    <version>4.17.7-SNAPSHOT</version>
     <packaging>pom</packaging>
 
     <name>Browser4 PDK BOM</name>
@@ -142,25 +142,25 @@
             <dependency>
                 <groupId>ai.platon.pulsar</groupId>
                 <artifactId>browser4-common</artifactId>
-                <version>4.17.6-SNAPSHOT</version>
+                <version>4.17.7-SNAPSHOT</version>
             </dependency>
 
             <dependency>
                 <groupId>ai.platon.pulsar</groupId>
                 <artifactId>browser4-browser</artifactId>
-                <version>4.17.6-SNAPSHOT</version>
+                <version>4.17.7-SNAPSHOT</version>
             </dependency>
 
             <dependency>
                 <groupId>ai.platon.pulsar</groupId>
                 <artifactId>browser4-behavior-api</artifactId>
-                <version>4.17.6-SNAPSHOT</version>
+                <version>4.17.7-SNAPSHOT</version>
             </dependency>
 
             <dependency>
                 <groupId>ai.platon.pulsar</groupId>
                 <artifactId>browser4-skeleton</artifactId>
-                <version>4.17.6-SNAPSHOT</version>
+                <version>4.17.7-SNAPSHOT</version>
             </dependency>
 
             <!-- ============================================================
@@ -170,7 +170,7 @@
             <dependency>
                 <groupId>ai.platon.pulsar</groupId>
                 <artifactId>browser4-protocol</artifactId>
-                <version>4.17.6-SNAPSHOT</version>
+                <version>4.17.7-SNAPSHOT</version>
             </dependency>
 
             <!-- An edition plugin that replaces browser stealth / interaction humanization
@@ -178,7 +178,7 @@
             <dependency>
                 <groupId>ai.platon.pulsar</groupId>
                 <artifactId>browser4-behavior-default</artifactId>
-                <version>4.17.6-SNAPSHOT</version>
+                <version>4.17.7-SNAPSHOT</version>
             </dependency>
 
             <dependency>
@@ -190,19 +190,19 @@
             <dependency>
                 <groupId>ai.platon.pulsar</groupId>
                 <artifactId>browser4-agentic</artifactId>
-                <version>4.17.6-SNAPSHOT</version>
+                <version>4.17.7-SNAPSHOT</version>
             </dependency>
 
             <dependency>
                 <groupId>ai.platon.pulsar</groupId>
                 <artifactId>browser4-agent-tools</artifactId>
-                <version>4.17.6-SNAPSHOT</version>
+                <version>4.17.7-SNAPSHOT</version>
             </dependency>
 
             <dependency>
                 <groupId>ai.platon.pulsar</groupId>
                 <artifactId>browser4-boot</artifactId>
-                <version>4.17.6-SNAPSHOT</version>
+                <version>4.17.7-SNAPSHOT</version>
             </dependency>
 
             <!-- ============================================================
