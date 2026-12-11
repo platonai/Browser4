@@ -979,7 +979,6 @@ const boot = () => {
   // ---------------------------------------------------------------------------
   const SAME_ORIGIN = /^https?:$/.test(location.protocol);
   const DEFAULT_BACKEND = 'http://127.0.0.1:18182';
-  const STORE_SESSION = 'b4.agent.web.session';
   const STORE_BACKEND = 'b4.agent.web.backend';
   /** The sidebar's own preferences (collapsed panel, folded workspace groups). */
   const STORE_SIDEBAR = 'b4.agent.web.sidebar';
@@ -4324,7 +4323,7 @@ const boot = () => {
   }
 
   /**
-   * Switch the page to another session: the URL, the stored session and the composer all
+   * Switch the page to another session: the URL, the composer and the run panel all
    * follow, then the session's context is restored into the run panel. A running task
    * belongs to the session that started it, so switching is refused while it runs — the
    * same rule the settings dialog uses.
@@ -4337,7 +4336,6 @@ const boot = () => {
     }
     const changed = sessionId !== state.session;
     state.session = sessionId;
-    writeStore(STORE_SESSION, sessionId);
     // Switching to a listed session means it already exists: hide the picker immediately and
     // let the context load confirm it (an empty one flips back to "new" on its 404).
     setSessionNew(false);
@@ -4356,7 +4354,6 @@ const boot = () => {
   async function startNewSession() {
     if (state.running) { toast(t('session.busy_new'), 'warn'); return; }
     state.session = newSessionId();
-    writeStore(STORE_SESSION, state.session);
     // A brand-new session is the one place a workspace can still be chosen.
     setSessionNew(true);
     syncComposerSession();
@@ -4610,19 +4607,19 @@ const boot = () => {
   function readInitialState() {
     const params = new URLSearchParams(location.search);
     const storedBackend = readStore(STORE_BACKEND);
-    const storedSession = readStore(STORE_SESSION);
     // A page served by a backend talks to that backend unless ?backend= says
     // otherwise; a stored choice must not outlive the server it was made against.
     state.backend = (params.get('backend') || (SAME_ORIGIN ? location.origin : storedBackend) || DEFAULT_BACKEND)
       .replace(/\/+$/, '');
-    state.session = params.get('session') || params.get('s') || storedSession || newSessionId();
-    writeStore(STORE_SESSION, state.session);
+    // The session lives in the URL, not in localStorage: a page opened without `?session=`
+    // starts a new conversation, so the showcase's "去运行" link and a plain agent.html
+    // address no longer inherit whichever session was last used. A refresh still restores
+    // the same session because the generated id is stamped into the address bar below.
+    const freshSession = !(params.get('session') || params.get('s'));
+    state.session = params.get('session') || params.get('s') || newSessionId();
     // The workspace the next task runs in: remembered across visits, `''` for the default.
     state.workspace = readStore(STORE_WORKSPACE) || '';
 
-    syncComposerSession();
-    $('taskInput').placeholder = t('task.placeholder');
-    applyBackendLinks();
     // `?task=` opens a task started elsewhere (the terminal prints it); the settings dialog
     // no longer carries an input for it, so the URL is the one way in.
     const taskParam = params.get('task');
@@ -4630,14 +4627,18 @@ const boot = () => {
     // prefilled instead of the reader copying the prompt by hand. Drop it from the address
     // bar afterwards so a refresh restores the (now editable) draft rather than resetting it.
     const promptParam = params.get('prompt');
-    if (promptParam) {
-      params.delete('prompt');
+    // Stamp the generated session id into the address bar, so a refresh reopens this
+    // conversation instead of starting yet another one. `?task=` / `?backend=` are left alone:
+    // loadExistingTask owns the task parameter once it has read the task.
+    if (freshSession) params.set('session', state.session);
+    if (promptParam) params.delete('prompt');
+    if (freshSession || promptParam) {
       const query = params.toString();
       try {
         history.replaceState(null, '', location.pathname + (query ? '?' + query : ''));
       } catch (ignored) { /* file:// — the composer is still prefilled */ }
     }
-    return { taskParam, promptParam };
+    return { taskParam, promptParam, freshSession };
   }
 
   function bindEvents() {
@@ -5135,7 +5136,12 @@ const boot = () => {
   }
 
   async function init() {
-    const { taskParam, promptParam } = readInitialState();
+    const { taskParam, promptParam, freshSession } = readInitialState();
+    // The resolved session/backend are now in `state`: paint the parts of the shell that
+    // name them.
+    syncComposerSession();
+    $('taskInput').placeholder = t('task.placeholder');
+    applyBackendLinks();
     // Apply language before anything renders its UI state
     applyLanguage();
     updateLangToggle();
@@ -5174,8 +5180,12 @@ const boot = () => {
     probeBackend(true);
     void loadSessions(true);
     // A page opened on a session that already has context restores it, so a refresh (or a
-    // console link handed over from `-i`) does not look like a brand-new conversation.
-    if (!taskParam) void loadSessionContext(state.session);
+    // console link handed over from `-i`) does not look like a brand-new conversation. A
+    // freshly generated session has nothing to restore and must keep the workspace picker.
+    if (!taskParam) {
+      if (freshSession) setSessionNew(true);
+      else void loadSessionContext(state.session);
+    }
     // The tree is cheap to read and worth keeping current: a task started from another
     // terminal shows up here without a reload. Hidden tabs skip it (no wasted requests).
     setInterval(() => { if (!document.hidden) void loadSessions(false); }, SIDEBAR_REFRESH_MS);
