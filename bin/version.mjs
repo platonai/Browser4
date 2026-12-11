@@ -1955,6 +1955,11 @@ async function cmdAuto(args) {
   // cannot silently fail to update).
   setPomTag(`v${nextBackend}`);
 
+  // `mvn versions:set` leaves <properties> alone — sync the PDK BOM pin here as
+  // well (cmdBump already does), or the bumped tree fails `version.mjs check`
+  // and the Docker build imports a BOM that was never published.
+  setPdkBomVersionProperty(nextSnapshot);
+
   // Sync CLI files (Cargo.toml, package.json) to the new unified version
   cmdCliSync([]);
 

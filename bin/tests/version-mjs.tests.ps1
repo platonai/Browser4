@@ -521,6 +521,11 @@ Write-Check -Name 'bump calls the CLI sync before committing' `
     -Ok ($versionScriptText -match '(?s)setPdkBomVersionProperty\(nextSnapshot\);.*?cmdCliSync\(\s*\[\s*\]\s*\)') `
     -Detail 'cmdCliSync([]) must run after the pom updates and before the commit'
 
+$pdkSyncCalls = ([regex]::Matches($versionScriptText, 'setPdkBomVersionProperty\(nextSnapshot\);')).Count
+Write-Check -Name 'both the bump and the auto bump sync the PDK BOM pin' `
+    -Ok ($pdkSyncCalls -ge 2) `
+    -Detail "found $pdkSyncCalls of 2 (bump, auto)"
+
 Write-Check -Name 'bump dry-run lists the CLI sync step' `
     -Ok ($versionScriptText -match 'Sync the CLI track') `
     -Detail 'the dry-run plan has to name the CLI files it will touch'
