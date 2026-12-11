@@ -933,28 +933,46 @@ Finally tell me whether Bose, Sony, or Apple products appear in the top 10.
 *Compare one product across Amazon stores*
 
 - **难度**: 🔴 Hard
-- **技术栈**: 多站打开 + 比对价格 + 汇总成表 / open stores + compare prices + build table
+- **技术栈**: 多站点 + 关键词解析 ASIN + 落地页校验 + 多币种解析 / multi-site + keyword-based ASIN resolution + landing-page validation + multi-currency parsing
 
-**描述**: 挑一个具体商品编号（比如 AirPods Pro），在亚马逊美国、英国、德国、日本四个站找到它，把各地价格和 Prime 状态列成表格对比。
+**描述**: 按商品名(比如 AirPods Pro)解析出当前在售的 ASIN,在 amazon.com / amazon.co.uk / amazon.de / amazon.co.jp 四个站采集价格、原价、Prime 状态、评论数和评分,用表格展示并列明解析到的 ASIN。
 
-*Pick one specific product ID (say AirPods Pro), find it on the US, UK, German, and Japanese Amazon sites, and put each store's price and Prime status into a comparison table.*
+*Resolve a live ASIN from a product name (e.g. AirPods Pro), then collect price, list price, Prime status, review count and rating on amazon.com / amazon.co.uk / amazon.de / amazon.co.jp, formatted as a table that names the resolved ASIN.*
 
 **Prompt**:
 
 ```
-目标商品编号：B0D1XNGKWE（AirPods Pro 第 2 代 USB-C 版）。
-在 amazon.com、amazon.co.uk、amazon.de、amazon.co.jp 四个站点分别搜这个商品，搜不到就直接打开各站的 /dp/B0D1XNGKWE 详情页。
-每个站收集：现价（注意不同货币符号）、原价、Prime 状态、评论数、评分。
-汇成一张对比表，告诉我哪个站最便宜、差价多大。
+目标商品: AirPods Pro 第 2 代 (USB-C 版)。不要写死 ASIN —— ASIN 会下架、换版或改指向别的商品。
+
+【1. 解析商品身份（每次运行都做）】
+在 amazon.com 搜索 "AirPods Pro 2 USB-C"，取第一个标题含 "AirPods Pro" 的自然结果（跳过 sponsored 且品牌不符的卡片），记录它的 ASIN / 标题 / URL。
+若搜索无结果或标题不匹配，按兜底候选列表逐个探测 /dp/<ASIN>（如 B0CHWRXH8B）：落地页标题出现 "Page Not Found"、"Looking for something?" 或标题不含 "AirPods Pro"，即判定该 ASIN 失效，换下一个候选。
+把解析结果写进输出：resolved_asin 与解析来源 (serp / dp / fallback-candidates)。
+
+【2. 采集】
+用 resolved_asin 在 amazon.com、amazon.co.uk、amazon.de、amazon.co.jp 打开 /dp/<ASIN>，每个站采集：当前价（注意币种符号）、原价、Prime 状态、评论数、评分。
+每个站都要校验落地页标题含 "AirPods Pro"；若该站没有这个 ASIN（Page Not Found、跳到别的商品、价格区为空），先用关键词 "AirPods Pro 2 USB-C" 在该站搜索并取首个匹配结果，仍无则把该站标为 not_listed。
+
+【3. 输出】
+对比表必须含 resolved_asin 和每站的 resolution(serp / dp / fallback / not_listed)；缺失值写 N/A，不得编造价格；最后说明哪个站最便宜、价差多大（跨币种比较时注明汇率来源）。
 ```
 
 *English prompt*
 
 ```
-Target product ID: B0D1XNGKWE (AirPods Pro 2nd gen, USB-C).
-Search this product on amazon.com, amazon.co.uk, amazon.de, and amazon.co.jp; if it is not found, open each site's /dp/B0D1XNGKWE page directly.
-On each site collect: current price (watch the currency symbol), list price, Prime status, review count, rating.
-Summarize in a comparison table and tell me which site is cheapest and how big the price gap is.
+Target product: AirPods Pro 2nd gen (USB-C). Do not hard-code an ASIN — ASINs get delisted, revised, or repointed to a different product.
+
+[1. Resolve the product (on every run)]
+Search amazon.com for "AirPods Pro 2 USB-C" and take the first organic result whose title contains "AirPods Pro" (skip sponsored cards from other brands); keep its ASIN / title / URL.
+If the SERP is empty or nothing matches, probe /dp/<ASIN> for each fallback candidate (e.g. B0CHWRXH8B): a landing page titled "Page Not Found" / "Looking for something?", or one whose title lacks "AirPods Pro", invalidates that ASIN — move on to the next candidate.
+Record resolved_asin and how it was resolved (serp / dp / fallback-candidates) in the output.
+
+[2. Collect]
+Open /dp/<resolved_asin> on amazon.com, amazon.co.uk, amazon.de, and amazon.co.jp; per site collect current price (local currency symbol), list price, Prime flag, review count, rating.
+Verify every landing-page title contains "AirPods Pro"; if a marketplace does not carry that ASIN (Page Not Found, redirect to another product, empty price block), search that site for "AirPods Pro 2 USB-C" and use the first match; if there is still none, mark the site not_listed.
+
+[3. Report]
+The comparison table must include resolved_asin and each site's resolution (serp / dp / fallback / not_listed); write N/A for missing values and never invent a price. Finally state which marketplace is cheapest and the price spread (cite the FX source when converting currencies).
 ```
 
 ---
@@ -1038,21 +1056,28 @@ Do not log in and do not actually place an order; close up when done.
 **Prompt**:
 
 ```
-目标商品编号：B0D1XNGKWE（AirPods Pro 2）。
-从 https://www.amazon.com/product-reviews/B0D1XNGKWE/ 开始，按「Most recent」排序，连续翻页收集前 50 条不重复的评论。
-每条收集：评分、标题、昵称、日期、正文、是否已验证购买、是否 Vine 评论、多少人觉得有用。
-合并存成 reviews_AirPodsPro2.json。
-最后告诉我：Vine 评论占多少、已验证购买占多少、4–5 星和 3 星以下的分布，以及 4 星以下评论的标题。
+目标 ASIN: B0CHWRXH8B (AirPods Pro 2)。
+
+先打开 https://www.amazon.com/dp/B0CHWRXH8B 校验标题含 "AirPods Pro"（若显示 Page Not Found，说明该 ASIN 已失效，改用 amazon.com 搜索 "AirPods Pro 2 USB-C" 取首个匹配结果的 ASIN），
+然后从 https://www.amazon.com/product-reviews/<ASIN>/ 开始，
+按 "Most recent" 排序，连续翻页抓取前 50 条评论（去重后），
+每条采集：评分、标题、评论者昵称、日期、正文、Verified Purchase 标记、Vine 标记、helpful_count。
+合并写入 reviews_AirPodsPro2.json。
+
+最后输出：Vine 评论占比、Verified Purchase 占比、评分分布（4–5 星 vs 3 星及以下）、评分 4 星以下的评论标题列表。
 ```
 
 *English prompt*
 
 ```
-Target product ID: B0D1XNGKWE (AirPods Pro 2).
-Start from https://www.amazon.com/product-reviews/B0D1XNGKWE/, sort by "Most recent", and page through to collect the first 50 unique reviews.
-For each review collect: rating, title, nickname, date, body, Verified Purchase, Vine flag, helpful count.
-Merge and save as reviews_AirPodsPro2.json.
-Finally tell me: the Vine share, the Verified Purchase share, the 4–5 star vs 3-star-and-below split, and the titles of reviews below 4 stars.
+Target ASIN: B0CHWRXH8B (AirPods Pro 2).
+
+First open https://www.amazon.com/dp/B0CHWRXH8B and verify the title contains "AirPods Pro" (a "Page Not Found" page means the ASIN is dead — search amazon.com for "AirPods Pro 2 USB-C" and use the first matching result's ASIN).
+Then start from https://www.amazon.com/product-reviews/<ASIN>/, sort by "Most recent", paginate, and scrape the first 50 unique reviews.
+Each review: rating, title, reviewer nickname, date, body, Verified Purchase flag, Vine flag, helpful_count.
+Merge and dedupe, write reviews_AirPodsPro2.json.
+
+Finally report: Vine review share, Verified Purchase share, rating distribution (4–5 stars vs 3 and below), and list titles of reviews below 4 stars.
 ```
 
 ---
@@ -1071,21 +1096,43 @@ Finally tell me: the Vine share, the Verified Purchase share, the 4–5 star vs 
 **Prompt**:
 
 ```
-每隔一小时看一遍下面 5 个商品在 amazon.com 的价格，一共看 24 次：
-B0D1XNGKWE（AirPods Pro 2）、B0CHWRXH8B（AirPods 3）、B0CQKQ5374（Sony WH-1000XM5）、B09YHN9LG（Bose QuietComfort Ultra）、B08N5WRWNW（AirPods Max）。
-每次记下现价、原价和 Prime 状态，追加保存到 price_log.json。
-哪个价格变了就提醒我，说清是哪个、从多少变到多少。
-24 次后汇总：整体是涨还是跌，哪些变动过、变了多少。
+每小时巡检以下 5 个 ASIN 在 amazon.com 的价格，巡检 24 次。
+
+【ASIN 稳定性】巡检前先解析一次商品身份：在 amazon.com 搜索商品名，取首个标题匹配结果的 ASIN，并用 /dp/<ASIN> 校验标题。
+若某个 ASIN 在某一轮返回 Page Not Found、跳到别的商品或标题不再匹配，标记为 expired，用商品名重新解析出替换 ASIN 后继续巡检，
+并在 price_log.jsonl 追加 {"event":"asin_resolved","old_asin":..,"new_asin":..}；巡检不得中断，也不得把失效 ASIN 的空价格写进日志。
+
+巡检清单：
+  B0CHWRXH8B — AirPods Pro 2 (USB-C)
+  B0HJBFTL8S — Apple AirPods 5
+  B0CQKQ5374 — Sony WH-1000XM5
+  B09YHN9LG  — Bose QuietComfort Ultra
+  B08N5WRWNW — AirPods Max
+
+每次巡检记录 current_price、list_price、Prime 状态，追加写入 price_log.jsonl。
+若某 ASIN 价格变动，打印告警：[ALERT] <ASIN> price changed: old=$X → new=$Y。
+24 次后汇总：描述价格变化趋势、列出哪些 ASIN 发生过变动及幅度。
 ```
 
 *English prompt*
 
 ```
-Check the prices of these 5 products on amazon.com once an hour, 24 times in total:
-B0D1XNGKWE (AirPods Pro 2), B0CHWRXH8B (AirPods 3), B0CQKQ5374 (Sony WH-1000XM5), B09YHN9LG (Bose QuietComfort Ultra), B08N5WRWNW (AirPods Max).
-Each time record current price, list price, and Prime status, appending to price_log.json.
-Alert me whenever a price changes, saying which item and from how much to how much.
-After 24 runs, summarize: is it trending up or down, and which items moved and by how much.
+Poll the following 5 ASINs on amazon.com hourly, 24 runs in total.
+
+[ASIN stability] Resolve each product identity once before the loop: search the product name on amazon.com, take the first title match's ASIN, and verify its /dp/<ASIN> title.
+If an ASIN returns Page Not Found, redirects to another product, or no longer matches its title in any run, mark it expired, re-resolve it from the product name and keep watching,
+appending {"event":"asin_resolved","old_asin":..,"new_asin":..} to price_log.jsonl; never abort the loop and never log a price for an expired ASIN.
+
+Watchlist:
+  B0CHWRXH8B — AirPods Pro 2 (USB-C)
+  B0HJBFTL8S — Apple AirPods 5
+  B0CQKQ5374 — Sony WH-1000XM5
+  B09YHN9LG  — Bose QuietComfort Ultra
+  B08N5WRWNW — AirPods Max
+
+Each run record current_price, list_price, and Prime status, appending to price_log.jsonl.
+Alert on any price change: [ALERT] <ASIN> price changed: old=$X → new=$Y.
+After 24 runs, describe the price-change trend and list which ASINs moved and by how much.
 ```
 
 ---
