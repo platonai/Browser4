@@ -366,6 +366,12 @@ class CodingAgentShell(
             "ps1" to "pwsh -NoProfile -File",
         )
 
+        /** Interpreter programs whose batch decoding follows the Windows OEM code page. */
+        private val CMD_PROGRAMS = setOf("cmd", "cmd.exe")
+
+        /** Interpreter programs that need LF line endings. */
+        private val POSIX_SHELL_PROGRAMS = setOf("sh", "bash")
+
         /**
          * How long to wait for a captured pipe to reach EOF after the process exited.
          * A detached grandchild can keep the write end open (see [awaitCapturedOutput]).
@@ -1029,6 +1035,30 @@ class CodingAgentShell(
         operatorScopeViolation(normalizeShellCommand(prefix))?.let { return "Error: " + it }
         recordScopeAdvisories(normalizeShellCommand(prefix))
 
+        // Interpreter encoding preflight. `writeFile` is byte-exact UTF-8 with no BOM, so the
+        // interpreter's own decoding assumption decides whether the text survives.
+        val program = programName(prefix)
+        if (isWindowsHost() && program in CMD_PROGRAMS) {
+            val bytes = runCatching { Files.readAllBytes(resolved) }.getOrNull()
+                ?: return "Error: cannot read script '$scriptPath'"
+            if (bytes.any { (it.toInt() and 0xFF) > 0x7F }) {
+                return "Error: '$scriptPath' contains non-ASCII characters and would be run by " +
+                    "cmd.exe, which decodes batch files with the console OEM code page — the text " +
+                    "would be corrupted. Keep .cmd/.bat scripts ASCII-only, or pass interpreter=… " +
+                    "for a UTF-8 capable runtime (for example scriptPath=\".b4scratch/job.py\", " +
+                    "interpreter=\"python\")."
+            }
+        }
+        if (!isWindowsHost() && program in POSIX_SHELL_PROGRAMS) {
+            val bytes = runCatching { Files.readAllBytes(resolved) }.getOrNull()
+                ?: return "Error: cannot read script '$scriptPath'"
+            if (bytes.any { (it.toInt() and 0xFF) == 0x0D }) {
+                return "Error: '$scriptPath' contains a carriage return; sh/bash needs LF line " +
+                    "endings. Rewrite the script with LF, or pass the text as " +
+                    "coding.shell(script=…), which normalizes CRLF for POSIX shells."
+            }
+        }
+
         val command = "$prefix ${quoteScriptPath(resolved)}"
         val effectiveTimeout = timeoutSeconds.coerceIn(1, MAX_TIMEOUT_SECONDS)
         val sessionId = "devshell-${sessionCounter.incrementAndGet()}"
@@ -1078,6 +1108,22 @@ class CodingAgentShell(
         } else {
             "'" + text.replace("'", "'\\''") + "'"
         }
+    }
+
+    /**
+     * Program name of an interpreter prefix, so `cmd.exe /c`, `/usr/bin/bash` and
+     * `"C:\Program Files\PowerShell\pwsh.exe" -File` all reduce to the program that decodes the
+     * script. The first token is taken as written: quoted paths are read up to the closing quote,
+     * everything else up to the first space.
+     */
+    private fun programName(prefix: String): String {
+        val text = prefix.trim()
+        val head = if (text.startsWith("\"")) {
+            text.substringAfter('"').substringBefore('"')
+        } else {
+            text.substringBefore(' ')
+        }
+        return head.substringAfterLast('\\').substringAfterLast('/').lowercase()
     }
 
     /**

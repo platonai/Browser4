@@ -128,7 +128,9 @@ scriptPath=".b4scratch/job.sh")` writes it and runs the file in one call (`code 
 "…"` / `--script-file job.py` from the CLI). The text never touches the command line, so
 Windows' ~8 KB limit does not apply and `cmd.exe /c` no longer executes only the first line
 while reporting success. The extension selects the interpreter (`.sh`, `.py`, `.js`, `.ps1`,
-`.bat/.cmd`), and `interpreter=…` overrides it.
+`.bat/.cmd`), and `interpreter=…` overrides it. A leading BOM is stripped; on POSIX a CRLF
+script is normalized to LF for sh/bash; on Windows keep `.cmd`/`.bat` ASCII-only (cmd.exe
+decodes batch files with the OEM code page, so non-ASCII text is refused).
 
 ## Errors & Recovery
 

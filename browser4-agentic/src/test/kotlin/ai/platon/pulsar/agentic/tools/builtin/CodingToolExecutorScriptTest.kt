@@ -7,6 +7,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -123,6 +124,55 @@ class CodingToolExecutorScriptTest {
         assertNull(result.exception)
         assertTrue(result.value.toString().startsWith("✓"), "${result.value}")
         assertTrue(Files.exists(workspace.resolve("sub/wd.txt")), "the script must run in workingDir")
+    }
+
+    @Test
+    @DisplayName("a leading BOM is stripped so the first line runs")
+    fun leadingBomIsStripped() = runBlocking {
+        val executor = CodingToolExecutor()
+        val body = "\uFEFF" + if (isWindows) "echo bom>ok.txt\r\n" else "printf bom > ok.txt\n"
+
+        val result = executor.callFunctionOn(scriptCall(body), target())
+
+        assertNull(result.exception)
+        assertTrue(result.value.toString().startsWith("✓"), "${result.value}")
+        assertTrue(Files.exists(workspace.resolve("ok.txt")), "the BOM must not break the first line")
+    }
+
+    @Test
+    @DisplayName("a non-ASCII batch script is refused on Windows instead of being corrupted")
+    fun nonAsciiBatchScriptIsRefused() = runBlocking {
+        assumeTrue(isWindows, "only cmd.exe decodes batch files with the console OEM code page")
+        val executor = CodingToolExecutor()
+
+        val result = executor.callFunctionOn(
+            scriptCall("echo \u4f60\u597d>cn.txt\r\n", ".b4scratch/cn.cmd"),
+            target(),
+        )
+
+        assertNull(result.exception)
+        assertTrue(result.value.toString().startsWith("Error:"), "${result.value}")
+        assertTrue(result.value.toString().contains("non-ASCII"), "${result.value}")
+        assertFalse(Files.exists(workspace.resolve("cn.txt")), "a refused script must not run")
+    }
+
+    @Test
+    @DisplayName("CRLF is normalized to LF for a POSIX shell script")
+    fun crlfIsNormalizedForPosixShell() = runBlocking {
+        assumeTrue(!isWindows, "POSIX sh treats CR as part of the token")
+        val executor = CodingToolExecutor()
+        val body = "printf AAA > one.txt\r\nprintf BBB > two.txt\r\n"
+
+        val result = executor.callFunctionOn(scriptCall(body, ".b4scratch/crlf.sh"), target())
+
+        assertNull(result.exception)
+        assertTrue(result.value.toString().startsWith("✓"), "${result.value}")
+        assertTrue(Files.exists(workspace.resolve("one.txt")), "the first line must run")
+        assertTrue(Files.exists(workspace.resolve("two.txt")), "the second line must run")
+        assertFalse(
+            Files.readString(workspace.resolve(".b4scratch/crlf.sh")).contains("\r"),
+            "the executor must write LF for a POSIX shell script",
+        )
     }
 
     @Test

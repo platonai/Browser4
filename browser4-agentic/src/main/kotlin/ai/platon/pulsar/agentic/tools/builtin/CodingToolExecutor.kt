@@ -170,6 +170,24 @@ class CodingToolExecutor : AbstractToolExecutor() {
     }
 
     /**
+     * Whether the script will be run by a POSIX shell — the only case where CRLF has to be
+     * normalized before the write. Mirrors `CodingAgentShell.interpreterPrefixFor`: an explicit
+     * interpreter decides by its program name, otherwise `.sh`/`.bash` and any unknown extension
+     * fall back to `sh` on POSIX, while `.py`/`.js`/`.ps1` keep their own line-ending tolerance.
+     */
+    private fun posixShellNeedsLf(scriptPath: String, interpreter: String?): Boolean {
+        if (System.getProperty("os.name").lowercase().contains("win")) return false
+        val explicit = interpreter?.trim()?.takeIf { it.isNotEmpty() }
+        if (explicit != null) {
+            val program = explicit.substringBefore(' ').substringAfterLast('/').substringAfterLast('\\')
+            return program.lowercase() in setOf("sh", "bash")
+        }
+        val fileName = scriptPath.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        return ext !in setOf("py", "js", "mjs", "cjs", "ps1", "bat", "cmd")
+    }
+
+    /**
      * Record token usage around every tool call, then delegate to the
      * abstract executor. Failed calls (exception carried in [TcEvaluate])
      * are counted with their error text as output.
@@ -246,12 +264,15 @@ class CodingToolExecutor : AbstractToolExecutor() {
                     "Script source to write to a file and run as a whole. Use instead of `command` " +
                         "for multi-line or large scripts: the text never travels on the command line, " +
                         "so neither cmd.exe's ~8 KB limit nor its first-line-only multi-line behaviour " +
-                        "applies. Mutually exclusive with `command`.",
+                        "applies. A leading BOM is stripped; on POSIX, CRLF is normalized to LF for " +
+                        "sh/bash. Mutually exclusive with `command`.",
                 ),
                 ToolSpec.Arg(
                     "scriptPath", "String", "null",
                     "Destination for `script` (default `.b4scratch/shell-<id>.<sh|cmd>`). The " +
                         "extension selects the interpreter (.py, .js, .ps1, .sh, .bat/.cmd). " +
+                        "`.cmd`/`.bat` must stay ASCII-only on Windows (cmd.exe decodes batch files " +
+                        "with the OEM code page, so non-ASCII is refused). " +
                         "A `.b4scratch/` path is scratch and is not counted as a deliverable.",
                 ),
                 ToolSpec.Arg(
@@ -1042,11 +1063,26 @@ class CodingToolExecutor : AbstractToolExecutor() {
                 val script = paramString(args, "script", functionName, required = false, default = null)
                 val command = paramString(args, "command", functionName, required = false, default = null)
                     ?.takeIf { it.isNotBlank() }
+                val scriptPathArg = paramString(args, "scriptPath", functionName, required = false, default = null)
+                    ?.takeIf { it.isNotBlank() }
+                val interpreterArg = paramString(args, "interpreter", functionName, required = false, default = null)
+                    ?.takeIf { it.isNotBlank() }
                 if (script == null) {
                     if (command == null) {
                         throw IllegalArgumentException(
                             "Missing required parameter 'command' for $functionName — pass a command " +
                                 "line, or pass 'script' to write a script file and run it in one call"
+                        )
+                    }
+                    val stray = buildList {
+                        if (scriptPathArg != null) add("scriptPath")
+                        if (interpreterArg != null) add("interpreter")
+                    }
+                    if (stray.isNotEmpty()) {
+                        throw IllegalArgumentException(
+                            "Parameter${if (stray.size == 1) "" else "s"} " +
+                                stray.joinToString(", ") { "'$it'" } +
+                                " require 'script' for $functionName — they cannot be combined with 'command'"
                         )
                     }
                     shell.execute(command, timeoutSeconds, workingDir)
@@ -1061,21 +1097,24 @@ class CodingToolExecutor : AbstractToolExecutor() {
                     if (script.isBlank()) {
                         throw IllegalArgumentException("Parameter 'script' must not be blank for $functionName")
                     }
-                    val scriptPath = paramString(args, "scriptPath", functionName, required = false, default = null)
-                        ?.takeIf { it.isNotBlank() }
-                        ?: defaultScriptPath()
+                    val scriptPath = scriptPathArg ?: defaultScriptPath()
+                    // A BOM at the start is a transport artefact (a UTF-8 file read into a string),
+                    // not script text: cmd reports `'ï»¿@echo'` and sh reports a missing `#!/bin/sh`.
+                    val body = script.removePrefix("\uFEFF")
+                    // sh/bash treat a trailing CR as part of the token (`set -e\r`), so give the
+                    // POSIX shell the line endings it can execute instead of failing on `$'\r'`.
+                    val normalized = if (posixShellNeedsLf(scriptPath, interpreterArg)) {
+                        body.replace("\r\n", "\n")
+                    } else {
+                        body
+                    }
                     // The write goes through the file system, not the shell: it is recorded by the
                     // mutation funnel (a `.b4scratch/` target is scratch, a real path is a
                     // deliverable) and gets the same boundary/protection/read-only checks as
                     // `coding.write`. A failed write must not fall through to executing a stale file.
-                    val written = fs.writeFile(scriptPath, script)
+                    val written = fs.writeFile(scriptPath, normalized)
                     if (!written.startsWith("✓")) return written
-                    shell.executeFile(
-                        scriptPath,
-                        paramString(args, "interpreter", functionName, required = false, default = null),
-                        timeoutSeconds,
-                        workingDir,
-                    )
+                    shell.executeFile(scriptPath, interpreterArg, timeoutSeconds, workingDir)
                 }
             }
             "shellOutput" -> {

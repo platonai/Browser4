@@ -2,6 +2,7 @@ package ai.platon.pulsar.coding
 
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
@@ -126,5 +127,30 @@ class CodingAgentShellScriptFileTest {
 
         assertTrue(output.startsWith("Error:"), output)
         assertTrue(output.contains("not allowed") || output.contains("Command blocked"), output)
+    }
+
+    @Test
+    @DisplayName("a non-ASCII batch script is refused instead of being corrupted by the OEM code page")
+    fun nonAsciiBatchScriptIsRefused() = runBlocking {
+        assumeTrue(isWindows, "only cmd.exe decodes batch files with the console OEM code page")
+        Files.writeString(workspace.resolve("cn.cmd"), "echo \u4f60\u597d>cn.txt\r\n")
+
+        val output = shell().executeFile("cn.cmd")
+
+        assertTrue(output.startsWith("Error:"), output)
+        assertTrue(output.contains("non-ASCII"), output)
+        assertFalse(Files.exists(workspace.resolve("cn.txt")), "a refused script must not run")
+    }
+
+    @Test
+    @DisplayName("a CRLF shell script is refused on POSIX instead of failing on the stray CR")
+    fun crlfShellScriptIsRefusedOnPosix() = runBlocking {
+        assumeTrue(!isWindows, "CR is only part of the token for POSIX sh")
+        Files.writeString(workspace.resolve("crlf.sh"), "echo one\r\necho two\r\n")
+
+        val output = shell().executeFile("crlf.sh")
+
+        assertTrue(output.startsWith("Error:"), output)
+        assertTrue(output.contains("carriage return", ignoreCase = true), output)
     }
 }
