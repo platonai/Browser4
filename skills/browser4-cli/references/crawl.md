@@ -28,6 +28,13 @@ browser4-cli crawl --seed-file urls.txt --sql "@extract.sql" --format csv -o res
 
 Use **crawl** for sequential multi-page workflows with built-in link discovery, seed-file bulk processing, and X-SQL extraction to structured output (CSV/JSON/table). Prefer **swarm** for parallel high-throughput extraction. Prefer **loop** for repeated monitoring at intervals. Prefer **htmlsnapshot query** for extracting from a single page.
 
+**Engine note:** `lightpanda` and `moli` are the lightweight engines recommended for large
+seed-file crawls in this project — no Chromium/V8 footprint, single binary, fast startup, and a
+lower deployment/runtime cost per page are what make bulk collection scale. `moli` runs one active
+page per process, so Browser4 clamps and serializes its pages automatically and you scale out with
+processes rather than tabs; `lightpanda` declares no concurrency ceiling. Use Chrome instead when
+the site needs Chromium-only behavior.
+
 ## How It Works
 
 Crawl loads seed URLs, optionally follows links up to a configurable depth, deduplicates visited pages, and optionally runs an X-SQL query against each page. Results are aggregated and formatted as table, CSV, or JSON. Use `--background` for async execution.

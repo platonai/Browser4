@@ -12,6 +12,9 @@ import java.nio.file.Path
  * 内核（没有 v8，用自己的引擎），原生支持 CDP、WebDriver Classic 和 WebDriver BiDi 三种
  * 自动化协议。单二进制，无需额外驱动，Windows/macOS/Linux 全覆盖。
  *
+ * 在 Browser4 中的定位：**轻量级采集内核**。主要承担 crawl / swarm 的规模化数据采集，
+ * 用更低的资源占用与启动成本换取采集吞吐；不替代 Chrome 做兼容性验证或强交互场景。
+ *
  * 启动命令（工厂分配好 host/port 后 resolver 填充）：
  * ```
  * moli serve --host 127.0.0.1 --port 9222 --layout
@@ -52,11 +55,19 @@ class MoliBinaryResolver : BrowserBinaryResolver {
     override val isChromiumBased: Boolean = false
 
     /**
-     * moli 1.1.28 在重页面（Amazon 商品页）上只能承受 **1 个并发页面**：
-     * 6–12 个并发标签时每页返回 `got 200 0`（空 body）并转入 `Retry(1601)` 重试风暴；
-     * 单标签同样页面 37–40s 成功。声明后 swarm 会话的并发会被收敛到 1/1。
+     * Moli 的并发模型（上游 2026-12-08 在 issue #664 确认）：
+     * **一个 moli 进程只跑一个活跃页面**。1.1.28 实测中同一进程 6–12 个并发标签抓商品页
+     * 返回 `got 200 0`（空 body）并转入 `Retry(1601)` 风暴；单标签 37–40s 成功。
+     * Moli 团队确认该上限符合预期，需要并行时应给每个 worker 一个独立进程（process-per-worker），
+     * 而不是在同一个进程里多开标签——所以这不是 Browser4 的误判，也不是待修的产品缺陷。
      *
-     * 未验证 2–5 并发的行为，所以先按实测上限声明，等上游给出并发模型再调。
+     * Browser4 的两处规避：
+     * 1. `PulsarSessionManager.clampSwarmConcurrency` 在会话层收敛 `maxOpenTabs × maxBrowserContexts`；
+     * 2. `ChannelAwareBrowserFetcher` 按 channel 用 Semaphore 在 fetcher 层串行化，保证落到
+     *    单个 moli 进程的页面始终是一页一个（会话记账之外的共享任务循环也被覆盖）。
+     *
+     * 空页问题的另一个混淆变量是 CDP 事件缺字段（I2），已由 compat patch + base v4.11.36 修复；
+     * 但事件修复不等于并发上限解除，上游建议仍是单进程一页。
      */
     override val maxConcurrentPages: Int? = 1
 

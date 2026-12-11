@@ -22,6 +22,13 @@ browser4-cli swarm close                  # release resources (or use close)
 
 Use **swarm** when you need parallel execution across multiple browser contexts for high throughput. Prefer **crawl** for simpler sequential multi-page workflows with built-in link discovery. Prefer **loop** for repeated monitoring at intervals.
 
+**Engine choice:** `lightpanda` and `moli` are Browser4's lightweight collection engines, intended
+for large-scale `crawl` / `swarm` data acquisition. No Chromium/V8 footprint, single-binary
+deployment and fast startup buy more pages per host and a lower cost per page; keep Chrome for
+compatibility checks or interactive work. For `moli`, scale out with one process per worker rather
+than more tabs on one process — see the concurrency note below. `lightpanda` declares no
+`maxConcurrentPages` ceiling.
+
 ## How It Works
 
 A swarm session manages multiple isolated browser contexts running in parallel. Each context has its own profile/cookie jar and can open tabs, load pages, and execute X-SQL queries independently. Jobs are enqueued and distributed across contexts automatically.
@@ -77,9 +84,10 @@ browser4-cli swarm create [--profile-mode SEQUENTIAL|TEMPORARY] [--max-open-tabs
 > (moli: 1) caps the session's `--max-open-tabs` / `--max-browser-contexts`, and the backend
 > logs a WARN naming the reduction (`maxOpenTabs 6 -> 1`). Pages on that engine are also
 > **serialized at the fetcher**, so a multi-page batch cannot land two pages on a single-tab
-> engine: a 2-page batch runs back-to-back (~30 s + ~30 s), not in parallel. moli answers a
-> heavy page with an empty 200 above one concurrent load, so asking for more is not a throughput
-> win (issue #664).
+> engine: a 2-page batch runs back-to-back (~30 s + ~30 s), not in parallel. This is not a
+> Browser4 misjudgement: Moli's team confirmed in issue #664 that one process handles one
+> active page, and that real parallelism requires one process per worker. The clamp plus the
+> fetcher gate already prevent the empty-200 pages seen in the original report.
 
 
 The session persists until `browser4-cli swarm close` or `close`.

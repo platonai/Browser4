@@ -96,6 +96,20 @@ browser4-cli open --channel cloakbrowser https://example.com
 - **Obscura 不注入 stealth**：它自己内置了反检测（`--stealth` 开关 → 随机 UA、拦截 tracker、隐藏 webdriver），Browser4 再注入会造成双层冲突
 - **Lightpanda / Moli 注入 stealth**：它们不带自己的 stealth 层，让 Browser4 的 stealth.js 和 UA 重写正常工作
 
+### Lightpanda / Moli 在 Browser4 中的定位（轻量采集内核）
+
+Lightpanda 与 Moli 都是这组非 Chromium 通道里的**轻量级采集内核**：没有 Chromium/V8 包袱，
+单二进制拉起原生 CDP server，启动快、部署轻。在本项目中它们主要承担 `crawl` 与 `swarm`
+的规模化数据采集——目标是用更少的机器资源跑更多页面，把采集吞吐提上去、
+把单页资源消耗与成本压下来。它们不替代 Chrome 做兼容性验证或强交互场景。
+
+| 维度 | Lightpanda | Moli Engine |
+|---|---|---|
+| 角色 | 批量采集的执行引擎 | 批量采集的执行引擎 |
+| 主战场 | `crawl`（种子列表 / 递归抓取）与 `swarm`（并行 X-SQL 抽取） | 同左 |
+| 资源与成本 | Rust 非 Chromium、单二进制；文档记录内存中等，CI 无需 Chrome 镜像 | 内存较低、启动快，单二进制 |
+| 并发口径 | 未声明 `maxConcurrentPages`（`null`，不限制），按会话配置并行 | 单进程只跑一个活跃页（上游 #664 确认）；Browser4 以会话 clamp + fetcher 串行化规避空页，真正并行靠 process-per-worker |
+
 ### 关键实现文件（jar 清单）
 
 - `browser4-plugins/browser4-browser-lightpanda/` → `LightpandaBinaryResolver.kt` — `isChromiumBased = false`，实现 `buildCdpStartCommand()`，支持 `--obey-robots`、`--log-level`、`--http-proxy` 等可选参数
@@ -191,7 +205,7 @@ ChromeLauncher 拼接 `--remote-debugging-port`、`--user-data-dir` 等 Chromium
 | `channelAliases` | 小写别名集合，用于路由选择 | — |
 | `stealthInjectable` | Browser4 stealth 层是否注入 | — |
 | `isChromiumBased` | 内核类型，工厂分流依据 | `true` |
-| `maxConcurrentPages` | 引擎能承受的并发页面数；`null` = 不限制。swarm 会话据此收敛 `maxOpenTabs`/`maxBrowserContexts`（moli 实测 = 1，见 #664） | `null` |
+| `maxConcurrentPages` | 引擎能承受的并发页面数；`null` = 不限制。swarm 会话据此收敛 `maxOpenTabs`/`maxBrowserContexts`，fetcher 层再按 channel 用信号量串行化。moli 声明 1 = 上游 #664 确认的「单进程一个活跃页」，不是 Browser4 误判；空页问题已规避，真正并行需 process-per-worker | `null` |
 | `resolveBinary(config)` | 解析二进制路径 | `null`（交给外部库默认查找） |
 | `buildCdpStartCommand(host, port, config)` | 构建 CDP 启动命令 | `null`（仅非 Chromium 需实现） |
 | `postLaunchHook(userDataDir)` | Profile 硬化 hook | 空实现 |

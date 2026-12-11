@@ -17,6 +17,10 @@ import java.nio.file.Path
  * WebDriver 和 MCP。它**不是 Chromium 内核**，因此工厂在 launch() 中会走非 Chromium 分支：
  * 调用 [buildCdpStartCommand] 拿到命令行，ProcessBuilder 拉起，连接。
  *
+ * 在 Browser4 中的定位：**轻量级采集内核**。与 Moli 一样，主要承担 crawl / swarm 的规模化
+ * 数据采集——没有 Chromium/V8 包袱、单二进制、原生 CDP，用更低的部署与运行成本换采集吞吐；
+ * 不替代 Chrome 做兼容性验证或强交互场景。
+ *
  * 启动命令格式（工厂分配好 host/port 后 resolver 填充）：
  * ```
  * lightpanda serve --host 127.0.0.1 --port 9222 --obey-robots
