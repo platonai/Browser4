@@ -2682,11 +2682,19 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
         lines.push("Notes:".to_string());
         lines.push("  - Accepts the task ID returned by `agent run`.".to_string());
         lines.push(
-            "  - A task blocked in `system.askUser` is still `running`: `pendingQuestion` carries"
+            "  - A task parked on the operator is still `running`. The command reads both"
                 .to_string(),
         );
         lines.push(
-            "    the question, its options and its deadline; answer it with `agent answer`."
+            "    channels (the `pendingQuestion` in the status envelope and the pending"
+                .to_string(),
+        );
+        lines.push(
+            "    approvals behind `/api/agent/{id}/access`) and prints one `waiting for you`"
+                .to_string(),
+        );
+        lines.push(
+            "    line with the commands that unblock it; an idle run prints none."
                 .to_string(),
         );
         lines.push(String::new());

@@ -3114,6 +3114,13 @@ pub async fn follow_task(
     let mut follower = TaskFollower::new(task_id, options.ndjson, color_enabled(), quiet_enabled());
     let timeout = options.wait_timeout.map(Duration::from_secs);
     let mut ctrl_c = Box::pin(tokio::signal::ctrl_c());
+    // The combined "waiting for you" line: the status envelope carries the question, the
+    // access view carries pending approvals, and both are read on their own slower cadence
+    // so following a long task does not double the poll rate.
+    let mut announced_waiting: Option<String> = None;
+    let mut last_waiting_poll: Option<Instant> = None;
+    let mut last_status_body = String::new();
+    let mut last_access_body: Option<String> = None;
 
     loop {
         if let Some(timeout) = timeout {
@@ -3139,6 +3146,48 @@ pub async fn follow_task(
             }
         }
         follower.emit_heartbeat();
+
+        // A run parked on the operator keeps reporting `running`; name both channels (and
+        // the commands that unblock it) once per change, never once per poll. NDJSON is
+        // machine output, so the notice is dropped there.
+        let now = Instant::now();
+        if last_waiting_poll.map_or(true, |at| now.duration_since(at) >= Duration::from_secs(5)) {
+            last_waiting_poll = Some(now);
+            if let Ok(status_body) = get_command_status(client, base_url, task_id).await {
+                last_status_body = status_body;
+            }
+            // Keep the last known view when the endpoint is slow: one transient failure must
+            // not flicker the line from "2 approvals" to "nothing".
+            if let Ok(response) = get_agent_access_view_with_timeout(
+                client,
+                base_url,
+                task_id,
+                ACCESS_POLL_TIMEOUT,
+            )
+            .await
+            {
+                if response.is_success() {
+                    last_access_body = Some(response.body);
+                }
+            }
+            let waiting = crate::agent_waiting::WaitingView::parse(
+                &last_status_body,
+                last_access_body.as_deref(),
+            );
+            if crate::agent_waiting::is_terminal(&last_status_body) || waiting.is_idle() {
+                announced_waiting = None;
+            } else {
+                let signature = waiting.signature();
+                if announced_waiting.as_deref() != Some(signature.as_str()) {
+                    if notice_enabled(options.ndjson, follower.renderer.quiet) {
+                        for line in waiting.lines(task_id) {
+                            crate::print_stdout_line(&line);
+                        }
+                    }
+                    announced_waiting = Some(signature);
+                }
+            }
+        }
 
         tokio::select! {
             _ = tokio::time::sleep(follower.poll_interval()) => {}

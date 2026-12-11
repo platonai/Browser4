@@ -170,6 +170,35 @@ impl Supervision {
     pub(crate) fn is_terminal(&self) -> bool {
         self.is_done || TERMINAL_STATUSES.contains(&self.status.as_str())
     }
+
+    /// The client-side "waiting for a human" projection shared with `agent status` and
+    /// `agent run --wait` / `--follow`.
+    ///
+    /// The panel already holds both facts (the status envelope's `pendingQuestion` and the
+    /// access view's pending list); folding them through the one shared view keeps the
+    /// wording, counts and action hints identical on every surface.
+    pub(crate) fn waiting_view(&self) -> crate::agent_waiting::WaitingView {
+        let mut approvals = self
+            .pending_access
+            .iter()
+            .map(|pending| crate::agent_waiting::WaitingApproval {
+                request_id: pending.request_id.clone(),
+            })
+            .collect::<Vec<_>>();
+        // The same stable order `WaitingView::parse` guarantees, so the hint names the same
+        // request on every refresh even though the queue is a hash map server-side.
+        approvals.sort_by(|a, b| a.request_id.cmp(&b.request_id));
+        crate::agent_waiting::WaitingView {
+            question: self.pending_question.as_ref().map(|question| {
+                crate::agent_waiting::WaitingQuestion {
+                    question_id: question.question_id.clone(),
+                    question: question.question.clone(),
+                    options: question.options.clone(),
+                }
+            }),
+            approvals,
+        }
+    }
 }
 
 /// Parse the `command_status` envelope (the MCP answer, not the REST `CommandStatus`).
@@ -596,36 +625,24 @@ pub(crate) fn render(supervision: &Supervision) -> Vec<String> {
             supervision.nudges
         ));
     }
-    if let Some(question) = &supervision.pending_question {
-        let mut line = format!(
-            "  ask      ⏸ waiting for an answer — {}",
-            truncate(&question.question, 160)
-        );
-        if !question.options.is_empty() {
-            line.push_str(&format!(" [options: {}]", question.options.join(" | ")));
+    // One line for both channels: a question (`system.askUser`) and pending approvals are
+    // separate on the wire but mean the same thing to the operator — the run is parked on a
+    // human — so they are never reported as two competing sections. A finished task keeps its
+    // last snapshot for reading, but nobody can answer it.
+    let waiting = supervision.waiting_view();
+    if !waiting.is_idle() && !supervision.is_terminal() {
+        lines.push(format!("  waiting  ⏸ {}", waiting.summary()));
+        if let Some(question) = &supervision.pending_question {
+            let mut detail = format!("             question: {}", truncate(&question.question, 160));
+            if !question.options.is_empty() {
+                detail.push_str(&format!(" [options: {}]", question.options.join(" | ")));
+            }
+            if let Some(expires_at) = &question.expires_at {
+                detail.push_str(&format!(" · expires {expires_at}"));
+            }
+            lines.push(detail);
         }
-        if let Some(expires_at) = &question.expires_at {
-            line.push_str(&format!(" · expires {expires_at}"));
-        }
-        lines.push(line);
-        lines.push(format!(
-            "             answer with: agent answer {} --question-id {} \"<text>\"",
-            supervision.task_id, question.question_id
-        ));
-    }
-    if !supervision.pending_access.is_empty() {
-        let first = &supervision.pending_access[0];
-        let mut line = format!(
-            "  access   ⏸ {} pending · {} {} ({})",
-            supervision.pending_access.len(),
-            first.effect,
-            first.target,
-            first.request_id
-        );
-        if let Some(id) = Some(first.request_id.as_str()).filter(|id| !id.is_empty()) {
-            line.push_str(&format!(" — /approve {id} in `agent run -i`"));
-        }
-        lines.push(line);
+        lines.push(format!("             {}", waiting.actions(&supervision.task_id)));
     }
     if let Some(detail) = &supervision.failure_detail {
         lines.push(format!("  failure  {}", failure_detail_line(detail)));
@@ -752,26 +769,14 @@ fn failure_detail_line(detail: &Value) -> String {
 /// What the operator can do next, from the task's own state.
 fn next_line(supervision: &Supervision) -> String {
     let id = &supervision.task_id;
+    // Unblocking hints live on the `waiting` line above (one place, both channels); this line
+    // only names what to do with the task itself.
     let mut actions = vec![format!("agent result {id}")];
-    if let Some(question) = &supervision.pending_question {
-        actions.insert(
-            0,
-            format!(
-                "agent answer {id} --question-id {} \"<text>\"",
-                question.question_id
-            ),
-        );
-    }
     if supervision.is_terminal() {
         if supervision.resumable == Some(true) {
             actions.push(format!("agent run --resume {id}"));
         }
     } else {
-        if !supervision.pending_access.is_empty() {
-            if let Some(first) = supervision.pending_access.first() {
-                actions.push(format!("/approve {} (in agent run -i)", first.request_id));
-            }
-        }
         actions.push(format!("agent run --follow  # live steps for {id}"));
         actions.push(format!("agent cancel {id}"));
     }
@@ -994,9 +999,32 @@ mod tests {
         );
 
         let lines = render(&supervision).join("\n");
-        assert!(lines.contains("access   ⏸ 1 pending · fs.write /etc/hosts (req-1)"), "{lines}");
+        assert!(lines.contains("waiting  ⏸ 1 pending approval"), "{lines}");
+        assert!(lines.contains("/approve req-1 in `agent run -i`"), "{lines}");
+    }
+
+    #[test]
+    fn a_question_and_approvals_share_one_waiting_line() {
+        let mut supervision = status(
+            r#"{"taskId":"t7","status":"running","statusCode":200,
+                "pendingQuestion":{"questionId":"q-1","question":"Which city?",
+                  "options":["Beijing","Shanghai"]}}"#,
+        );
+        apply_access(
+            &mut supervision,
+            r#"{"taskId":"t7","pending":[
+                 {"requestId":"req-2","effect":"fs.write","target":"src"},
+                 {"requestId":"req-1","effect":"fs.exec","target":"npm"}],"grants":[]}"#,
+        );
+
+        let lines = render(&supervision).join("\n");
+        assert!(lines.contains("waiting  ⏸ 1 question, 2 pending approvals"), "{lines}");
+        assert!(lines.contains("question: Which city? [options: Beijing | Shanghai]"), "{lines}");
+        assert!(lines.contains("agent answer t7 --question-id q-1"), "{lines}");
         assert!(lines.contains("/approve req-1"), "{lines}");
-        assert!(lines.contains("/approve req-1 (in agent run -i)"), "{lines}");
+        assert!(lines.contains("(+1 more)"), "{lines}");
+        assert!(!lines.contains("  ask      "), "the old per-channel line must be gone:\n{lines}");
+        assert!(!lines.contains("  access   "), "the old per-channel line must be gone:\n{lines}");
     }
 
     #[test]

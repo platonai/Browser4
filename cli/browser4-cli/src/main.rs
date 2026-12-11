@@ -39,6 +39,7 @@ mod agent_interactive;
 mod agent_result;
 mod agent_supervise;
 mod agent_trace;
+mod agent_waiting;
 mod timing;
 mod terminal;
 
@@ -17636,11 +17637,15 @@ async fn handle_agent_run(
             })
             .unwrap_or(600);
         let timeout = std::time::Duration::from_secs(wait_timeout_secs);
-        // `--wait` is poll-only, so a run blocked in `system.askUser` would look like a slow
-        // model. Announce each question once (a run may ask several over its life) and keep
-        // waiting: the answer may come from another operator surface, and stalling the wait
-        // on a prompt this side cannot receive would hide the completion.
-        let mut announced_question: Option<String> = None;
+        // `--wait` is poll-only, so a run blocked on an operator would look like a slow model.
+        // Both channels count (a `system.askUser` question and pending approvals), and the
+        // answer may come from another operator surface: announce the combined wait once per
+        // change and keep waiting instead of stalling on a prompt this side cannot receive.
+        let mut announced_waiting: Option<String> = None;
+        // The access view is a separate endpoint; read it on its own slower cadence so a
+        // display convenience does not double the poll rate of a long wait.
+        let mut access_body: Option<String> = None;
+        let mut access_polled_at: Option<std::time::Instant> = None;
         loop {
             if start.elapsed() > timeout {
                 // The task is still alive server-side; keep it in the local
@@ -17657,28 +17662,47 @@ async fn handle_agent_run(
             let status = get_command_status(client, base_url, &task_id).await?;
             let parsed: Value =
                 serde_json::from_str(&status).unwrap_or(Value::String(status.clone()));
-            // A run waiting on `system.askUser` still reports `running`; without this the
-            // operator sees a silent wait and does not know an answer is expected.
-            match parsed.get("pendingQuestion").and_then(|v| v.as_object()) {
-                Some(question) => {
-                    let question_id = question
-                        .get("questionId")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    if announced_question.as_deref() != Some(question_id) {
-                        let text = question.get("question").and_then(|v| v.as_str()).unwrap_or("");
-                        cli_println!(
-                            "Agent is waiting for an answer (question {}): {}",
-                            question_id, text
-                        );
-                        cli_println!(
-                            "  Answer with: agent answer {} --question-id {} \"<text>\"",
-                            task_id, question_id
-                        );
-                        announced_question = Some(question_id.to_string());
+            // A run blocked on an operator still reports `running`. The question rides the
+            // status envelope; pending approvals live behind the access endpoint, so read
+            // that too and name both in one line per change.
+            if crate::agent_waiting::is_terminal(&status) {
+                // A finished task keeps its access snapshot for reading, but nobody can
+                // answer it: do not report a dead run as waiting.
+                announced_waiting = None;
+            } else {
+                let now = std::time::Instant::now();
+                if access_polled_at
+                    .map_or(true, |at| at.elapsed() >= std::time::Duration::from_secs(5))
+                {
+                    access_polled_at = Some(now);
+                    // Keep the last known view when the endpoint is slow or absent: a
+                    // transient failure must not flicker "2 approvals" into "nothing".
+                    if let Ok(response) = crate::http::get_agent_access_view_with_timeout(
+                        client,
+                        base_url,
+                        &task_id,
+                        std::time::Duration::from_secs(2),
+                    )
+                    .await
+                    {
+                        if response.is_success() {
+                            access_body = Some(response.body);
+                        }
                     }
                 }
-                None => announced_question = None,
+                let waiting =
+                    crate::agent_waiting::WaitingView::parse(&status, access_body.as_deref());
+                if waiting.is_idle() {
+                    announced_waiting = None;
+                } else {
+                    let signature = waiting.signature();
+                    if announced_waiting.as_deref() != Some(signature.as_str()) {
+                        for line in waiting.lines(&task_id) {
+                            cli_println!("{}", line);
+                        }
+                        announced_waiting = Some(signature);
+                    }
+                }
             }
             let process_state = parsed
                 .get("processState")
@@ -18160,19 +18184,28 @@ async fn handle_agent_status(
         ));
     }
 
-    // A task blocked in `system.askUser` still reports `running`: name the question and
-    // the command that answers it, instead of leaving a `running` line that reads as slow.
-    if let Some(question) = parsed.as_ref().and_then(|v| v.get("pendingQuestion")) {
-        let question_id = question
-            .get("questionId")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        let text = question.get("question").and_then(|v| v.as_str()).unwrap_or("");
-        cli_println!("⏸ waiting for an answer ({}): {}", question_id, text);
-        cli_println!(
-            "  answer with: agent answer {} --question-id {} \"<text>\"",
-            id, question_id
-        );
+    // A task blocked on an operator still reports `running`. The question rides this
+    // envelope while pending approvals live behind `GET /api/agent/{id}/access`, so read
+    // both and name them in one line instead of leaving a `running` line that reads as slow.
+    let access_body = if crate::agent_waiting::is_terminal(&result) {
+        // A finished task keeps its access snapshot for reading, but nobody can answer it.
+        None
+    } else {
+        match crate::http::get_agent_access_view_with_timeout(
+            client,
+            base_url,
+            id,
+            std::time::Duration::from_secs(3),
+        )
+        .await
+        {
+            Ok(response) if response.is_success() => Some(response.body),
+            _ => None,
+        }
+    };
+    let waiting = crate::agent_waiting::WaitingView::parse(&result, access_body.as_deref());
+    for line in waiting.lines(id) {
+        cli_println!("{}", line);
     }
 
     cli_println!("{}", result);

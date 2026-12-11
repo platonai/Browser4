@@ -8485,6 +8485,90 @@ pub(super) fn test_agent_answer_command(ctx: &mut E2ECtx) {
 }
 
 // ---------------------------------------------------------------------------
+// agent status: one "waiting for you" line for questions and approvals
+// ---------------------------------------------------------------------------
+
+pub(super) fn test_agent_status_summarizes_waiting(ctx: &mut E2ECtx) {
+    reset_cli_artifacts(ctx);
+
+    let mock_server = MockBrowser4Server::start();
+    ctx.browser4_base_url = mock_server.base_url();
+
+    let task_id = "agent-task-1";
+    // The question rides the status envelope; the approvals live behind /access, so the
+    // client has to read both to report the run as blocked on an operator.
+    mock_server.set_command_status_response(
+        task_id,
+        serde_json::json!({
+            "taskId": task_id,
+            "status": "running",
+            "statusCode": 200,
+            "pendingQuestion": {
+                "questionId": "q-1",
+                "question": "Which city should the report use?",
+                "options": ["Beijing", "Shanghai"],
+                "allowFreeText": true
+            }
+        }),
+    );
+    mock_server.set_agent_access_view(
+        task_id,
+        serde_json::json!({
+            "taskId": task_id,
+            "state": "pending",
+            "pending": [
+                {"requestId": "req-2", "effect": "fs.exec", "target": "npm"},
+                {"requestId": "req-1", "effect": "fs.write", "target": "src/generated"}
+            ],
+            "grants": [],
+            "report": "2 pending request(s), 0 active grant(s)"
+        }),
+    );
+
+    let status = run_command(ctx, &["agent", "status", task_id]);
+    let stdout = &status.stdout;
+    assert!(
+        stdout.contains("⏸ waiting for you: 1 question, 2 pending approvals"),
+        "the status view folds both channels into one line:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("question: Which city should the report use? [options: Beijing | Shanghai]"),
+        "the question stays visible:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("agent answer agent-task-1 --question-id q-1"),
+        "the line says how to answer:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("/approve req-1 in `agent run -i` (+1 more)"),
+        "the line says how to approve, with the remaining count:\n{stdout}"
+    );
+    assert!(
+        mock_server
+            .snapshot()
+            .agent_access_calls
+            .contains(&format!("GET /api/agent/{task_id}/access")),
+        "the CLI must read the access view it summarizes"
+    );
+
+    // Nothing pending: the line disappears instead of reporting zeros.
+    mock_server.set_command_status_response(
+        task_id,
+        serde_json::json!({"taskId": task_id, "status": "running", "statusCode": 200}),
+    );
+    mock_server.set_agent_access_view(
+        task_id,
+        serde_json::json!({"taskId": task_id, "state": "idle", "pending": [], "grants": []}),
+    );
+    let idle = run_command(ctx, &["agent", "status", task_id]);
+    assert!(
+        !idle.stdout.contains("waiting for you"),
+        "an idle run must not show a waiting line:\n{}",
+        idle.stdout
+    );
+}
+
+// ---------------------------------------------------------------------------
 // config family (local config.json + server-side /api/config REST)
 // ---------------------------------------------------------------------------
 

@@ -307,7 +307,7 @@ const TIPS_AGENT: &[Tip] = &[
         text: "Use `agent status` and `agent result` to poll async agent tasks",
     },
     Tip {
-        text: "A running agent can ask you a question: `agent status <id>` shows `pendingQuestion`; answer it with `agent answer <id> --question-id <qid> \"<text>\"` (in `agent run -i`, use `/answer <text>`)",
+        text: "A running agent can park on you: `agent status <id>` prints one `waiting for you` line for its question (`pendingQuestion`) and pending approvals; answer with `agent answer <id> --question-id <qid> \"<text>\"` (in `agent run -i`, `/answer <text>`) and approve with `/approve <request-id>`",
     },
     Tip {
         text: "Use `agent run --wait --wait-timeout <seconds>` to block for a result — long browsing tasks may need more than the 600s default",
