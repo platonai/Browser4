@@ -26827,11 +26827,31 @@ async fn handle_code_command(
         }
     }
 
+    // --- Resolve --script-file for code shell ---
+    if command == "code-shell" {
+        let script_file = tool_params
+            .get("scriptFile")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        if let Some(fp) = script_file {
+            if tool_params.get("script").is_some() {
+                return Err("--script and --script-file are mutually exclusive: pass the script inline or from a file".to_string());
+            }
+            let content = std::fs::read_to_string(&fp)
+                .map_err(|e| format!("Failed to read script file '{}': {e}", fp))?;
+            if let Value::Object(ref mut m) = tool_params {
+                m.insert("script".to_string(), json!(content));
+                m.remove("scriptFile");
+            }
+        }
+    }
+
     // --- Strip CLI-only flags before sending to server ---
     if let Value::Object(ref mut m) = tool_params {
         m.remove("stdin");
         m.remove("file");
         m.remove("base64");
+        m.remove("scriptFile");
     }
 
     // --- Call the server directly (no session required) ---

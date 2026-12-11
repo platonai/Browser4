@@ -6273,16 +6273,29 @@ pub fn all_commands() -> Vec<CommandDef> {
                 OptionDef { name: "timeout", description: "Timeout in seconds (default: 120)", is_bool: false, short: None },
                 OptionDef { name: "cwd", description: "Working directory for the command", is_bool: false, short: None },
                 OptionDef { name: "stdin", description: "Read command from stdin (for complex multi-line commands)", is_bool: true, short: None },
+                OptionDef { name: "script", description: "Inline script source to write to a file and run as a whole. Use instead of the command argument for multi-line or large scripts: no command-line length limit, and Windows no longer runs only the first line. Mutually exclusive with the command argument", is_bool: false, short: None },
+                OptionDef { name: "script-file", description: "Read the script source from a local file into --script (recommended on Windows to avoid quoting)", is_bool: false, short: None },
+                OptionDef { name: "script-path", description: "Workspace path to write the script to (default: .b4scratch/shell-<id>.<sh|cmd>). The extension selects the interpreter", is_bool: false, short: None },
+                OptionDef { name: "interpreter", description: "Interpreter command prefix for --script (e.g. 'python' or 'pwsh -NoProfile -File'); default derives from the file extension", is_bool: false, short: None },
             ],
             e2e_coverage: E2eCoverage::Tested, // coding tool family mock scenario
             tool_name_fn: |_| "coding_shell".to_string(),
             tool_params_fn: |args| {
+                let mut p = json!({});
                 let command = get_str(args, "command").unwrap_or_default();
-                let mut p = json!({ "command": command });
+                // An absent positional must not arrive as `command: ""` next to `script`:
+                // the backend treats the two parameters as mutually exclusive.
+                if !command.is_empty() {
+                    p["command"] = json!(command);
+                }
                 if let Some(t) = get_opt_str(args, "timeout") {
                     if let Ok(n) = t.parse::<i64>() { p["timeoutSeconds"] = json!(n); }
                 }
                 if let Some(wd) = get_opt_str(args, "cwd") { p["workingDir"] = json!(wd); }
+                if let Some(script) = get_opt_str(args, "script") { p["script"] = json!(script); }
+                if let Some(path) = get_opt_str(args, "script-path") { p["scriptPath"] = json!(path); }
+                if let Some(interpreter) = get_opt_str(args, "interpreter") { p["interpreter"] = json!(interpreter); }
+                if let Some(file) = get_opt_str(args, "script-file") { p["scriptFile"] = json!(file); }
                 if get_bool(args, "stdin").unwrap_or(false) { p["stdin"] = json!(true); }
                 p
             },
@@ -12327,6 +12340,61 @@ mod tests {
         assert!(params.get("path").is_none());
         assert!(params.get("filePattern").is_none());
         assert!(params.get("ignoreCase").is_none());
+    }
+
+    // =========================================================================
+    // code-shell command — tool name and params
+    // =========================================================================
+
+    #[test]
+    fn test_code_shell_command_params() {
+        let map = commands_map();
+        let cmd = map.get("code-shell").unwrap();
+        assert_eq!((cmd.tool_name_fn)(&HashMap::new()), "coding_shell");
+
+        let mut args = HashMap::new();
+        args.insert("command".to_string(), json!("echo hi"));
+        args.insert("timeout".to_string(), json!("30"));
+        args.insert("cwd".to_string(), json!("src"));
+
+        let params = (cmd.tool_params_fn)(&args);
+        assert_eq!(params["command"], "echo hi");
+        assert_eq!(params["timeoutSeconds"], json!(30));
+        assert_eq!(params["workingDir"], "src");
+        assert!(params.get("script").is_none());
+    }
+
+    #[test]
+    fn test_code_shell_script_params() {
+        let map = commands_map();
+        let cmd = map.get("code-shell").unwrap();
+
+        let mut args = HashMap::new();
+        // The positional is absent; an empty `command` must not reach the backend next to
+        // `script`, because the two parameters are mutually exclusive there.
+        args.insert("script".to_string(), json!("echo AAA\necho BBB"));
+        args.insert("script-path".to_string(), json!(".b4scratch/job.sh"));
+        args.insert("interpreter".to_string(), json!("sh"));
+
+        let params = (cmd.tool_params_fn)(&args);
+        assert_eq!(params["script"], "echo AAA\necho BBB");
+        assert_eq!(params["scriptPath"], ".b4scratch/job.sh");
+        assert_eq!(params["interpreter"], "sh");
+        assert!(params.get("command").is_none(), "absent command must stay absent");
+        assert!(params.get("scriptFile").is_none());
+    }
+
+    #[test]
+    fn test_code_shell_script_file_is_cli_only() {
+        let map = commands_map();
+        let cmd = map.get("code-shell").unwrap();
+
+        let mut args = HashMap::new();
+        args.insert("script-file".to_string(), json!("job.py"));
+
+        let params = (cmd.tool_params_fn)(&args);
+        assert_eq!(params["scriptFile"], "job.py");
+        assert!(params.get("script").is_none(), "the content is resolved by the CLI");
     }
 
     // =========================================================================
