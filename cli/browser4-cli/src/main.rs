@@ -74,6 +74,7 @@ use http::{
     clear_all_crawls, clear_crawls, close_swarm_session, crawl_request_timeout,
     get_command_result, get_command_status, get_crawl_result, get_crawl_status,
     get_swarm_batch_status, get_swarm_result, get_swarm_status, is_stale_session_error, make_client,
+    post_command_answer,
     resume_crawl, submit_crawl, submit_plain_command,
     submit_plain_command_with_options, submit_swarm_payload,
     submit_swarm_query, CallToolResult,
@@ -17635,6 +17636,11 @@ async fn handle_agent_run(
             })
             .unwrap_or(600);
         let timeout = std::time::Duration::from_secs(wait_timeout_secs);
+        // `--wait` is poll-only, so a run blocked in `system.askUser` would look like a slow
+        // model. Announce each question once (a run may ask several over its life) and keep
+        // waiting: the answer may come from another operator surface, and stalling the wait
+        // on a prompt this side cannot receive would hide the completion.
+        let mut announced_question: Option<String> = None;
         loop {
             if start.elapsed() > timeout {
                 // The task is still alive server-side; keep it in the local
@@ -17651,6 +17657,29 @@ async fn handle_agent_run(
             let status = get_command_status(client, base_url, &task_id).await?;
             let parsed: Value =
                 serde_json::from_str(&status).unwrap_or(Value::String(status.clone()));
+            // A run waiting on `system.askUser` still reports `running`; without this the
+            // operator sees a silent wait and does not know an answer is expected.
+            match parsed.get("pendingQuestion").and_then(|v| v.as_object()) {
+                Some(question) => {
+                    let question_id = question
+                        .get("questionId")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if announced_question.as_deref() != Some(question_id) {
+                        let text = question.get("question").and_then(|v| v.as_str()).unwrap_or("");
+                        cli_println!(
+                            "Agent is waiting for an answer (question {}): {}",
+                            question_id, text
+                        );
+                        cli_println!(
+                            "  Answer with: agent answer {} --question-id {} \"<text>\"",
+                            task_id, question_id
+                        );
+                        announced_question = Some(question_id.to_string());
+                    }
+                }
+                None => announced_question = None,
+            }
             let process_state = parsed
                 .get("processState")
                 .and_then(|v| v.as_str())
@@ -18129,6 +18158,21 @@ async fn handle_agent_status(
             "No agent task found with id '{}'. Run `agent list` to see tracked tasks.",
             id
         ));
+    }
+
+    // A task blocked in `system.askUser` still reports `running`: name the question and
+    // the command that answers it, instead of leaving a `running` line that reads as slow.
+    if let Some(question) = parsed.as_ref().and_then(|v| v.get("pendingQuestion")) {
+        let question_id = question
+            .get("questionId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let text = question.get("question").and_then(|v| v.as_str()).unwrap_or("");
+        cli_println!("⏸ waiting for an answer ({}): {}", question_id, text);
+        cli_println!(
+            "  answer with: agent answer {} --question-id {} \"<text>\"",
+            id, question_id
+        );
     }
 
     cli_println!("{}", result);
@@ -18639,6 +18683,73 @@ async fn handle_agent_list(
 ///
 /// Calls `POST /api/commands/{id}/cancel`; the backend interrupts the agent
 /// loop and marks the task failed with reason "Task cancelled".
+/// Deliver an answer to the question a running agent task is waiting on
+/// (`system.askUser`) through `POST /api/commands/{id}/answer`.
+///
+/// The reply distinguishes "the live question received it" (`answered=true`) from the
+/// normal race where the question expired or was answered meanwhile (`answered=false` plus
+/// `reason`): both are reported, but only the former is a successful delivery, so a
+/// supervisor script can tell "the operator answered" from "nobody is waiting any more".
+async fn handle_agent_answer(
+    client: &Client,
+    base_url: &str,
+    tool_params: &Value,
+) -> Result<(), String> {
+    let id = tool_params
+        .get("id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Task ID is required (e.g. `agent answer <task-id> <text>`).".to_string())?;
+    let text = tool_params
+        .get("text")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if text.is_empty() {
+        return Err(
+            "Answer text is required (e.g. `agent answer <task-id> Shanghai`).".to_string(),
+        );
+    }
+    let question_id = tool_params.get("questionId").and_then(|v| v.as_str());
+
+    let response = post_command_answer(client, base_url, id, text, question_id).await?;
+    if !response.is_success() {
+        let parsed: Value = serde_json::from_str(&response.body).unwrap_or(Value::Null);
+        let reason = parsed
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| response.body.trim());
+        return Err(format!(
+            "Failed to answer agent task {} (HTTP {}): {}",
+            id, response.status, reason
+        ));
+    }
+
+    let parsed: Value = serde_json::from_str(&response.body).unwrap_or(Value::Null);
+    let answered = parsed.get("answered").and_then(|v| v.as_bool()).unwrap_or(false);
+    let reached = parsed.get("questionId").and_then(|v| v.as_str());
+    let reason = parsed.get("reason").and_then(|v| v.as_str()).unwrap_or("");
+    if answered {
+        match reached {
+            Some(question_id) => {
+                cli_println!("✅ Answer delivered to agent task {} (question {}).", id, question_id)
+            }
+            None => cli_println!("✅ Answer delivered to agent task {}.", id),
+        }
+    } else {
+        cli_println!("⚠ Agent task {} did not receive the answer: {}", id, reason);
+    }
+    json_field("answered", json!(answered));
+    json_field("task_id", json!(id));
+    if let Some(question_id) = reached {
+        json_field("question_id", json!(question_id));
+    }
+    if !reason.is_empty() {
+        json_field("reason", json!(reason));
+    }
+    Ok(())
+}
 async fn handle_agent_cancel(
     client: &Client,
     base_url: &str,
@@ -35600,6 +35711,7 @@ fn preferred_spaced_command_form(command: &str) -> Option<&'static str> {
         "auth-check" => Some("auth check"),
         "agent-run" => Some("agent run"),
         "agent-status" => Some("agent status"),
+        "agent-answer" => Some("agent answer"),
         "agent-supervise" => Some("agent supervise"),
         "agent-trace" => Some("agent trace"),
         "agent-result" => Some("agent result"),
@@ -38698,6 +38810,9 @@ async fn run(
         }
         "agent-status" => {
             handle_agent_status(&client, &base_url, &tool_params).await?;
+        }
+        "agent-answer" => {
+            handle_agent_answer(&client, &base_url, &tool_params).await?;
         }
         "agent-supervise" => {
             handle_agent_supervise(&client, &base_url, &tool_params).await?;

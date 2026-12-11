@@ -333,7 +333,7 @@ command, option and platform note. This table is the day-to-day subset.
 | Keyboard & mouse | `keydown`, `keyup`, `mousemove`, `mousedown`, `mouseup`, `mousewheel`, `scroll` |
 | Inspection & extraction | `get`, `eval`, `console`, `cdp`, `screenshot`, `pdf`, `htmlsnapshot`, `generate locator`, `resize`, `dialog accept`, `dialog dismiss` |
 | Tabs & storage | `tab list`, `tab new`, `tab close`, `tab select`, `state save`, `state load`, `cookie`, `localstorage`, `sessionstorage`, `webdb` |
-| AI (needs an LLM key) | `extract`, `summarize`, `chat`, `chat result`, `agent run`, `agent status`, `agent result`, `agent list` |
+| AI (needs an LLM key) | `extract`, `summarize`, `chat`, `chat result`, `agent run`, `agent status`, `agent answer`, `agent result`, `agent list` |
 | Automation at scale | `loop`, `swarm`, `crawl`, `webminer` |
 | Network | `network requests`, `network request`, `network har`, `network route`, `network unroute` |
 | Plugins, tools & skills | `plugin`, `tool list`, `tool call`, `skills`, `skill-*` |

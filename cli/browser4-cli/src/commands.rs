@@ -4604,6 +4604,35 @@ pub fn all_commands() -> Vec<CommandDef> {
             },
         },
         CommandDef {
+            name: "agent-answer",
+            description: "Answer the question a running agent task is waiting on (see agent status `pendingQuestion`)",
+            category: Category::Agent,
+            hidden: false,
+            batch_supported: false,
+            args: &[
+                ArgDef { name: "id", description: "Task ID returned by agent run", optional: false },
+                ArgDef { name: "text", description: "The answer; must be one of the question's options when it is a choice question", optional: false },
+            ],
+            options: &[
+                OptionDef { name: "question-id", description: "The question being answered (`pendingQuestion.questionId`); when supplied it must match the live question, so a late answer cannot land on a newer one", is_bool: false, short: None },
+                OptionDef { name: "json", description: "Print the server's {taskId, answered, questionId, reason} reply instead of a status line", is_bool: true, short: None },
+            ],
+            // REST direct (`POST /api/commands/{id}/answer`), like agent-cancel: answering
+            // must work from a plain CLI/supervisor without an MCP session in the loop.
+            e2e_coverage: E2eCoverage::Tested,
+            tool_name_fn: |_| String::new(),
+            tool_params_fn: |args| {
+                let mut p = json!({
+                    "id": get_str(args, "id").unwrap_or_default(),
+                    "text": get_str(args, "text").unwrap_or_default(),
+                });
+                if let Some(v) = get_opt_str(args, "question-id") {
+                    p["questionId"] = json!(v);
+                }
+                p
+            },
+        },
+        CommandDef {
             name: "agent-supervise",
             description: "Supervise an agent task: progress vs file changes, gate and verify verdicts, repair rounds and pending approvals in one view",
             category: Category::Agent,

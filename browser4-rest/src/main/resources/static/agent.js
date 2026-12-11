@@ -198,6 +198,13 @@ const boot = () => {
       'step.auth.action': '一次受保护的操作',
       'step.auth.requested': '需要你批准',
       'step.auth.denied_prefix': '被拒绝：',
+      'step.question.title': '需要你回答',
+      'step.question.placeholder': '输入回答…',
+      'step.question.placeholder_choice': '选择上面的选项',
+      'step.question.send': '回答',
+      'step.question.answered': '已回答：{answer}',
+      'step.question.expired': '未回答：{reason}',
+      'step.question.not_delivered': '未送达：{reason}',
       'section.findings': '发现',
       'section.fields': '字段',
       'section.files': '文件',
@@ -641,6 +648,13 @@ const boot = () => {
       'step.auth.action': 'a protected operation',
       'step.auth.requested': 'Needs your approval',
       'step.auth.denied_prefix': 'Denied: ',
+      'step.question.title': 'Waiting for your answer',
+      'step.question.placeholder': 'Type an answer…',
+      'step.question.placeholder_choice': 'Choose one of the options above',
+      'step.question.send': 'Answer',
+      'step.question.answered': 'Answered: {answer}',
+      'step.question.expired': 'Not answered: {reason}',
+      'step.question.not_delivered': 'Not delivered: {reason}',
       'section.findings': 'Findings',
       'section.fields': 'Fields',
       'section.files': 'Files',
@@ -1067,6 +1081,7 @@ const boot = () => {
     'verify.verdict', 'gate.evaluated', 'repair.round', 'repair.exhausted',
     'finish.repair', 'finish.amend', 'nudge', 'isolation.merge',
     'access.requested', 'access.resolved',
+    'question.asked', 'question.answered', 'question.expired',
     'goal.pinned', 'plan.update', 'goal.changed',
     'browser.channel.selected',
   ];
@@ -1176,6 +1191,8 @@ const boot = () => {
     currentGroup: null,
     /** The outcome word of the result on screen (`done` / `failed` / `cancelled`), for late re-renders. */
     resultWord: 'done',
+    /** Live answer cards, keyed by questionId: `question.answered`/`expired` disables them. */
+    questionCards: new Map(),
     /** Which task the rendered result belongs to, so its heading names that task even while
         the live run keeps its own title (see [titleStateFor]). */
     resultTaskId: null,
@@ -1965,6 +1982,7 @@ const boot = () => {
   const resultPath = () => '/api/commands/' + enc(state.taskId) + '/result?sessionId=' + enc(state.session);
   const statsPath = () => '/api/commands/' + enc(state.taskId) + '/stats?sessionId=' + enc(state.session);
   const inputPath = () => '/api/commands/' + enc(state.taskId) + '/input';
+  const answerPath = () => '/api/commands/' + enc(state.taskId) + '/answer';
   const cancelPath = () => '/api/commands/' + enc(state.taskId) + '/cancel';
   const eventsPath = (after) => '/api/commands/' + enc(state.taskId) + '/events?after=' + after +
     '&limit=200&sessionId=' + enc(state.session);
@@ -2355,6 +2373,106 @@ const boot = () => {
     addRow({ icon: '🔐', title: t('step.auth.requested'), detail: text, cls: 'bad', timeMs: ev.epochMillis });
   }
 
+  /**
+   * A `system.askUser` question: a card the operator can answer in place.
+   *
+   * The status word stays `running` while the agent waits, so this card is the only thing
+   * on the page that says the run is blocked on the operator. The answer goes straight to
+   * `POST /api/commands/{id}/answer`, not through the composer: a steer would be delivered
+   * after the blocking tool returns, which is exactly too late.
+   */
+  function renderQuestion(ev) {
+    const detail = ev.detail || {};
+    const questionId = detail.questionId || '';
+    // The status envelope can seed the card before the replay reaches `question.asked`
+    // (a compacted log), and the replay itself may reach it twice: one card per question.
+    if (questionId && state.questionCards.has(questionId)) return;
+    const question = detail.question || ev.text || '';
+    const options = Array.isArray(detail.options) ? detail.options : [];
+    const allowFreeText = detail.allowFreeText !== false;
+    const parts = addRow({
+      icon: '❓',
+      title: t('step.question.title'),
+      detail: shorten(question, 600),
+      cls: 'bad',
+      timeMs: ev.epochMillis,
+    });
+    const card = el('div', 'question-card');
+    const status = el('div', 'question-status');
+    const buttons = [];
+    const input = el('input', 'question-input');
+    input.type = 'text';
+    input.placeholder = allowFreeText
+      ? t('step.question.placeholder')
+      : t('step.question.placeholder_choice');
+    if (!allowFreeText) input.style.display = 'none';
+
+    const submit = async (answer) => {
+      const text = (answer != null ? answer : input.value).trim();
+      if (!text) return;
+      try {
+        const reply = await apiJson(answerPath(), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ questionId, text }),
+        }, 20000);
+        if (reply && reply.answered) {
+          status.textContent = '';
+        } else {
+          status.textContent = t('step.question.not_delivered', {
+            reason: (reply && reply.reason) || '',
+          });
+        }
+      } catch (error) {
+        status.textContent = t('step.question.not_delivered', { reason: friendlyError(error) });
+      }
+    };
+
+    if (options.length) {
+      const choices = el('div', 'question-options');
+      options.forEach((option) => {
+        const choice = el('button', 'btn question-option', option);
+        choice.addEventListener('click', () => { void submit(option); });
+        buttons.push(choice);
+        choices.appendChild(choice);
+      });
+      card.appendChild(choices);
+    }
+
+    const entry = el('div', 'question-entry');
+    entry.appendChild(input);
+    const send = el('button', 'btn primary', t('step.question.send'));
+    send.addEventListener('click', () => { void submit(); });
+    buttons.push(send);
+    entry.appendChild(send);
+    if (!allowFreeText) entry.style.display = 'none';
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        void submit();
+      }
+    });
+    card.appendChild(entry);
+    card.appendChild(status);
+    parts.content.appendChild(card);
+    if (questionId) state.questionCards.set(questionId, { card, input, buttons, status });
+  }
+
+  /** Disable the answer card once its question was answered or expired. */
+  function resolveQuestionCard(ev, answered) {
+    const detail = ev.detail || {};
+    const questionId = detail.questionId || '';
+    const card = state.questionCards.get(questionId);
+    if (!card) return;
+    state.questionCards.delete(questionId);
+    card.card.classList.add('resolved');
+    card.input.disabled = true;
+    card.buttons.forEach((button) => { button.disabled = true; });
+    card.status.textContent = answered
+      ? t('step.question.answered', { answer: detail.answer || '' })
+      : t('step.question.expired', { reason: detail.reason || '' });
+  }
+
   function renderGoal(ev) {
     const detail = ev.detail || {};
     const text = detail.text || ev.text || '';
@@ -2459,6 +2577,9 @@ const boot = () => {
     else if (type === 'task.titled') setTaskTitle(ev.text);
     else if (type === 'steer' || type === 'follow_up' || type === 'steering.undelivered' || type === 'follow_up.undelivered') renderSteer(ev);
     else if (type === 'access.requested') renderAccess(ev);
+    else if (type === 'question.asked') renderQuestion(ev);
+    else if (type === 'question.answered') resolveQuestionCard(ev, true);
+    else if (type === 'question.expired') resolveQuestionCard(ev, false);
     else if (type === 'goal.pinned') renderGoal(ev);
     else if (type === 'plan.update') renderPlan(ev);
     else if (type === 'run.usage') renderUsage(ev);
@@ -3419,6 +3540,7 @@ const boot = () => {
     state.lastSeq = 0;
     state.seen.clear();
     state.toolRows.clear();
+    state.questionCards.clear();
     state.startedAt = null;
     state.lastEventAt = null;
     state.stats = null;
@@ -3488,6 +3610,16 @@ const boot = () => {
       const status = await apiJson(statusPath(), {}, 10000);
       if (status && status.startedTime) state.startedAt = Date.parse(status.startedTime) || Date.now();
       if (status && status.title) setTaskTitle(status.title);
+      // A task restored while it is blocked on `system.askUser`: the replayed steps normally
+      // carry the card, but a compacted log would hide it, so the status field seeds it.
+      const pending = status && status.pendingQuestion;
+      if (pending && pending.questionId) {
+        renderQuestion({
+          type: 'question.asked',
+          detail: pending,
+          epochMillis: Date.parse(pending.askedAt) || Date.now(),
+        });
+      }
       // An already-finished task is a replay, not a run that ends while we watch it: the
       // outcome is reported quietly (no "任务完成" toast) when the replayed log completes.
       if (status && status.isDone) state.replayingFinished = true;

@@ -81,6 +81,37 @@ reader fell behind). `--json` returns the same facts as one object.
 > `GET /api/agent/{id}/access`. An MCP-only client reaches the same facts through
 > `command.events` / `command.stats` / `command.input` / `command.goal`; there is no
 > CLI-only magic here.
+
+### When the run asks a question: `system.askUser` → `agent answer`
+
+A run may need something only the operator knows (a missing choice, which of several
+matches, where a credential should go). Instead of guessing it calls `system.askUser` and
+**blocks** inside the tool. The status word stays `running` — waiting is not a lifecycle
+state — and the status envelope carries the live question as `pendingQuestion`
+(`questionId`, `question`, `options`, `allowFreeText`, `askedAt`, `expiresAt`).
+`agent status`, `agent run --wait`, `agent run --follow`, `agent supervise` and the
+interactive session all say so explicitly instead of looking like a slow model.
+
+```bash
+browser4-cli agent status <task-id>                    # note pendingQuestion.questionId
+browser4-cli agent answer <task-id> --question-id <qid> "Shanghai"
+
+# interactive (`agent run -i`): plain lines still steer; answer with a slash command
+/answer Shanghai
+```
+
+`--question-id` is what keeps a late answer off whatever the agent asks next: a mismatch
+is refused (`409`) instead of delivered. The same channel exists outside the CLI — the web
+console renders the question as an in-place card (`?task=` restores it with the run), and
+MCP clients call `command.answer`. Answers are plain data and grant no capability; file,
+network and shell access still go through `access` / `approve`.
+
+An unanswered question is **not** a task failure. After `timeoutSeconds` (default 300 s,
+`browser4.agent.askUser.defaultTimeoutSeconds`) the tool returns `not answered: timeout`;
+if the task ends first it returns `not answered: task cancelled`. The model gets that as an
+ordinary tool result and keeps going (`browser4.agent.askUser.enabled=false` disables the
+tool). Only one question may be pending per task; a second `askUser` is rejected rather
+than queued.
 ### The full audit trail: `agent trace`
 
 The step log is a **summary** — bounded, previewed, safe to follow live. `agent trace <task-id>`

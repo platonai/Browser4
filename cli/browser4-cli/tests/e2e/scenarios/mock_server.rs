@@ -8438,6 +8438,53 @@ pub(super) fn test_agent_cancel_command(ctx: &mut E2ECtx) {
 }
 
 // ---------------------------------------------------------------------------
+// agent-answer (POST /api/commands/{id}/answer) — the system.askUser channel
+// ---------------------------------------------------------------------------
+
+pub(super) fn test_agent_answer_command(ctx: &mut E2ECtx) {
+    reset_cli_artifacts(ctx);
+
+    let mock_server = MockBrowser4Server::start();
+    ctx.browser4_base_url = mock_server.base_url();
+
+    // `--question-id` is what keeps a late answer off the next question.
+    let answered = run_command(
+        ctx,
+        &[
+            "agent",
+            "answer",
+            "agent-task-1",
+            "Shanghai",
+            "--question-id",
+            "q-7f3c9a",
+        ],
+    );
+    assert!(
+        answered.stdout.contains("Answer delivered to agent task agent-task-1"),
+        "Expected an answer confirmation in:\n{}",
+        answered.stdout
+    );
+
+    let snapshot = mock_server.snapshot();
+    assert_eq!(
+        snapshot.agent_answer_calls,
+        vec![(
+            "agent-task-1".to_string(),
+            "Shanghai".to_string(),
+            Some("q-7f3c9a".to_string()),
+        )],
+        "Expected the answer, question id and task id to reach /answer"
+    );
+
+    // Missing answer text is a hard CLI error before any HTTP request.
+    run_command_expecting_failure(
+        ctx,
+        &["agent", "answer", "agent-task-1"],
+        "Missing required argument",
+    );
+}
+
+// ---------------------------------------------------------------------------
 // config family (local config.json + server-side /api/config REST)
 // ---------------------------------------------------------------------------
 

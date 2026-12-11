@@ -1326,6 +1326,33 @@ pub async fn post_command_goal(
     .await
 }
 
+/// Answer the question a running task is waiting on (`system.askUser`):
+/// `POST /api/commands/{id}/answer`.
+///
+/// `question_id` is optional but recommended: when supplied, the backend refuses the
+/// answer (`409`) if it no longer names the live question, so a late answer cannot land
+/// on whatever the agent asks next.
+pub async fn post_command_answer(
+    client: &Client,
+    base_url: &str,
+    task_id: &str,
+    text: &str,
+    question_id: Option<&str>,
+) -> Result<RestResponse, String> {
+    let url = build_endpoint_url(base_url, &format!("/api/commands/{task_id}/answer"));
+    let mut body = serde_json::json!({ "text": text, "source": "cli" });
+    if let Some(question_id) = question_id.map(str::trim).filter(|value| !value.is_empty()) {
+        body["questionId"] = serde_json::Value::String(question_id.to_string());
+    }
+    send_rest_response(
+        client
+            .post(url)
+            .json(&body)
+            .timeout(std::time::Duration::from_secs(30)),
+    )
+    .await
+}
+
 /// Queue a user message for a running agent task:
 /// `POST /api/commands/{id}/input`.
 ///

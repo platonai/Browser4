@@ -97,6 +97,7 @@ pub fn public_command_name(name: &str) -> &str {
         "auth-check" => "auth check",
         "agent-run" => "agent run",
         "agent-status" => "agent status",
+        "agent-answer" => "agent answer",
         "agent-result" => "agent result",
         "agent-list" => "agent list",
         "agent-channels" => "agent channels",
@@ -2680,9 +2681,47 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
     if cmd.name == "agent-status" {
         lines.push("Notes:".to_string());
         lines.push("  - Accepts the task ID returned by `agent run`.".to_string());
+        lines.push(
+            "  - A task blocked in `system.askUser` is still `running`: `pendingQuestion` carries"
+                .to_string(),
+        );
+        lines.push(
+            "    the question, its options and its deadline; answer it with `agent answer`."
+                .to_string(),
+        );
         lines.push(String::new());
         lines.push("Examples:".to_string());
         lines.push("  browser4-cli agent status agent-task-1".to_string());
+    }
+
+    if cmd.name == "agent-answer" {
+        lines.push("Notes:".to_string());
+        lines.push(
+            "  - Answers the question `agent status` reports as `pendingQuestion`."
+                .to_string(),
+        );
+        lines.push(
+            "  - Pass `--question-id` (the `questionId` from the status): a late answer is then"
+                .to_string(),
+        );
+        lines.push(
+            "    refused instead of landing on whatever the agent asks next."
+                .to_string(),
+        );
+        lines.push(
+            "  - The answer is plain text and grants no capability; a run waiting for one is not"
+                .to_string(),
+        );
+        lines.push(
+            "    failed when nobody answers — it reports `not answered: timeout` and continues."
+                .to_string(),
+        );
+        lines.push(String::new());
+        lines.push("Examples:".to_string());
+        lines.push(
+            "  browser4-cli agent answer agent-task-1 --question-id q-7f3c9a Shanghai"
+                .to_string(),
+        );
     }
 
     if cmd.name == "agent-supervise" {

@@ -39,6 +39,11 @@
 拒绝**不会**让任务失败：一次被拒的步骤只是该步骤失败，终态仍由 `system.taskComplete` 决定
 （`PermissionAudit` 的 KDoc 与加固计划 §8 决策 1 同口径）。
 
+`system.askUser` 的答案**不是授权**：它只作为普通 tool result（`answered: <text>`）回灌模型，
+不经过 `Authorizer`、不签发 capability、也不写进 `operatorGrants`。需要放宽权限仍只能走
+`coding.requestAccess` + `/approve`；把"回答一个问题"和"批准一次访问"混为一谈，会让一次
+普通问答变成静默提权。
+
 ---
 
 ## 2. 对象模型

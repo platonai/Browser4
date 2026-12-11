@@ -1213,6 +1213,21 @@ browser.channel.ego-lite.post-launch.webrtc.policy=disable_non_proxied_udp
   BROWSER4_SERVER_OPTS="-Dbrowser4.agent.title.enabled=false" browser4-cli open
   ```
 
+* **`browser4.agent.askUser.enabled`** *(default: `true`)*
+  Let a running task ask the operator a question with
+  `system.askUser(question, options?, allowFreeText?, timeoutSeconds?)` and **block** until it is
+  answered. The CLI (`agent answer`, `/answer` in `-i`), the web console's question card and MCP
+  clients (`command.answer`) all deliver the answer. The status word stays `running`; the question
+  is exposed as `pendingQuestion` (`questionId`, `question`, `options`, `allowFreeText`, `expiresAt`)
+  on `GET /api/commands/{id}/status`, so `agent status` / `agent supervise` can say the run is
+  waiting for a human instead of looking slow. An unanswered question is **not** a task failure:
+  the tool returns `not answered: timeout` / `not answered: task cancelled` as an ordinary tool
+  result. Only one question may be pending per task; a second one is rejected. Set `false` to keep
+  the tool defined but answer `rejected: askUser is disabled`.
+
+* **`browser4.agent.askUser.defaultTimeoutSeconds`** *(default: `300`)*
+  How long an unanswered question waits before the tool returns `not answered: timeout`.
+
 * **`browser4.agent.channelSelection.enabled`** *(default: `true`)*
   Make every browsing agent task choose the browser channel it drives before it drives anything.
   Before the first model round the backend runs `browser4-cli discover` and puts the listing into

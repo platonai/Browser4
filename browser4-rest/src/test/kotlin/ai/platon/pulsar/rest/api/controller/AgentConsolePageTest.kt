@@ -74,6 +74,7 @@ class AgentConsolePageTest {
             "/events?after=",
             "/input",
             "/cancel",
+            "/answer",
             "/result?sessionId=",
             "/stats?sessionId=",
             "/status?sessionId=",
@@ -110,6 +111,31 @@ class AgentConsolePageTest {
         assertTrue(page.contains("aria-label=\"开始任务\""), "the arrow keeps a readable accessible name")
         assertFalse(page.contains("id=\"tips\""), "the rotating hint strip is gone")
         assertFalse(page.contains("id=\"submitHint\""), "the keyboard hint beside the arrow is gone")
+    }
+
+    @Test
+    @DisplayName("a system.askUser question is answered in place, and a restored run keeps its card")
+    fun consolePageAnswersQuestionInPlace() {
+        listOf("question.asked", "question.answered", "question.expired").forEach { type ->
+            assertTrue(page.contains(type), "the step stream publishes $type")
+        }
+        assertTrue(page.contains("function renderQuestion("), "the asked step renders a card")
+        assertTrue(
+            page.contains("function resolveQuestionCard("),
+            "the answered/expired steps must disable the card so a stale answer cannot be sent",
+        )
+        // The answer rides the command endpoint, carrying the question id: that is what stops a
+        // late answer from landing on the next question the agent asks.
+        assertTrue(page.contains("answerPath"), "the card posts to /api/commands/{id}/answer")
+        assertTrue(page.contains("questionId, text"), "the answer body names the question it targets")
+        // Answering must not be wired to the composer: a steer is delivered after the blocking
+        // tool returns, which is too late for the question that is waiting.
+        assertTrue(page.contains("async (answer) =>"), "the card submits its own answer")
+        // Reopening `?task=` replays the steps, so the pending card comes back with them; the
+        // status envelope also names it (`pendingQuestion`) for a view attached after the step.
+        assertTrue(page.contains("pendingQuestion"), "the status envelope names the pending question")
+        // The console can answer with operator input, so it must not be framed by another site.
+        assertTrue(html.contains("frame-ancestors 'none'"), "the console page refuses to be framed")
     }
 
     @Test

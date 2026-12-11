@@ -365,7 +365,7 @@ $env:DEEPSEEK_API_KEY = "sk-xxxxxxxxxxxxxxxxxxxxxxxx"
 | 键盘与鼠标 | `keydown`、`keyup`、`mousemove`、`mousedown`、`mouseup`、`mousewheel`、`scroll` |
 | 检查与提取 | `get`、`eval`、`console`、`cdp`、`screenshot`、`pdf`、`htmlsnapshot`、`generate locator`、`resize`、`dialog accept`、`dialog dismiss` |
 | 标签页与存储 | `tab list`、`tab new`、`tab close`、`tab select`、`state save`、`state load`、`cookie`、`localstorage`、`sessionstorage`、`webdb` |
-| AI（需要 LLM key） | `extract`、`summarize`、`chat`、`chat result`、`agent run`、`agent status`、`agent result`、`agent list` |
+| AI（需要 LLM key） | `extract`、`summarize`、`chat`、`chat result`、`agent run`、`agent status`、`agent answer`、`agent result`、`agent list` |
 | 规模化自动化 | `loop`、`swarm`、`crawl`、`webminer` |
 | 网络 | `network requests`、`network request`、`network har`、`network route`、`network unroute` |
 | 插件、工具与 skills | `plugin`、`tool list`、`tool call`、`skills`、`skill-*` |

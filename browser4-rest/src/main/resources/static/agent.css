@@ -1322,3 +1322,18 @@ pre.file-text {
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+/* A `system.askUser` question: an in-place answer card on the step that asked it. */
+.question-card { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }
+.question-card.resolved { opacity: .65; }
+.question-options, .question-entry { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.question-input {
+  flex: 1;
+  min-width: 180px;
+  padding: 6px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--panel3);
+  color: var(--text);
+  font: inherit;
+}
+.question-status { font-size: 12px; color: var(--muted); }
