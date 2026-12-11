@@ -4,6 +4,7 @@
 - 代码：`4.17.x`（`4.17.6-SNAPSHOT`）
 - 通道：moli 1.1.28（非 Chromium 内核，CDP 接入）
 - 关联材料：`docs-dev/copilot/moli-crawl-swarm-test-report-2026-12-10.md`（moli 实测报告）
+- 未验证项的补充计划：`docs-dev/copilot/moli-supplementary-test-plan-2026-12-11.md`
 
 > 目的：盘点系统中现有的浏览器测试资产，判断哪些可以用 moli 作为后端浏览器执行，给出分档清单、运行前提和推荐回归集。2026-12-10 已按 §5 接入最小回归集并回填实测结果（§6）。
 
@@ -76,12 +77,12 @@
 
 | 测试 | 待验证点 |
 |---|---|
-| `HtmlSnapshotScenariosE2ETest` | ✅ 1a/1b/1c/1e 通过：`html_snapshot_scrape`、X-SQL 读取、export、tab-new→select 回切均正常 |
+| `HtmlSnapshotScenariosE2ETest` | ✅ 1a/1b/1c/1e 通过（2026-12-11 全类复跑 39/39） | `html_snapshot_scrape`、X-SQL 读取、export、tab-new→select 回切、expires、live DOM 等全部通过 |
 | `StorageStateCookiePathE2ETest` | ✅ 4/4 通过：`/ec/dp` 深路径 cookie 只在该路径可见，根路径对照正常 |
 | `MCPToolControllerE2ETest` | ⚠️ 部分：upload / browser_snapshot / browser_take_screenshot 通过；`browser_tabs close` 与 frame 内 `click` 均已修复并通过（见 §6.2） |
 | `CommandControllerE2ETest` | 页面访问主体可用；headed 相关断言不可用 |
-| `InteractivePagesTest` | 鼠标/拖拽/焦点，`--layout` 坐标输入理论支持 |
-| `AccessibilityAndDragDropTest` | 同上 |
+| `InteractivePagesTest` | 静态 fixture 自检（`TestInfraCheck`，不启动浏览器）：索引元素 id/testid 一致、唯一 |
+| `AccessibilityAndDragDropTest` | 静态 fixture 自检（`TestInfraCheck`）+ 真实交互由 `MCPToolControllerE2ETest` 覆盖 |
 
 对应 real-world 场景：`form-filling`、`advanced-mouse-interaction`、`element-assertions-and-focus`、`iframes-and-popups`、`storage-state-management`、`network-observability`、`snapshot-mastery`、`tab-management`、`bot-stealth-check`。
 
@@ -102,12 +103,12 @@
 | real-world `backend-browser-footprint` | Chrome 进程/footprint 专属 |
 | real-world `amazon-cell-phone-60-pages` | 60 页并行采集 |
 | real-world `swarm-parallel-scraping` | 并行 swarm |
-| real-world `plugin-image-detection-download` | moli 默认不加载图片（需 `--resource`） |
-| real-world `plugin-media-video-detection` | moli 默认不加载视频（需 `--resource`） |
-| real-world `visual-screenshot-controls` 的 PDF 部分 | `Page.printToPDF` 未验证/大概率不支持 |
-| real-world `console-errors-and-cdp` | raw CDP 透传，moli domain 覆盖有限 |
-| real-world `device-and-network-emulation` | Emulation domain 覆盖不完整 |
-| real-world `file-upload-and-download` | 下载事件与文件输入域未验证，高风险 |
+| real-world `plugin-image-detection-download` | moli 默认不加载图片（需 `--resource`）；2026-12-11 已实测：开启 `--resource` 后图片正常加载（10×18），默认 0×0 |
+| real-world `plugin-media-video-detection` | moli 默认不加载视频（需 `--resource`）；实测 `audio.readyState=4` 但 `duration=null`，媒体解码是否真实发生仍不确定 |
+| real-world `visual-screenshot-controls` 的 PDF 部分 | ✅ 已实测：`Page.printToPDF` 生成 2 页、含 16 个 `/Font` 与 123 个文本操作（38KB），PDF 可用 |
+| real-world `console-errors-and-cdp` | ⚠️ 部分可用：`Console.messageAdded` / `Runtime.consoleAPICalled` 正常，raw CDP `Runtime.evaluate`、`Page.getFrameTree` 正常；**未捕获异常不可见**（moli 不派发 `Runtime.exceptionThrown`、`Log.entryAdded`，`Console.messageAdded` 也没有 `source=javascript` 条目），`errors` 只能看到 `console.error` |
+| real-world `device-and-network-emulation` | ✅ 实测通过：geo / offline / headers / media / device / timezone 均生效；`locale` 命令成功但 `navigator.language` 不变（且 `set` 未暴露该模式） |
+| real-world `file-upload-and-download` | upload 已通过；下载实测 `Browser.setDownloadBehavior` 生效、blob 文件落盘（`example.txt`，11B）；CLI `wait --download` 端到端未跑 |
 
 ### D 档：不启动浏览器、直接覆盖 moli 逻辑的单元测试（全部可跑）
 
@@ -200,7 +201,7 @@ real-world 侧可加：`crawl-link-options`、`crawl-sql-formats`、`x-sql-extra
 | `CrawlLinkDiscoveryTest` | ✅ 3/3 | d1/d2，4 页与 7 页两批，串行峰值 1 |
 | `SwarmCrawlFixtureTest` | ✅ 3/3（修复后） | 修复前 2/3 失败：`dom_base_uri(dom)` 实际返回了正确 url，但被空提取判定误判为 417；修复后 Chrome 通道 3/3 通过 |
 | `SwarmControllerE2ETest` | ✅ 5/5（修复后） | 修复前原始 URL 提交用例 417；修复后 Chrome 通道 5/5 通过 |
-| `HtmlSnapshotScenariosE2ETest` | ✅ 4/4 | 1a/1b/1c/1e |
+| `HtmlSnapshotScenariosE2ETest` | ✅ 39/39（2026-12-11 全类复跑） | 1a–1k、2a–2c、3a–3d、4a/4b、5a–5c、6a–6e、7a/7b、8a/8b、9a–9c、10a–10c 全部通过 |
 | `StorageStateCookiePathE2ETest` | ✅ 4/4 | cookie path 作用域 |
 | `MCPToolControllerE2ETest` | ✅ 3/3（修复后） | `testFormControlsAndExports`、`testMouseDialogAndTabCommands`（含 close 消失断言）与 `testFrameSwitchTools`（含 frame 内 click 断言）均通过 |
 
@@ -222,11 +223,56 @@ real-world 侧可加：`crawl-link-options`、`crawl-sql-formats`、`x-sql-extra
 - SQL 行结果：`rows=[{url=http://localhost:3913/generated/crawl/product/1.html}]` —— `dom_base_uri(dom)` **返回完全正确**。
 - 紧接着日志：`X-SQL extracted no data: every field is empty` → 417。即 417 与 DOM、baseURI、缓存、moli 均无关，是判定规则对 url-only 查询的误判。
 
+### 6.3 补充探针结果（2026-12-11）
+
+运行方式：直连 moli 1.1.28 的 CDP WebSocket（`moli serve --layout`，默认不加 `--resource`；G4 另跑一次加 `--resource`），fixture 由本地静态站点提供。结论分 `PASS` / `ENGINE-GAP` / `SILENT-NOOP` / `INCONCLUSIVE`。
+
+#### 6.3.1 CDP 能力矩阵
+
+| 能力 | 方法 | 结果 | 实测细节 |
+|---|---|---|---|
+| 页面树 | `Page.getFrameTree` | PASS | 返回主 frame；同源 iframe 可见（与 frame_switch 修复路径一致） |
+| 布局 | `Page.getLayoutMetrics` | PASS | 1920×1080 viewport，contentSize 正常 |
+| 截图 | `Page.captureScreenshot` | PASS | PNG 14 KB；带图片页面 14.5 KB |
+| PDF | `Page.printToPDF` | PASS | 文本页 38 KB、2 页、16 个 `/Font`、123 个文本操作 |
+| 版本 | `Browser.getVersion` | PASS | `Chrome/156.0.8078.74`、`moliVersion=1.1.28` |
+| 下载目录 | `Browser.setDownloadBehavior` | PASS | blob 下载落盘 `example.txt`（11 B） |
+| 多 tab | `Target.createTarget` / `closeTarget` | PASS | create 返回 targetId，close 返回 `success=true` |
+| JS 执行 | `Runtime.evaluate` / `callFunctionOn` / `getProperties` | PASS | `getProperties(window)` 924 项；frame realm 问题已由 `MoliCdpCommandPatch` 修复 |
+| 控制台 | `Console.enable` + `Console.messageAdded` | PASS | `console.log` / `console.error` 均带 url/line；产品 `console` 走该通道 |
+| 控制台（备用） | `Runtime.consoleAPICalled` | PASS | 事件齐全；`timestamp` 恒为 0（仅展示用途） |
+| 未捕获异常 | `Runtime.exceptionThrown` | **ENGINE-GAP** | 未派发（error.html 抛 `Fancy error!` 无事件） |
+| 日志 | `Log.enable` + `Log.entryAdded` | **ENGINE-GAP** | `Log.enable` 成功但无任何事件；未捕获异常也没有 `source=javascript` 的 `Console.messageAdded` |
+| 对话框 | `Page.javascriptDialogOpening` / `handleJavaScriptDialog` | PASS | confirm 事件带 type/message；accept 后页面状态为 `confirmResult=accepted` |
+| 网络请求 | `Network.requestWillBeSent` | PASS | 事件齐全；`request.initialPriority` 缺失（已由 `MoliCdpEventPatch` 补齐） |
+| 额外请求头 | `Network.setExtraHTTPHeaders` | PASS | `X-B4-Test` 出现在请求头 |
+| 离线 | `Network.emulateNetworkConditions` | PASS | 导航返回 `net::ERR_INTERNET_DISCONNECTED`，关闭后恢复 |
+| 地理位置 | `Emulation.setGeolocationOverride` | PASS | 页面读到 31.2304 / 121.4737 |
+| 媒体特性 | `Emulation.setEmulatedMedia` | PASS | `prefers-color-scheme: dark` → `true` |
+| 设备指标 | `Emulation.setDeviceMetricsOverride` | PASS | dpr=2；无 `width=device-width` 时布局宽 980、高 2121，与 Chrome 行为一致 |
+| 时区 | `Emulation.setTimezoneOverride` | PASS | `Intl` 返回 `Asia/Shanghai` |
+| 语言 | `Emulation.setLocaleOverride` | **SILENT-NOOP** | 命令成功但 `navigator.language` 仍为 `en-US`；CLI `set` 未暴露该模式，暂无产品影响 |
+| 图片 | `--resource` 开关 | PASS（配置相关） | 默认 `naturalWidth=0`；加 `--resource` 后 10×18，截图从 14.1 KB 增至 14.5 KB |
+| 音视频 | `--resource` 开关 | INCONCLUSIVE | 两种配置下 `readyState=4`、`duration=null`，无法确认是否真正解码 |
+| 悬停 | `Input.dispatchMouseEvent mouseMoved` | PASS | 交互 fixture：`hovered=true`，`hoverEnterCount=1` |
+| 拖拽 | `mousePressed` → `mousemove` → `mouseReleased` | PASS | `dragStarted=true`，`dragDropped=drag-source` |
+| 滚轮 | `Input.dispatchMouseEvent mouseWheel` | PASS | `scrollY=400`，页面收到 1 个 wheel 事件（deltaY=400） |
+| 焦点 | `HTMLElement.focus()`（经 frame realm 补丁） | PASS | `document.activeElement.id=fill-target` |
+
+#### 6.3.2 由此确认的引擎缺口
+
+| 缺口 | 影响 | 处理 |
+|---|---|---|
+| 未捕获页面异常不可见 | `errors`（= `console --min-level error`）只能看到 `console.error`，看不到紧挨着的未捕获 `Error`（场景 AC2 不成立） | 记录为 `ENGINE-GAP`；`Runtime.exceptionThrown`/`Log.entryAdded` 无法在 compat 层凭空合成，需 moli 上游实现；帮助文档与矩阵需注明 |
+| `Emulation.setLocaleOverride` 无效果 | 若未来 CLI 暴露 `set locale`，会得到“成功但没变”的静默结果 | 暂不暴露该模式；文档标注，等上游修复 |
+| 媒体解码状态不确定 | 图片检测可用，视频检测结论不可靠 | 默认按 `ENGINE-GAP` 处理，需 `--resource` 且人工确认 |
+| 无 headed / 扩展 | `open --headed` 仍是无窗口，扩展命令不可用 | 维持矩阵 C 档；文档写明“moli 仅 headless” |
+
 ---
 
 ## 7. 结论
 
 1. moli 可直接承接**采集类核心路径**：页面加载、JS 执行、X-SQL 提取、crawl 深度 0–2、后台任务；截图、cookie path、HTML snapshot、upload、多 tab 创建/切换也已实测通过。
-2. **并行、headed、扩展、图片/视频资源、raw CDP、Emulation** 六类能力是当前硬边界，相关测试不应迁到 moli。
+2. **真正的硬边界**是：并行（恒为 1）、headed（无窗口）、Chromium 扩展、未捕获页面异常事件（`Runtime.exceptionThrown`/`Log.entryAdded` 均缺失）。**已解除**：raw CDP 的常用域（`Runtime`/`Page`/`Network`/`Console`/`Target`）、Emulation 的 geo/offline/headers/media/device/timezone、`Page.printToPDF`、下载目录配置、图片资源（需 `--resource`）。剩余缺口见 §6.3。
 3. swarm 的**页加载路径**（原始 URL 提交）在 moli 和默认 Chrome 通道都返回过 417，属**与浏览器无关的空提取判定缺陷**，已修复并有单测与 REST 用例覆盖；tab `close` 已通过 CDP `Target.closeTarget` 在 moli compat 层修复；frame 内 `click` 已通过出站 `Runtime.callFunctionOn` 的 realm 自适应改写修复，`testFrameSwitchTools` 在 moli 与 Chrome 均通过。
 4. 建议以最小回归集接入（`bin/tests/run-moli-regression.ps1`），而不是全量参数化；moli 的串行成本决定了它适合作为 nightly/定点验证通道，不适合作为主 CI 门禁。

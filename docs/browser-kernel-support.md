@@ -140,6 +140,17 @@ moli 兼容层（`ai.platon.pulsar.browser.compat.patch.moli.MoliCdpCommandPatch
 （`this.ownerDocument.defaultView.HTMLElement`），与 Chrome 的 per-realm 编译语义一致；
 其他命令与函数内容原样透传。核心与 CDP driver 不含任何引擎分支。
 
+已验证可用（moli 1.1.28，详见 `docs-dev/copilot/moli-browser-test-matrix-2026-12-10.md` §6.3）：
+`Page.getFrameTree` / `captureScreenshot` / `printToPDF`、`Console.messageAdded`、对话框事件与
+处理、`Network.setExtraHTTPHeaders` / `emulateNetworkConditions`、`Emulation` 的
+geo / media / device / timezone、`Browser.setDownloadBehavior`、`Target.createTarget` /
+`closeTarget`，以及 hover / 拖拽 / 滚轮 / 焦点输入。
+
+已知缺口：moli 不派发 `Runtime.exceptionThrown` 和 `Log.entryAdded`，`Console.messageAdded`
+也没有 `source=javascript` 条目，因此**未捕获页面异常不会出现在 `errors` 输出里**
+（`console.error` 仍可见）；`Emulation.setLocaleOverride` 返回成功但无效果。moli 仅 headless，
+无 Chromium 扩展能力。
+
 ### 纯配置驱动的非 Chromium 通道
 
 如果不想写 Kotlin，也可以通过配置让 `ConfigDrivenBrowserResolver` 走非 Chromium 路径：
