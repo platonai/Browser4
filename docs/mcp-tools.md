@@ -21,8 +21,8 @@
 | `TIMEOUT` | yes | 504 | Retry with a longer timeout, or poll the task status. |
 | `DIALOG_PENDING` | no | 409 | Run dialog-accept or dialog-dismiss to release the page, then re-run the action only if it did not complete. |
 | `CDP_ERROR` | yes | 502 | The browser refused the command; retrying may help. |
-| `ENDPOINT_UNREACHABLE` | no | 502 | Start the target browser with --remote-debugging-port, or point --cdp at the browser that is running, then retry attach. For a browser on another machine use its IP atomically: DevTools refuses a hostname `Host` header with HTTP 500, and a non-loopback endpoint is driven over the browser-level WebSocket it advertises. |
-| `ENDPOINT_NOT_CDP` | no | 502 | Point --cdp at the browser's DevTools port (`--remote-debugging-port`), or use `attach --extension` for Chrome's built-in remote debugging. A non-loopback endpoint that advertises no `webSocketDebuggerUrl` cannot be driven from the server and is refused with this code. |
+| `ENDPOINT_UNREACHABLE` | no | 502 | Start the target browser with --remote-debugging-port, or point --cdp at the browser that is running, then retry attach. |
+| `ENDPOINT_NOT_CDP` | no | 502 | Point --cdp at the browser's DevTools port (`--remote-debugging-port`), or use `attach --extension` for Chrome's built-in remote debugging. |
 | `ENDPOINT_NO_PAGE_TARGETS` | no | 409 | Open a tab in the target browser, then retry attach — or retry with `--create-tab` (`createTab: true`) to have Browser4 open exactly one blank tab there. |
 | `ENDPOINT_WRONG_BROWSER` | no | 409 | The endpoint answered as a browser family other than the requested `channel` (e.g. `--cdp msedge` resolved Chrome). Request the channel you meant, or pass that browser's exact endpoint. Nothing was bound — no session, driver or tab. |
 | `UPSTREAM_ERROR` | yes | 502 | An upstream service failed; retrying may help. |

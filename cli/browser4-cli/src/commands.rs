@@ -946,6 +946,12 @@ pub fn all_commands() -> Vec<CommandDef> {
                     short: None,
                 },
                 OptionDef {
+                    name: "cdp-format",
+                    description: "How a WebSocket --cdp value is classified: auto (default, infer from the path), browser (drive it as a browser-level socket with its path and query preserved) or page (reduce it to host:port and discover pages over GET /json). Use browser for a hosted provider whose browser-level socket is not under /devtools/browser/<id>",
+                    is_bool: false,
+                    short: None,
+                },
+                OptionDef {
                     name: "endpoint",
                     description: "Remote Browser4 server endpoint URL (e.g. http://browser4-server:18182). Alone, switches the CLI to that server; cannot be combined with --extension, and a channel name is refused unless the endpoint is loopback",
                     is_bool: false,
@@ -961,6 +967,12 @@ pub fn all_commands() -> Vec<CommandDef> {
                     name: "create-tab",
                     description: "When the CDP endpoint is reachable but has no page target, open exactly one blank tab in it and attach instead of refusing. This is an explicit, visible change to a browser Browser4 does not own, so it is never implicit; ignored for --extension, which already opens its own session tab",
                     is_bool: true,
+                    short: None,
+                },
+                OptionDef {
+                    name: "cdp-format",
+                    description: "How a WebSocket --cdp value is classified: auto (default, infer from the path), browser (drive it as a browser-level socket with its path and query preserved) or page (reduce it to host:port and discover pages over GET /json). Use browser for a hosted provider whose browser-level socket is not under /devtools/browser/<id>",
+                    is_bool: false,
                     short: None,
                 },
             ],
@@ -3833,6 +3845,24 @@ pub fn all_commands() -> Vec<CommandDef> {
                     is_bool: true,
                     short: None,
                 },
+                OptionDef {
+                    name: "refresh",
+                    description: "Re-scan instead of reusing a client-side scan from the last 15s (BROWSER4_CLI_DISCOVER_CACHE_TTL_SECS, 0 disables the cache)",
+                    is_bool: true,
+                    short: None,
+                },
+                OptionDef {
+                    name: "for-host",
+                    description: "Prefer a running CDP browser that already has this host open; repeat it for a multi-site task to find one browser that covers all of them",
+                    is_bool: false,
+                    short: None,
+                },
+                OptionDef {
+                    name: "no-urls",
+                    description: "Omit page and session URLs from the output (paths can identify documents and accounts)",
+                    is_bool: true,
+                    short: None,
+                },
             ],
             e2e_coverage: E2eCoverage::Tested,
             tool_name_fn: |_| String::new(),
@@ -3840,6 +3870,20 @@ pub fn all_commands() -> Vec<CommandDef> {
                 let mut params = json!({});
                 if let Some(true) = get_bool(args, "no-recommend") {
                     params["no_recommend"] = json!(true);
+                }
+                if let Some(true) = get_bool(args, "refresh") {
+                    params["refresh"] = json!(true);
+                }
+                if let Some(true) = get_bool(args, "no-urls") {
+                    params["no_urls"] = json!(true);
+                }
+                let hosts = get_str_list(args, "for-host");
+                if let Some(host) = hosts.first() {
+                    // Kept for callers written against the single-host form.
+                    params["for_host"] = json!(host);
+                }
+                if !hosts.is_empty() {
+                    params["for_hosts"] = json!(hosts);
                 }
                 params
             },
@@ -4747,6 +4791,7 @@ pub fn all_commands() -> Vec<CommandDef> {
                 OptionDef { name: "load-options <opts>", description: "Extra LoadOptions appended verbatim (e.g. --load-options \"-requireNotBlank '#productTitle' -nMaxRetry 3 -expires 1d\"): page quality gates, cache freshness and retry control", is_bool: false, short: None },
                 OptionDef { name: "batch-id <id>", description: "Batch id stamped on every task of this submission (generated when omitted). Track the submission later with `swarm list --batch <id>`", is_bool: false, short: None },
                 OptionDef { name: "wait", description: "Block until all submitted jobs complete", is_bool: true, short: None },
+                OptionDef { name: "wait-timeout <secs>", description: "Max seconds to block with --wait (default: 300). Jobs keep running server-side after a timeout", is_bool: false, short: None },
             ],
             e2e_coverage: E2eCoverage::Tested,
             tool_name_fn: |_| "swarm_submit".to_string(),
@@ -4762,6 +4807,11 @@ pub fn all_commands() -> Vec<CommandDef> {
                 if let Some(v) = get_opt_str(args, "load-options") { p["loadOptions"] = json!(v); }
                 if let Some(v) = get_opt_str(args, "batch-id") { p["batchId"] = json!(v); }
                 if let Some(b) = get_bool(args, "wait") { p["wait"] = json!(b); }
+                if let Some(v) = get_opt_str(args, "wait-timeout") {
+                    if let Ok(secs) = v.parse::<u64>() {
+                        p["waitTimeout"] = json!(secs);
+                    }
+                }
                 p
             },
         },
@@ -4783,6 +4833,7 @@ pub fn all_commands() -> Vec<CommandDef> {
                 OptionDef { name: "load-options <opts>", description: "Extra LoadOptions appended verbatim (e.g. --load-options \"-requireNotBlank '#productTitle' -nMaxRetry 3 -expires 1d\"): page quality gates, cache freshness and retry control", is_bool: false, short: None },
                 OptionDef { name: "batch-id <id>", description: "Batch id stamped on every task of this submission (generated when omitted). Track the submission later with `swarm list --batch <id>`", is_bool: false, short: None },
                 OptionDef { name: "wait", description: "Block until all submitted jobs complete", is_bool: true, short: None },
+                OptionDef { name: "wait-timeout <secs>", description: "Max seconds to block with --wait (default: 300). Jobs keep running server-side after a timeout", is_bool: false, short: None },
             ],
             e2e_coverage: E2eCoverage::Excluded,
             tool_name_fn: |_| "swarm_query".to_string(),
@@ -4801,6 +4852,11 @@ pub fn all_commands() -> Vec<CommandDef> {
                 if let Some(v) = get_opt_str(args, "load-options") { p["loadOptions"] = json!(v); }
                 if let Some(v) = get_opt_str(args, "batch-id") { p["batchId"] = json!(v); }
                 if let Some(b) = get_bool(args, "wait") { p["wait"] = json!(b); }
+                if let Some(v) = get_opt_str(args, "wait-timeout") {
+                    if let Ok(secs) = v.parse::<u64>() {
+                        p["waitTimeout"] = json!(secs);
+                    }
+                }
                 p
             },
         },
@@ -6217,16 +6273,29 @@ pub fn all_commands() -> Vec<CommandDef> {
                 OptionDef { name: "timeout", description: "Timeout in seconds (default: 120)", is_bool: false, short: None },
                 OptionDef { name: "cwd", description: "Working directory for the command", is_bool: false, short: None },
                 OptionDef { name: "stdin", description: "Read command from stdin (for complex multi-line commands)", is_bool: true, short: None },
+                OptionDef { name: "script", description: "Inline script source to write to a file and run as a whole. Use instead of the command argument for multi-line or large scripts: no command-line length limit, and Windows no longer runs only the first line. Mutually exclusive with the command argument", is_bool: false, short: None },
+                OptionDef { name: "script-file", description: "Read the script source from a local file into --script (recommended on Windows to avoid quoting)", is_bool: false, short: None },
+                OptionDef { name: "script-path", description: "Workspace path to write the script to (default: .b4scratch/shell-<id>.<sh|cmd>). The extension selects the interpreter", is_bool: false, short: None },
+                OptionDef { name: "interpreter", description: "Interpreter command prefix for --script (e.g. 'python' or 'pwsh -NoProfile -File'); default derives from the file extension", is_bool: false, short: None },
             ],
             e2e_coverage: E2eCoverage::Tested, // coding tool family mock scenario
             tool_name_fn: |_| "coding_shell".to_string(),
             tool_params_fn: |args| {
+                let mut p = json!({});
                 let command = get_str(args, "command").unwrap_or_default();
-                let mut p = json!({ "command": command });
+                // An absent positional must not arrive as `command: ""` next to `script`:
+                // the backend treats the two parameters as mutually exclusive.
+                if !command.is_empty() {
+                    p["command"] = json!(command);
+                }
                 if let Some(t) = get_opt_str(args, "timeout") {
                     if let Ok(n) = t.parse::<i64>() { p["timeoutSeconds"] = json!(n); }
                 }
                 if let Some(wd) = get_opt_str(args, "cwd") { p["workingDir"] = json!(wd); }
+                if let Some(script) = get_opt_str(args, "script") { p["script"] = json!(script); }
+                if let Some(path) = get_opt_str(args, "script-path") { p["scriptPath"] = json!(path); }
+                if let Some(interpreter) = get_opt_str(args, "interpreter") { p["interpreter"] = json!(interpreter); }
+                if let Some(file) = get_opt_str(args, "script-file") { p["scriptFile"] = json!(file); }
                 if get_bool(args, "stdin").unwrap_or(false) { p["stdin"] = json!(true); }
                 p
             },
@@ -6581,6 +6650,36 @@ mod tests {
                 cmd.name
             );
         }
+    }
+
+    #[test]
+    fn discover_forwards_host_privacy_and_refresh_flags() {
+        let cmd = commands_map()
+            .remove("discover")
+            .expect("discover command must be registered");
+        let args = HashMap::from([
+            ("no-recommend".to_string(), json!(true)),
+            ("refresh".to_string(), json!(true)),
+            ("no-urls".to_string(), json!(true)),
+            ("for-host".to_string(), json!("www.zhipin.com")),
+        ]);
+        let params = (cmd.tool_params_fn)(&args);
+        assert_eq!(params["no_recommend"], json!(true));
+        assert_eq!(params["refresh"], json!(true));
+        assert_eq!(params["no_urls"], json!(true));
+        assert_eq!(params["for_host"], json!("www.zhipin.com"));
+        assert_eq!(params["for_hosts"], json!(["www.zhipin.com"]));
+        // Absent flags stay absent, so `discover` keeps scanning and printing URLs.
+        assert_eq!((cmd.tool_params_fn)(&HashMap::new()), json!({}));
+
+        // `--for-host` repeats: a task that posts to two sites must keep both.
+        let repeated = HashMap::from([(
+            "for-host".to_string(),
+            json!(["weibo.com", "x.com"]),
+        )]);
+        let params = (cmd.tool_params_fn)(&repeated);
+        assert_eq!(params["for_hosts"], json!(["weibo.com", "x.com"]));
+        assert_eq!(params["for_host"], json!("weibo.com"));
     }
 
     #[test]
@@ -11470,6 +11569,26 @@ mod tests {
     }
 
     #[test]
+    fn test_attach_command_has_cdp_format_option() {
+        // `--cdp-format` overrides the WebSocket classification. Without a
+        // declared option the parser would treat `--cdp-format browser` as a
+        // stray flag and the opaque provider socket would be probed over HTTP.
+        let cmds = commands_map();
+        let cmd = cmds.get("attach").unwrap();
+        let option = cmd
+            .options
+            .iter()
+            .find(|o| o.key() == "cdp-format")
+            .expect("attach should have a --cdp-format option");
+        assert!(!option.is_bool, "--cdp-format takes a value");
+        assert!(
+            option.description.contains("/devtools/browser"),
+            "the option must explain when it applies: {}",
+            option.description
+        );
+    }
+
+    #[test]
     fn test_attach_command_has_list_option() {
         // `attach --list` is the discovery half of the command: without a
         // declared boolean option the parser would treat `--list` as a stray
@@ -12221,6 +12340,61 @@ mod tests {
         assert!(params.get("path").is_none());
         assert!(params.get("filePattern").is_none());
         assert!(params.get("ignoreCase").is_none());
+    }
+
+    // =========================================================================
+    // code-shell command — tool name and params
+    // =========================================================================
+
+    #[test]
+    fn test_code_shell_command_params() {
+        let map = commands_map();
+        let cmd = map.get("code-shell").unwrap();
+        assert_eq!((cmd.tool_name_fn)(&HashMap::new()), "coding_shell");
+
+        let mut args = HashMap::new();
+        args.insert("command".to_string(), json!("echo hi"));
+        args.insert("timeout".to_string(), json!("30"));
+        args.insert("cwd".to_string(), json!("src"));
+
+        let params = (cmd.tool_params_fn)(&args);
+        assert_eq!(params["command"], "echo hi");
+        assert_eq!(params["timeoutSeconds"], json!(30));
+        assert_eq!(params["workingDir"], "src");
+        assert!(params.get("script").is_none());
+    }
+
+    #[test]
+    fn test_code_shell_script_params() {
+        let map = commands_map();
+        let cmd = map.get("code-shell").unwrap();
+
+        let mut args = HashMap::new();
+        // The positional is absent; an empty `command` must not reach the backend next to
+        // `script`, because the two parameters are mutually exclusive there.
+        args.insert("script".to_string(), json!("echo AAA\necho BBB"));
+        args.insert("script-path".to_string(), json!(".b4scratch/job.sh"));
+        args.insert("interpreter".to_string(), json!("sh"));
+
+        let params = (cmd.tool_params_fn)(&args);
+        assert_eq!(params["script"], "echo AAA\necho BBB");
+        assert_eq!(params["scriptPath"], ".b4scratch/job.sh");
+        assert_eq!(params["interpreter"], "sh");
+        assert!(params.get("command").is_none(), "absent command must stay absent");
+        assert!(params.get("scriptFile").is_none());
+    }
+
+    #[test]
+    fn test_code_shell_script_file_is_cli_only() {
+        let map = commands_map();
+        let cmd = map.get("code-shell").unwrap();
+
+        let mut args = HashMap::new();
+        args.insert("script-file".to_string(), json!("job.py"));
+
+        let params = (cmd.tool_params_fn)(&args);
+        assert_eq!(params["scriptFile"], "job.py");
+        assert!(params.get("script").is_none(), "the content is resolved by the CLI");
     }
 
     // =========================================================================

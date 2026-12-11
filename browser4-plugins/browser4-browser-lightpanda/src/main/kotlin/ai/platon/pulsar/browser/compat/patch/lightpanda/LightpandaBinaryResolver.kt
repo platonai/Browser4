@@ -1,6 +1,11 @@
-package ai.platon.pulsar.protocol.browser.resolver
+package ai.platon.pulsar.browser.compat.patch.lightpanda
 
+import ai.platon.pulsar.api.Browser
+import ai.platon.pulsar.api.BrowserId
+import ai.platon.pulsar.api.model.BrowserSettings
+import ai.platon.pulsar.chrome.PulsarBrowser
 import ai.platon.pulsar.common.config.ImmutableConfig
+import ai.platon.pulsar.protocol.browser.resolver.BrowserBinaryResolver
 import org.slf4j.LoggerFactory
 import java.nio.file.Files
 import java.nio.file.Path
@@ -11,6 +16,10 @@ import java.nio.file.Path
  * Lightpanda 是用 Rust 从零构建的 AI 原生无头浏览器，原生支持 CDP（Chrome DevTools Protocol）、
  * WebDriver 和 MCP。它**不是 Chromium 内核**，因此工厂在 launch() 中会走非 Chromium 分支：
  * 调用 [buildCdpStartCommand] 拿到命令行，ProcessBuilder 拉起，连接。
+ *
+ * 在 Browser4 中的定位：**轻量级采集内核**。与 Moli 一样，主要承担 crawl / swarm 的规模化
+ * 数据采集——没有 Chromium/V8 包袱、单二进制、原生 CDP，用更低的部署与运行成本换采集吞吐；
+ * 不替代 Chrome 做兼容性验证或强交互场景。
  *
  * 启动命令格式（工厂分配好 host/port 后 resolver 填充）：
  * ```
@@ -104,6 +113,25 @@ class LightpandaBinaryResolver : BrowserBinaryResolver {
                 add("--cdp-max-connections"); add(it)
             }
         }
+    }
+
+    /**
+     * 用 lightpanda 自己的 CDP 传输接管连接。
+     *
+     * 工厂默认的 `PulsarBrowser(port)` 走 Chromium 的 HTTP 发现链路（`GET /json/list`、
+     * `PUT /json/new`），而 lightpanda 只提供根路径 `ws://host:port/` 的一条 WebSocket：
+     * `/json/new`、`/devtools/page/<id>`、`/devtools/browser/<id>` 全部 404，页面命令
+     * 必须带 `Target.attachToTarget(flatten)` 得到的 sessionId。因此这里返回
+     * [LightpandaChromeService] 包装的 [PulsarBrowser]，由它用单 socket + sessionId
+     * 建 driver。
+     */
+    override fun connectCdp(
+        browserId: BrowserId, cdpHost: String, cdpPort: Int, settings: BrowserSettings
+    ): Browser {
+        val browserWebSocketUrl = "ws://$cdpHost:$cdpPort/"
+        logger.info("Connecting lightpanda over its root CDP WebSocket: {}", browserWebSocketUrl)
+        val chrome = LightpandaChromeService(cdpHost, cdpPort, browserWebSocketUrl)
+        return PulsarBrowser(id = browserId, chrome = chrome, settings = settings, launcher = null)
     }
 
     // ---- 二进制查找 --------------------------------------------------------------------

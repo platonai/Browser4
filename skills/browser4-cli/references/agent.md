@@ -20,15 +20,42 @@ Agent commands require an LLM API key, which must be visible to the **Browser4 b
 | OpenAI-compatible | `OPENAI_API_KEY`, `OPENAI_MODEL_NAME`, `OPENAI_BASE_URL` |
 | Aliyun Qwen (DashScope) | `OPENAI_API_KEY`, `OPENAI_MODEL_NAME`, `OPENAI_BASE_URL` |
 
+The table covers the common entries. The bundled catalog has 21 providers — adding Anthropic,
+Gemini, Groq, Moonshot, Zhipu, MiniMax, Tencent Hunyuan, Baidu Qianfan, Together, Mistral,
+xAI, Perplexity, Fireworks, Baichuan, Yi and StepFun — with their exact variable names,
+default model and base URL in [Providers](../../../docs/config.md#providers).
+
 ```bash
 # Set in the environment of the process that runs the backend server.
 export DEEPSEEK_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
 ```
 
-> The key must reach the backend server process, not just your CLI shell: `browser4-cli doctor` confirms "✓ LLM is configured", and `doctor --fix` writes a commented template (`~/.browser4/config/conf-enabled/application-private.properties`) without touching an existing file. Configure **exactly one** provider — leftover keys compete in Browser4's provider order (`deepseek` wins over `openai`, which wins over `groq`); `doctor` names the winner (`Selected key`) and the model (`Active model`), and
-> `llm.provider.deny.list=deepseek` excludes one. See [LLM configuration](../../../docs/config.md#which-provider-is-used).
+> The key must reach the backend server process, not just your CLI shell: `browser4-cli doctor` confirms "✓ LLM is configured", and `doctor --fix` writes a commented template (`~/.browser4/config/conf-enabled/application-private.properties`) without touching an existing file. Configure **exactly one** provider — leftover keys compete in Browser4's provider order (`deepseek` > `openai` > `groq`); `doctor` names the winner (`Selected key`) and the model (`Active model`), and `llm.provider.deny.list=deepseek` excludes one. See [LLM configuration](../../../docs/config.md#which-provider-is-used). Without a valid key, `agent run` fails fast with a clear error.
 
-If no valid LLM key is configured, `agent run` fails fast with a clear error.
+### Missing key — agent playbook
+
+When the user asks you to configure an LLM key, or an AI command failed with
+`LLM API key is not configured`, work through these steps and keep the secret in the user's
+hands:
+
+1. `browser4-cli doctor` — read `Configured keys`, `Selected key` and `Active model`. No key
+   at all means "configure one"; a key listed but not the expected one means a leftover key is
+   winning (see [which provider is used](../../../docs/config.md#which-provider-is-used)).
+2. `browser4-cli doctor --fix` — materialize the commented template and give the user its path
+   (`~/.browser4/config/conf-enabled/application-private.properties`). When the file already
+   exists `--fix` leaves it untouched, so edit that file instead of expecting a fresh one.
+3. Ask the user to paste the key into that file (dotted form, exactly one provider) or to
+   export it in the shell that starts the backend. Never ask for the key in chat, never echo
+   it, and never place it in a command that lands in shell history or a log.
+4. `browser4-cli stop`, then run any command so the backend restarts and re-reads the file.
+5. `browser4-cli doctor` again — confirm `Selected key` / `Active model` — then retry the
+   original AI command.
+
+`browser4-cli config set` cannot store provider credentials (it covers CLI defaults and the
+agent token limits only), so do not reach for it as a shortcut. When you drive Browser4 over
+MCP instead of the CLI, the backend is a long-lived process you did not start: you can
+diagnose and instruct, but the key must be set by whoever starts that backend — and a
+reconnect does not re-read it, only a backend restart does.
 
 ## Quick Start
 
@@ -57,11 +84,10 @@ reader fell behind). `--json` returns the same facts as one object.
 ### The full audit trail: `agent trace`
 
 The step log is a **summary** — bounded, previewed, safe to follow live. `agent trace <task-id>`
-reads the **audit trail** the run wrote to disk: the exact prompt the model saw in each round
-(every message, every tool request), one line per executed tool with its complete arguments and
-complete output, the provider's usage per request, the page timeline, and the compaction ledger.
-It is keyed by the agent's own uuid on the backend, so the task id was useless for finding it
-before the mapping existed — which is why the command exists at all.
+reads the **audit trail** the run wrote to disk: the exact prompt the model saw in each round,
+one line per executed tool with complete arguments and output, the provider's usage per request,
+the page timeline and the compaction ledger. It is keyed by the agent's own uuid on the backend
+(hence the task-id → trace mapping this command exists for).
 
 ```bash
 browser4-cli agent trace <task-id>                                  # what the run left behind
@@ -70,21 +96,17 @@ browser4-cli agent trace <task-id> --file cli-tool-trace.jsonl --offset 200 --li
 browser4-cli agent trace <task-id> --json                           # the served envelope
 ```
 
-Without `--file` it lists the artifacts (name, size, last write) and the run directory. With
-`--file` it prints the artifact's lines **verbatim** with a `lines 1-200 of 3401` header and, when
-there is more, the `--offset` that continues. `--json` prints what the backend served, so a script
-never parses the table.
+Without `--file` it lists the artifacts (name, size, last write) and the run directory; with
+`--file` it prints the lines **verbatim** with a `lines 1-200 of 3401` header and the `--offset`
+that continues. `--json` prints what the backend served, so a script never parses the table.
 
 Credential-bearing values are redacted **when the trace is written** (tool arguments and outputs,
-typed values for password fields, URL query parameters, and every prompt message) and **again when
-it is read**, so a password typed into a form does not appear in the output. A missing trace is a
-loud error with its two causes: tracing was off for that run
-(`AgentConfig.logInferenceToFile=false`), or the retention policy
-(`browser4.agent.trace.retentionDays`, default 7) already removed it.
-
-> The endpoint behind it is public too: `GET /api/commands/{id}/trace` (list) and
-> `GET /api/commands/{id}/trace/file?name=&offset=&limit=` (page; the `*.jsonl` streams and the
-> `cli-prompt/*.request.json` dumps). Any MCP-only client or dashboard reads the same files.
+typed values for password fields, URL query parameters, every prompt message) and **again when it
+is read**, so a typed password never appears in the output. A missing trace is a loud error with
+its two causes: tracing was off (`AgentConfig.logInferenceToFile=false`), or the retention policy
+(`browser4.agent.trace.retentionDays`, default 7) already removed it. The endpoints are public
+too — `GET /api/commands/{id}/trace` (list) and `GET /api/commands/{id}/trace/file?name=&offset=&limit=`
+(page) — so any MCP-only client or dashboard reads the same files.
 
 ## When to Use
 
@@ -408,50 +430,9 @@ requirements and step-stream failure handling are in
 
 ## The goal and the plan (`/goal`)
 
-Every agent task runs under a **goal**: the instruction it was submitted with. The goal is
-engine state, not part of the message history, so it is re-rendered into **every** model
-request — compaction, repair rounds and hours of elapsed time cannot make the run forget
-what it was asked to do. A task may also record what it intends to do with the `goal.plan`
-tool (a short plan of steps with `done`/`dropped` status), and a completion report that
-leaves a declared step open is rejected instead of accepted as "done".
-
-```bash
-browser4-cli agent run -i            # then, inside the session:
-#   /goal                          the goal, the plan and the steps still owed
-#   /goal --json                   the same facts as one JSON object
-#   /goal --task <id>              another task of this session
-#   /goal <text>                   replace the running task's goal
-```
-
-`/goal` prints the goal text with its revision and origin (`goal r2 · replaced by the
-operator`), the plan's progress (`2/4 done, 1 dropped, 1 pending`), every step with its
-marker (`✔` done, `✖` dropped with the reason that closes it, `▢` pending), the `done when:`
-acceptance items when the run declared them, and a warning when steps are still open. The
-supervision panel carries the same fact as one line (`goal  <text> · plan 2/5`).
-
-Replacing the goal is the **operator's channel only**: no tool and no prompt lets the model
-reach it, which is what makes "the run does not drift" a property of the engine rather than
-a hope about the model. The change is applied at the next round boundary, announced to the
-model as a user turn, and recorded as a `goal.changed` step; the plan survives it (the plan
-is progress, the goal is the target), so the run continues from where it was toward a
-different target. A run cannot move its own goal: no tool and no prompt reaches the channel.
-An unattended `agent run` has nobody typing at it either, so its goal moves only when an
-operator explicitly replaces it over the API (`POST /api/commands/{id}/goal`, `command.goal`);
-an unknown or finished task is refused with `accepted=false` and the reason.
-
-The same target is served without the CLI:
-
-| Surface | Shape |
-|---|---|
-| REST | `GET /api/commands/{id}/goal` → `{taskId, goal, isDone}`; `POST /api/commands/{id}/goal` `{text, reason?}` → `{accepted, message, amendmentId, revision}` |
-| MCP | `command.goal(id)` reads, `command.goal(id, text)` replaces |
-| Status envelope | `goal` on every `command_status` / `agent status` / `agent supervise` |
-
-Configuration (`docs/config.md`): `browser4.agent.goal.mode` (`pinned` default, `off` restores
-the pre-goal-mode engine), `browser4.agent.goal.maxChars` (800), `browser4.agent.goal.maxSteps`
-(12), `browser4.agent.goal.reassertEveryRounds` (6) and `browser4.agent.finish.planCheck`
-(`reject`, `warn` logs only). Design and residual risks:
-`docs-dev/copilot/agent-goal-mode.md`.
+Every task runs under a **goal** with an optional plan, rendered into every model request and
+replaceable only by the operator. The `/goal` command, the REST/MCP surfaces and the
+configuration keys are in [agent-progress-sessions.md](agent-progress-sessions.md#the-goal-and-the-plan-goal).
 
 ## Flags
 

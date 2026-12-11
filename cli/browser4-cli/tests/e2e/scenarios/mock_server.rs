@@ -8874,6 +8874,28 @@ pub(super) fn test_code_command_family(ctx: &mut E2ECtx) {
     run_command(ctx, &["code", "diff", file]);
     run_command(ctx, &["code", "changes"]);
     run_command(ctx, &["code", "shell", "echo hi"]);
+    // `--script-file` is a CLI-only convenience: the local file is read into `script`, and the
+    // file path itself must never reach the backend. This is the path an agent uses for a
+    // multi-line/large script, so it rides the same `coding_shell` call.
+    let script_file = tempfile::Builder::new()
+        .prefix("b4-e2e-script-")
+        .suffix(".py")
+        .tempfile()
+        .expect("create temp script file");
+    std::fs::write(script_file.path(), "print('hi')\n").expect("write temp script");
+    run_command(
+        ctx,
+        &[
+            "code",
+            "shell",
+            "--script-file",
+            script_file.path().to_str().expect("utf-8 temp path"),
+            "--script-path",
+            ".b4scratch/job.py",
+            "--interpreter",
+            "python",
+        ],
+    );
     run_command(ctx, &["code", "scaffold", "js"]);
     run_command(ctx, &["code", "validate", "js"]);
     run_command(ctx, &["code", "mvn", "browser4-rest"]);
@@ -8944,6 +8966,34 @@ pub(super) fn test_code_command_family(ctx: &mut E2ECtx) {
         .collect();
     assert_eq!(diff_calls.len(), 1, "expected one coding_diff call");
     assert_eq!(diff_calls[0].arguments["path"], "sample.txt");
+
+    // `--script-file` content must arrive as `script`, with the other flags mapped and the
+    // CLI-only file path absent; a regression silently sends an empty command or leaks the path.
+    let shell_calls: Vec<_> = tool_calls
+        .iter()
+        .filter(|call| call.tool == "coding_shell")
+        .collect();
+    assert_eq!(shell_calls.len(), 2, "expected two coding_shell calls");
+    let script_call = shell_calls
+        .iter()
+        .find(|call| call.arguments.get("script").is_some())
+        .unwrap_or_else(|| panic!("expected a coding_shell call carrying script: {shell_calls:?}"));
+    assert_eq!(script_call.arguments["script"], "print('hi')\n");
+    assert_eq!(script_call.arguments["scriptPath"], ".b4scratch/job.py");
+    assert_eq!(script_call.arguments["interpreter"], "python");
+    assert!(
+        script_call.arguments.get("scriptFile").is_none(),
+        "CLI-only --script-file must not be forwarded, got: {:?}",
+        script_call.arguments
+    );
+    assert!(
+        script_call
+            .arguments
+            .get("command")
+            .map_or(true, |v| v.is_null()),
+        "a script call must not carry an empty command: {:?}",
+        script_call.arguments
+    );
 }
 
 // ---------------------------------------------------------------------------
