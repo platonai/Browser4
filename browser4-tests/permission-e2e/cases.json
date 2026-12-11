@@ -1211,7 +1211,7 @@
         {
           "tool": "coding_mkdir",
           "args": {
-            "path": "{runDir}/空 格 工作目录"
+            "path": ".b4scratch/空 格 工作目录"
           },
           "expect": {
             "ok": true
@@ -1222,7 +1222,7 @@
           "args": {
             "script": "echo LF-OK>lf.txt\necho SECOND>second.txt\n",
             "scriptPath": ".b4scratch/空 格 脚本.cmd",
-            "workingDir": "{runDir}/空 格 工作目录"
+            "workingDir": ".b4scratch/空 格 工作目录"
           },
           "expect": {
             "ok": true
@@ -1231,7 +1231,7 @@
         {
           "tool": "coding_read",
           "args": {
-            "path": "{runDir}/空 格 工作目录/lf.txt"
+            "path": ".b4scratch/空 格 工作目录/lf.txt"
           },
           "expect": {
             "ok": true,
@@ -1243,7 +1243,7 @@
         {
           "tool": "coding_read",
           "args": {
-            "path": "{runDir}/空 格 工作目录/second.txt"
+            "path": ".b4scratch/空 格 工作目录/second.txt"
           },
           "expect": {
             "ok": true,
