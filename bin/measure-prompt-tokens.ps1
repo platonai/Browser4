@@ -55,7 +55,7 @@ $Paths = @{
     CodingExecutor = 'browser4-agentic/src/main/kotlin/ai/platon/pulsar/agentic/tools/builtin/CodingToolExecutor.kt'
     B4Executor     = 'browser4-agentic/src/main/kotlin/ai/platon/pulsar/agentic/tools/builtin/B4CliToolExecutor.kt'
     SystemExecutor = 'browser4-agentic/src/main/kotlin/ai/platon/pulsar/agentic/tools/builtin/SystemToolExecutor.kt'
-    MemoryExecutor = 'browser4-agentic/src/main/kotlin/ai/platon/pulsar/agentic/memory/MemoryToolExecutor.kt'
+    MemoryExecutor = 'browser4-plugins/browser4-memory/src/main/kotlin/ai/platon/pulsar/memory/MemoryToolExecutor.kt'
     SkillExecutor  = 'browser4-agentic/src/main/kotlin/ai/platon/pulsar/agentic/skills/tools/SkillToolExecutor.kt'
     Disclosure     = 'browser4-agentic/src/main/kotlin/ai/platon/pulsar/agentic/inference/chat/ToolDisclosure.kt'
     Prompt         = 'browser4-agentic/src/main/kotlin/ai/platon/pulsar/agentic/agents/CliAgentPrompt.kt'
@@ -84,15 +84,16 @@ $BrowsingTaskCodingMethods = @(
 )
 
 # The recorded baseline (characters). -Check compares against these.
-# Measured 2026-12-10 on 4.17.x (b4.selectChannel added, channel selection); see
-# the doc for the methodology and for what to do when a change here is intentional.
+# Measured 2026-12-12 on 4.18.x (system.askUser added, plus the askUser lines in both
+# hygiene blocks); see the doc for the methodology and for what to do when a change
+# here is intentional.
 $Baseline = @{
-    CodingPromptChars           = 5436   # role + hygiene + workspace-boundary block
-    CodingPromptRestrictedChars = 6366   # role + hygiene + permissions block (write preset)
-    CodingTaskToolChars         = 24594  # 39 tools + the two disclosure meta tools
-    BrowsingTaskToolChars       = 18575  # 29 tools + the two disclosure meta tools
-    CodingTaskToolCount         = 39
-    BrowsingTaskToolCount       = 29
+    CodingPromptChars           = 5809   # role + hygiene + workspace-boundary block
+    CodingPromptRestrictedChars = 6739   # role + hygiene + permissions block (write preset)
+    CodingTaskToolChars         = 25560  # 40 tools + the two disclosure meta tools
+    BrowsingTaskToolChars       = 19541  # 30 tools + the two disclosure meta tools
+    CodingTaskToolCount         = 40
+    BrowsingTaskToolCount       = 30
 }
 
 # ---------------------------------------------------------------- helpers
