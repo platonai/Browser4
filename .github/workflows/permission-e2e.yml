@@ -1,4 +1,4 @@
-name: Permission E2E (Windows)
+name: Permission E2E
 
 # The permission + execution-sandbox suite (`browser4-tests/permission-e2e/`) proves that the OS
 # refuses what the policy refuses. It lives in its own workflow, not in `nightly.yml`, for one
@@ -17,6 +17,12 @@ name: Permission E2E (Windows)
 # Why Windows: the implemented backends (`windows-low-il`, `windows-acl`, `windows-appcontainer`) are
 # Windows tokens/ACLs. On Linux/macOS the OS-layer cases are SKIPped — and `SKIP` is not a pass (see
 # `browser4-tests/permission-e2e/README.md`).
+#
+# A second, Linux-only job (`permission-e2e-posix`) runs the one POSIX-native case,
+# `A22-script-crlf-posix` (`needs: ["posix"]`): CRLF `.sh` normalization needs a real `sh`, so the
+# Windows job can only SKIP it. That job pins `sandbox=off` (the Windows backends do not exist on
+# Linux) and selects the case explicitly instead of running all of Tier A, where every OS-layer case
+# would SKIP on Linux.
 #
 # Known cost — read before changing the start step: `BROWSER4_SERVER_OPTS` pins the low-integrity
 # backend, and the CLI's first command in a checkout builds the runtime bundle (`mvn clean install`
@@ -144,6 +150,105 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: permission-e2e-report
+          path: |
+            browser4-tests/permission-e2e/target/run-*/report.json
+            browser4-tests/permission-e2e/target/run-*/*.ndjson
+            browser4-tests/permission-e2e/target/run-*/*.out.txt
+          if-no-files-found: warn
+          retention-days: 14
+
+  # The suite's only POSIX-native case. It asserts that a Windows-authored CRLF `.sh` is
+  # normalized to LF before `sh` runs it; on Windows the case is SKIPped (`needs: ["posix"]`),
+  # so this job is the only place the behavior executes end to end. The Windows job above stays
+  # the OS-layer gate; this one selects A22 explicitly instead of running all of Tier A, where
+  # every sandbox case would SKIP on Linux.
+  permission-e2e-posix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      # The Windows backends (`windows-low-il`, `windows-acl`, `windows-appcontainer`) do not
+      # exist on Linux; overriding the workflow-level pin with `off` keeps `coding.shell`
+      # runnable, and A22 asserts CRLF normalization rather than a sandbox layer.
+      BROWSER4_SERVER_OPTS: '-Dbrowser4.agent.sandbox=off'
+      BROWSER4_CLI_DISABLE_AOT_CACHE: '1'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup JDK 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: maven
+
+      - name: Setup Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust Build Artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: cli/browser4-cli
+
+      - name: Build the CLI
+        timeout-minutes: 25
+        shell: bash
+        run: |
+          cargo build --release --manifest-path cli/browser4-cli/Cargo.toml
+          echo "BROWSER4_E2E_CLI=$PWD/cli/browser4-cli/target/release/browser4-cli" >> "$GITHUB_ENV"
+
+      - name: Start the backend (developer mode)
+        timeout-minutes: 50
+        shell: pwsh
+        run: |
+          # Same warm-up as the Windows job: `status` is READ-ONLY, so the first command that
+          # needs the backend builds the runtime bundle and launches the JVM; the loop polls
+          # `status` until the health probe answers UP, and three consecutive bundle-build
+          # failures fail the step with the build error instead of retrying for the full window.
+          $deadline = (Get-Date).AddMinutes(40)
+          $attempt = 0
+          $status = ''
+          $buildFailures = 0
+          while ((Get-Date) -lt $deadline) {
+            $attempt++
+            Write-Host "backend warm-up attempt ${attempt}:"
+            $probeOutput = (& $env:BROWSER4_E2E_CLI tool call coding_permissions --json '{}' 2>&1 | Out-String)
+            Write-Host $probeOutput
+            if ($probeOutput -match 'runtime bundle build (script )?failed|Local runtime bundle build aborted|Local Browser4 runtime bundle is not available') {
+              $buildFailures++
+              if ($buildFailures -ge 3) {
+                Write-Host "::error::The runtime bundle build failed ${buildFailures} times in a row, so the backend cannot start. Read the build error above."
+                exit 1
+              }
+            } else {
+              $buildFailures = 0
+            }
+            $status = (& $env:BROWSER4_E2E_CLI status 2>&1 | Out-String)
+            if ($status -match 'Server health:\s*UP') {
+              Write-Host $status
+              Write-Host "Backend is UP (warm-up attempt ${attempt})."
+              exit 0
+            }
+            Start-Sleep -Seconds 10
+          }
+          Write-Host $status
+          Write-Host "::error::Backend never became reachable after ${attempt} warm-up attempt(s) — the suite would fail its live-backend probe."
+          exit 1
+
+      - name: Run permission-e2e (A22, POSIX)
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File browser4-tests/permission-e2e/run-permission-e2e.ps1 `
+            -Tier A -Case A22-script-crlf-posix -Cli $env:BROWSER4_E2E_CLI
+          $exit = $LASTEXITCODE
+          exit $exit
+
+      - name: Upload the run report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: permission-e2e-posix-report
           path: |
             browser4-tests/permission-e2e/target/run-*/report.json
             browser4-tests/permission-e2e/target/run-*/*.ndjson
