@@ -179,12 +179,40 @@ class CodingToolExecutor : AbstractToolExecutor() {
         if (System.getProperty("os.name").lowercase().contains("win")) return false
         val explicit = interpreter?.trim()?.takeIf { it.isNotEmpty() }
         if (explicit != null) {
-            val program = explicit.substringBefore(' ').substringAfterLast('/').substringAfterLast('\\')
-            return program.lowercase() in setOf("sh", "bash")
+            return programNameOf(explicit) in setOf("sh", "bash")
         }
+        return scriptExtension(scriptPath) !in setOf("py", "js", "mjs", "cjs", "ps1", "bat", "cmd")
+    }
+
+    /**
+     * Whether a PowerShell will run the script, and therefore whether it needs a UTF-8 BOM.
+     * An explicit non-PowerShell interpreter (e.g. `sh` on a `.ps1` path) must not get one.
+     */
+    private fun needsPowerShellBom(scriptPath: String, interpreter: String?): Boolean {
+        if (scriptExtension(scriptPath) != "ps1") return false
+        val explicit = interpreter?.trim()?.takeIf { it.isNotEmpty() } ?: return true
+        return programNameOf(explicit) in setOf("pwsh", "pwsh.exe", "powershell", "powershell.exe")
+    }
+
+    /** Program name of an interpreter prefix, quoted paths included. */
+    private fun programNameOf(prefix: String): String {
+        val text = prefix.trim()
+        val head = if (text.startsWith("\"")) {
+            text.substringAfter('"').substringBefore('"')
+        } else {
+            text.substringBefore(' ')
+        }
+        return head.substringAfterLast('/').substringAfterLast('\\').lowercase()
+    }
+
+    /**
+     * Extension used for interpreter selection. Windows ignores trailing spaces and dots in file
+     * names (`job.ps1.` is `job.ps1`) and POSIX keeps them, so trim before splitting; otherwise
+     * `job.ps1.` falls back to the platform shell and runs the file as a batch/shell script.
+     */
+    private fun scriptExtension(scriptPath: String): String {
         val fileName = scriptPath.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
-        val ext = fileName.substringAfterLast('.', "").lowercase()
-        return ext !in setOf("py", "js", "mjs", "cjs", "ps1", "bat", "cmd")
+        return fileName.trimEnd(' ', '.').substringAfterLast('.', "").lowercase()
     }
 
     /**
@@ -265,7 +293,9 @@ class CodingToolExecutor : AbstractToolExecutor() {
                         "for multi-line or large scripts: the text never travels on the command line, " +
                         "so neither cmd.exe's ~8 KB limit nor its first-line-only multi-line behaviour " +
                         "applies. A leading BOM is stripped; on POSIX, CRLF is normalized to LF for " +
-                        "sh/bash. Mutually exclusive with `command`.",
+                        "sh/bash; a `.ps1` target is written with a UTF-8 BOM so Windows PowerShell " +
+                        "5.1 reads non-ASCII text correctly (pwsh 7 is unaffected). " +
+                        "Mutually exclusive with `command`.",
                 ),
                 ToolSpec.Arg(
                     "scriptPath", "String", "null",
@@ -273,12 +303,17 @@ class CodingToolExecutor : AbstractToolExecutor() {
                         "extension selects the interpreter (.py, .js, .ps1, .sh, .bat/.cmd). " +
                         "`.cmd`/`.bat` must stay ASCII-only on Windows (cmd.exe decodes batch files " +
                         "with the OEM code page, so non-ASCII is refused). " +
+                        "A path containing `%` is refused on Windows (cmd.exe expands %VAR% even in " +
+                        "quotes); trailing spaces/dots are ignored when reading the extension. " +
                         "A `.b4scratch/` path is scratch and is not counted as a deliverable.",
                 ),
                 ToolSpec.Arg(
                     "interpreter", "String", "null",
                     "Interpreter command prefix for `script` (e.g. \"python\", " +
-                        "\"pwsh -NoProfile -File\"); default derives from the file extension.",
+                        "\"pwsh -NoProfile -File\"); default derives from the file extension. " +
+                        "Quote a program path that contains a space: interpreter='\"C:\\Program " +
+                        "Files\\PowerShell\\7\\pwsh.exe\" -NoProfile -File' — an unquoted one is " +
+                        "refused instead of being split at the space.",
                 ),
             ),
             returnType = "String",
@@ -1108,11 +1143,19 @@ class CodingToolExecutor : AbstractToolExecutor() {
                     } else {
                         body
                     }
+                    // Windows PowerShell 5.1 decodes a BOM-less file with the ANSI code page, so
+                    // UTF-8 Chinese text turns into mojibake; a BOM makes 5.1 read UTF-8 and is
+                    // accepted by pwsh 7 as well. Only add it when a PowerShell will run the file.
+                    val payload = if (needsPowerShellBom(scriptPath, interpreterArg)) {
+                        "\uFEFF$normalized"
+                    } else {
+                        normalized
+                    }
                     // The write goes through the file system, not the shell: it is recorded by the
                     // mutation funnel (a `.b4scratch/` target is scratch, a real path is a
                     // deliverable) and gets the same boundary/protection/read-only checks as
                     // `coding.write`. A failed write must not fall through to executing a stale file.
-                    val written = fs.writeFile(scriptPath, normalized)
+                    val written = fs.writeFile(scriptPath, payload)
                     if (!written.startsWith("✓")) return written
                     shell.executeFile(scriptPath, interpreterArg, timeoutSeconds, workingDir)
                 }

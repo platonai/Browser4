@@ -130,7 +130,13 @@ Windows' ~8 KB limit does not apply and `cmd.exe /c` no longer executes only the
 while reporting success. The extension selects the interpreter (`.sh`, `.py`, `.js`, `.ps1`,
 `.bat/.cmd`), and `interpreter=…` overrides it. A leading BOM is stripped; on POSIX a CRLF
 script is normalized to LF for sh/bash; on Windows keep `.cmd`/`.bat` ASCII-only (cmd.exe
-decodes batch files with the OEM code page, so non-ASCII text is refused).
+decodes batch files with the OEM code page, so non-ASCII text is refused). A `.ps1` target is
+written with a UTF-8 BOM so Windows PowerShell 5.1 reads non-ASCII text correctly (pwsh 7
+accepts it too), a `scriptPath` containing `%` is refused on Windows (cmd.exe expands `%VAR%`
+even inside quotes), and trailing spaces/dots are ignored when the extension picks the
+interpreter. Quote an interpreter path that contains a space — `interpreter='"C:\Program
+Files\PowerShell\7\pwsh.exe" -NoProfile -File'`; an unquoted one is refused instead of being
+split at the space.
 
 ## Errors & Recovery
 

@@ -185,6 +185,52 @@ class CodingToolExecutorTest {
         }
 
         @Test
+        fun testShellPs1ScriptGetsUtf8Bom() = runBlocking {
+            coEvery { fs.writeFile(any(), any()) } returns "✓ Wrote"
+            coEvery { shell.executeFile(any(), any(), any(), any()) } returns "✓"
+
+            suspend fun call(path: String) {
+                val tc = ToolCall(
+                    domain = "coding",
+                    method = "shell",
+                    arguments = mutableMapOf(
+                        "script" to "Write-Output hi",
+                        "scriptPath" to path,
+                    )
+                )
+                executor.callFunctionOn(tc, target)
+            }
+
+            // PowerShell 5.1 reads a BOM-less file as ANSI; the BOM makes it read UTF-8.
+            call(".b4scratch/x.ps1")
+            coVerify { fs.writeFile(".b4scratch/x.ps1", "\uFEFFWrite-Output hi") }
+
+            // A trailing dot is ignored by Windows file names but must not hide the extension.
+            call(".b4scratch/x.ps1.")
+            coVerify { fs.writeFile(".b4scratch/x.ps1.", "\uFEFFWrite-Output hi") }
+        }
+
+        @Test
+        fun testShellPs1WithNonPowerShellInterpreterGetsNoBom() = runBlocking {
+            coEvery { fs.writeFile(any(), any()) } returns "✓ Wrote"
+            coEvery { shell.executeFile(any(), any(), any(), any()) } returns "✓"
+
+            val tc = ToolCall(
+                domain = "coding",
+                method = "shell",
+                arguments = mutableMapOf(
+                    "script" to "echo hi",
+                    "scriptPath" to ".b4scratch/x.ps1",
+                    "interpreter" to "sh",
+                )
+            )
+
+            executor.callFunctionOn(tc, target)
+
+            coVerify { fs.writeFile(".b4scratch/x.ps1", "echo hi") }
+        }
+
+        @Test
         @DisplayName("scriptPath and interpreter require script, not command")
         fun testShellScriptOnlyParametersRequireScript() = runBlocking {
             val withPath = ToolCall(

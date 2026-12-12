@@ -105,6 +105,15 @@ mutation 漏斗、受同一套权限/边界/受保护路径约束），再由 `C
   与 sh 的首行失败。
 - **FR-15**（E8）：`command` 非空时携带非空 `scriptPath` 或 `interpreter` 抛
   `IllegalArgumentException`（“… require 'script' …” 且不得与 `command` 组合），不再静默忽略。
+- **FR-16**（E2）：目标为 `.ps1` 且由 PowerShell 执行时，写入 UTF-8 BOM（Windows PowerShell 5.1
+  否则按 ANSI 读中文；`pwsh` 7 接受 BOM）。显式非 PowerShell 解释器（如 `sh` 跑 `.ps1`）不加 BOM。
+  扩展名判定忽略尾随空格/点（见 FR-19）。
+- **FR-17**（E5）：`interpreter` 前缀的首个程序路径含空格且未加引号时，执行前返回明确错误并给出
+  引号示例；`pwsh -NoProfile -File`、`/usr/bin/env python`、已加引号的路径不受影响。
+- **FR-18**（E6）：Windows 下 `scriptPath`（含解析后的绝对路径）含 `%` 时执行前拒绝——cmd.exe 在
+  双引号内仍展开 `%VAR%`；提示改用 `%` 无关目录或默认 `.b4scratch`。
+- **FR-19**（E7）：扩展名推断前去掉尾随空格与点：Windows 忽略 `job.ps1.` 的尾点，POSIX 保留
+  `job.sh ` 的尾空格，二者都不得回退到平台壳。
 
 ## Non-Functional Requirements
 
@@ -209,14 +218,42 @@ mutation 漏斗、受同一套权限/边界/受保护路径约束），再由 `C
 - **Pass Condition** `run-permission-e2e.ps1 -Tier A -Case A21,A22` +
   `cargo test --test e2e -- --scenario=test_mock_code_command_family`
 
+### AC-14 `.ps1` 写 UTF-8 BOM（E2）
+- **Given** `scriptPath=".b4scratch/中文.ps1"` 与含中文的 `script`
+- **When** `coding.shell(script=…)`（默认 `pwsh -NoProfile -File`）
+- **Then** 落盘内容以 `EF BB BF` 开头，脚本成功执行并写出中文；显式 `interpreter="sh"` 时不加 BOM
+- **Pass Condition** `CodingToolExecutorTest.testShellPs1ScriptGetsUtf8Bom` /
+  `testShellPs1WithNonPowerShellInterpreterGetsNoBom` +
+  `CodingToolExecutorScriptTest.ps1GetsUtf8Bom`（真实 pwsh）
+
+### AC-15 未加引号的空格解释器路径（E5）
+- **Given** `interpreter="C:\Program Files\Python311\python.exe"`
+- **When** `executeFile`
+- **Then** 返回 `Error: … quote the program path …`，不执行；`pwsh -NoProfile -File` 仍正常
+- **Pass Condition** `CodingAgentShellScriptFileTest.unquotedInterpreterPathIsRefused`
+
+### AC-16 Windows `%` 脚本路径（E6）
+- **Given** Windows 工作区中的 `pct%dir/job.cmd`
+- **When** `executeFile`
+- **Then** 返回 `Error: … contains '%' …`，脚本不执行
+- **Pass Condition** `CodingAgentShellScriptFileTest.percentInScriptPathIsRefused`（非 Windows SKIP）
+
+### AC-17 尾随空格/点的扩展名推断（E7）
+- **Given** `job.ps1.`（Windows 忽略尾点）或 POSIX 的 `job.sh `
+- **When** 推断解释器
+- **Then** 仍得到 `pwsh -NoProfile -File` / `sh`，不回退平台壳
+- **Pass Condition** `CodingAgentShellScriptFileTest.trailingSpacesAndDotsDoNotChangeTheInterpreter`
+
 ## Test Plan
 
 | 层 | 文件 | 覆盖 |
 |---|---|---|
-| `browser4-coding` | `CodingAgentShellScriptFileTest.kt` | 多行执行、超长脚本、缺失/越界/受保护路径、解释器解析 |
+| `browser4-coding` | `CodingAgentShellScriptFileTest.kt` | 多行执行、超长脚本、缺失/越界/受保护路径、解释器解析、E5/E6/E7 |
 | `browser4-coding` | `CodingAgentShellCommandLimitTest.kt` | 超长拒绝、Windows 多行拒绝、`isAllowed` 不受影响 |
-| `browser4-agentic` | `CodingToolExecutorTest.kt` | 参数互斥/缺失、写失败短路、默认/显式路径、executeFile 参数 |
-| `browser4-agentic` | `CodingToolExecutorScriptTest.kt` | 真实 fs + shell 端到端（多行 + 超长 + 失败） |
+| `browser4-agentic` | `CodingToolExecutorTest.kt` | 参数互斥/缺失、写失败短路、默认/显式路径、executeFile 参数、E2 BOM |
+| `browser4-agentic` | `CodingToolExecutorScriptTest.kt` | 真实 fs + shell 端到端（多行 + 超长 + 失败 + `.ps1` 中文 BOM） |
+| `browser4-agentic` | `CodingToolMatrixCoverageTest.kt` | 能力矩阵 / spec 覆盖 |
+| `browser4-agentic` | `CodingToolEffectsCoverageTest.kt` | 副作用分类覆盖 |
 | `cli/browser4-cli` | `commands.rs` 单测 | `code shell` 新选项 → 参数映射 |
 
 验证命令：

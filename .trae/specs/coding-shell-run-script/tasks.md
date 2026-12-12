@@ -119,3 +119,17 @@ mvn test -pl browser4-agentic -Dtest='CodingToolExecutorTest,CodingToolExecutorS
   `cargo test --test e2e -- --scenario=test_mock_code_command_family` `exit=0`；
   harness 自测 `exit=0`（330 checks）。首次 A21 因用例使用 `{runDir}`（coding 工作区外）被
   `PATH_DENIED`，改为工作区相对路径后 PASS——用例问题，不是产品缺陷
+
+## T9 — 复查修复（E2/E5/E6/E7）
+
+- [x] E2：`CodingToolExecutor` 在 PowerShell 执行 `.ps1` 时写入 UTF-8 BOM；显式非 PowerShell
+  解释器不加 BOM；`pwsh` 7 兼容
+- [x] E5：`CodingAgentShell` 拒绝未加引号且程序路径含空格的 `interpreter`，错误含引号示例
+- [x] E6：Windows 下 `scriptPath` 含 `%` 在 `executeFile` 执行前拒绝
+- [x] E7：扩展名推断前 `trimEnd(' ', '.')`（shell + executor 两侧）
+- [x] 测试：`.ps1` BOM（mock + 真实 pwsh + 显式 sh 不加 BOM）、E5 拒绝、E6 拒绝（Windows）、
+  E7 `job.ps1.` / POSIX `job.sh `
+- [x] 文档：ToolSpec 三个参数描述、`SKILL.md`、`shell-quoting.md`
+- [x] 验证：`browser4-coding` 测试 exit 0；`browser4-agentic` 100 run / 0 fail / 1 skipped
+  （新增 BOM 与 E5/E6/E7 用例全部通过）；A21 真机 e2e 见 review.md Round 4/5
+- [x] Round 5 复审：`review.md` 记录，`ROUND-5 VERDICT: PASS`

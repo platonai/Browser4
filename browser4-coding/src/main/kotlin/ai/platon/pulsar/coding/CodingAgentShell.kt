@@ -1024,6 +1024,12 @@ class CodingAgentShell(
         if (!Files.isRegularFile(resolved)) {
             return "Error: Script path is not a regular file: $scriptPath"
         }
+        if (isWindowsHost() && resolved.toString().contains('%')) {
+            return "Error: script path '$scriptPath' contains '%', which cmd.exe expands as an " +
+                "environment variable even inside double quotes. Put the script (and its " +
+                "directories) under a '%'-free path, or use the default .b4scratch destination."
+        }
+        unquotedInterpreterPathProblem(interpreter)?.let { return "Error: $it" }
 
         val prefix = interpreterPrefixFor(resolved, interpreter)
             ?: return "Error: cannot execute '$scriptPath' on this platform — a .bat/.cmd script " +
@@ -1092,12 +1098,34 @@ class CodingAgentShell(
      */
     internal fun interpreterPrefixFor(script: Path, interpreter: String?): String? {
         interpreter?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
-        val ext = script.fileName.toString().substringAfterLast('.', "").lowercase()
+        // Windows ignores trailing spaces and dots in a file name, and POSIX keeps them; trim
+        // before reading the extension so `job.ps1.` / `job.sh ` still choose the right interpreter.
+        val ext = script.fileName.toString().trimEnd(' ', '.').substringAfterLast('.', "").lowercase()
         SCRIPT_INTERPRETERS[ext]?.let { return it }
         if (ext == "bat" || ext == "cmd") {
             return if (isWindowsHost()) "cmd.exe /c" else null
         }
         return if (isWindowsHost()) "cmd.exe /c" else "sh"
+    }
+
+    /**
+     * Refuse an interpreter prefix whose program path contains a space but is not quoted:
+     * `C:\Program Files\Python311\python.exe` would otherwise be split at the first space and
+     * reported as an unknown command (`C:\Program`). Whitespace between separate arguments
+     * (`pwsh -NoProfile -File`, `/usr/bin/env python`) stays valid: the first token is a real
+     * executable in those forms, and a single-token prefix has no ambiguity.
+     */
+    private fun unquotedInterpreterPathProblem(interpreter: String?): String? {
+        val text = interpreter?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (text.startsWith("\"")) return null
+        val first = text.substringBefore(' ')
+        if (first == text) return null
+        if (!first.contains('\\') && !first.contains('/')) return null
+        val complete = runCatching { Files.isRegularFile(Path.of(first)) }.getOrDefault(false)
+        if (complete) return null
+        return "interpreter '$text' starts with an unquoted program path containing a space " +
+            "('$first'); quote the program path (interpreter='\"C:\\Program Files\\…\\python.exe\" …') " +
+            "or use a program name that is on PATH"
     }
 
     /** Quote a script path for the platform shell the composed command is handed to. */

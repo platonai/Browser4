@@ -108,6 +108,32 @@ runtime bundle 原为 4.17.6 而源码是 4.17.7，先重建（首次 Kotlin dae
 - `--script-file`：Rust e2e 验证 CLI 读文件→`script`、`scriptPath`/`interpreter` 映射、CLI-only
   `scriptFile` 不外泄、不发送空 `command`；真实执行侧由 A21 的同一 `coding_shell` 路径覆盖。
 
+## Round 5：E2 / E5 / E6 / E7 修复与复审
+
+| 项 | 修复 | 位置 |
+|---|---|---|
+| E2 | 由 PowerShell 执行的 `.ps1` 写入 UTF-8 BOM（显式非 PowerShell 解释器不加；扩展名先按 FR-19 归一） | `CodingToolExecutor.needsPowerShellBom` / `programNameOf` / `scriptExtension` |
+| E5 | 未加引号且首段为含空格程序路径时返回带引号示例的错误，不再按空白分词后报“未知命令” | `CodingAgentShell.unquotedInterpreterPathProblem` |
+| E6 | Windows 下 `scriptPath`（解析后的绝对路径）含 `%` 时执行前拒绝 | `CodingAgentShell.executeFile` |
+| E7 | 扩展名推断前 `trimEnd(' ', '.')` | `CodingAgentShell.interpreterPrefixFor` / `CodingToolExecutor.scriptExtension` |
+
+**自审要点**：E2 与 E4 组合后恰好一个 BOM（先剥后加）；E5 只在首段是“不存在的路径”时触发，
+`pwsh -NoProfile -File`、`/usr/bin/env python`、已加引号路径均放行；E6 只拦 Windows、POSIX
+的 `%` 仍合法；E7 对 `.sh`（前导点）无副作用。
+
+**验证**：
+
+| 命令 | 退出码 | 结果 |
+|---|---|---|
+| `mvn -o -pl browser4-coding ... -Dtest=CodingAgentShellScriptFileTest,CodingAgentShellCommandLimitTest test` | 0 | 含 E5/E6/E7 新用例；POSIX 分支跳过 |
+| `mvn -o -pl browser4-coding ... -DskipTests install` | 0 | 供 agentic 使用新 jar |
+| `mvn -o -pl browser4-agentic ... -Dtest=CodingToolExecutorTest,CodingToolExecutorScriptTest,CodingToolMatrixCoverageTest,CodingToolEffectsCoverageTest test` | 0 | **100 run / 0 fail / 1 skipped**；`.ps1` 中文 BOM 真机用例通过；E5/E6/E7 通过；跳过项为 POSIX CRLF |
+| `cargo test --offline --bin browser4-cli commands::tests::test_code_shell` | 0 | 3 passed |
+| `pwsh .../build-runtime-bundle.ps1` | — | 生成 142.3 MB zip；`javap` 确认 `lib/` 内 agentic/coding jar 含 `needsPowerShellBom` / `unquotedInterpreterPathProblem`；脚本在 zip 完成后的清理阶段卡住，核实产物后终止 wrapper |
+| `pwsh ./browser4-tests/permission-e2e/run-permission-e2e.ps1 -Tier A -Case A21-script-file-special-paths,A22-script-crlf-posix` | 0 | **A21 PASS (7.7 s)**（新 bundle 真机）；**A22 SKIP — needs POSIX**（Windows 本机未运行，行为由 Linux CI 单测覆盖） |
+
+**ROUND-5 VERDICT: PASS**（0 BLOCKING / 0 MAJOR；E2/E5/E6/E7 均有失败路径测试）。
+
 ## 未纳入本次实现（与 spec Non-Goals 一致）
 
 - 脚本正文不逐行重校验：等价于 `coding.write` + 运行文件，权限/边界靠写文件与执行两道门。

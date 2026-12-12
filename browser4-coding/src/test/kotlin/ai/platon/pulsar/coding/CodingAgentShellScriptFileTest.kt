@@ -130,6 +130,42 @@ class CodingAgentShellScriptFileTest {
     }
 
     @Test
+    @DisplayName("an unquoted interpreter path with spaces is refused with a quoting hint")
+    fun unquotedInterpreterPathIsRefused() = runBlocking {
+        Files.writeString(workspace.resolve("job.py"), "print('hi')\n")
+
+        val output = shell().executeFile("job.py", interpreter = "C:\\Program Files\\Python311\\python.exe")
+
+        assertTrue(output.startsWith("Error:"), output)
+        assertTrue(output.contains("quote the program path"), output)
+    }
+
+    @Test
+    @DisplayName("a Windows script path with % is refused before cmd expands it")
+    fun percentInScriptPathIsRefused() = runBlocking {
+        assumeTrue(isWindows, "cmd.exe is the only interpreter that expands %VAR%")
+        Files.createDirectories(workspace.resolve("pct%dir"))
+        Files.writeString(workspace.resolve("pct%dir/job.cmd"), "echo hi\r\n")
+
+        val output = shell().executeFile("pct%dir/job.cmd")
+
+        assertTrue(output.startsWith("Error:"), output)
+        assertTrue(output.contains("contains '%'"), output)
+    }
+
+    @Test
+    @DisplayName("trailing spaces and dots are ignored when choosing the interpreter")
+    fun trailingSpacesAndDotsDoNotChangeTheInterpreter() {
+        val s = shell()
+        assertEquals("sh", s.interpreterPrefixFor(Path.of("job.sh."), null))
+        assertEquals("pwsh -NoProfile -File", s.interpreterPrefixFor(Path.of("job.ps1."), null))
+        if (!isWindows) {
+            // Windows rejects a trailing space in Path.of; POSIX keeps it as part of the name.
+            assertEquals("sh", s.interpreterPrefixFor(Path.of("job.sh "), null))
+        }
+    }
+
+    @Test
     @DisplayName("a non-ASCII batch script is refused instead of being corrupted by the OEM code page")
     fun nonAsciiBatchScriptIsRefused() = runBlocking {
         assumeTrue(isWindows, "only cmd.exe decodes batch files with the console OEM code page")
