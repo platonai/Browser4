@@ -41,7 +41,7 @@ class CodingToolExecutorTest {
         @Test
         @DisplayName("shell calls shell.execute with correct args")
         fun testShellExecute() = runBlocking {
-            coEvery { shell.execute(any(), any(), any()) } returns "command output"
+            coEvery { shell.execute(any(), any(), any(), any(), any()) } returns "command output"
 
             val tc = ToolCall(
                 domain = "coding",
@@ -50,14 +50,14 @@ class CodingToolExecutorTest {
             )
 
             val result = executor.callFunctionOn(tc, target)
-            coVerify { shell.execute("mvn test", 60L, "/project") }
+            coVerify { shell.execute("mvn test", 60L, "/project", emptyMap(), false) }
             assertEquals("command output", result.value)
         }
 
         @Test
         @DisplayName("shell uses default timeoutSeconds=120 and workingDir=null")
         fun testShellExecuteDefaults() = runBlocking {
-            coEvery { shell.execute(any(), any(), any()) } returns "output"
+            coEvery { shell.execute(any(), any(), any(), any(), any()) } returns "output"
 
             val tc = ToolCall(
                 domain = "coding",
@@ -66,7 +66,60 @@ class CodingToolExecutorTest {
             )
 
             executor.callFunctionOn(tc, target)
-            coVerify { shell.execute("cargo build", 120L, null) }
+            coVerify { shell.execute("cargo build", 120L, null, emptyMap(), false) }
+        }
+
+        @Test
+        @DisplayName("shell accepts background=true and returns the session handle")
+        fun testShellBackground() = runBlocking {
+            coEvery { shell.execute(any(), any(), any(), any(), any()) } returns
+                "[session: devshell-1] state=RUNNING pid=42 timeout=1800s log=.b4scratch/.shells/devshell-1.out"
+
+            val tc = ToolCall(
+                domain = "coding",
+                method = "shell",
+                arguments = mutableMapOf(
+                    "command" to "mvn test",
+                    "timeoutSeconds" to 1800L,
+                    "background" to true,
+                )
+            )
+
+            val result = executor.callFunctionOn(tc, target)
+            coVerify { shell.execute("mvn test", 1800L, null, emptyMap(), true) }
+            assertTrue((result.value as String).contains("state=RUNNING"), "${result.value}")
+        }
+
+        @Test
+        @DisplayName("background=true without command is refused")
+        fun testShellBackgroundRequiresCommand() = runBlocking {
+            val tc = ToolCall(
+                domain = "coding",
+                method = "shell",
+                arguments = mutableMapOf("script" to "echo hi", "background" to true)
+            )
+
+            val result = executor.callFunctionOn(tc, target)
+            assertNotNull(result.exception)
+            assertTrue(
+                result.exception?.cause?.message?.contains("'background' requires 'command'") == true,
+                "${result.exception}",
+            )
+            coVerify(exactly = 0) { shell.execute(any(), any(), any(), any(), any()) }
+        }
+
+        @Test
+        @DisplayName("shell still rejects an unknown parameter")
+        fun testShellRejectsUnknownParameter() = runBlocking {
+            val tc = ToolCall(
+                domain = "coding",
+                method = "shell",
+                arguments = mutableMapOf("command" to "echo hi", "detach" to true)
+            )
+
+            val result = executor.callFunctionOn(tc, target)
+            assertNotNull(result.exception)
+            coVerify(exactly = 0) { shell.execute(any(), any(), any(), any(), any()) }
         }
 
         @Test
@@ -211,13 +264,13 @@ class CodingToolExecutorTest {
                 "${interpreterResult.exception}",
             )
 
-            coVerify(exactly = 0) { shell.execute(any(), any(), any()) }
+            coVerify(exactly = 0) { shell.execute(any(), any(), any(), any(), any()) }
         }
 
         @Test
-        @DisplayName("shellOutput calls shell.readOutput with sessionId")
+        @DisplayName("shellOutput calls shell.readOutput with sessionId and offset")
         fun testShellOutput() = runBlocking {
-            every { shell.readOutput(any()) } returns "session output"
+            every { shell.readOutput(any(), any()) } returns "session output"
 
             val tc = ToolCall(
                 domain = "coding",
@@ -226,8 +279,90 @@ class CodingToolExecutorTest {
             )
 
             val result = executor.callFunctionOn(tc, target)
-            verify { shell.readOutput("shell-42") }
+            verify { shell.readOutput("shell-42", 0L) }
             assertEquals("session output", result.value)
+        }
+
+        @Test
+        @DisplayName("shellOutput passes a byte offset for background sessions")
+        fun testShellOutputWithOffset() = runBlocking {
+            every { shell.readOutput(any(), any()) } returns "[session: devshell-1] nextOffset=120"
+
+            val tc = ToolCall(
+                domain = "coding",
+                method = "shellOutput",
+                arguments = mutableMapOf("sessionId" to "devshell-1", "offset" to 100L)
+            )
+
+            executor.callFunctionOn(tc, target)
+            verify { shell.readOutput("devshell-1", 100L) }
+        }
+
+        @Test
+        @DisplayName("shellKill calls shell.kill with sessionId")
+        fun testShellKill() = runBlocking {
+            every { shell.kill(any()) } returns "Session 'devshell-2': state=KILLED, treeGone=true"
+
+            val tc = ToolCall(
+                domain = "coding",
+                method = "shellKill",
+                arguments = mutableMapOf("sessionId" to "devshell-2")
+            )
+
+            val result = executor.callFunctionOn(tc, target)
+            verify { shell.kill("devshell-2") }
+            assertTrue((result.value as String).contains("KILLED"))
+        }
+
+        @Test
+        @DisplayName("shellKill of an unknown session becomes a failed call")
+        fun testShellKillUnknownSessionFails() = runBlocking {
+            every { shell.kill(any()) } returns
+                "Error: No session found with ID 'nope' — nothing was killed."
+
+            val tc = ToolCall(
+                domain = "coding",
+                method = "shellKill",
+                arguments = mutableMapOf("sessionId" to "nope")
+            )
+
+            val result = executor.callFunctionOn(tc, target)
+            assertNotNull(result.exception)
+            assertTrue(
+                result.exception?.cause?.message?.contains("No session found") == true,
+                "${result.exception}",
+            )
+        }
+
+        @Test
+        @DisplayName("shellWait calls shell.waitFor with the given timeout")
+        fun testShellWait() = runBlocking {
+            coEvery { shell.waitFor(any(), any()) } returns "state=COMPLETED exitCode=0"
+
+            val tc = ToolCall(
+                domain = "coding",
+                method = "shellWait",
+                arguments = mutableMapOf("sessionId" to "devshell-3", "timeoutSeconds" to 30L)
+            )
+
+            val result = executor.callFunctionOn(tc, target)
+            coVerify { shell.waitFor("devshell-3", 30L) }
+            assertEquals("state=COMPLETED exitCode=0", result.value)
+        }
+
+        @Test
+        @DisplayName("shellWait defaults to a 120s bound")
+        fun testShellWaitDefaultTimeout() = runBlocking {
+            coEvery { shell.waitFor(any(), any()) } returns "state=RUNNING"
+
+            val tc = ToolCall(
+                domain = "coding",
+                method = "shellWait",
+                arguments = mutableMapOf("sessionId" to "devshell-4")
+            )
+
+            executor.callFunctionOn(tc, target)
+            coVerify { shell.waitFor("devshell-4", 120L) }
         }
 
         @Test
@@ -672,19 +807,44 @@ class CodingToolExecutorTest {
         }
 
         @Test
-        @DisplayName("append calls fs.appendFile with path and content")
-        fun testAppend() = runBlocking {
+        @DisplayName("write(mode=append) calls fs.appendFile with path and content")
+        fun testWriteAppendMode() = runBlocking {
             coEvery { fs.appendFile(any(), any()) } returns "appended"
 
             val tc = ToolCall(
                 domain = "coding",
-                method = "append",
-                arguments = mutableMapOf("path" to "log.txt", "content" to "new entry\n")
+                method = "write",
+                arguments = mutableMapOf(
+                    "path" to "log.txt",
+                    "content" to "new entry\n",
+                    "mode" to "append",
+                )
             )
 
             val result = executor.callFunctionOn(tc, target)
             coVerify { fs.appendFile("log.txt", "new entry\n") }
             assertEquals("appended", result.value)
+        }
+
+        @Test
+        @DisplayName("write rejects an unknown mode instead of silently overwriting")
+        fun testWriteUnknownMode() = runBlocking {
+            val tc = ToolCall(
+                domain = "coding",
+                method = "write",
+                arguments = mutableMapOf(
+                    "path" to "log.txt",
+                    "content" to "new entry\n",
+                    "mode" to "prepend",
+                )
+            )
+
+            val result = executor.callFunctionOn(tc, target)
+            assertTrue(result.exception?.cause is IllegalArgumentException, "result: $result")
+            assertTrue(
+                result.exception?.cause?.message?.contains("Unknown mode 'prepend'") == true,
+                result.exception?.cause?.message,
+            )
         }
 
         @Test
@@ -1170,9 +1330,9 @@ class CodingToolExecutorTest {
         @DisplayName("help for all registered methods is non-blank")
         fun testHelpForAllMethods() {
             val methods = listOf(
-                "shell", "shellOutput", "shellStatus", "shellList", "shellSetEnv",
+                "shell", "shellOutput", "shellStatus", "shellKill", "shellWait", "shellList", "shellSetEnv",
                 "toolsDetect", "projectType",
-                "read", "readLines", "write", "append", "replace", "delete", "mkdir", "checksum",
+                "read", "readLines", "write", "replace", "delete", "mkdir", "checksum",
                 "copy", "move", "listDir", "glob", "grep", "stat", "diff",
                 "changeSummary", "languages", "workspaceRoot",
                 "scaffold", "scaffoldToDir",
@@ -1211,10 +1371,10 @@ class CodingToolExecutorTest {
         }
 
         @Test
-        @DisplayName("getToolSpecs returns 58 registered specs")
+        @DisplayName("getToolSpecs returns 59 registered specs")
         fun testToolSpecsCount() {
             val specs = executor.getToolSpecs()
-            assertEquals(58, specs.size)
+            assertEquals(59, specs.size)
         }
 
         @Test
@@ -1222,12 +1382,12 @@ class CodingToolExecutorTest {
         fun testToolSpecsKeys() {
             val specs = executor.getToolSpecs()
             val expectedMethods = setOf(
-                "shell", "shellOutput", "shellStatus", "shellList", "shellSetEnv",
+                "shell", "shellOutput", "shellStatus", "shellKill", "shellWait", "shellList", "shellSetEnv",
                 "toolsDetect", "projectType", "permissions", "explain", "requestAccess",
                 // `readFiles` (bounded multi-file read) belongs in the middle of the read family:
                 // it was added by 9dd0cc0c5f and this golden list was not updated with it, which
                 // left the module suite red until the assertion was told the truth.
-                "read", "readLines", "readFiles", "write", "append", "replace", "delete", "mkdir", "checksum",
+                "read", "readLines", "readFiles", "write", "replace", "delete", "mkdir", "checksum",
                 "copy", "move", "listDir", "glob", "grep", "stat", "diff",
                 "changeSummary", "languages", "workspaceRoot",
                 "scaffold", "scaffoldToDir", "validate",

@@ -75,6 +75,10 @@
 | 改工作区文件 | ✗ | ✗ | ✓ | ✓ |
 | shell / `runCode` | ✗ | ✗ | ✗ | ✓ |
 
+`coding.shell` 的后台会话控制（`shellKill`、`shellWait`）同属 `EXEC`：没有 `shell` 就没有它们要作用的会话，
+所以四个预设里可见性与 `shell` 完全一致；两者的静态效果声明是空集（`NONE`）——只终止/等待本执行器已启动的进程，
+不触盘、不新增进程。`shellOutput`/`shellStatus`/`shellList` 同样是 `EXEC`（会话簿记，`NONE`）。
+
 两个容易误解的点：
 
 - **`read-build` 会写 `target/`**：`allowsFileMutation()` 为 false，但构建入口走的是**独立的 build-only shell**

@@ -916,6 +916,22 @@ browser.channel.ego-lite.post-launch.webrtc.policy=disable_non_proxied_udp
   BROWSER4_SERVER_OPTS="-Dbrowser4.agent.access=read-build" browser4-cli open
   ```
 
+* **`browser4.agent.shell.background.*`** *(JVM system properties; defaults: 3600 / 8 / 8388608 / 60 / 64)*
+  Bounds for `coding.shell` background sessions (`background=true`, or `browser4-cli code shell
+  --background`). A background call returns a session handle immediately instead of blocking, so
+  these decide how long such a process may live and how many of them the executor keeps:
+
+  | Property | Default | Meaning |
+  |---|---|---|
+  | `browser4.agent.shell.background.maxSeconds` | `3600` | Ceiling for `timeoutSeconds` when `background=true` (the synchronous ceiling stays 600 s). Reaching it kills the process tree and the session reports `TIMED_OUT`. |
+  | `browser4.agent.shell.background.maxSessions` | `8` | Concurrent RUNNING sessions per shell instance; one more start is refused with an actionable message instead of silently replacing a session. |
+  | `browser4.agent.shell.background.logCapBytes` | `8388608` (8 MiB) | Per-stream spool cap under `<workspace>/.b4scratch/.shells/`. Past it writes stop and `shellOutput` reports `dropped=<n>B`; that output is not recoverable. |
+  | `browser4.agent.shell.background.retainMinutes` | `60` | How long a finished session stays addressable by `shellOutput`/`shellStatus`. |
+  | `browser4.agent.shell.background.maxRetained` | `64` | How many finished sessions are kept; the oldest are evicted with their spool files. |
+
+  Missing, blank, non-numeric or non-positive values keep the default — a typo must not silently
+  remove the cap it was meant to set.
+
 * **`browser4.agent.readPaths`** *(JVM system property; default: the Browser4 data root,
   `~/.browser4`, the CLI workspace owning the data root + the source checkout)*
   Folders the coding tools may **read** although they are outside the task workspace. The built-in

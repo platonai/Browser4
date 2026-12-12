@@ -9036,6 +9036,18 @@ pub(super) fn test_code_command_family(ctx: &mut E2ECtx) {
     run_command(ctx, &["code", "workspace"]);
     run_command(ctx, &["code", "javap", "java.lang.String"]);
 
+    // Background sessions: one start, then the session commands that poll, inspect, wait and
+    // stop it. The mock answers a canned handle, so what is asserted below is the request the
+    // CLI builds (the `background` flag, the byte offset, the wait bound).
+    run_command(
+        ctx,
+        &["code", "shell", "mvn test", "--timeout", "1800", "--background"],
+    );
+    run_command(ctx, &["code", "shell", "output", "devshell-1", "--offset", "100"]);
+    run_command(ctx, &["code", "shell", "status", "devshell-1"]);
+    run_command(ctx, &["code", "shell", "wait", "devshell-1", "--timeout", "5"]);
+    run_command(ctx, &["code", "shell", "kill", "devshell-1"]);
+
     // Every expected coding_* tool must have been called exactly once (the
     // two code-write invocations count separately).
     let tool_calls = mock_server.snapshot().tool_calls;
@@ -9043,7 +9055,6 @@ pub(super) fn test_code_command_family(ctx: &mut E2ECtx) {
     names.sort_unstable();
     for tool in [
         "coding_write",
-        "coding_append",
         "coding_replace",
         "coding_read",
         "coding_delete",
@@ -9079,7 +9090,8 @@ pub(super) fn test_code_command_family(ctx: &mut E2ECtx) {
         .iter()
         .filter(|call| call.tool == "coding_write")
         .collect();
-    assert_eq!(write_calls.len(), 2, "expected two coding_write calls");
+    // `code write` twice, plus `code append` — which is coding_write with mode=append.
+    assert_eq!(write_calls.len(), 3, "expected three coding_write calls");
     let stdin_call = write_calls
         .iter()
         .find(|call| call.arguments.get("content").and_then(|v| v.as_str()) == Some("content from stdin"))
@@ -9089,6 +9101,12 @@ pub(super) fn test_code_command_family(ctx: &mut E2ECtx) {
         "CLI-only --stdin flag must not be forwarded, got: {:?}",
         stdin_call.arguments
     );
+    let append_call = write_calls
+        .iter()
+        .find(|call| call.arguments.get("mode").and_then(|v| v.as_str()) == Some("append"))
+        .unwrap_or_else(|| panic!("expected an append-mode coding_write call: {:?}", write_calls));
+    assert_eq!(append_call.arguments["path"], "sample.txt");
+    assert_eq!(append_call.arguments["content"], "more");
 
     // camelCase mapping: code-diff sends the path as `path`.
     let diff_calls: Vec<_> = tool_calls
@@ -9104,7 +9122,7 @@ pub(super) fn test_code_command_family(ctx: &mut E2ECtx) {
         .iter()
         .filter(|call| call.tool == "coding_shell")
         .collect();
-    assert_eq!(shell_calls.len(), 2, "expected two coding_shell calls");
+    assert_eq!(shell_calls.len(), 3, "expected three coding_shell calls");
     let script_call = shell_calls
         .iter()
         .find(|call| call.arguments.get("script").is_some())
@@ -9125,6 +9143,30 @@ pub(super) fn test_code_command_family(ctx: &mut E2ECtx) {
         "a script call must not carry an empty command: {:?}",
         script_call.arguments
     );
+
+    // `--background` must reach the backend as `background: true` (it is what turns the call
+    // into a session start), and the session commands must carry the id they were given.
+    let background_call = shell_calls
+        .iter()
+        .find(|call| call.arguments.get("background").and_then(|v| v.as_bool()) == Some(true))
+        .unwrap_or_else(|| panic!("expected a coding_shell call with background:true: {shell_calls:?}"));
+    assert_eq!(background_call.arguments["command"], "mvn test");
+    assert_eq!(background_call.arguments["timeoutSeconds"], 1800);
+
+    let output_call = tool_calls
+        .iter()
+        .find(|call| call.tool == "coding_shellOutput")
+        .unwrap_or_else(|| panic!("expected a coding_shellOutput call: {tool_calls:?}"));
+    assert_eq!(output_call.arguments["sessionId"], "devshell-1");
+    assert_eq!(output_call.arguments["offset"], 100);
+
+    for tool in ["coding_shellStatus", "coding_shellKill", "coding_shellWait"] {
+        let call = tool_calls
+            .iter()
+            .find(|call| call.tool == tool)
+            .unwrap_or_else(|| panic!("expected a {tool} call: {tool_calls:?}"));
+        assert_eq!(call.arguments["sessionId"], "devshell-1");
+    }
 }
 
 // ---------------------------------------------------------------------------

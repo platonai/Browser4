@@ -604,6 +604,10 @@ fn no_snapshot_commands() -> HashSet<&'static str> {
         "code-diff",
         "code-changes",
         "code-shell",
+        "code-shell-output",
+        "code-shell-status",
+        "code-shell-kill",
+        "code-shell-wait",
         "code-scaffold",
         "code-validate",
         "code-mvn",
@@ -35722,6 +35726,18 @@ fn rewrite_prefixed_command(args: &[String]) -> Option<Vec<String>> {
         }
         return None;
     }
+    // `code shell output|status|kill|wait` are two-level subcommands — rewrite to the flat
+    // `code-shell-<verb>` form so dispatch matches them. Any other third token is the shell
+    // command itself (`code shell "ls -la"`), which must stay positional.
+    if prefix == "code" && sub == "shell" {
+        if let Some(verb) = args.get(2) {
+            if ["output", "status", "kill", "wait"].contains(&verb.as_str()) {
+                let mut rewritten = vec![format!("code-shell-{}", verb)];
+                rewritten.extend(args[3..].iter().cloned());
+                return Some(rewritten);
+            }
+        }
+    }
     let rewritten_command = match prefix {
         "swarm" => format!("swarm-{}", sub),
         "agent" => format!("agent-{}", sub),
@@ -39561,6 +39577,7 @@ async fn run(
         | "code-delete" | "code-copy" | "code-move" | "code-list"
         | "code-stat" | "code-glob" | "code-grep" | "code-mkdir"
         | "code-diff" | "code-changes" | "code-shell" | "code-scaffold"
+        | "code-shell-output" | "code-shell-status" | "code-shell-kill" | "code-shell-wait"
         | "code-validate" | "code-mvn" | "code-run" | "code-devtask"
         | "code-verify"
         | "code-resume"
@@ -44376,6 +44393,33 @@ mod tests {
 
         // Bare `code` without a subcommand should not be rewritten.
         assert!(rewrite_prefixed_command(&["code".to_string()]).is_none());
+    }
+
+    #[test]
+    fn rewrite_prefixed_command_supports_code_shell_session_subcommands() {
+        for verb in ["output", "status", "kill", "wait"] {
+            let rewritten = rewrite_prefixed_command(&[
+                "code".to_string(),
+                "shell".to_string(),
+                verb.to_string(),
+                "devshell-1".to_string(),
+                "--offset".to_string(),
+                "100".to_string(),
+            ])
+            .unwrap();
+            assert_eq!(rewritten[0], format!("code-shell-{}", verb));
+            assert_eq!(rewritten[1], "devshell-1");
+            assert_eq!(rewritten[2], "--offset");
+        }
+
+        // A third token that is not a session verb is the shell command itself.
+        let rewritten = rewrite_prefixed_command(&[
+            "code".to_string(),
+            "shell".to_string(),
+            "kill".to_string(),
+        ])
+        .unwrap();
+        assert_eq!(rewritten[0], "code-shell-kill");
     }
 
     #[test]

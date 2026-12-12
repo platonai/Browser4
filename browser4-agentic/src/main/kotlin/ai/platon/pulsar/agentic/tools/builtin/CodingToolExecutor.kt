@@ -70,11 +70,15 @@ import kotlin.reflect.KClass
  * ## Supported Methods
  *
  * ### Shell (via CodingAgentShell)
- * - `shell(command, timeoutSeconds?, workingDir?)` — Execute any allowed dev command
+ * - `shell(command, timeoutSeconds?, workingDir?, background?)` — Execute any allowed dev command;
+ *   `background=true` returns a session handle instead of blocking (start → poll → kill/wait)
  * - `shell(script, scriptPath?, interpreter?, timeoutSeconds?, workingDir?)` — Write a script
  *   through [CodingAgentFileSystem] and execute the file (multi-line/large scripts, one call)
- * - `shellOutput(sessionId)` — Read output of a previous command
+ * - `shellOutput(sessionId, offset?)` — Read output of a previous command (from `offset` for a
+ *   background session)
  * - `shellStatus(sessionId)` — Get status of a previous command
+ * - `shellKill(sessionId)` — Terminate a background session's process tree
+ * - `shellWait(sessionId, timeoutSeconds?)` — Block until a background session finishes
  * - `shellList()` — List all shell sessions
  * - `shellSetEnv(name, value)` — Set persistent env var
  * - `toolsDetect()` — Report available dev tools
@@ -280,6 +284,16 @@ class CodingToolExecutor : AbstractToolExecutor() {
                     "Interpreter command prefix for `script` (e.g. \"python\", " +
                         "\"pwsh -NoProfile -File\"); default derives from the file extension.",
                 ),
+                ToolSpec.Arg(
+                    "background", "Boolean", "false",
+                    "Start the command and return its session handle immediately instead of " +
+                        "blocking for the output. Use for long builds/tests/dev servers: the answer " +
+                        "is `[session: devshell-N] state=RUNNING pid=… log=…`; then poll with " +
+                        "`shellOutput(sessionId, offset)` (pass the previous `nextOffset`) and " +
+                        "`shellStatus`, and end it with `shellKill` or block on `shellWait`. " +
+                        "`timeoutSeconds` is then the process's maximum lifetime (up to 3600), not " +
+                        "one call's budget. Only with `command` (not `script`).",
+                ),
             ),
             returnType = "String",
             description = "Execute a shell command or a script file. Supports git, cargo, mvn, npm, python, node, javac, and hundreds more dev tools. Use for building, testing, running scripts, and version control. " +
@@ -300,15 +314,47 @@ class CodingToolExecutor : AbstractToolExecutor() {
         )
         toolSpec["shellOutput"] = ToolSpec(
             domain = domain, method = "shellOutput",
-            arguments = listOf(ToolSpec.Arg("sessionId", "String")),
+            arguments = listOf(
+                ToolSpec.Arg("sessionId", "String"),
+                ToolSpec.Arg(
+                    "offset", "Long", "0",
+                    "Byte offset to resume from for a background session (`shell` with " +
+                        "`background=true`). The answer's header reports `nextOffset` — pass it here " +
+                        "to get only new output instead of the same head again. Ignored by " +
+                        "synchronous sessions, which return their whole result."
+                ),
+            ),
             returnType = "String",
-            description = "Read output of a previous shell command"
+            description = "Read output of a shell command session. For a background session the " +
+                "answer is a header (`state=`, `bytes=<read>/<total>`, `nextOffset=`, `stderr=`, " +
+                "`dropped=` when the log cap was hit) followed by the stdout from `offset`; stderr " +
+                "is included on the first read."
         )
         toolSpec["shellStatus"] = ToolSpec(
             domain = domain, method = "shellStatus",
             arguments = listOf(ToolSpec.Arg("sessionId", "String")),
             returnType = "String",
-            description = "Get status of a previous shell command"
+            description = "Get the status of a shell command session: state, exit code, pid, " +
+                "duration and stream byte counts — without reading the output"
+        )
+        toolSpec["shellKill"] = ToolSpec(
+            domain = domain, method = "shellKill",
+            arguments = listOf(ToolSpec.Arg("sessionId", "String")),
+            returnType = "String",
+            description = "Terminate a session started with `background=true`: the process tree is " +
+                "killed and the session is marked KILLED. Already-finished and unknown sessions " +
+                "answer with text and kill nothing, so it is safe to call twice."
+        )
+        toolSpec["shellWait"] = ToolSpec(
+            domain = domain, method = "shellWait",
+            arguments = listOf(
+                ToolSpec.Arg("sessionId", "String"),
+                ToolSpec.Arg("timeoutSeconds", "Long", "120"),
+            ),
+            returnType = "String",
+            description = "Block until a background session finishes or `timeoutSeconds` elapses, " +
+                "then return its status and output tail. A timeout does not kill the process — the " +
+                "answer stays `RUNNING`, so you can wait again, read more, or `shellKill`."
         )
         toolSpec["shellList"] = ToolSpec(
             domain = domain, method = "shellList",
@@ -424,13 +470,18 @@ class CodingToolExecutor : AbstractToolExecutor() {
             arguments = listOf(
                 ToolSpec.Arg("path", "String"),
                 ToolSpec.Arg("content", "String"),
+                ToolSpec.Arg(
+                    "mode", "String", "overwrite",
+                    "overwrite (default) replaces the whole file; append adds content to the end " +
+                        "and creates the file when it does not exist yet."
+                ),
                 ToolSpec.Arg("expectedChecksum", "String", "null"),
             ),
             returnType = "String",
             description = "Write content to a file (creates parent directories, overwrites existing). " +
-                "Writes are atomic. Pass expectedChecksum (from coding.checksum) to make the write " +
-                "optimistic: it fails loudly when the file changed since it was read instead of " +
-                "overwriting someone else's edit."
+                "Pass mode=\"append\" to append to the end instead of overwriting. Writes are atomic. " +
+                "Pass expectedChecksum (from coding.checksum) to make the write optimistic: it fails " +
+                "loudly when the file changed since it was read instead of overwriting someone else's edit."
         )
         toolSpec["checksum"] = ToolSpec(
             domain = domain, method = "checksum",
@@ -438,15 +489,6 @@ class CodingToolExecutor : AbstractToolExecutor() {
             returnType = "String",
             description = "Content checksum of a file (`sha256:...`). Use it as write(expectedChecksum=…) " +
                 "for optimistic concurrency, or to verify that a file really changed."
-        )
-        toolSpec["append"] = ToolSpec(
-            domain = domain, method = "append",
-            arguments = listOf(
-                ToolSpec.Arg("path", "String"),
-                ToolSpec.Arg("content", "String"),
-            ),
-            returnType = "String",
-            description = "Append content to a file"
         )
         toolSpec["replace"] = ToolSpec(
             domain = domain, method = "replace",
@@ -1053,13 +1095,18 @@ class CodingToolExecutor : AbstractToolExecutor() {
             "shell" -> {
                 validateArgs(
                     args,
-                    allowed = setOf("command", "timeoutSeconds", "workingDir", "script", "scriptPath", "interpreter"),
+                    allowed = setOf(
+                        "command", "timeoutSeconds", "workingDir", "script", "scriptPath",
+                        "interpreter", "background",
+                    ),
                     required = emptySet(),
                     functionName,
                 )
                 val timeoutSeconds =
                     paramLong(args, "timeoutSeconds", functionName, required = false, default = 120L) ?: 120L
                 val workingDir = paramString(args, "workingDir", functionName, required = false, default = null)
+                val background =
+                    paramBool(args, "background", functionName, required = false, default = false) ?: false
                 val script = paramString(args, "script", functionName, required = false, default = null)
                 val command = paramString(args, "command", functionName, required = false, default = null)
                     ?.takeIf { it.isNotBlank() }
@@ -1085,13 +1132,22 @@ class CodingToolExecutor : AbstractToolExecutor() {
                                 " require 'script' for $functionName — they cannot be combined with 'command'"
                         )
                     }
-                    shell.execute(command, timeoutSeconds, workingDir)
+                    shell.execute(command, timeoutSeconds, workingDir, emptyMap(), background)
                 } else {
                     if (command != null) {
                         throw IllegalArgumentException(
                             "Parameters 'command' and 'script' are mutually exclusive for $functionName — " +
                                 "put the whole script in 'script' (optionally with 'scriptPath'/'interpreter'), " +
                                 "or pass a single command line in 'command'"
+                        )
+                    }
+                    if (background) {
+                        // `executeFile` is synchronous and has no session handle, so accepting the flag
+                        // here would silently block — the caller would think it started a background job.
+                        throw IllegalArgumentException(
+                            "Parameter 'background' requires 'command' for $functionName — a script " +
+                                "runs to completion before returning. Put the invocation in 'command' " +
+                                "(e.g. the interpreter plus the script path) if it must run in the background."
                         )
                     }
                     if (script.isBlank()) {
@@ -1118,12 +1174,39 @@ class CodingToolExecutor : AbstractToolExecutor() {
                 }
             }
             "shellOutput" -> {
-                validateArgs(args, allowed = setOf("sessionId"), required = setOf("sessionId"), functionName)
-                shell.readOutput(paramString(args, "sessionId", functionName)!!)
+                validateArgs(
+                    args,
+                    allowed = setOf("sessionId", "offset"),
+                    required = setOf("sessionId"),
+                    functionName,
+                )
+                val offset = paramLong(args, "offset", functionName, required = false, default = null) ?: 0L
+                shell.readOutput(paramString(args, "sessionId", functionName)!!, offset)
             }
             "shellStatus" -> {
                 validateArgs(args, allowed = setOf("sessionId"), required = setOf("sessionId"), functionName)
                 shell.getStatus(paramString(args, "sessionId", functionName)!!)
+            }
+            "shellKill" -> {
+                validateArgs(args, allowed = setOf("sessionId"), required = setOf("sessionId"), functionName)
+                // An unknown id is a caller mistake, not a successful answer: throwing surfaces it
+                // as a failed call (HTTP 200 + error envelope, `isError` for the CLI) instead of
+                // letting "nothing was killed" read as success.
+                requireSessionAnswer(shell.kill(paramString(args, "sessionId", functionName)!!), functionName)
+            }
+            "shellWait" -> {
+                validateArgs(
+                    args,
+                    allowed = setOf("sessionId", "timeoutSeconds"),
+                    required = setOf("sessionId"),
+                    functionName,
+                )
+                val timeoutSeconds = paramLong(args, "timeoutSeconds", functionName, required = false, default = null)
+                    ?: 120L
+                requireSessionAnswer(
+                    shell.waitFor(paramString(args, "sessionId", functionName)!!, timeoutSeconds),
+                    functionName,
+                )
             }
             "shellList" -> {
                 validateArgs(args, allowed = emptySet(), required = emptySet(), functionName)
@@ -1145,7 +1228,7 @@ class CodingToolExecutor : AbstractToolExecutor() {
             }
             "permissions" -> {
                 validateArgs(args, allowed = emptySet(), required = emptySet(), functionName)
-                describePermissions(policy, fs, receiver.approvals)
+                describePermissions(policy, fs, receiver.approvals, shell)
             }
             "requestAccess" -> {
                 validateArgs(
@@ -1238,30 +1321,35 @@ class CodingToolExecutor : AbstractToolExecutor() {
             "write" -> {
                 validateArgs(
                     args,
-                    allowed = setOf("path", "content", "expectedChecksum"),
+                    allowed = setOf("path", "content", "mode", "expectedChecksum"),
                     required = setOf("path", "content"),
                     functionName,
                 )
-                fs.writeFile(
-                    path = paramString(args, "path", functionName)!!,
-                    content = paramString(args, "content", functionName)!!,
-                    expectedChecksum = paramString(
-                        args, "expectedChecksum", functionName, required = false, default = null
-                    ),
-                )
+                val path = paramString(args, "path", functionName)!!
+                val content = paramString(args, "content", functionName)!!
+                val expectedChecksum =
+                    paramString(args, "expectedChecksum", functionName, required = false, default = null)
+                when (val mode = paramString(args, "mode", functionName, required = false, default = "overwrite")) {
+                    "overwrite" -> fs.writeFile(
+                        path = path,
+                        content = content,
+                        expectedChecksum = expectedChecksum,
+                    )
+                    "append" -> fs.appendFile(
+                        path = path,
+                        content = content,
+                        expectedChecksum = expectedChecksum,
+                    )
+                    else -> throw IllegalArgumentException(
+                        "Unknown mode '$mode' for $functionName — use 'overwrite' or 'append'"
+                    )
+                }
             }
             "checksum" -> {
                 validateArgs(args, allowed = setOf("path"), required = setOf("path"), functionName)
                 val path = paramString(args, "path", functionName)!!
                 fs.checksumOf(path)
                     ?: "No checksum available for $path (missing, binary, or outside the workspace)"
-            }
-            "append" -> {
-                validateArgs(args, allowed = setOf("path", "content"), required = setOf("path", "content"), functionName)
-                fs.appendFile(
-                    path = paramString(args, "path", functionName)!!,
-                    content = paramString(args, "content", functionName)!!,
-                )
             }
             "replace" -> {
                 validateArgs(args, allowed = setOf("path", "oldStr", "newStr", "count"), required = setOf("path", "oldStr", "newStr"), functionName)
@@ -2321,6 +2409,7 @@ class CodingToolExecutor : AbstractToolExecutor() {
         policy: AgentAccessPolicy,
         fs: CodingAgentFileSystem,
         approvals: AccessApprovals?,
+        shell: CodingAgentShell,
     ): String {
         val yes = "yes"
         val no = "NO (refused with PERMISSION_DENIED)"
@@ -2328,6 +2417,9 @@ class CodingToolExecutor : AbstractToolExecutor() {
         return buildString {
             appendLine("Access preset: ${policy.preset.id}")
             appendLine("Workspace root: ${fs.workspaceRoot}")
+            // Background sessions are live processes this run still owns: a report that omitted
+            // them would let a task forget a running build it started (see `coding.shellList`).
+            appendLine("Shell sessions: ${shell.sessionSummary()}")
             // An unrestricted task must say so before the rest of the report: the rails below are
             // empty because the flag removed them, not because nothing was configured, and the model
             // (or an operator reading over its shoulder) has to be able to tell those apart.
@@ -2643,7 +2735,7 @@ class CodingToolExecutor : AbstractToolExecutor() {
 
     /** Coding methods that mutate files; used to pick the FS_WRITE effect for `coding.explain`. */
     private val WRITE_METHODS = setOf(
-        "write", "append", "replace", "replaceRegex", "editLines", "insertAfter",
+        "write", "replace", "replaceRegex", "editLines", "insertAfter",
         "delete", "mkdir", "copy", "move", "revert",
     )
 
@@ -3017,6 +3109,21 @@ class CodingToolExecutor : AbstractToolExecutor() {
         name.split('-', '_').filter { it.isNotEmpty() }
             .joinToString("") { it.replaceFirstChar { c -> c.uppercase() } }
 
+    /**
+     * Turn a shell-session answer that is really a refusal (`Error: No session found …`) into a
+     * failed tool call.
+     *
+     * `CodingAgentShell` answers unknown session ids with text so a caller keeps the exact
+     * wording; for `shellKill`/`shellWait` — which act on a session that must already exist —
+     * that text would otherwise reach the model as a success.
+     */
+    private fun requireSessionAnswer(answer: String, functionName: String): String {
+        if (!answer.startsWith("Error:")) return answer
+        throw IllegalArgumentException(
+            answer.removePrefix("Error:").trim().ifBlank { "$functionName failed" }
+        )
+    }
+
 }
 
 /**
@@ -3042,8 +3149,12 @@ internal object CodingToolEffects {
                 Effect.FS_READ, Effect.FS_WRITE, Effect.FS_EXEC, Effect.NET_CONNECT,
             ),
             // Session state only: these read or change the shell's own bookkeeping, never the disk.
+            // `shellKill` terminates a process this instance started and `shellWait` only blocks on
+            // it: neither touches disk nor spawns anything new, so both stay NONE.
             "shellOutput" to NONE,
             "shellStatus" to NONE,
+            "shellKill" to NONE,
+            "shellWait" to NONE,
             "shellList" to NONE,
             "shellSetEnv" to NONE,
 
@@ -3071,7 +3182,6 @@ internal object CodingToolEffects {
 
             // Write side of the file tools.
             "write" to FS_WRITE,
-            "append" to FS_WRITE,
             "replace" to FS_WRITE,
             "replaceRegex" to FS_WRITE,
             "editLines" to FS_WRITE,

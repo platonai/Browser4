@@ -148,8 +148,8 @@ private val CLI_CORE_DOMAINS = setOf("b4", "system", "memory")
  * the prompt had just told it to use.
  */
 private val CLI_CORE_CODING_METHODS = setOf(
-    "shell", "shellOutput", "shellStatus",
-    "read", "readLines", "readFiles", "write", "append", "replace", "insertAfter", "editLines", "delete", "mkdir",
+    "shell", "shellOutput", "shellStatus", "shellKill", "shellWait",
+    "read", "readLines", "readFiles", "write", "replace", "insertAfter", "editLines", "delete", "mkdir",
     "listDir", "glob", "grep", "stat", "diff", "changeSummary",
     "validate", "verify", "mvnBuild", "diagnostics", "workspaceRoot", "devTask",
 )
@@ -186,7 +186,7 @@ private val CLI_CORE_CODING_METHODS = setOf(
  */
 private val CLI_BROWSING_CODING_METHODS = setOf(
     "shell",
-    "read", "readLines", "write", "append", "replace",
+    "read", "readLines", "write", "replace",
     "listDir", "glob", "grep",
     "stat", "mkdir", "delete",
     "diff", "changeSummary", "workspaceRoot",

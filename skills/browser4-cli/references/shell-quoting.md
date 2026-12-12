@@ -132,6 +132,26 @@ while reporting success. The extension selects the interpreter (`.sh`, `.py`, `.
 script is normalized to LF for sh/bash; on Windows keep `.cmd`/`.bat` ASCII-only (cmd.exe
 decodes batch files with the OEM code page, so non-ASCII text is refused).
 
+## Long-running commands (`--background`)
+
+`code shell --background` returns a session handle instead of waiting, so the CLI never
+abandons a command the backend is still running:
+
+```bash
+browser4-cli code shell "mvn -pl browser4-rest -am test" --timeout 1800 --background
+# [session: devshell-1] state=RUNNING pid=4242 timeout=1800s log=.b4scratch/.shells/devshell-1.out
+
+browser4-cli code shell output devshell-1                # header + tail, prints nextOffset=N
+browser4-cli code shell output devshell-1 --offset N     # only what appeared since
+browser4-cli code shell status devshell-1                # state/exitCode/pid/duration, no output
+browser4-cli code shell wait devshell-1 --timeout 300    # block until done (a timeout kills nothing)
+browser4-cli code shell kill devshell-1                  # terminate the process tree
+```
+
+`--timeout` is the process's maximum lifetime for a background session (ceiling 3600 s), not the
+HTTP budget. `--background` requires a `command` positional — `--script` runs to completion. Bounds
+are the `browser4.agent.shell.background.*` properties (`docs/config.md`).
+
 ## Errors & Recovery
 
 | Symptom | Cause | Fix |

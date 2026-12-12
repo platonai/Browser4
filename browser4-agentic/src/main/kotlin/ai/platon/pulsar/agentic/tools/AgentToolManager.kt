@@ -245,9 +245,22 @@ class AgentToolManager constructor(
         toolExecutionRecorder?.invoke(domain, method, resultText)
     }
 
-    /** Cancel all tracked CLI background jobs (agent close). */
+    /** Cancel all tracked CLI background jobs and stop the coding shell's sessions (agent close). */
     fun closeCliJobs() {
         b4CliExecutor.closeJobs()
+        closeCodingShell()
+    }
+
+    /**
+     * Stop the shell that is about to be replaced.
+     *
+     * A coding shell owns background sessions (dev servers, watchers, long tests); dropping the
+     * reference without closing it left those processes and their spools running with no way to
+     * address them (spec FR-10). A failure to close is logged and never blocks the replacement.
+     */
+    private fun closeCodingShell() {
+        runCatching { codingShell.close() }
+            .onFailure { logger.warn("cannot close the previous coding shell: {}", it.message) }
     }
 
     init {
@@ -588,6 +601,9 @@ class AgentToolManager constructor(
     fun rebindWorkspace(root: Path, explicit: Boolean = false) {
         workspaceRoot = root
         workspaceExplicit = explicit
+        // Sessions of the previous shell were started in the previous workspace; they cannot be
+        // addressed after the swap, so they are stopped instead of orphaned.
+        closeCodingShell()
         codingShell = buildCodingShell(root)
         codingFs = buildCodingFs(root)
         codingTarget = buildCodingTarget(root)

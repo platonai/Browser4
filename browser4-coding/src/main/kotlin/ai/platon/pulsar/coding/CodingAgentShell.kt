@@ -7,7 +7,9 @@ import ai.platon.pulsar.coding.sandbox.ProcessLauncher
 import ai.platon.pulsar.coding.sandbox.ProcessSpec
 import ai.platon.pulsar.coding.sandbox.SandboxDenials
 import ai.platon.pulsar.coding.sandbox.SandboxEnvironment
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
@@ -256,7 +258,15 @@ class CodingAgentShell(
      * injected [boundaryAuthorizer], so the string layer stays exact.
      */
     private val taskWorkspaceRoots: Set<Path> = emptySet(),
-) {
+    /**
+     * Bounds of the optional background mode (`coding.shell(background=true)`), read once here.
+     *
+     * The defaults leave the synchronous path untouched; the overrides live in JVM properties so an
+     * operator can bound a long-lived backend without a code change
+     * (`browser4.agent.shell.background.*`, see [ShellBackgroundSettings]).
+     */
+    private val backgroundSettings: ShellBackgroundSettings = ShellBackgroundSettings.fromSystemProperties(),
+) : AutoCloseable {
     /**
      * Id of the OS boundary this shell launches commands under (`off` when there is none).
      *
@@ -280,6 +290,9 @@ class CodingAgentShell(
      * root from the receiver makes the two agree by construction.
      */
     val workspaceRoot: Path get() = baseDir
+
+    /** True once [close] ran; the teardown is one-shot and safe to call again. */
+    val isClosed: Boolean get() = closed
 
     /**
      * The backend this shell's children actually run under.
@@ -824,7 +837,11 @@ class CodingAgentShell(
     }
 
     private val sessionCounter = AtomicLong(0)
-    private val results = ConcurrentHashMap<String, ShellResult>()
+    private val sessions = ShellSessions(backgroundSettings)
+
+    /** Set by [close]; makes the teardown idempotent for shutdown paths that run twice. */
+    @Volatile
+    private var closed = false
 
     /** Per-session environment variables injected into all commands */
     private val sessionEnv: MutableMap<String, String> = ConcurrentHashMap(initialSessionEnv)
@@ -867,16 +884,19 @@ class CodingAgentShell(
      * Execute a command with full development tool support.
      *
      * @param command The command to execute
-     * @param timeoutSeconds Timeout in seconds (default: 120, max: 600)
+     * @param timeoutSeconds Timeout in seconds (default: 120, max: 600; 3600 with `background`)
      * @param workingDir Working directory override (absolute, or relative to baseDir)
      * @param env Additional environment variables for this command
-     * @return Formatted execution result string
+     * @param background start the command and return its session handle immediately instead of
+     *   blocking for the output; poll it with [readOutput]/[getStatus], stop it with [kill]
+     * @return Formatted execution result string, or the `[session: …] state=RUNNING …` handle
      */
     suspend fun execute(
         command: String,
         timeoutSeconds: Long = defaultTimeoutSeconds,
         workingDir: String? = null,
         env: Map<String, String> = emptyMap(),
+        background: Boolean = false,
     ): String {
         if (!isExecutionAllowed()) {
             return "Error: " + execDisabledRefusal()
@@ -893,19 +913,32 @@ class CodingAgentShell(
         operatorScopeViolation(normalizeShellCommand(command))?.let { return "Error: " + it }
         recordScopeAdvisories(normalizeShellCommand(command))
 
-        val effectiveTimeout = timeoutSeconds.coerceIn(1, MAX_TIMEOUT_SECONDS)
-        val sessionId = "devshell-${sessionCounter.incrementAndGet()}"
+        // A background session has its own, higher ceiling; it returns immediately, so the bound is
+        // how long the process may live, not how long one HTTP call may block.
+        val effectiveTimeout = if (background) {
+            timeoutSeconds.coerceIn(1, backgroundSettings.maxSeconds)
+        } else {
+            timeoutSeconds.coerceIn(1, MAX_TIMEOUT_SECONDS)
+        }
 
         // v0.3: resolveWorkingDir now throws on bad paths — we do NOT catch
         // WorkspaceEscapeException/WorkspaceDirMissingException here; they
         // must surface to the ToolExecutionCoordinator's [fail] wrapper.
         val dir = resolveWorkingDir(workingDir)
 
+        // Nothing has been created or started yet: every refusal above returns before this point,
+        // which is what keeps `background=true` from becoming a way around the guards (AC-3).
+        if (background) {
+            return startBackground(normalizeShellCommand(command), effectiveTimeout, dir, env)
+        }
+
+        val sessionId = "devshell-${sessionCounter.incrementAndGet()}"
+
         return try {
             val result = withContext(Dispatchers.IO) {
                 runCommand(sessionId, normalizeShellCommand(command), effectiveTimeout, dir, env)
             }
-            results[sessionId] = result
+            sessions.record(result, dir.toPath())
             formatResult(result)
         } catch (e: IOException) {
             "Error: I/O failure for '$command' — ${e.message ?: ""}"
@@ -959,7 +992,7 @@ class CodingAgentShell(
             val result = withContext(Dispatchers.IO) {
                 runCommand(sessionId, normalizeShellCommand(command), effectiveTimeout, dir, env)
             }
-            results[sessionId] = result
+            sessions.record(result, dir.toPath())
             result
         } catch (e: WorkspaceEscapeException) {
             throw e  // v0.3: propagate
@@ -1068,7 +1101,7 @@ class CodingAgentShell(
             val result = withContext(Dispatchers.IO) {
                 runCommand(sessionId, command, effectiveTimeout, dir, emptyMap())
             }
-            results[sessionId] = result
+            sessions.record(result, dir.toPath())
             formatResult(result)
         } catch (e: IOException) {
             "Error: I/O failure for '$scriptPath' — ${e.message ?: ""}"
@@ -1156,30 +1189,194 @@ class CodingAgentShell(
         return null
     }
 
-    fun readOutput(sessionId: String): String {
-        val result = results[sessionId]
+    /**
+     * Read a session's output.
+     *
+     * A synchronous session returns its whole captured result, exactly as before. A background
+     * session returns the spooled **stdout** from byte [offset] plus a header that reports the
+     * stream totals and the offset to pass next; stderr is included on the first read ([offset]
+     * `0`) under a `--- stderr ---` marker. Every read is bounded by [MAX_OUTPUT_CHARS].
+     */
+    fun readOutput(sessionId: String, offset: Long = 0L): String {
+        val session = sessions.get(sessionId)
             ?: return "Error: No result found for session '$sessionId'."
-        return formatResult(result)
+        val spool = session.spool
+        if (spool == null) {
+            val result = session.result
+                ?: return "Error: No result found for session '$sessionId'."
+            return formatResult(result)
+        }
+
+        val chunk = spool.readText(spool.stdoutFile, offset, MAX_OUTPUT_CHARS)
+        val stderrBytes = spool.writtenBytes(spool.stderrFile)
+        val dropped = spool.droppedBytes(spool.stdoutFile) + spool.droppedBytes(spool.stderrFile)
+        val header = buildString {
+            append("[session: ").append(session.id).append("] state=").append(session.state)
+            append(" bytes=").append(chunk.nextOffset).append("/").append(chunk.totalBytes)
+            append(" nextOffset=").append(chunk.nextOffset)
+            append(" stderr=").append(stderrBytes).append("B")
+            if (dropped > 0) append(" dropped=").append(dropped).append("B")
+        }
+
+        val body = mutableListOf<String>()
+        if (chunk.text.isNotBlank()) body += chunk.text
+        if (offset == 0L && stderrBytes > 0) {
+            val err = spool.readText(spool.stderrFile, 0L, MAX_OUTPUT_CHARS).text
+            if (err.isNotBlank()) body += "--- stderr ---\n" + err
+        }
+        if (chunk.nextOffset >= chunk.totalBytes) {
+            if (dropped > 0) {
+                body += "[browser4] $dropped bytes of output were dropped after the " +
+                    "${backgroundSettings.logCapBytes}-byte log cap — that output is not recoverable; " +
+                    "keep the log smaller (write it to a file and read the file) to see all of it."
+            }
+            session.tailNote?.let { body += "[browser4] $it" }
+        }
+
+        return if (body.isEmpty()) header else header + "\n" + body.joinToString("\n").trimEnd()
     }
 
     fun getStatus(sessionId: String): String {
-        val result = results[sessionId]
+        val session = sessions.get(sessionId)
             ?: return "Error: No session found with ID '$sessionId'."
-        val status = if (result.success) "SUCCESS" else "FAILED"
-        return "Session '$sessionId': status=$status, exitCode=${result.exitCode}, " +
-            "timedOut=${result.timedOut}, duration=${result.durationMs}ms, " +
-            "command='${result.command}'"
+        return statusLine(session)
+    }
+
+    /**
+     * One-line census of the session registry (`coding.permissions` reports it).
+     *
+     * RUNNING is the number that matters to a caller: those are live processes this instance
+     * still owns, so a report that counted only "recorded" sessions would hide them.
+     */
+    fun sessionSummary(): String {
+        val all = sessions.list()
+        if (all.isEmpty()) return "none"
+        val running = all.count { it.state == ShellSessionState.RUNNING }
+        return "$running running, ${all.size} total"
     }
 
     fun listSessions(): String {
-        if (results.isEmpty()) return "No shell sessions recorded."
+        val all = sessions.list()
+        if (all.isEmpty()) return "No shell sessions recorded."
         val sb = StringBuilder()
-        sb.appendLine("Shell sessions (${results.size} total):")
-        for ((id, result) in results) {
-            val status = if (result.success) "SUCCESS" else "FAILED"
-            sb.appendLine("- $id: status=$status, command='${result.command}', duration=${result.durationMs}ms")
+        sb.appendLine("Shell sessions (${all.size} total):")
+        for (session in all) {
+            val duration = session.result?.durationMs ?: session.elapsedMs
+            sb.appendLine(
+                "- ${session.id}: state=${session.state}, command='${session.command}', " +
+                    "duration=${duration}ms, pid=${session.pid ?: "-"}"
+            )
         }
         return sb.toString().trimEnd()
+    }
+
+    /**
+     * Terminate a session started with `background=true` (spec FR-6).
+     *
+     * Only sessions this instance registered are addressable, so this can never be used as a
+     * kill-by-pid primitive for an unrelated process. Unknown and already-finished ids are answered
+     * with text, never an exception, and never touch another session.
+     */
+    fun kill(sessionId: String): String {
+        val session = sessions.get(sessionId)
+            ?: return "Error: No session found with ID '$sessionId' — nothing was killed."
+        if (session.isTerminal) {
+            return "Session '$sessionId' is already ${session.state} " +
+                "(exitCode=${session.exitCode ?: "-"}); nothing to kill."
+        }
+        val process = session.process
+        session.tailNote =
+            "the session was killed on request; the process tree was terminated and the output ends here"
+        session.finish(ShellSessionState.KILLED, -1)
+        val treeGone = if (process == null) true else ProcessTrees.kill(process, 2_000)
+        updateSpoolCounters(session)
+        session.spool?.writeMeta(session)
+        logger.info("coding.shell background session {} killed (treeGone={})", sessionId, treeGone)
+        return "Session '$sessionId': state=${session.state}, pid=${session.pid ?: "-"}, treeGone=$treeGone"
+    }
+
+    /**
+     * Wait for a session to reach a terminal state (spec FR-7).
+     *
+     * A timeout does **not** kill the process: the answer is `RUNNING` plus the current tail, so the
+     * caller can decide to wait again, read more, or kill.
+     */
+    suspend fun waitFor(sessionId: String, timeoutSeconds: Long = defaultTimeoutSeconds): String {
+        val session = sessions.get(sessionId)
+            ?: return "Error: No session found with ID '$sessionId'."
+        val timeout = timeoutSeconds.coerceIn(1, backgroundSettings.maxSeconds)
+        val settled = session.isTerminal || withContext(Dispatchers.IO) {
+            session.awaitTerminal(TimeUnit.SECONDS.toMillis(timeout))
+        }
+        val status = statusLine(session)
+        val tail = readTail(session)
+        val text = if (settled) {
+            if (tail.isBlank()) status else status + "\n" + tail
+        } else {
+            status + "\n(still running after ${timeout}s — it was not killed)\n" + tail
+        }
+        return text.trimEnd()
+    }
+
+    /** One-line status of a session, in the same vocabulary for running and finished ones. */
+    private fun statusLine(session: ShellSession): String {
+        val duration = session.result?.durationMs ?: session.elapsedMs
+        val spool = session.spool
+        val io = if (spool == null) {
+            ""
+        } else {
+            val out = spool.writtenBytes(spool.stdoutFile)
+            val err = spool.writtenBytes(spool.stderrFile)
+            val dropped = spool.droppedBytes(spool.stdoutFile) + spool.droppedBytes(spool.stderrFile)
+            ", stdout=${out}B, stderr=${err}B, dropped=${dropped}B"
+        }
+        return "Session '${session.id}': state=${session.state}, exitCode=${session.exitCode ?: "-"}, " +
+            "pid=${session.pid ?: "-"}, duration=${duration}ms$io, command='${session.command}'"
+    }
+
+    /** The tail of a background session's stdout, for a wait reply that timed out. */
+    private fun readTail(session: ShellSession): String {
+        val spool = session.spool ?: return ""
+        val total = runCatching { Files.size(spool.stdoutFile) }.getOrDefault(0L)
+        val offset = (total - MAX_OUTPUT_CHARS).coerceAtLeast(0L)
+        return spool.readText(spool.stdoutFile, offset, MAX_OUTPUT_CHARS).text.trimEnd()
+    }
+
+    /** Copy the spool counters onto the session, so a later status read does not touch the disk. */
+    private fun updateSpoolCounters(session: ShellSession) {
+        val spool = session.spool ?: return
+        session.stdoutBytes = spool.writtenBytes(spool.stdoutFile)
+        session.stderrBytes = spool.writtenBytes(spool.stderrFile)
+        session.droppedBytes = spool.droppedBytes(spool.stdoutFile) + spool.droppedBytes(spool.stderrFile)
+    }
+
+    /**
+     * Stop every background session and drop the finished ones (spec FR-10).
+     *
+     * Runs at task end (`AgentToolManager.closeCliJobs`), before a workspace rebind and at backend
+     * shutdown. Idempotent: a shutdown path that closes twice must not throw, and a session that is
+     * already finished is left exactly as it is.
+     */
+    override fun close() {
+        if (closed) return
+        closed = true
+        for (session in sessions.list().filter { !it.isTerminal }) {
+            val process = session.process
+            session.tailNote =
+                "the shell was closed while the session was running; the process tree was terminated"
+            session.finish(ShellSessionState.KILLED, -1)
+            process?.let { ProcessTrees.kill(it, 2_000) }
+            updateSpoolCounters(session)
+            session.spool?.let { spool ->
+                // The pumps end once the killed process closes its pipes; joining them here is what
+                // makes the spool files complete before the caller moves on.
+                spool.awaitPumps(session.pumps, 2_000)
+                spool.writeMeta(session)
+            }
+            logger.info("coding.shell session {} killed by close()", session.id)
+        }
+        sessions.prune()
+        logger.info("coding.shell closed; {} session(s) retained", sessions.size)
     }
 
     /**
@@ -3015,17 +3212,22 @@ class CodingAgentShell(
     // Command execution
     // ------------------------------------------------------------------
 
-    private fun runCommand(
-        sessionId: String,
+    /** The workspace as a real path when it exists, so sandbox grants and spool paths agree. */
+    private fun resolvedWorkspace(): Path =
+        runCatching { baseDir.toRealPath() }.getOrElse { baseDir.toAbsolutePath() }
+
+    /**
+     * Build the launch spec of one command: platform shell, whitelisted environment, sandbox seam.
+     *
+     * Both the blocking and the background path come through here, so a background session runs
+     * under exactly the sandbox, environment and boundary the synchronous one does.
+     */
+    private fun buildProcessSpec(
         command: String,
-        timeoutSeconds: Long,
         workDir: File,
         extraEnv: Map<String, String>,
-    ): ShellResult {
-        val startTime = System.currentTimeMillis()
-        val isWindows = System.getProperty("os.name").lowercase().contains("win")
-
-        val commandLine = if (isWindows) {
+    ): ProcessSpec {
+        val commandLine = if (isWindowsHost()) {
             listOf("cmd.exe", "/c", command)
         } else {
             listOf("sh", "-c", command)
@@ -3035,18 +3237,27 @@ class CodingAgentShell(
         // Explicitly declared variables (per-command env + session env) survive the whitelist;
         // nothing else from the backend process does, so long-lived credentials are not inherited.
         val environment = SandboxEnvironment.build(System.getenv(), sessionEnv + extraEnv)
-        val workspace = runCatching { baseDir.toRealPath() }
-            .getOrElse { baseDir.toAbsolutePath() }
-        val spec = (sandbox ?: ExecutionSandboxes.current()).prepare(
+        return (sandbox ?: ExecutionSandboxes.current()).prepare(
             ProcessSpec(commandLine, workDir.toPath(), environment),
-            workspace,
+            resolvedWorkspace(),
             networkAllowed(),
             additionalDirs.map { it.toAbsolutePath().normalize() } +
                 // Coalesced to the day directories: one label/ACE per day, not one per task, and
                 // the grant covers a task that starts after this one (string layer stays exact).
                 TaskWorkspaces.sandboxRoots(taskWorkspaceRoots),
         )
+    }
 
+    private suspend fun runCommand(
+        sessionId: String,
+        command: String,
+        timeoutSeconds: Long,
+        workDir: File,
+        extraEnv: Map<String, String>,
+    ): ShellResult {
+        val startTime = System.currentTimeMillis()
+
+        val spec = buildProcessSpec(command, workDir, extraEnv)
         val process = ProcessLauncher.start(spec, redirectErrorStream = false)
 
         // Decode the raw bytes ourselves: the stream's default charset is the JVM
@@ -3058,12 +3269,22 @@ class CodingAgentShell(
             process.errorStream.use { decodeProcessOutput(it.readBytes()) }
         }
 
-        val completed = process.waitFor(timeoutSeconds, TimeUnit.SECONDS)
+        // `waitFor` is a plain blocking call: a cancelled coroutine (resolve timeout, CLI interrupt,
+        // operator cancel) would leave the child — and its children — running. runInterruptible
+        // turns the cancellation into a thread interrupt, and the tree is killed on the way out
+        // (FR-9/D3). "Cancelled" stays distinguishable from "failed": the CancellationException is
+        // rethrown, never wrapped into a ShellResult.
+        val completed = try {
+            runInterruptible(Dispatchers.IO) { process.waitFor(timeoutSeconds, TimeUnit.SECONDS) }
+        } catch (e: CancellationException) {
+            ProcessTrees.kill(process, 2_000)
+            throw e
+        }
         val durationMs = System.currentTimeMillis() - startTime
 
         if (!completed) {
-            process.destroyForcibly()
-            process.waitFor(2, TimeUnit.SECONDS)
+            // The command itself timed out; its children are part of the command.
+            ProcessTrees.kill(process, 2_000)
             val stdout = stdoutFuture.getNow("")
             val stderr = stderrFuture.getNow("")
             return ShellResult(
@@ -3114,6 +3335,136 @@ class CodingAgentShell(
             stderr = denial ?: err,
             durationMs = durationMs,
         )
+    }
+
+    // ------------------------------------------------------------------
+    // Background execution
+    // ------------------------------------------------------------------
+
+    /**
+     * Start [command] and return its session handle without waiting for output (spec FR-2).
+     *
+     * Every guard of the synchronous path has already run in [execute]; this method only launches,
+     * so `background=true` cannot become a way around the tier list, the path guards or the sandbox.
+     * The handle carries the session id, the pid and the workspace-relative log path, which is what
+     * the model polls with `coding.shellOutput` / `coding.shellStatus`.
+     *
+     * Nothing is left behind when the start does not happen: the admission check runs before the
+     * sandbox is prepared, and a failed launch or a lost admission race deletes the spool again.
+     */
+    private fun startBackground(
+        command: String,
+        timeoutSeconds: Long,
+        workDir: File,
+        extraEnv: Map<String, String>,
+    ): String {
+        sessions.admissionError()?.let { return it }
+
+        // The sandbox seam may refuse (or throw) here — before any spool or process exists.
+        val spec = buildProcessSpec(command, workDir, extraEnv)
+
+        val sessionId = "devshell-${sessionCounter.incrementAndGet()}"
+        val session = ShellSession(sessionId, command, workDir.toPath(), background = true)
+        val spool = try {
+            ShellSpool(resolvedWorkspace(), sessionId, backgroundSettings.logCapBytes).open()
+        } catch (e: IOException) {
+            return "Error: cannot create the output spool for '$command' — ${e.message ?: ""}"
+        }
+        session.attachSpool(spool)
+        session.deadlineAt = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(timeoutSeconds)
+
+        val process = try {
+            ProcessLauncher.start(spec, redirectErrorStream = false)
+        } catch (e: Exception) {
+            spool.delete()
+            logger.warn("cannot start background command '{}': {}", command, e.message)
+            return "Error: cannot start '$command' in the background — " +
+                "${e.message ?: e.javaClass.simpleName}. Nothing was started."
+        }
+        session.process = process
+        session.pid = runCatching { process.pid() }.getOrNull()
+
+        sessions.register(session)?.let { refusal ->
+            // Another start took the last slot between the admission check and now.
+            ProcessTrees.kill(process)
+            spool.delete()
+            return refusal
+        }
+
+        val pumps = listOf(
+            spool.startPump("stdout", process.inputStream, spool.stdoutFile),
+            spool.startPump("stderr", process.errorStream, spool.stderrFile),
+        )
+        session.pumps = pumps
+        spool.writeMeta(session)
+        watchBackgroundSession(session, process, spool, pumps, timeoutSeconds)
+        logger.info(
+            "coding.shell background session {} started (pid={}, timeout={}s): {}",
+            sessionId, session.pid, timeoutSeconds, SafeText.take(command, 200),
+        )
+        return "[session: $sessionId] state=RUNNING pid=${session.pid ?: "-"} " +
+            "timeout=${timeoutSeconds}s log=${relativeLogPath(spool)}"
+    }
+
+    /**
+     * Watch one background process: wait for exit or for the hard timeout, then finalise the session.
+     *
+     * The timeout is enforced here (a daemon thread per session) rather than by a scheduler, so a
+     * session can never outlive the backend process that owns it, and no timer leaks on shutdown.
+     */
+    private fun watchBackgroundSession(
+        session: ShellSession,
+        process: Process,
+        spool: ShellSpool,
+        pumps: List<Thread>,
+        timeoutSeconds: Long,
+    ) {
+        val watcher = Thread({
+            val exited = runCatching { process.waitFor(timeoutSeconds, TimeUnit.SECONDS) }.getOrDefault(false)
+            if (!exited) {
+                ProcessTrees.kill(process, 2_000)
+                spool.awaitPumps(pumps, 2_000)
+                finishBackground(
+                    session, spool, ShellSessionState.TIMED_OUT, -1,
+                    "the background session hit its ${timeoutSeconds}s timeout; the process tree was " +
+                        "killed and the output ends here",
+                )
+                return@Thread
+            }
+            spool.awaitPumps(pumps, TimeUnit.SECONDS.toMillis(OUTPUT_CLOSE_GRACE_SECONDS))
+            val exitCode = runCatching { process.exitValue() }.getOrDefault(-1)
+            val state = if (exitCode == 0) ShellSessionState.COMPLETED else ShellSessionState.FAILED
+            finishBackground(session, spool, state, exitCode, null)
+        }, "shell-watch-${session.id}")
+        watcher.isDaemon = true
+        watcher.start()
+    }
+
+    /** Record the terminal state of a background session and persist the metadata sidecar. */
+    private fun finishBackground(
+        session: ShellSession,
+        spool: ShellSpool,
+        state: ShellSessionState,
+        exitCode: Int,
+        note: String?,
+    ) {
+        // A kill may have won the race; its verdict and note must stand.
+        if (session.isTerminal) return
+        updateSpoolCounters(session)
+        if (note != null) session.tailNote = note
+        if (!session.finish(state, exitCode)) return
+        spool.writeMeta(session)
+        logger.info(
+            "coding.shell background session {} finished: state={}, exitCode={}, stdout={}B, dropped={}B",
+            session.id, state, exitCode, session.stdoutBytes, session.droppedBytes,
+        )
+    }
+
+    /** The spool's stdout file relative to the workspace, for the start line. */
+    private fun relativeLogPath(spool: ShellSpool): String {
+        val workspace = resolvedWorkspace()
+        return runCatching { workspace.relativize(spool.stdoutFile).toString().replace('\\', '/') }
+            .getOrDefault(spool.stdoutFile.toString())
     }
 
     /** One captured stream: its text plus whether the pipe reached EOF. */

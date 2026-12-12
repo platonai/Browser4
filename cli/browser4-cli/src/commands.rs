@@ -6042,7 +6042,7 @@ pub fn all_commands() -> Vec<CommandDef> {
         },
         CommandDef {
             name: "code-append",
-            description: "Append content to a file. Use --stdin or --file for multi-line content.",
+            description: "Append content to a file (coding_write with mode=append). Use --stdin or --file for multi-line content.",
             category: Category::Code,
             hidden: true,
             batch_supported: false,
@@ -6055,11 +6055,11 @@ pub fn all_commands() -> Vec<CommandDef> {
                 OptionDef { name: "stdin", description: "Read content from stdin", is_bool: true, short: None },
             ],
             e2e_coverage: E2eCoverage::Tested, // coding tool family mock scenario
-            tool_name_fn: |_| "coding_append".to_string(),
+            tool_name_fn: |_| "coding_write".to_string(),
             tool_params_fn: |args| {
                 let path = get_str(args, "path").unwrap_or_default();
                 let content = get_str(args, "content").unwrap_or_default();
-                let mut p = json!({ "path": path, "content": content });
+                let mut p = json!({ "path": path, "content": content, "mode": "append" });
                 if let Some(f) = get_opt_str(args, "file") { p["file"] = json!(f); }
                 if get_bool(args, "stdin").unwrap_or(false) { p["stdin"] = json!(true); }
                 p
@@ -6306,6 +6306,7 @@ pub fn all_commands() -> Vec<CommandDef> {
                 OptionDef { name: "script-file", description: "Read the script source from a local file into --script (recommended on Windows to avoid quoting)", is_bool: false, short: None },
                 OptionDef { name: "script-path", description: "Workspace path to write the script to (default: .b4scratch/shell-<id>.<sh|cmd>). The extension selects the interpreter", is_bool: false, short: None },
                 OptionDef { name: "interpreter", description: "Interpreter command prefix for --script (e.g. 'python' or 'pwsh -NoProfile -File'); default derives from the file extension", is_bool: false, short: None },
+                OptionDef { name: "background", description: "Start the command and return its session id immediately instead of waiting for it (long builds, tests, dev servers). Poll with 'code-shell-output <sessionId> --offset N' / 'code-shell-status', then stop it with 'code-shell-kill' or block on 'code-shell-wait'. The timeout is then the process's maximum lifetime (up to 3600s). Not combinable with --script", is_bool: true, short: None },
             ],
             e2e_coverage: E2eCoverage::Tested, // coding tool family mock scenario
             tool_name_fn: |_| "coding_shell".to_string(),
@@ -6326,6 +6327,83 @@ pub fn all_commands() -> Vec<CommandDef> {
                 if let Some(interpreter) = get_opt_str(args, "interpreter") { p["interpreter"] = json!(interpreter); }
                 if let Some(file) = get_opt_str(args, "script-file") { p["scriptFile"] = json!(file); }
                 if get_bool(args, "stdin").unwrap_or(false) { p["stdin"] = json!(true); }
+                if get_bool(args, "background").unwrap_or(false) { p["background"] = json!(true); }
+                p
+            },
+        },
+        CommandDef {
+            name: "code-shell-output",
+            description: "Read the output of a code shell session. For a background session pass --offset with the nextOffset from the previous read to get only new output",
+            category: Category::Code,
+            hidden: true,
+            batch_supported: false,
+            args: &[
+                ArgDef { name: "sessionId", description: "Session id printed by 'code shell --background'", optional: false },
+            ],
+            options: &[
+                OptionDef { name: "offset", description: "Byte offset to resume from (background sessions only; defaults to 0)", is_bool: false, short: None },
+            ],
+            e2e_coverage: E2eCoverage::Tested, // coding tool family mock scenario
+            tool_name_fn: |_| "coding_shellOutput".to_string(),
+            tool_params_fn: |args| {
+                let mut p = json!({ "sessionId": get_str(args, "sessionId").unwrap_or_default() });
+                if let Some(o) = get_opt_str(args, "offset") {
+                    if let Ok(n) = o.parse::<i64>() { p["offset"] = json!(n); }
+                }
+                p
+            },
+        },
+        CommandDef {
+            name: "code-shell-status",
+            description: "Show the state of a code shell session (state, exit code, pid, duration, stream sizes) without reading its output",
+            category: Category::Code,
+            hidden: true,
+            batch_supported: false,
+            args: &[
+                ArgDef { name: "sessionId", description: "Session id printed by 'code shell'", optional: false },
+            ],
+            options: &[],
+            e2e_coverage: E2eCoverage::Tested, // coding tool family mock scenario
+            tool_name_fn: |_| "coding_shellStatus".to_string(),
+            tool_params_fn: |args| {
+                json!({ "sessionId": get_str(args, "sessionId").unwrap_or_default() })
+            },
+        },
+        CommandDef {
+            name: "code-shell-kill",
+            description: "Terminate a shell session started with 'code shell --background' (kills the process tree; a finished session is answered, not killed again)",
+            category: Category::Code,
+            hidden: true,
+            batch_supported: false,
+            args: &[
+                ArgDef { name: "sessionId", description: "Session id printed by 'code shell --background'", optional: false },
+            ],
+            options: &[],
+            e2e_coverage: E2eCoverage::Tested, // coding tool family mock scenario
+            tool_name_fn: |_| "coding_shellKill".to_string(),
+            tool_params_fn: |args| {
+                json!({ "sessionId": get_str(args, "sessionId").unwrap_or_default() })
+            },
+        },
+        CommandDef {
+            name: "code-shell-wait",
+            description: "Block until a background shell session finishes (or the timeout elapses) and print its output tail. A timeout does not kill the process",
+            category: Category::Code,
+            hidden: true,
+            batch_supported: false,
+            args: &[
+                ArgDef { name: "sessionId", description: "Session id printed by 'code shell --background'", optional: false },
+            ],
+            options: &[
+                OptionDef { name: "timeout", description: "Maximum seconds to wait (default: 120)", is_bool: false, short: None },
+            ],
+            e2e_coverage: E2eCoverage::Tested, // coding tool family mock scenario
+            tool_name_fn: |_| "coding_shellWait".to_string(),
+            tool_params_fn: |args| {
+                let mut p = json!({ "sessionId": get_str(args, "sessionId").unwrap_or_default() });
+                if let Some(t) = get_opt_str(args, "timeout") {
+                    if let Ok(n) = t.parse::<i64>() { p["timeoutSeconds"] = json!(n); }
+                }
                 p
             },
         },
@@ -12424,6 +12502,124 @@ mod tests {
         let params = (cmd.tool_params_fn)(&args);
         assert_eq!(params["scriptFile"], "job.py");
         assert!(params.get("script").is_none(), "the content is resolved by the CLI");
+    }
+
+    #[test]
+    fn test_code_shell_background_param() {
+        let map = commands_map();
+        let cmd = map.get("code-shell").unwrap();
+
+        let mut args = HashMap::new();
+        args.insert("command".to_string(), json!("mvn test"));
+        args.insert("timeout".to_string(), json!("1800"));
+        args.insert("background".to_string(), json!(true));
+
+        let params = (cmd.tool_params_fn)(&args);
+        assert_eq!(params["command"], "mvn test");
+        assert_eq!(params["timeoutSeconds"], json!(1800));
+        assert_eq!(params["background"], json!(true));
+    }
+
+    #[test]
+    fn test_code_shell_without_background_omits_the_flag() {
+        let map = commands_map();
+        let cmd = map.get("code-shell").unwrap();
+
+        let mut args = HashMap::new();
+        args.insert("command".to_string(), json!("echo hi"));
+
+        let params = (cmd.tool_params_fn)(&args);
+        assert!(
+            params.get("background").is_none(),
+            "an absent --background must not send `background: false`"
+        );
+    }
+
+    #[test]
+    fn test_code_shell_output_params() {
+        let map = commands_map();
+        let cmd = map.get("code-shell-output").unwrap();
+        assert_eq!((cmd.tool_name_fn)(&HashMap::new()), "coding_shellOutput");
+
+        let mut args = HashMap::new();
+        args.insert("sessionId".to_string(), json!("devshell-1"));
+        args.insert("offset".to_string(), json!("100"));
+
+        let params = (cmd.tool_params_fn)(&args);
+        assert_eq!(params["sessionId"], "devshell-1");
+        assert_eq!(params["offset"], json!(100));
+    }
+
+    #[test]
+    fn test_code_shell_output_without_offset_omits_it() {
+        let map = commands_map();
+        let cmd = map.get("code-shell-output").unwrap();
+
+        let mut args = HashMap::new();
+        args.insert("sessionId".to_string(), json!("devshell-1"));
+
+        let params = (cmd.tool_params_fn)(&args);
+        assert_eq!(params["sessionId"], "devshell-1");
+        assert!(params.get("offset").is_none(), "the backend default (0) applies");
+    }
+
+    #[test]
+    fn test_code_shell_status_params() {
+        let map = commands_map();
+        let cmd = map.get("code-shell-status").unwrap();
+        assert_eq!((cmd.tool_name_fn)(&HashMap::new()), "coding_shellStatus");
+
+        let mut args = HashMap::new();
+        args.insert("sessionId".to_string(), json!("devshell-2"));
+
+        let params = (cmd.tool_params_fn)(&args);
+        assert_eq!(params["sessionId"], "devshell-2");
+    }
+
+    #[test]
+    fn test_code_shell_kill_params() {
+        let map = commands_map();
+        let cmd = map.get("code-shell-kill").unwrap();
+        assert_eq!((cmd.tool_name_fn)(&HashMap::new()), "coding_shellKill");
+
+        let mut args = HashMap::new();
+        args.insert("sessionId".to_string(), json!("devshell-3"));
+
+        let params = (cmd.tool_params_fn)(&args);
+        assert_eq!(params["sessionId"], "devshell-3");
+    }
+
+    #[test]
+    fn test_code_shell_wait_params() {
+        let map = commands_map();
+        let cmd = map.get("code-shell-wait").unwrap();
+        assert_eq!((cmd.tool_name_fn)(&HashMap::new()), "coding_shellWait");
+
+        let mut args = HashMap::new();
+        args.insert("sessionId".to_string(), json!("devshell-4"));
+        args.insert("timeout".to_string(), json!("300"));
+
+        let params = (cmd.tool_params_fn)(&args);
+        assert_eq!(params["sessionId"], "devshell-4");
+        assert_eq!(params["timeoutSeconds"], json!(300));
+
+        let mut defaults = HashMap::new();
+        defaults.insert("sessionId".to_string(), json!("devshell-4"));
+        let params = (cmd.tool_params_fn)(&defaults);
+        assert!(
+            params.get("timeoutSeconds").is_none(),
+            "an absent --timeout must let the backend default apply"
+        );
+    }
+
+    #[test]
+    fn code_shell_session_commands_are_not_batchable() {
+        let map = commands_map();
+        for name in ["code-shell", "code-shell-output", "code-shell-status", "code-shell-kill", "code-shell-wait"] {
+            let cmd = map.get(name).unwrap_or_else(|| panic!("{name} must be registered"));
+            assert!(!cmd.batch_supported, "{name} must stay out of batch");
+            assert!(cmd.hidden, "{name} must stay hidden");
+        }
     }
 
     // =========================================================================
