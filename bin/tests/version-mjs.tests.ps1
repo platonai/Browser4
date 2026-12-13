@@ -579,6 +579,40 @@ Write-Check -Name 'the snapshot is taken before mvn versions:set runs' `
     -Ok ($versionScriptText -match '(?s)const lockedPluginState = captureLockedPluginState\(\);.*?versions:set') `
     -Detail 'captureLockedPluginState() must run before the pom files are rewritten'
 
+# ---------------------------------------------------------------------------
+# `sync` must sync the PDK BOM pin *after* `mvn versions:set`.
+#
+# `mvn versions:set` builds the reactor model before rewriting anything, and
+# browser4-pdk imports its own BOM through <browser4.pdk.bom.version>.  Moving
+# that property first points the import at a BOM that does not exist yet, so
+# the reactor fails to load (`Non-resolvable import POM:
+# browser4-pdk-bom:4.18.0-SNAPSHOT`) — exactly what the 4.17.7 -> 4.18.0 bump
+# hit.  The property therefore has to follow the rewrite, like cmdBump().
+# ---------------------------------------------------------------------------
+Write-Host "`n=== sync: the PDK BOM pin follows versions:set ===" -ForegroundColor Cyan
+
+$syncFunctionText = [regex]::Match($versionScriptText, '(?s)function cmdSync\(args\) \{.*?\n\}').Value
+Write-Check -Name 'cmdSync is present in version.mjs' `
+    -Ok ($syncFunctionText -match 'function cmdSync') `
+    -Detail 'the sync implementation was not found'
+
+$syncBomPinCalls = ([regex]::Matches($syncFunctionText, 'setPdkBomVersionProperty\(version\);')).Count
+$syncMvnSetIndex = $syncFunctionText.IndexOf('"versions:set"')
+$syncRestoreIndex = $syncFunctionText.IndexOf('restoreLockedPluginVersions(lockedPluginState);')
+$syncBomPinIndex = if ($syncBomPinCalls -gt 0) { $syncFunctionText.IndexOf('setPdkBomVersionProperty(version);') } else { -1 }
+
+Write-Check -Name 'sync syncs the PDK BOM pin exactly once' `
+    -Ok ($syncBomPinCalls -eq 1) `
+    -Detail "found $syncBomPinCalls call(s); a pre-maven update makes the reactor fail to load"
+
+Write-Check -Name 'sync syncs the PDK BOM pin after versions:set and the plugin restore' `
+    -Ok ($syncMvnSetIndex -ge 0 -and $syncRestoreIndex -ge 0 -and $syncBomPinIndex -gt $syncMvnSetIndex -and $syncBomPinIndex -gt $syncRestoreIndex) `
+    -Detail "pin@$syncBomPinIndex, mvn@$syncMvnSetIndex, restore@$syncRestoreIndex"
+
+Write-Check -Name 'sync dry-run still reports the PDK BOM pin' `
+    -Ok ($syncFunctionText -match '(?s)\[DRY-RUN\] mvnw versions:set.*?browser4\.pdk\.bom\.version') `
+    -Detail 'the dry-run plan has to name the property it will sync'
+
 Write-Check -Name 'a plugin pom own version is rewritten in the header only' `
     -Ok ($versionScriptText -match 'POM_HEADER_END' -and $versionScriptText -match 'function setPomOwnVersion') `
     -Detail 'setPomOwnVersion must not touch parent/dependency <version> elements'
