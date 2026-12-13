@@ -2091,7 +2091,8 @@ fn task_label(task: &str) -> String {
     truncate(&single, 60)
 }
 
-/// Parse the argument of a session toggle (`/coding`, `/quiet`, `/verbose`).
+/// Parse the argument of a session toggle (`/coding`, `/quiet`, `/verbose`,
+/// `/tools`, `/intent`).
 ///
 /// `Some(None)` is a bare command — "flip it"; `None` is unusable input, which the
 /// caller answers with a usage line.
@@ -2211,6 +2212,16 @@ const SESSION_HELP: &[(&str, &str, &str)] = &[
         "verbose",
         "session",
         "also print round markers and fast successful tools ([on|off])",
+    ),
+    (
+        "tools",
+        "session",
+        "print the tool call and result lines ([on|off])",
+    ),
+    (
+        "intent",
+        "session",
+        "print the model's one-line purpose before a tool call ([on|off])",
     ),
     (
         "noop-limit",
@@ -5829,7 +5840,7 @@ impl Repl {
             (candidates, " ")
         } else {
             match command {
-                "/coding" | "/quiet" | "/verbose" => (
+                "/coding" | "/quiet" | "/verbose" | "/tools" | "/intent" => (
                     ["on", "off"]
                         .iter()
                         .map(|value| value.to_string())
@@ -6903,6 +6914,14 @@ mod tests {
         let console = test_console();
         repl.complete_line(&console, "/coding on", 10);
         assert_eq!(console.text(), "/coding on ");
+
+        // Every view toggle completes the same values, not only the three oldest.
+        for command in ["/quiet", "/verbose", "/tools", "/intent"] {
+            let console = test_console();
+            let line = format!("{command} on");
+            repl.complete_line(&console, &line, line.chars().count());
+            assert_eq!(console.text(), format!("{command} on "), "{command} must complete on/off");
+        }
     }
 
     /// The ids `/result`, `/resume`, `/rewind` and `/stats` accept are the ones
@@ -7073,6 +7092,9 @@ mod tests {
         }
         for expected in [
             "status", "tasks", "result", "history", "approve", "quit",
+            // The view toggles are commands too: they went missing from this table
+            // once and `/help` (and Tab) never mentioned them.
+            "coding", "quiet", "verbose", "tools", "intent",
         ] {
             assert!(
                 SESSION_HELP.iter().any(|(name, _, _)| *name == expected),
