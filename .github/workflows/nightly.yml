@@ -41,6 +41,13 @@ env:
 jobs:
   nightly-build:
     runs-on: ubuntu-latest
+    # `actions: read` is required by the final `Stage Timing Report` step, which
+    # reads this job's own step timestamps from the Actions REST API (the `steps`
+    # expression context exposes outcomes only, no timings).  `contents: read` is
+    # kept because actions/checkout uses it.  Everything else is unused here.
+    permissions:
+      actions: read
+      contents: read
 
     steps:
       - name: Checkout repository
@@ -599,3 +606,93 @@ jobs:
           cleanup_compose: 'true'
           cleanup_volumes: 'true'
           network_name: ${{ env.NETWORK_NAME }}
+
+      # ────────────────────────────────────────────────────────────────────────
+      # Per-stage duration report — printed once every stage has finished.
+      #
+      # The `steps` expression context exposes an outcome but no timestamps, so
+      # the durations are read back from the Actions REST API for this very run.
+      # This step is deliberately the last one: by the time it executes, every
+      # measurable stage (including `Cleanup Resources`) has a completed_at, and
+      # only the post-steps (cache/toolchain teardown) follow it.  It is
+      # report-only — a failed API read is surfaced as a warning, never as a red
+      # night.
+      # ────────────────────────────────────────────────────────────────────────
+      - name: Stage Timing Report
+        id: stage-timing
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "::group::⏱️ Stage timings"
+
+          report=/tmp/stage-timings.md
+          steps_file=/tmp/stage-steps.tsv
+
+          if ! gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs" \
+              --jq '.jobs[] | select(.name == "nightly-build") | .steps[] | select(.started_at != null) | [.name, .started_at, (.completed_at // "")] | @tsv' \
+              > "$steps_file" 2>/tmp/stage-steps.err; then
+            echo "⚠️ Could not read step timings from the Actions API — no timing report this run:"
+            cat /tmp/stage-steps.err
+            echo "::endgroup::"
+            exit 0
+          fi
+
+          # Job elapsed = now minus the earliest step start ("Set up job").  The
+          # current step is still running when it queries, so its own duration is
+          # reported as elapsed-so-far and the job total is the authoritative sum.
+          now=$(date -u +%s)
+          # ISO-8601 UTC timestamps sort lexicographically, so the earliest step
+          # start is a plain string minimum — no pipe, hence no SIGPIPE race with
+          # `head` under the runner's `bash -e -o pipefail`.
+          job_start=$(awk -F'\t' 'NR == 1 { min = $2 } $2 < min { min = $2 } END { print min }' "$steps_file")
+          job_start_epoch=$(date -u -d "$job_start" +%s 2>/dev/null || echo "$now")
+          total=$((now - job_start_epoch))
+          [ "$total" -gt 0 ] || total=1
+
+          fmt_duration() {
+            local s=$1
+            if [ "$s" -ge 3600 ]; then
+              printf '%dh%02dm%02ds' $((s / 3600)) $((s % 3600 / 60)) $((s % 60))
+            else
+              printf '%dm%02ds' $((s / 60)) $((s % 60))
+            fi
+          }
+
+          {
+            echo "| Stage | Duration | Share of job |"
+            echo "| --- | ---: | ---: |"
+          } > "$report"
+
+          while IFS=$'\t' read -r name started completed; do
+            [ -n "$name" ] || continue
+            start_epoch=$(date -u -d "$started" +%s 2>/dev/null || echo "$now")
+            if [ -n "$completed" ]; then
+              end_epoch=$(date -u -d "$completed" +%s)
+              label="$name"
+            else
+              end_epoch=$now
+              label="$name (still running)"
+            fi
+            dur=$((end_epoch - start_epoch))
+            [ "$dur" -ge 0 ] || dur=0
+            share=$(awk -v d="$dur" -v t="$total" 'BEGIN { printf "%.1f%%", 100 * d / t }')
+            printf '| %s | %s | %s |\n' "$label" "$(fmt_duration "$dur")" "$share" >> "$report"
+          done < "$steps_file"
+
+          echo "| **Job elapsed** | **$(fmt_duration "$total")** | **100%** |" >> "$report"
+
+          cat "$report"
+
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            {
+              echo "### ⏱️ Stage timings (measured, not budgeted)"
+              echo ""
+              cat "$report"
+              echo ""
+              echo "_Timestamps come from the Actions API after every stage finished; the post-steps (cache/toolchain teardown) run after this report._"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          echo "::endgroup::"
