@@ -630,8 +630,10 @@ jobs:
           report=/tmp/stage-timings.md
           steps_file=/tmp/stage-steps.tsv
 
+          # The reporting step itself is excluded: it is the only step that can
+          # still be open when it queries (rename this step → rename it here too).
           if ! gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs" \
-              --jq '.jobs[] | select(.name == "nightly-build") | .steps[] | select(.started_at != null) | [.name, .started_at, (.completed_at // "")] | @tsv' \
+              --jq '.jobs[] | select(.name == "nightly-build") | .steps[] | select(.started_at != null) | select(.name != "Stage Timing Report") | [.name, .started_at, (.completed_at // "")] | @tsv' \
               > "$steps_file" 2>/tmp/stage-steps.err; then
             echo "⚠️ Could not read step timings from the Actions API — no timing report this run:"
             cat /tmp/stage-steps.err
@@ -640,8 +642,8 @@ jobs:
           fi
 
           # Job elapsed = now minus the earliest step start ("Set up job").  The
-          # current step is still running when it queries, so its own duration is
-          # reported as elapsed-so-far and the job total is the authoritative sum.
+          # report step itself is excluded from the table, so the total covers
+          # every measurable stage and stays the authoritative number.
           now=$(date -u +%s)
           # ISO-8601 UTC timestamps sort lexicographically, so the earliest step
           # start is a plain string minimum — no pipe, hence no SIGPIPE race with
@@ -670,15 +672,17 @@ jobs:
             start_epoch=$(date -u -d "$started" +%s 2>/dev/null || echo "$now")
             if [ -n "$completed" ]; then
               end_epoch=$(date -u -d "$completed" +%s)
-              label="$name"
             else
+              # The API had not stamped this step yet (it just finished, or the
+              # snapshot predates its end).  Measure up to now instead of
+              # claiming it is "still running" — by construction every step in
+              # this list has already finished.
               end_epoch=$now
-              label="$name (still running)"
             fi
             dur=$((end_epoch - start_epoch))
             [ "$dur" -ge 0 ] || dur=0
             share=$(awk -v d="$dur" -v t="$total" 'BEGIN { printf "%.1f%%", 100 * d / t }')
-            printf '| %s | %s | %s |\n' "$label" "$(fmt_duration "$dur")" "$share" >> "$report"
+            printf '| %s | %s | %s |\n' "$name" "$(fmt_duration "$dur")" "$share" >> "$report"
           done < "$steps_file"
 
           echo "| **Job elapsed** | **$(fmt_duration "$total")** | **100%** |" >> "$report"
