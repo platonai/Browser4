@@ -471,13 +471,21 @@ open class StatefulAgentRunner(
      * Build a log for [taskId], restoring whatever the store holds for it.
      *
      * Called from the Caffeine loader, so one task's log is built exactly once per process.
+     * A log that was restored from a non-empty shard is a **snapshot** ([restoredFromDisk]):
+     * this runner does not own the run that wrote it, so [persistedEventLog] keeps merging
+     * the shard into it on every read.
      */
-    private fun builtEventLog(taskId: String): AgentTaskEventLog = AgentTaskEventLog().apply {
-        // The restored events may be older than anything this process wrote; `restore`
-        // keeps their seq, so a client's cursor stays meaningful across the restart.
-        runCatching { restore(eventStore.load(taskId)) }
+    private fun builtEventLog(taskId: String): AgentTaskEventLog {
+        val persisted = runCatching { eventStore.load(taskId) }
             .onFailure { logger.warn("restoring the step log of {} failed: {}", taskId, it.message) }
-        onAdopt = { event -> eventStore.append(taskId, event) }
+            .getOrDefault(emptyList())
+        return AgentTaskEventLog().apply {
+            // The restored events may be older than anything this process wrote; `restore`
+            // keeps their seq, so a client's cursor stays meaningful across the restart.
+            restore(persisted)
+            restoredFromDisk = persisted.isNotEmpty()
+            onAdopt = { event -> eventStore.append(taskId, event) }
+        }
     }
 
     /**
@@ -487,9 +495,27 @@ open class StatefulAgentRunner(
      * task must not create an empty log — only a task with a persisted shard is restored.
      */
     private fun persistedEventLog(id: String): AgentTaskEventLog? {
-        eventLogs.getIfPresent(id)?.let { return it }
+        eventLogs.getIfPresent(id)?.let { return refreshSnapshot(id, it) }
         if (!eventStore.hasShard(id)) return null
-        return eventLogs.get(id) { builtEventLog(id) }
+        return refreshSnapshot(id, eventLogs.get(id) { builtEventLog(id) })
+    }
+
+    /**
+     * Merge the steps the shard collected since this log was restored.
+     *
+     * Only a log restored from disk needs it: a log this runner appends to is live, and a
+     * [restore] of the shard would skip everything it already holds anyway. Without the
+     * merge a **foreign** runner's copy freezes at the moment it was restored — every
+     * session's runner can answer for any task id, so the first poll from another session
+     * used to pin this copy at `task.created`, and the REST probe's first-non-null page
+     * shadowed the owning runner's live log: `agent run --follow` / `-i` showed a running
+     * task with no tool steps at all.
+     */
+    private fun refreshSnapshot(id: String, log: AgentTaskEventLog): AgentTaskEventLog {
+        if (!log.restoredFromDisk) return log
+        runCatching { log.restore(eventStore.load(id)) }
+            .onFailure { logger.debug("refreshing the restored step log of {} failed: {}", id, it.message) }
+        return log
     }
 
     /** Append one of the runner's own lifecycle steps for [status]. */

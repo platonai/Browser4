@@ -481,6 +481,11 @@ class UserCommandExecutor(
      * `firstRetainedSeq`) a follower needs; `null` is what lets the REST layer answer
      * `404` and a follower distinguish "no task" from "nothing new yet" (issue #652).
      *
+     * Probes every session's runner by id, like [cancelAgentTask], but two runners can
+     * answer for one task: the owner's live log and a foreign runner that restored the
+     * persisted snapshot. The furthest-along page wins ([mostAdvancedEventPage]), never
+     * whichever session happens to iterate first.
+     *
      * @param afterSeq cursor: return events with a strictly greater sequence
      * @param limit maximum events in this page
      */
@@ -488,8 +493,9 @@ class UserCommandExecutor(
         id: String,
         afterSeq: Long = 0L,
         limit: Int = AgentTaskEventLog.DEFAULT_PAGE_LIMIT,
-    ): AgentTaskEventPage? = agentRunners.values
-        .firstNotNullOfOrNull { runner -> runner.eventsPage(id, afterSeq, limit) }
+    ): AgentTaskEventPage? = mostAdvancedEventPage(
+        agentRunners.values.mapNotNull { runner -> runner.eventsPage(id, afterSeq, limit) }
+    )
 
     /**
      * True when this backend holds a step log for [id] — in memory or restored from disk.
@@ -508,12 +514,14 @@ class UserCommandExecutor(
      * Probes every session's runner by id, like [events]: the counters live next
      * to the runner's in-memory event log and only the owning runner has them.
      * Unlike [events] a stats row with zero steps is meaningful (a task that was
-     * created but never started), so the probe accepts any non-null snapshot.
+     * created but never started), so the probe accepts any non-null snapshot; the
+     * most complete one wins when a foreign runner also restored the shard.
      *
      * @param id task id
      */
     fun stats(id: String): AgentTaskRunStats? = agentRunners.values
-        .firstNotNullOfOrNull { runner -> runner.stats(id) }
+        .mapNotNull { runner -> runner.stats(id) }
+        .maxByOrNull { it.events }
 
     /**
      * The full run trace of agent task [id], or `null` when nothing is indexed for it.
@@ -927,3 +935,18 @@ class UserCommandExecutor(
             pageCount, agentCount, taskCount)
     }
 }
+
+/**
+ * The page from the runner whose log is the furthest along.
+ *
+ * Two session runners can both answer for one task id: the owner's live log, and a
+ * foreign runner that restored the persisted shard. Taking the first non-null page made
+ * the answer depend on map iteration order — a foreign snapshot restored at the first
+ * poll stayed frozen at `task.created` while the owner kept appending tool steps, so
+ * `agent run --follow` / `-i` showed a running task with no tool calls at all.
+ *
+ * [AgentTaskEventPage.lastSeq] is the discriminator: it is the newest sequence ever
+ * appended, so the live log always wins regardless of probe order.
+ */
+internal fun mostAdvancedEventPage(pages: Collection<AgentTaskEventPage>): AgentTaskEventPage? =
+    pages.maxWithOrNull(compareBy<AgentTaskEventPage> { it.lastSeq }.thenBy { it.nextSeq })

@@ -1287,6 +1287,45 @@ class StatefulAgentRunnerTest {
     }
 
     @Test
+    @DisplayName("a second session's restored snapshot keeps up with the live task's steps")
+    fun aForeignSessionsSnapshotTracksTheLiveRun() {
+        // Two sessions: the task is created and run by `owner`; `foreign` is another
+        // session's runner that the REST probe can ask about the same task id.
+        val owner = StatefulAgentRunner(mockSession(mockAgent(AgentHistory(), null)))
+        val foreign = StatefulAgentRunner(mockSession(mockAgent(AgentHistory(), null)))
+        try {
+            val taskId = owner.create().id
+
+            // The first poll lands while the task is still queued: the foreign runner can
+            // only restore the one lifecycle step the shard holds so far. This snapshot is
+            // what used to freeze the follower's live step view.
+            val snapshot = assertNotNull(foreign.eventsPage(taskId))
+            assertEquals(listOf(AgentTaskEvent.TYPE_CREATED), snapshot.events.map { it.type })
+
+            // The owning session keeps running while the follower polls the foreign runner.
+            owner.recordRunEvent(
+                taskId,
+                AgentRunEvent(AgentRunEvent.TOOL_CALL, tool = "b4.run", arguments = "{}"),
+            )
+
+            val page = assertNotNull(foreign.eventsPage(taskId, afterSeq = snapshot.nextSeq))
+            assertEquals(
+                listOf(AgentRunEvent.TOOL_CALL), page.events.map { it.type },
+                "a restored snapshot must merge the steps the shard collected since it was built",
+            )
+            assertEquals("b4.run", page.events.single().tool)
+
+            // And the owner's live page is the furthest along, so the REST probe's selection
+            // (mostAdvancedEventPage) can never prefer the stale snapshot.
+            val live = assertNotNull(owner.eventsPage(taskId))
+            assertTrue(live.lastSeq > snapshot.lastSeq, "the live page must outrank the snapshot")
+        } finally {
+            foreign.close()
+            owner.close()
+        }
+    }
+
+    @Test
     @DisplayName("a terminal task leaves no steering queue behind")
     fun terminalTaskDoesNotLeakSteeringQueue() = runBlocking {
         val agent = mockAgent(AgentHistory(), "run-1")

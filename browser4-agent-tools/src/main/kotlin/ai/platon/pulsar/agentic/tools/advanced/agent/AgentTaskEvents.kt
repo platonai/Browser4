@@ -597,6 +597,19 @@ class AgentTaskEventLog(val capacity: Int = DEFAULT_CAPACITY) {
     var onAdopt: ((AgentTaskEvent) -> Unit)? = null
 
     /**
+     * True when this log was built from the persisted shard instead of by a run in this
+     * process.
+     *
+     * Such a log is a snapshot: while another runner owns the live run, new steps only
+     * reach this copy through the store, so a reader must merge them before answering.
+     * The log itself cannot tell a restart from a concurrent reader; the runner that
+     * built it from [AgentTaskEventStore.load] sets this flag.
+     */
+    @Volatile
+    var restoredFromDisk: Boolean = false
+        internal set
+
+    /**
      * Append one event, assigning it the next sequence number.
      *
      * @return the event as stored (with its assigned `seq` and timestamp)

@@ -1,5 +1,8 @@
 package ai.platon.pulsar.agent.tool
 
+import ai.platon.pulsar.agentic.agents.AgentRunEvent
+import ai.platon.pulsar.agentic.tools.advanced.agent.AgentTaskEvent
+import ai.platon.pulsar.agentic.tools.advanced.agent.AgentTaskEventPage
 import ai.platon.pulsar.agentic.tools.advanced.agent.AgentTraceIndex
 import ai.platon.pulsar.agentic.tools.advanced.crawl.PageVisitRequest
 import ai.platon.pulsar.rest.session.PulsarSessionManager
@@ -243,5 +246,41 @@ class UserCommandExecutorTest {
             executor.close()
             System.clearProperty("browser4.data.dir")
         }
+    }
+
+    // ---- the step-log probe: two sessions, one task --------------------------
+
+    /**
+     * Any session's runner can answer for any task id: the owner reads its live log, and a
+     * foreign runner restores the persisted shard. The probe must pick the furthest-along
+     * page, because a foreign snapshot restored at the first poll used to shadow the live
+     * log and `agent run --follow` / `-i` showed a running task with no tool calls.
+     */
+    @Test
+    @DisplayName("the live step page wins over a stale snapshot taken by another session")
+    fun theLiveStepPageWinsOverAStaleSnapshot() {
+        val staleSnapshot = AgentTaskEventPage(
+            events = listOf(AgentTaskEvent(seq = 1, type = AgentTaskEvent.TYPE_CREATED)),
+            nextSeq = 1,
+            firstRetainedSeq = 1,
+            lastSeq = 1,
+        )
+        val live = AgentTaskEventPage(
+            events = listOf(
+                AgentTaskEvent(seq = 1, type = AgentTaskEvent.TYPE_CREATED),
+                AgentTaskEvent(seq = 2, type = AgentRunEvent.TOOL_CALL, tool = "b4.run"),
+            ),
+            nextSeq = 2,
+            firstRetainedSeq = 1,
+            lastSeq = 2,
+        )
+
+        assertEquals(live, mostAdvancedEventPage(listOf(staleSnapshot, live)), "probe order must not matter")
+        assertEquals(live, mostAdvancedEventPage(listOf(live, staleSnapshot)), "probe order must not matter")
+        assertEquals(
+            AgentRunEvent.TOOL_CALL, mostAdvancedEventPage(listOf(staleSnapshot, live))!!.events.last().type,
+            "the tool step is what the follower must see",
+        )
+        assertNull(mostAdvancedEventPage(emptyList()), "no runner holds the task")
     }
 }
