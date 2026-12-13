@@ -370,6 +370,23 @@ internal const val ROUND_REPORT_MARGIN_MS = 30_000L
  */
 internal const val MIN_ROUND_BUDGET_MS = 15_000L
 
+/**
+ * How long a round whose own budget expired may keep waiting for pages that are
+ * still in flight, before it reports what it has (60 s).
+ *
+ * A round budget is a scheduling limit, not a verdict on the pages it submitted: a
+ * fetch still running at the deadline is frequently one retry away from a row, and the
+ * attempt that would produce it keeps running after the wait returns.  Its late parse
+ * event then arrives against a closed ledger and is dropped, so the round reports a
+ * loss for a page it was about to have (see `CrawlInFlightProgressTest`).  The grace
+ * window is what lets those attempts land first.
+ *
+ * It is a window, not a second budget: it buys one page-load worth of patience, and
+ * everything it spends is time the task cannot give another seed — which is why
+ * [resolveSettleGraceMs] caps it by what is left.
+ */
+internal const val SETTLE_GRACE_MS = 60_000L
+
 /** Why a URL was never submitted: the crawl spent its budget before reaching it. */
 internal const val REASON_BUDGET_EXHAUSTED =
     "the crawl ran out of its time budget before this URL was submitted"
@@ -403,6 +420,26 @@ internal fun resolveRoundTimeoutMs(depth: Int, remainingTaskBudgetMs: Long): Lon
         .coerceAtMost(MAX_ROUND_BUDGET_MS)
     return minOf(depthBudget, remainingTaskBudgetMs - ROUND_REPORT_MARGIN_MS)
         .coerceAtLeast(MIN_ROUND_BUDGET_MS)
+}
+
+/**
+ * The grace window a round gets **after** [roundTimeoutMs] expired: [SETTLE_GRACE_MS],
+ * capped by what the task can still afford.
+ *
+ * The cap is the accounting of [resolveRoundTimeoutMs] seen from the other end.  That
+ * function stops the round budget from reaching the task limit; this one stops the
+ * additional wait from reaching it.  A round that waits its budget *and* a grace window
+ * must still finish before [remainingTaskBudgetMs] and leave [ROUND_REPORT_MARGIN_MS] to
+ * report — without the cap, the tight case (where the budget already *is*
+ * `remaining - margin`) would wait past the limit, and a round killed there reports
+ * nothing at all, which is strictly worse than reporting its losses on time.
+ *
+ * @return how long the round may wait past its budget, in ms; never negative.  `0`
+ *   means "report what you have the moment the budget expires".
+ */
+internal fun resolveSettleGraceMs(roundTimeoutMs: Long, remainingTaskBudgetMs: Long): Long {
+    val spare = remainingTaskBudgetMs - roundTimeoutMs - ROUND_REPORT_MARGIN_MS
+    return minOf(SETTLE_GRACE_MS, spare).coerceAtLeast(0L)
 }
 
 /**
@@ -1054,6 +1091,12 @@ internal fun buildHttpErrorNote(pages: List<CrawlPageResult>): String? {
  * The terminal note that makes a loss visible.  A crawl that dropped pages
  * must say so — with the URLs and the reason — instead of reporting a page
  * count smaller than the number of pages it set out to fetch.
+ *
+ * [failedPages] are the *terminal* failures only.  URLs a round never settled are
+ * reported separately as [CrawlRound.outstanding] (and summed into `remaining`), so
+ * counting them here too made one URL read as lost twice: "9 of 9 page(s) were
+ * submitted but never delivered" next to "3 URL(s) of this crawl were not delivered",
+ * about the same three URLs.
  */
 internal fun buildLossNote(
     pagesFound: Int,

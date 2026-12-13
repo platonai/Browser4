@@ -577,6 +577,28 @@ class CrawlSupportTest {
     }
 
     @Test
+    @DisplayName("a round that outlives its budget gets a bounded grace window, never one that outlives the task")
+    fun testSettleGraceIsBoundedByTheTaskBudget() {
+        val remaining = CrawlService.DEFAULT_TASK_TIMEOUT_MS
+        // A fresh task: the full window, because the round budget (300 s) left more than
+        // enough of the 600 s task for it plus the report margin.
+        assertEquals(SETTLE_GRACE_MS, resolveSettleGraceMs(ROUND_BUDGET_PER_DEPTH_MS, remaining))
+        // The tight case: the round budget *is* what the task had left minus the report
+        // margin, so waiting any longer would run past the task limit — and a round killed
+        // there reports nothing, which is worse than reporting its losses on time.
+        assertEquals(0L, resolveSettleGraceMs(remaining - ROUND_REPORT_MARGIN_MS, remaining))
+        // Part of the spare time is still usable, and the window never exceeds what is left.
+        assertEquals(
+            30_000L,
+            resolveSettleGraceMs(roundTimeoutMs = 200_000L, remainingTaskBudgetMs = 260_000L)
+        )
+        // Never negative, whatever the arithmetic says.
+        assertEquals(0L, resolveSettleGraceMs(roundTimeoutMs = 900_000L, remainingTaskBudgetMs = 600_000L))
+        // A never-armed task clock reports Long.MAX_VALUE; the window stays the plain one.
+        assertEquals(SETTLE_GRACE_MS, resolveSettleGraceMs(ROUND_BUDGET_PER_DEPTH_MS, Long.MAX_VALUE))
+    }
+
+    @Test
     @DisplayName("a seed that was never started is reported as one lost URL, not silently dropped")
     fun testUnstartedSeedRoundAccountsForItself() {
         val round = unstartedSeedRound("https://example.com/never-started")

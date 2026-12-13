@@ -291,6 +291,33 @@ class CrawlLedgerTest {
     }
 
     @Test
+    @DisplayName("a timed-out round counts every URL exactly once: failures and outstanding are disjoint")
+    fun timedOutRoundCountsEachUrlOnce() {
+        val ledger = CrawlLedger("t-accounting")
+        ledger.submit("https://example.com/failed", 1)
+        ledger.submit("https://example.com/pending", 1)
+        ledger.submit("https://example.com/settled", 1)
+        ledger.recordFailure("https://example.com/failed", 1, 408, CrawlLedger.REASON_FETCH_FAILED)
+        ledger.recordSuccess("https://example.com/settled")
+
+        ledger.close()
+
+        // What a timed-out round reports: the terminal failures as failedPages(), the
+        // URLs still in flight as outstanding().  Adding one list to the other — the old
+        // timeout path did — counted the pending URL twice, so the terminal record said
+        // every expected page was lost while also reporting URLs "not delivered yet".
+        val failed = ledger.failedPages().map { it.url }
+        val outstanding = ledger.outstanding().map { it.url }
+        assertEquals(listOf("https://example.com/failed"), failed)
+        assertEquals(listOf("https://example.com/pending"), outstanding)
+        assertTrue(failed.intersect(outstanding.toSet()).isEmpty(), "no URL may be both failed and outstanding")
+        assertEquals(
+            ledger.pagesExpected, failed.size + outstanding.size + 1,
+            "one settled page + one failed + one outstanding == the three URLs submitted"
+        )
+    }
+
+    @Test
     @DisplayName("closed rounds reject the work of late handlers")
     fun closedRoundRejectsLateHandlers() {
         val ledger = CrawlLedger("t-closed")
