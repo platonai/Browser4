@@ -67,7 +67,6 @@ class AgentSessionsServiceTest {
                     taskCount = 1,
                     compressed = null,
                     turns = listOf(AgentSessionTurn("task", "collect")),
-                    firstTitle = "采集价格",
                 ),
             ),
         )
@@ -80,7 +79,6 @@ class AgentSessionsServiceTest {
         assertEquals("/work/corpus", group.path)
         assertTrue(group.sessions.single().live)
         assertEquals(1, group.sessions.single().turnCount)
-        assertEquals("采集价格", group.sessions.single().firstTitle)
         verify(commandExecutor, times(1)).agentTaskStatuses()
 
         // An explicit refresh re-reads the registry.

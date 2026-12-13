@@ -282,12 +282,9 @@ internal object AgentSessionGrouping {
         sessionIds.forEach { sessionId ->
             val tasks = tasksBySession[sessionId].orEmpty().sortedByDescending { it.lastActivity() }
             val conversation = contextsById[sessionId]
-            // A session is filed under the newest task that named a workspace; once the task
-            // rows are compacted (120 min TTL) the conversation snapshot carries the same fact.
             val explicitWorkspace = tasks
                 .firstOrNull { it.workspaceExplicit && !it.workspace.isNullOrBlank() }
                 ?.workspace
-                ?: conversation?.workspace
             val group = workspaceGroupOf(explicitWorkspace)
             val activity = maxOf(
                 tasks.firstOrNull()?.lastActivity()?.toEpochMilli() ?: 0L,
@@ -304,7 +301,6 @@ internal object AgentSessionGrouping {
                 temporary = group.temporary,
                 lastTask = tasks.firstOrNull()?.let { taskView(it) },
                 tasks = tasks.take(MAX_SUMMARY_TASKS).map { taskView(it) },
-                firstTitle = conversation?.firstTitle,
             )
             groups.getOrPut(group.id) { mutableListOf() }.add(summary)
         }
@@ -341,7 +337,6 @@ internal object AgentSessionGrouping {
         val explicitWorkspace = tasks
             .firstOrNull { it.workspaceExplicit && !it.workspace.isNullOrBlank() }
             ?.workspace
-            ?: conversation?.workspace
         val group = workspaceGroupOf(explicitWorkspace)
         val turns = (conversation?.turns ?: emptyList())
             .takeLast(MAX_TURNS)
@@ -445,13 +440,6 @@ data class AgentSessionSummary(
     val temporary: Boolean,
     val lastTask: AgentSessionTaskView?,
     val tasks: List<AgentSessionTaskView>,
-    /**
-     * The session's first model-written task title, carried by the conversation snapshot.
-     *
-     * [tasks] is emptied by the task registry's TTL; this field is what still names the
-     * session in the sidebar after that.
-     */
-    val firstTitle: String? = null,
 )
 
 /** One task of a session. */

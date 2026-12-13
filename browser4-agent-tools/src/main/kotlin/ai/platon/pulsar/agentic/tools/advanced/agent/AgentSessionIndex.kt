@@ -108,8 +108,6 @@ object AgentSessionIndex {
             compressed = compressed,
             turns = kept.toList(),
             turnsTruncated = kept.size < all.size,
-            firstTitle = firstTitle,
-            workspace = workspace,
         )
     }
 }
@@ -135,10 +133,6 @@ data class AgentSessionTurn(
  * @property compressed the model-written memory that replaced folded-away turns
  * @property turns the newest remembered turns, oldest first (at most [AgentSessionIndex.MAX_TURNS])
  * @property turnsTruncated true when older turns exist but were not carried
- * @property firstTitle model-written title of the first titled task, or `null`; the sidebar
- *   names the session by it after the task rows have been compacted
- * @property workspace the newest explicitly named workspace, or `null`; the sidebar files
- *   the session by it after the task rows have been compacted
  */
 data class AgentSessionContext(
     val sessionId: String,
@@ -147,6 +141,4 @@ data class AgentSessionContext(
     val compressed: String?,
     val turns: List<AgentSessionTurn>,
     val turnsTruncated: Boolean = false,
-    val firstTitle: String? = null,
-    val workspace: String? = null,
 )

@@ -408,9 +408,7 @@ const boot = () => {
       'session.label': '会话 {name}',
       'session.default': '默认会话',
       'session.task_count': '{count} 个任务',
-      'session.task_count.one': '{count} 个任务',
       'session.turn_count': '{count} 轮上下文',
-      'session.turn_count.one': '{count} 轮上下文',
       'session.current': '当前',
       'session.busy_switch': '先等当前任务结束，或点「停止任务」再切换会话',
       'session.busy_new': '先等任务结束或停止它',
@@ -860,9 +858,7 @@ const boot = () => {
       'session.label': 'Session {name}',
       'session.default': 'Default session',
       'session.task_count': '{count} tasks',
-      'session.task_count.one': '{count} task',
       'session.turn_count': '{count} turns of context',
-      'session.turn_count.one': '{count} turn of context',
       'session.current': 'Current',
       'session.busy_switch': 'Wait for the current task to finish, or click "Stop task" before switching sessions',
       'session.busy_new': 'Wait for the task to finish or stop it first',
@@ -4380,12 +4376,9 @@ const boot = () => {
   /** The friendly name of a session: the **first (oldest)** task in that session, once
    *  its model-written title lands. If a session has never titled a task we fall back to
    *  the oldest instruction text and only then to the very newest task — but the intent is
-   *  that a session keeps its first task's name forever, even as follow-up tasks land.
-   *  `firstTitle` is the same title mirrored in the conversation snapshot, so the name
-   *  survives the task registry compacting its rows (120 min TTL). */
+   *  that a session keeps its first task's name forever, even as follow-up tasks land. */
   function sessionTaskLabel(session) {
     if (!session) return '';
-    if (session.firstTitle) return shorten(session.firstTitle, 60);
     const tasks = session.tasks || [];
     // Walk the whole list, find the first task that already has a title written by the
     // model — earliest to claim a title wins permanently. If none are titled yet, fall
@@ -4418,9 +4411,9 @@ const boot = () => {
     if (active) top.appendChild(el('span', 'sess-now', t('session.current')));
     row.appendChild(top);
     const meta = [];
-    if (session.taskCount) meta.push(t(session.taskCount === 1 ? 'session.task_count.one' : 'session.task_count', { count: session.taskCount }));
+    if (session.taskCount) meta.push(t('session.task_count', { count: session.taskCount }));
     else meta.push(t('run.no_task'));
-    if (session.turnCount) meta.push(t(session.turnCount === 1 ? 'session.turn_count.one' : 'session.turn_count', { count: session.turnCount }));
+    if (session.turnCount) meta.push(t('session.turn_count', { count: session.turnCount }));
     if (session.running) meta.push(t('status.running'));
     meta.push(fmtRelative(session.lastActivity));
     row.appendChild(el('div', 'sess-meta', meta.join(' · ')));
@@ -4647,11 +4640,8 @@ const boot = () => {
       ? t('restore.workspace', { path: context.workspace })
       : t('workspace.temporary')));
     if (context.temporary) head.appendChild(badge(t('restore.temporary_badge'), 'info'));
-    const taskCount = context.taskCount || 0;
-    head.appendChild(badge(t(taskCount === 1 ? 'session.task_count.one' : 'session.task_count', { count: taskCount })));
-    if (context.turnCount) {
-      head.appendChild(badge(t(context.turnCount === 1 ? 'session.turn_count.one' : 'session.turn_count', { count: context.turnCount })));
-    }
+    head.appendChild(badge(t('session.task_count', { count: context.taskCount || 0 })));
+    if (context.turnCount) head.appendChild(badge(t('session.turn_count', { count: context.turnCount || 0 })));
     if (context.compressed) head.appendChild(badge(t('restore.compressed'), 'info'));
     const actions = el('div', 'restore-actions');
     const newest = (context.tasks || [])[0];
