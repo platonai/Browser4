@@ -185,6 +185,9 @@ test('sessionTaskLabel() names a session by its oldest titled task', () => {
   })`), 'oldest');
 
   assert.equal(call("sessionTaskLabel({ tasks: [], lastTask: { instruction: 'only' } })"), 'only');
+  // The conversation snapshot keeps the first title after the task rows are compacted.
+  assert.equal(call("sessionTaskLabel({ tasks: [], firstTitle: '采集价格' })"), '采集价格');
+  assert.equal(call("sessionTaskLabel({ tasks: [{ title: 'newer' }], firstTitle: '采集价格' })"), '采集价格');
   assert.equal(call('sessionTaskLabel({ tasks: [] })'), '');
   assert.equal(call('sessionTaskLabel(null)'), '');
 });

@@ -176,6 +176,45 @@ class SessionConversationTest {
     }
 
     @Test
+    @DisplayName("the first title and newest explicit workspace survive the task rows' TTL")
+    fun theNameAndWorkspaceSurviveTheTaskRows(@TempDir dir: Path) {
+        // The sidebar reads a session's name and group from the task registry, whose terminal
+        // rows are compacted after 120 minutes. Both facts are mirrored in the conversation
+        // snapshot so the row keeps its name and its workspace after that.
+        val conversation = SessionConversation().apply { attach(storeFor(dir)) }
+
+        conversation.beginTask("collect prices")
+        conversation.endTask(status("collect prices", workspace = "/work/one").apply {
+            title = "采集价格"
+            workspaceExplicit = true
+        })
+
+        var snapshot = requireNotNull(storeFor(dir).restore())
+        assertEquals("采集价格", snapshot.firstTitle)
+        assertEquals("/work/one", snapshot.workspace)
+
+        // A later title never replaces the session's first one, and a per-task directory
+        // (not `--workspace`) never becomes the session's group.
+        conversation.beginTask("follow-up")
+        conversation.endTask(status("follow-up", workspace = "/data/agent/workspace.t2").apply {
+            title = "后续任务"
+        })
+
+        snapshot = requireNotNull(storeFor(dir).restore())
+        assertEquals("采集价格", snapshot.firstTitle, "a session keeps its first task's name forever")
+        assertEquals("/work/one", snapshot.workspace, "a per-task directory is not a session workspace")
+
+        // The newest explicitly named workspace wins, exactly like the grouping rule.
+        conversation.beginTask("move to the corpus")
+        conversation.endTask(status("move to the corpus", workspace = "/work/two").apply {
+            workspaceExplicit = true
+        })
+
+        snapshot = requireNotNull(storeFor(dir).restore())
+        assertEquals("采集价格", snapshot.firstTitle)
+        assertEquals("/work/two", snapshot.workspace)
+    }
+    @Test
     @DisplayName("a failed or cancelled run is remembered with its reason")
     fun failuresAndCancelsAreRemembered() {
         val conversation = SessionConversation()

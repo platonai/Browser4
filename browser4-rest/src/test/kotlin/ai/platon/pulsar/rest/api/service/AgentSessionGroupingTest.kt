@@ -52,12 +52,16 @@ class AgentSessionGroupingTest {
         minutesAgo: Long = 0,
         turns: List<AgentSessionTurn> = emptyList(),
         taskCount: Int = 0,
+        firstTitle: String? = null,
+        workspace: String? = null,
     ) = AgentSessionContext(
         sessionId = sessionId,
         updatedAt = Instant.now().minusSeconds(minutesAgo * 60).toEpochMilli(),
         taskCount = taskCount,
         compressed = null,
         turns = turns,
+        firstTitle = firstTitle,
+        workspace = workspace,
     )
 
     @Test
@@ -141,6 +145,34 @@ class AgentSessionGroupingTest {
         assertNull(summary.lastTask)
         // The session with a conversation 1 minute ago sorts before the 20-minute-old one.
         assertEquals("s-conversation", temporary.sessions.first().sessionId)
+    }
+
+    @Test
+    @DisplayName("a conversation whose task rows were compacted still names and files the session")
+    fun conversationKeepsNameAndWorkspaceAfterTaskRowsAreGone() {
+        // The task registry compacts terminal rows after 120 minutes. The conversation
+        // snapshot carries the first title and the newest explicit workspace, so the row
+        // keeps its human name and its group instead of degrading to the raw session id in
+        // the temporary pile.
+        val view = AgentSessionGrouping.group(
+            statuses = emptyList(),
+            contexts = listOf(
+                context(
+                    "s-1",
+                    minutesAgo = 180,
+                    taskCount = 3,
+                    firstTitle = "采集价格",
+                    workspace = "/work/corpus",
+                ),
+            ),
+            liveSessions = emptySet(),
+        )
+
+        val group = view.workspaces.single()
+        assertEquals("/work/corpus", group.path)
+        assertFalse(group.temporary)
+        assertEquals("采集价格", group.sessions.single().firstTitle)
+        assertTrue(group.sessions.single().tasks.isEmpty(), "the compacted rows are indeed gone")
     }
 
     @Test

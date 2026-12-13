@@ -52,6 +52,10 @@ internal data class SessionTurn(
  * @property currentTaskStart index of the newest task's first turn in [turns]
  * @property compressed the model-written memory of the turns folded away so far
  * @property turns the remembered conversation turns, oldest first
+ * @property firstTitle model-written title of the first titled task, kept so the sidebar
+ *   can still name the session after the task rows are compacted
+ * @property workspace the newest directory a task named explicitly (`--workspace`), kept
+ *   for the same reason: the sidebar files the session by it
  */
 internal data class SessionSnapshot(
     val sessionId: String = "",
@@ -60,6 +64,8 @@ internal data class SessionSnapshot(
     val currentTaskStart: Int = 0,
     val compressed: String? = null,
     val turns: List<SessionTurn> = emptyList(),
+    val firstTitle: String? = null,
+    val workspace: String? = null,
 )
 
 /**
@@ -272,6 +278,23 @@ internal class SessionConversation(
     var compressed: String? = null
         private set
 
+    /**
+     * The model-written title of the session's first titled task, or `null`.
+     *
+     * A session is named by the first task that got a title, forever — the same rule the
+     * sidebar applies to the task rows. The rows are compacted after `taskTtlMinutes`
+     * (120 by default), so the name is mirrored here and survives them.
+     */
+    private var firstTitle: String? = null
+
+    /**
+     * The newest directory a task named explicitly (`agent run --workspace`), or `null`.
+     *
+     * Mirrors the grouping rule (a session is filed under the newest explicit workspace),
+     * so the group survives the task rows' compaction.
+     */
+    private var workspace: String? = null
+
     /** The remembered turns, oldest first — for tests and diagnostics. */
     fun snapshot(): List<SessionTurn> = turns.toList()
 
@@ -286,6 +309,8 @@ internal class SessionConversation(
         compressed = null
         taskCount = 0
         currentTaskStart = 0
+        firstTitle = null
+        workspace = null
         conversationMessages = emptyList()
         rewoundConversation = false
         rewindCheckpoints.clear()
@@ -306,6 +331,8 @@ internal class SessionConversation(
         compressed = restored.compressed
         taskCount = restored.taskCount
         currentTaskStart = restored.currentTaskStart.coerceIn(0, restored.turns.size)
+        firstTitle = restored.firstTitle
+        workspace = restored.workspace
         turns += restored.turns
     }
 
@@ -322,6 +349,8 @@ internal class SessionConversation(
         currentTaskStart = currentTaskStart,
         compressed = compressed,
         turns = turns.toList(),
+        firstTitle = firstTitle,
+        workspace = workspace,
     )
 
     /**
@@ -417,8 +446,27 @@ internal class SessionConversation(
      * workspace, so a bare relative name would point at an empty directory.
      */
     fun endTask(status: AgentTaskStatus) {
+        rememberNameAndWorkspace(status)
         turns += SessionTurn(OUTCOME, describeOutcome(status))
         persist()
+    }
+
+    /**
+     * Keep what names and files the session once its task rows are gone.
+     *
+     * The sidebar reads both from the task registry, whose terminal rows are compacted
+     * after `taskTtlMinutes` (120 by default). The snapshot therefore mirrors the two
+     * facts the grouping rules depend on: the **first** model-written title (a session
+     * keeps its first task's name forever) and the **newest** explicitly named workspace
+     * (the group the task ran in). A per-task directory never overwrites the group.
+     */
+    private fun rememberNameAndWorkspace(status: AgentTaskStatus) {
+        if (firstTitle.isNullOrBlank()) {
+            firstTitle = status.title?.trim()?.takeIf { it.isNotEmpty() }
+        }
+        if (status.workspaceExplicit) {
+            workspace = status.workspace?.trim()?.takeIf { it.isNotEmpty() } ?: workspace
+        }
     }
 
     private fun describeOutcome(status: AgentTaskStatus): String {
