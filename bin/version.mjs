@@ -600,27 +600,14 @@ function cmdSync(args) {
   }
 
   // ── 1. Maven pom.xml files ──────────────────────────────────────────
-  // The PDK BOM property is repaired *before* Maven runs: versions:set must
-  // be able to build the model, and a stale pin makes the PDK's own
-  // dependencyManagement import an unresolvable BOM, so the whole reactor
-  // fails to load (`Non-resolvable import POM: browser4-pdk-bom:...`).
-  if (!checkOnly) {
-    if (dryRun) {
-      for (const pomPath of findFiles(REPO_ROOT, "pom.xml", 8)) {
-        const match = readFileSync(pomPath, "utf-8").match(
-          /<browser4\.pdk\.bom\.version>([^<]*)<\/browser4\.pdk\.bom\.version>/
-        );
-        if (match && match[1].trim() !== version) {
-          console.log(
-            `  [DRY-RUN] ${relative(REPO_ROOT, pomPath)} browser4.pdk.bom.version: ${match[1].trim()} -> ${version}`
-          );
-        }
-      }
-    } else {
-      setPdkBomVersionProperty(version);
-    }
-  }
-
+  // The PDK BOM pin is synced *after* Maven runs. `mvn versions:set` builds
+  // the reactor model before rewriting anything, and browser4-pdk imports its
+  // own BOM through <browser4.pdk.bom.version>; pointing that import at the
+  // new version while browser4-pdk-bom still carries the old one makes the
+  // whole reactor fail to load (`Non-resolvable import POM:
+  // browser4-pdk-bom:...`). versions:set never rewrites <properties>, so the
+  // pin still has to be synced once the rewrite is done — same order as
+  // cmdBump().
   if (!checkOnly) {
     if (!dryRun) {
       // versions:set also rewrites the plugin poms and every pin on a plugin
@@ -648,6 +635,7 @@ function cmdSync(args) {
         }
         console.log("  Synced all pom.xml files to " + version);
         restoreLockedPluginVersions(lockedPluginState);
+        setPdkBomVersionProperty(version);
       } catch (e) {
         console.error("ERROR: Maven versions:set failed:", e.message);
         process.exit(1);
@@ -655,6 +643,16 @@ function cmdSync(args) {
     } else {
       console.log("  [DRY-RUN] mvnw versions:set -DnewVersion=" + version + " -DprocessAllModules -DgenerateBackupPoms=false");
       console.log("  [DRY-RUN] keep the locked plugin versions under browser4-plugins/ unchanged");
+      for (const pomPath of findFiles(REPO_ROOT, "pom.xml", 8)) {
+        const match = readFileSync(pomPath, "utf-8").match(
+          /<browser4\.pdk\.bom\.version>([^<]*)<\/browser4\.pdk\.bom\.version>/
+        );
+        if (match && match[1].trim() !== version) {
+          console.log(
+            `  [DRY-RUN] ${relative(REPO_ROOT, pomPath)} browser4.pdk.bom.version: ${match[1].trim()} -> ${version}`
+          );
+        }
+      }
     }
   } else {
     // --check: verify all pom.xml files match VERSION
