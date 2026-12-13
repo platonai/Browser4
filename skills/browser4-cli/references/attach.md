@@ -296,6 +296,18 @@ Also accepts WebSocket URLs (`ws://localhost:9222/devtools/...`), bare ports (`-
 > browser4-cli attach --cdp 'wss://provider.example.com/browser-run?token=…' --cdp-format browser
 > ```
 >
+> **Provider routes are driven over that one socket.** When the endpoint is a Chromium provider
+> under a nonstandard path, Browser4 stops opening a second `ws://host:port/devtools/page/<id>`
+> per tab: it attaches each page with `Target.attachToTarget(flatten=true)` and sends page commands
+> through the returned session on the issued connection. `tab list`, `snapshot`, `eval`, `goto` and
+> the rest therefore work even when the provider publishes **only** the browser-level socket and no
+> DevTools HTTP endpoints. Before claiming a provider route, the backend probes the socket with
+> `Browser.getVersion`; a socket that does not answer as Chromium falls back to the standard path
+> and its usual error. Two shapes are deliberately *not* claimed: Chrome's canonical routes
+> `/devtools/browser/<uuid>` / `/devtools/page/<id>` (unchanged) and a root-path socket such as
+> `ws://host:9222` (that is lightpanda's shape, handled by its own connector). A single-socket
+> session is bound to its socket: if the provider drops the connection, re-run `attach`.
+>
 > `--cdp-format` accepts `auto` (default; infer from the path), `browser` (drive the WebSocket as a
 > browser-level socket — path and query credential preserved) and `page` (reduce it to host:port and
 > discover pages over `GET /json`, which is what a page-level socket needs). It applies to a `ws://`
