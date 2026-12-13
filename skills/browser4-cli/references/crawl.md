@@ -86,6 +86,12 @@ browser4-cli crawl --seed-file urls.txt -d 0 -a @loadopts.txt   # or: --args-std
 > short options still refuse a `-`-leading value, and an unbound `-a` value is read as a positional
 > seed URL (`Invalid crawl URL '-timeout 30m' (command argument)` means the option never bound).
 
+> **`#` in a selector:** `--args` travels as a **structured field**, so `#id` is literal and needs
+> no quoting trick — `-a '-cbc "#show-reviews" -requireNotBlank "#reviewText"'` works.  A `#` typed
+> into a **seed** (`crawl "https://example.com -cbc #reviews"`) is refused (exit `2`) instead: the
+> seed is one string the backend parses as a url, where `#` starts the fragment and would swallow
+> the rest of the options.  Write `[id=reviews]` there, or move the option to `--args`.
+
 > **On lightpanda (verified), every page reports HTTP `200`** — a 404 or a DNS failure included,
 > because it emits no `Network.*` events. Do not use `statusCode` to count successful pages; require
 > the content that only a real page has, e.g. `-a "-requireNotBlank '.product-title'"`. Crawl also has
@@ -155,30 +161,34 @@ and cookies are left exactly as they were. The submitted banner names the profil
 This is what makes "warm the profile once, crawl many times" hold: open the site in a session,
 choose the delivery location / language there once, then crawl with that session.
 
+### Post-load scroll and waits
+
+Scroll/wait behaviour is LoadOptions passed through `--args` (no crawl flag); the full list is
+in [Load Options](../../../docs/load-options-guide.md). A typical crawl:
+
+```bash
+browser4-cli crawl --seed-file urls.txt -d 0 --session amazon-us --refresh \
+  --args "-scrollCount 8 -scrollInterval 1s -waitAfterLoad 2s"
+```
+
+`-requireNotBlank <css>` polls a selector until its text is non-blank (bounded by
+`--page-load-timeout`/`-scriptTimeout`) and validates it again at parse time;
+`-clickBeforeCapture <css>` clicks one reveal control through trusted CDP input, failing loudly
+on a missing/occluded target or a path change — both bounded, so a deeper flow needs an agent action.
 
 ### Task budget (`--timeout`)
 
-A crawl runs under a **task budget**: one clock for the whole task, from which every round derives
-its own timeout.  `--timeout` sets it for this crawl only — default 10m, floor `1s` (below it the
-CLI exits non-zero: a crawl with no time cannot start a single round), ceiling `1h` (the budget buys
-browser time).  A **bare number counts seconds** — `--timeout 30` is 30 seconds — so write `30m`;
-`--page-load-timeout` bounds one page load instead.
+One clock for the whole crawl; `--timeout` sets it (default 10m, floor 1s, ceiling 1h, a bare
+number is seconds), while `--page-load-timeout` bounds a single page load.
 
-The budget is what makes a large crawl *end* rather than be *killed*: a seed whose round cannot fit
-in what is left is refused **before** it is submitted and reported as a lost page (`reason = the
-crawl ran out of its time budget before this URL was submitted`, seed status `skipped`), so
-`pagesFound + failedPages.size == pagesExpected` still holds on a truncated crawl.  The record
-reports the budget it ran under (`taskTimeoutMillis`, including a server-side clamp), so a very
-large seed list needs a larger `--timeout` or several crawls — losses name the URLs never started.
+A seed whose round cannot fit in what is left is refused **before** submission and reported as
+a lost page (`skipped`), so `pagesFound + failedPages.size == pagesExpected` holds on a
+truncated crawl; the record carries `taskTimeoutMillis` (server-side clamp included). A round
+(depth >= 1) gets the smaller of `5 min x depth` (cap 30 min) and the remaining budget minus a
+30s margin; a seed with < ~45s left is `skipped`.
 
-Inside the budget, a round (one seed URL at depth >= 1) gets the **smaller** of `5 min × depth`
-(capped at 30 min) and what the task has left minus a 30s reporting margin, so a round ends on its
-own terms and its outstanding URLs are reported as lost instead of being killed by the task limit
-(which used to turn a deep crawl into "fewer pages, no losses reported").  A seed with less than
-~45s of budget left is refused with a `skipped` seed status, as above.
-
-The CLI's own wait is 600s (`BROWSER4_CLI_CRAWL_TIMEOUT_SECS`): when it expires the crawl keeps
-running server-side, so poll it with `crawl status` / `crawl result`.
+The CLI waits 600s (`BROWSER4_CLI_CRAWL_TIMEOUT_SECS`), then returns while the crawl keeps
+running server-side — poll with `crawl status` / `crawl result`.
 
 ```bash
 browser4-cli crawl --seed-file urls.txt -d 0 --timeout 30m --refresh   # beyond the 10m default
@@ -255,7 +265,6 @@ way past one context's ceiling.  The split is deliberate:
 |---|---|
 | one warmed profile, a few dozen pages, tab-level overlap | `crawl --parallel N` |
 | many URLs, throughput matters more than one profile | `swarm create` + `swarm query` |
-
 
 ### X-SQL and output flags
 
@@ -334,6 +343,13 @@ Crawling... 3 pages found (18s elapsed)
 Crawl completed. 3 pages found.
   depth=0 | https://example.com/page1 | Page 1 Title
 ```
+
+The url in a row is the page's **identity** — the normalized spelling the page store and the page
+cache are keyed by, so `?b=2&a=1` and `?a=1&b=2` (and `…/p/` vs `…/p`) are one page and one row.
+When the crawl opened a different spelling — the one the site published — the row says so:
+`depth=0 | https://example.com/p?a=1&b=2 (requested https://Example.com/p/?b=2&a=1) | Title`.  The
+JSON form carries the same information as a `requestedUrl` field next to `url` (omitted when the
+two agree).
 
 > **Timing — slow progress is normal:** each page takes **several seconds** (roughly 5–7 s) through
 > the backend parse/load pipeline, even locally, and progress updates only when a page completes —

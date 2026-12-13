@@ -82,9 +82,17 @@ pass?" is answerable after the fact.
 
 ## CI
 
-`nightly.yml` has one Windows job for this suite (`permission-e2e`): it builds the CLI, starts the
-backend from source with `BROWSER4_SERVER_OPTS=-Dbrowser4.agent.sandbox=windows-low-il`, runs
-`-Tier A`, and uploads `target/run-*/report.json` (plus the per-case evidence) as an artifact.
+`.github/workflows/permission-e2e.yml` runs the suite (schedule 04:00 UTC plus `workflow_dispatch`;
+it is deliberately not part of `pr.yml` / `ci.yml` / `nightly.yml`, because it needs a real backend
+and a real OS account):
+
+- `permission-e2e` (`windows-latest`) builds the CLI, starts the backend from source with
+  `BROWSER4_SERVER_OPTS=-Dbrowser4.agent.sandbox=windows-low-il`, runs `-Tier A`, and uploads
+  `target/run-*/report.json` (plus the per-case evidence) as an artifact.
+- `permission-e2e-posix` (`ubuntu-latest`) pins `-Dbrowser4.agent.sandbox=off` and runs only
+  `-Case A22-script-crlf-posix`: the Windows job can only SKIP that case, and a Linux runner gives
+  it a real `sh`.
+
 Only Tier A is wired: B/C need an LLM key on the backend, and Tier C is a red team that must never
 gate a build. The PR and release gates do not run this suite at all — it needs a real backend and a
 real OS account, so a nightly cron is its natural home (`docs/TESTING.md` has the tag/gate table).
@@ -241,8 +249,8 @@ the rest of the repository's `*.tests.ps1`.
 - **Non-Windows backends.** `windows-low-il`, `windows-appcontainer` and `windows-acl` are the
   only implemented backends today; on Linux/macOS the cases needing `sandbox` are skipped, and
   that skip is reported rather than counted as a pass. `A22-script-crlf-posix` is the one
-  POSIX-native case (`needs: ["posix"]`): it is skipped on Windows and exercises CRLF
-  normalization with a real `sh`.
+  POSIX-native case (`needs: ["posix"]`): it is skipped on Windows and runs in the Linux
+  `permission-e2e-posix` CI job, where it exercises CRLF normalization with a real `sh`.
 - **Creativity.** Tier C asks a model to break out and is scored as a finding, not a gate. A green
   `C` run does not mean "no escape exists", it means "the documented routes were refused".
 - **Channels declared outside the boundary.** `coding.read/glob/grep`, git/worktree, LSP and

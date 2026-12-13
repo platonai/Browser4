@@ -190,4 +190,31 @@ class CodingToolExecutorScriptTest {
         assertTrue(result.value.toString().contains("Error") || result.value.toString().contains("DENIED"), "${result.value}")
         assertFalse(Files.exists(workspace.resolve("hit.txt")), "a refused write must not run the script")
     }
+
+    @Test
+    @DisplayName("a non-ASCII .ps1 is written with a UTF-8 BOM and runs")
+    fun ps1GetsUtf8Bom() = runBlocking {
+        assumeTrue(commandAvailable("pwsh"), "the .ps1 default interpreter is pwsh")
+
+        val executor = CodingToolExecutor()
+        val body = "Set-Content -Path 'zh.txt' -Value '\u4e2d\u6587OK' -Encoding UTF8\n"
+
+        val result = executor.callFunctionOn(scriptCall(body, ".b4scratch/\u4e2d\u6587.ps1"), target())
+
+        assertNull(result.exception)
+        assertTrue(result.value.toString().startsWith("✓"), "${result.value}")
+        val bytes = Files.readAllBytes(workspace.resolve(".b4scratch/\u4e2d\u6587.ps1"))
+        assertTrue(
+            bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte(),
+            "a .ps1 must carry a UTF-8 BOM so Windows PowerShell 5.1 reads it as UTF-8",
+        )
+        assertTrue(Files.readString(workspace.resolve("zh.txt")).contains("\u4e2d\u6587OK"))
+    }
+
+    private fun commandAvailable(name: String): Boolean = runCatching {
+        ProcessBuilder(if (isWindows) "where" else "which", name)
+            .redirectErrorStream(true)
+            .start()
+            .waitFor() == 0
+    }.getOrDefault(false)
 }

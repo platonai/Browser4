@@ -19,10 +19,6 @@
         <relativePath>../../browser4-pdk/pom.xml</relativePath>
     </parent>
 
-    <!-- Locked plugin version; does not follow repo version bumps.
-         Increment only when the plugin code itself changes. -->
-    <version>4.17.7-SNAPSHOT</version>
-
     <artifactId>browser4-memory</artifactId>
     <name>Browser4 Memory</name>
     <description>Generic agent memory: L0 event log, SQLite search index, PEM knowledge fusion, external memory bridge and the memory.* tools</description>

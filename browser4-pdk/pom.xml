@@ -80,16 +80,11 @@
 
     <dependencyManagement>
         <dependencies>
-            <!-- Import the PDK BOM for consistent dependency versions.
-                 Uses an explicit property (resolved to browser4-pdk's own
-                 version at parse time, not the child plugin's version) so
-                 child plugins that pin their artifact version independently
-                 of the repo (e.g. browser4-markdown:4.14.3 while the PDK is
-                 4.17.0-SNAPSHOT) still find the correct BOM. -->
+            <!-- Import the PDK BOM for consistent dependency versions -->
             <dependency>
                 <groupId>ai.platon.pulsar</groupId>
                 <artifactId>browser4-pdk-bom</artifactId>
-                <version>${browser4.pdk.bom.version}</version>
+                <version>${project.version}</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
@@ -200,21 +195,14 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
 
-        <!-- BOM version: hard-coded to the PDK release so child plugins that
-             pin their own artifact version independently of the repo still
-             resolve the PDK BOM correctly (Maven interpolates ${project.version}
-             in the inherited dependencyManagement against the child, not the
-             parent, so we cannot use it here). -->
-        <browser4.pdk.bom.version>4.18.0-SNAPSHOT</browser4.pdk.bom.version>
-
         <!-- Language -->
         <javaVersion>17</javaVersion>
-        <kotlin.version>2.5.0</kotlin.version>
+        <kotlin.version>2.3.21</kotlin.version>
         <kotlin.coroutine.version>1.11.0</kotlin.coroutine.version>
         <maven.compiler.release>${javaVersion}</maven.compiler.release>
         <kotlin.compiler.jvmTarget>${javaVersion}</kotlin.compiler.jvmTarget>
 
-        <spring-boot.version>4.2.0</spring-boot.version>
+        <spring-boot.version>4.0.6</spring-boot.version>
 
         <!-- Plugin versions for the deploy profile (this POM does not inherit
              the root pom's pluginManagement, so versions must be explicit) -->
