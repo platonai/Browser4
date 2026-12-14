@@ -568,9 +568,14 @@ open class StatefulAgentRunner(
      * [recordFailure] and never reach here). Fully async + best-effort: any
      * exception is logged and swallowed, never touching the task's success state
      * or verdict (AC-3/AC-4, NFR-1). Disabled by default via [SkillSummaryConfig].
+     *
+     * @param autoSkill per-task switch (`agent run --auto-skill`, the interactive
+     *   session's `/autoskill on|off`). `null` keeps the server-wide
+     *   `browser4.agent.skill.summary.enabled`; an explicit value overrides only that
+     *   switch — the registration mode stays server policy.
      */
-    private fun triggerAutoSkillSummary(status: AgentTaskStatus) {
-        val config = SkillSummaryConfig.load()
+    private fun triggerAutoSkillSummary(status: AgentTaskStatus, autoSkill: Boolean? = null) {
+        val config = SkillSummaryConfig.load().withAutoSkillOverride(autoSkill)
         if (!SkillSummarizer.shouldRun(config)) return
         taskScope.launch {
             try {
@@ -1269,12 +1274,13 @@ open class StatefulAgentRunner(
         reasoningEffort: String? = null,
         requireLogin: String? = null,
         strictLogin: Boolean = false,
+        autoSkill: Boolean? = null,
     ): AgentTaskStatus {
         val status = create()
         execute(
             plainCommand, status, noopLimit, coding, freshWorkspace, sharedWorkspace, access, unattended, resumeTaskId,
             tokenBudget, addDirs, unrestricted, rewindTaskId, workspace, intent,
-            providerName, modelName, reasoningEffort, requireLogin, strictLogin,
+            providerName, modelName, reasoningEffort, requireLogin, strictLogin, autoSkill,
         )
         return status
     }
@@ -1309,12 +1315,13 @@ open class StatefulAgentRunner(
         reasoningEffort: String? = null,
         requireLogin: String? = null,
         strictLogin: Boolean = false,
+        autoSkill: Boolean? = null,
     ): Job {
         val job = taskScope.launch(start = CoroutineStart.LAZY) {
             execute(
                 plainCommand, status, noopLimit, coding, freshWorkspace, sharedWorkspace, access, unattended,
                 resumeTaskId, tokenBudget, addDirs, unrestricted, rewindTaskId, workspace, intent,
-                providerName, modelName, reasoningEffort, requireLogin, strictLogin,
+                providerName, modelName, reasoningEffort, requireLogin, strictLogin, autoSkill,
             )
         }
         runningJobs[status.id] = job
@@ -1397,6 +1404,7 @@ open class StatefulAgentRunner(
         reasoningEffort: String? = null,
         requireLogin: String? = null,
         strictLogin: Boolean = false,
+        autoSkill: Boolean? = null,
     ) {
         // Attribute the row to its session before the task is queued: the console's
         // sidebar must show a freshly submitted task under its conversation (and under the
@@ -1409,7 +1417,7 @@ open class StatefulAgentRunner(
                 executeSerialized(
                     plainCommand, status, noopLimit, coding, freshWorkspace, sharedWorkspace, access, unattended,
                     resumeTaskId, tokenBudget, addDirs, unrestricted, rewindTaskId, workspace, intent,
-                    providerName, modelName, reasoningEffort, requireLogin, strictLogin,
+                    providerName, modelName, reasoningEffort, requireLogin, strictLogin, autoSkill,
                 )
             }
         } catch (e: CancellationException) {
@@ -1687,6 +1695,7 @@ open class StatefulAgentRunner(
         reasoningEffort: String? = null,
         requireLogin: String? = null,
         strictLogin: Boolean = false,
+        autoSkill: Boolean? = null,
     ) {
         val agent = session.companionAgent
 
@@ -2374,7 +2383,7 @@ open class StatefulAgentRunner(
                 recordLifecycle(status, AgentTaskEvent.TYPE_DONE, status.message)
                 // Post-success side effect: summarize the run into a reusable SKILL.
                 // Async + best-effort — never changes this task's success/verdict (AC-3/4, NFR-1).
-                triggerAutoSkillSummary(status)
+                triggerAutoSkillSummary(status, autoSkill)
             }
             // Close the task in the session's conversation: the next instruction
             // inherits its transcript (see [SessionConversation]), so a multi-task

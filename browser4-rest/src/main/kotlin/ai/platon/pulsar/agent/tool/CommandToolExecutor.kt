@@ -196,6 +196,14 @@ class CommandToolExecutor(
                         "default behaviour. Values are provider-specific; an unsupported value is " +
                         "ignored silently.",
                 ),
+                ToolSpec.Arg(
+                    "autoSkill", "Boolean?", "null",
+                    "Summarize this task into a reusable SKILL.md draft after it succeeds " +
+                        "(`agent run --auto-skill`, the interactive session's `/autoskill on|off`). " +
+                        "Off by default: omit to use `browser4.agent.skill.summary.enabled`. A summary " +
+                        "is a best-effort post-success side effect — it never changes the task's result " +
+                        "or verdict, and the registration mode (`draft` / `auto` / `off`) stays server policy.",
+                ),
             ),
             returnType = "String",
             description = "Execute a plain command (URL, instruction, or agent task). " +
@@ -227,6 +235,9 @@ class CommandToolExecutor(
                 sharedWorkspace. With coding=true the backend's own checkout is refused.
                 intent=false hides the purpose line the model states with each tool call
                 ("model.intent" steps) and drops the instruction that asks for it.
+                autoSkill=true summarizes a successful task into a reusable SKILL.md
+                draft ("agent run --auto-skill"); it is off by default and never changes
+                the task's result.
             """.trimIndent(),
             examples = listOf(
                 ToolExample(
@@ -600,7 +611,7 @@ class CommandToolExecutor(
                         "access", "unattended", "resumeTaskId", "rewindTaskId", "tokenBudget", "addDirs",
                         "unrestricted", "workspace", "intent",
                         "providerName", "modelName", "reasoningEffort",
-                        "requireLogin", "strictLogin",
+                        "requireLogin", "strictLogin", "autoSkill",
                     ) + SESSION_ARG,
                     // `agent run --resume <id>` may omit the task text: the instruction
                     // comes from the interrupted task's checkpoint. Validated below.
@@ -691,6 +702,11 @@ class CommandToolExecutor(
                     ?.trim()?.takeIf { it.isNotEmpty() }
                 val reasoningEffort = paramString(args, "reasoningEffort", functionName, required = false, default = null)
                     ?.trim()?.takeIf { it.isNotEmpty() }
+                // Per-task auto skill summary switch (`agent run --auto-skill`, the
+                // interactive session's `/autoskill on|off`). Omitted keeps the server-wide
+                // `browser4.agent.skill.summary.enabled`; the registration mode is
+                // server policy either way.
+                val autoSkill = paramBool(args, "autoSkill", functionName, required = false, default = null)
                 // Task-level login requirement: the channel-selection gate runs one read-only
                 // auth check after binding. `--strict-login` refuses to unlock unless verified.
                 val requireLogin = paramString(args, "requireLogin", functionName, required = false, default = null)
@@ -712,14 +728,14 @@ class CommandToolExecutor(
                         sessionId, command, noopLimit, coding, freshWorkspace, sharedWorkspace, access, unattended,
                         resumeTaskId, tokenBudget, addDirs, unrestricted, rewindTaskId, workspace, intent,
                         providerName, modelName, reasoningEffort,
-                        requireLogin = requireLogin, strictLogin = strictLogin,
+                        requireLogin = requireLogin, strictLogin = strictLogin, autoSkill = autoSkill,
                     )
                 } else {
                     val status = service.executePlainCommand(
                         sessionId, command, noopLimit, coding, freshWorkspace, sharedWorkspace, access, unattended,
                         resumeTaskId, tokenBudget, addDirs, unrestricted, rewindTaskId, workspace, intent,
                         providerName, modelName, reasoningEffort,
-                        requireLogin = requireLogin, strictLogin = strictLogin,
+                        requireLogin = requireLogin, strictLogin = strictLogin, autoSkill = autoSkill,
                     )
                     pulsarObjectMapper().writeValueAsString(status)
                 }

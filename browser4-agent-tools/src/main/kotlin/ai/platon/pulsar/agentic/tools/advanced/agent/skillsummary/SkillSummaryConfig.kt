@@ -53,6 +53,15 @@ data class SkillSummaryConfig(
     /** 草稿区目录；空字符串表示用默认（AgentPaths 同级 skills-drafts）。 */
     val draftsDir: String = prop(SkillKeys.DRAFTS_DIR) ?: "",
 ) {
+    /**
+     * 应用单个任务/会话的开关（`agent run --auto-skill`、`-i` 的 `/autoskill on|off`）。
+     *
+     * `null` 表示调用方从未设置过，保持服务器级
+     * [SkillKeys.ENABLED] 不变；显式值只覆盖 [enabled]，注册模式仍由服务器策略决定。
+     */
+    fun withAutoSkillOverride(autoSkill: Boolean?): SkillSummaryConfig =
+        if (autoSkill == null) this else copy(enabled = autoSkill)
+
     enum class RegisterMode {
         DRAFT, AUTO, OFF;
 

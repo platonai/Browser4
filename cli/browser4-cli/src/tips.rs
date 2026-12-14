@@ -322,6 +322,9 @@ const TIPS_AGENT: &[Tip] = &[
         text: "`agent run \"<task>\" --follow` streams every tool call and the model's own text; Ctrl+C cancels the task instead of orphaning it",
     },
     Tip {
+        text: "`agent run --auto-skill` summarizes a successful task into a reusable `SKILL.md` draft under `<app data>/agent/skills-drafts` (best-effort, never changes the task's result); in `-i` flip it with `/autoskill on|off`",
+    },
+    Tip {
         text: "`agent run <task> --access read-build` lets a coding task read the workspace and run the build, but not edit files or use the shell — `--access write` allows edits while keeping the shell off",
     },
     Tip {

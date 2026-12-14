@@ -271,6 +271,35 @@ class CommandToolExecutorTest {
     }
 
     @Test
+    @DisplayName("run forwards the per-task auto skill switch")
+    fun runForwardsAutoSkillSwitch() {
+        runBlocking {
+            `when`(runner.submitPlainCommand("s1", "task", autoSkill = true)).thenReturn("t-skill")
+
+            val taskId = call(
+                "run",
+                mapOf("command" to "task", "sessionId" to "s1", "autoSkill" to true),
+            )
+
+            assertEquals("t-skill", taskId)
+            Mockito.verify(runner).submitPlainCommand("s1", "task", autoSkill = true)
+        }
+    }
+
+    @Test
+    @DisplayName("run without an auto skill switch leaves the backend default authoritative")
+    fun runWithoutAutoSkillSwitchSendsNothing() {
+        runBlocking {
+            `when`(runner.submitPlainCommand("s1", "task")).thenReturn("t-default")
+
+            val taskId = call("run", mapOf("command" to "task", "sessionId" to "s1"))
+
+            assertEquals("t-default", taskId)
+            Mockito.verify(runner).submitPlainCommand("s1", "task", autoSkill = null)
+        }
+    }
+
+    @Test
     @DisplayName("run forwards the task-level login requirement")
     fun runForwardsTaskLevelLoginRequirement() {
         runBlocking {

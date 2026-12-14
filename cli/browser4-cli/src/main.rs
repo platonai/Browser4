@@ -17310,6 +17310,17 @@ fn apply_unrestricted(extra: &mut Value, unrestricted: bool) {
     }
 }
 
+/// Forward the per-task auto skill summary switch into the `command.run` payload.
+///
+/// `None` means "the caller never touched it": the key stays out, so the backend's
+/// `browser4.agent.skill.summary.enabled` remains the single source of truth. The
+/// interactive session sends an explicit value once `/autoskill on|off` was used.
+fn apply_auto_skill(extra: &mut Value, auto_skill: Option<bool>) {
+    if let Some(flag) = auto_skill {
+        extra["autoSkill"] = json!(flag);
+    }
+}
+
 /// Submit one agent task in async mode and return its task id.
 ///
 /// Shared by the one-shot forms and the interactive session, so every mode
@@ -17523,6 +17534,12 @@ async fn handle_agent_run(
     apply_unrestricted(
         &mut extra,
         tool_params.get("unrestricted").and_then(|v| v.as_bool()) == Some(true),
+    );
+    // `--auto-skill`: per-task opt-in to the post-success SKILL summary. Omitted keeps
+    // the server-wide default (off).
+    apply_auto_skill(
+        &mut extra,
+        tool_params.get("autoSkill").and_then(|v| v.as_bool()),
     );
     // Task-scoped LLM overrides (provider/model/reasoningEffort).
     // Omitted values keep the backend's defaults; blank strings are already dropped by
@@ -48243,6 +48260,24 @@ linkGroups:
 
         apply_workspace_override(&mut absent, None);
         assert!(absent.get("workspace").is_none(), "got {absent}");
+    }
+
+    /// `--auto-skill` reaches `command.run` as an explicit boolean; `None` (the switch
+    /// was never touched) leaves the key out so the backend default stays authoritative.
+    #[test]
+    fn apply_auto_skill_forwards_only_a_decided_switch() {
+        let mut extra =
+            build_agent_run_extra("cli", None, false, false, false, None, None, None, None);
+        apply_auto_skill(&mut extra, Some(true));
+        assert_eq!(extra["autoSkill"], json!(true), "got {extra}");
+
+        apply_auto_skill(&mut extra, Some(false));
+        assert_eq!(extra["autoSkill"], json!(false), "got {extra}");
+
+        let mut absent =
+            build_agent_run_extra("cli", None, false, false, false, None, None, None, None);
+        apply_auto_skill(&mut absent, None);
+        assert!(absent.get("autoSkill").is_none(), "got {absent}");
     }
 
     /// The `--workspace` value is read through one helper so the one-shot form and the

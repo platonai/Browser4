@@ -2340,6 +2340,18 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
             "    overrides that. A watched -i session on a TTY keeps browser4.agent.access.".to_string(),
         );
         lines.push(
+            "  - --auto-skill summarizes a successful task into a reusable SKILL.md draft under"
+                .to_string(),
+        );
+        lines.push(
+            "    <app data>/agent/skills-drafts (best-effort, off by default; the registration mode"
+                .to_string(),
+        );
+        lines.push(
+            "    stays server policy). In -i it applies to every task until /autoskill on|off changes it."
+                .to_string(),
+        );
+        lines.push(
             "  - --follow streams the task's steps (tool calls, model text, slow/failed tools)".to_string(),
         );
         lines.push("    and then the result; --ndjson makes every line JSON.".to_string());
@@ -2389,7 +2401,7 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
             "    /dirs [clear] lists or drops those grants; /coding, /quiet, /verbose, /intent,"
                 .to_string(),
         );
-        lines.push("    /tools and /noop-limit tune the other knobs live.".to_string());
+        lines.push("    /tools, /autoskill and /noop-limit tune the other knobs live.".to_string());
         lines.push(
             "    The session banner prints a browser URL (…/agent.html?session=…) bound to the".to_string(),
         );

@@ -2092,7 +2092,7 @@ fn task_label(task: &str) -> String {
 }
 
 /// Parse the argument of a session toggle (`/coding`, `/quiet`, `/verbose`,
-/// `/tools`, `/intent`).
+/// `/tools`, `/intent`, `/autoskill`).
 ///
 /// `Some(None)` is a bare command — "flip it"; `None` is unusable input, which the
 /// caller answers with a usage line.
@@ -2242,6 +2242,11 @@ const SESSION_HELP: &[(&str, &str, &str)] = &[
         "effort",
         "session",
         "reasoning effort for this session (low | medium | high | off)",
+    ),
+    (
+        "autoskill",
+        "session",
+        "summarize each successful task into a SKILL draft ([on|off])",
     ),
     (
         "llm",
@@ -3685,6 +3690,10 @@ struct Repl {
     /// Only affects models that support it; unsupported values are ignored silently
     /// by the backend. `None` means "use the model's default behaviour".
     reasoning_effort_override: Option<String>,
+    /// `/autoskill [on|off]`: summarize each successful task of this session into a
+    /// reusable `SKILL.md` draft (`--auto-skill`). `None` means "never touched it":
+    /// the backend keeps `browser4.agent.skill.summary.enabled` (off by default).
+    auto_skill: Option<bool>,
 }
 
 impl Repl {
@@ -3790,6 +3799,9 @@ impl Repl {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string),
+            // `--auto-skill`: an explicit opt-in (the key is absent when not passed,
+            // so the backend default stays authoritative).
+            auto_skill: params.get("autoSkill").and_then(|v| v.as_bool()),
         }
     }
 
@@ -4596,6 +4608,10 @@ impl Repl {
         if let Some(effort) = self.reasoning_effort_override.as_deref() {
             extra["reasoningEffort"] = json!(effort);
         }
+        // `/autoskill on|off` reaches the backend: the summary runs server-side, so a
+        // client-side switch alone would change nothing. An untouched switch sends
+        // nothing and keeps `browser4.agent.skill.summary.enabled`.
+        crate::apply_auto_skill(&mut extra, self.auto_skill);
         extra
     }
 
@@ -4951,6 +4967,8 @@ impl Repl {
             "provider" => self.set_provider(argument),
             "model" => self.set_model(argument),
             "effort" => self.set_effort(argument),
+            // `/autoskill [on|off]`: summarize each successful task into a SKILL draft.
+            "autoskill" => self.set_auto_skill(argument),
             // `/llm` (no args): show current provider/model/effort overrides.
             "llm" => self.show_llm_overrides(),
             "session" => {
@@ -6472,6 +6490,32 @@ impl Repl {
         self.out(&format!("reasoning effort set to '{lower}' (applies to every task of this session)"));
     }
 
+    /// `/autoskill [on|off]`: summarize each successful task into a reusable SKILL draft.
+    ///
+    /// The pipeline runs on the backend after the task passes its finish gate, so the
+    /// switch is sent with every subsequent task of this session ([`Self::payload_with`]).
+    /// `off` is an explicit value, not "reset": a backend with
+    /// `browser4.agent.skill.summary.enabled=true` stays off for this session. The
+    /// registration mode (`draft` / `auto` / `off`) is server policy either way, and the
+    /// summary is best-effort — it never changes the task's result.
+    fn set_auto_skill(&mut self, argument: &str) {
+        let Some(value) = parse_toggle(argument) else {
+            self.out(&format!("usage: /autoskill [on|off] (got '{}')", argument.trim()));
+            return;
+        };
+        // The server default is off; a bare `/autoskill` therefore flips from "off".
+        let enabled = value.unwrap_or_else(|| !self.auto_skill.unwrap_or(false));
+        self.auto_skill = Some(enabled);
+        self.out(&format!(
+            "auto skill {}",
+            if enabled {
+                "on — each successful task is summarized into a SKILL draft (best-effort)"
+            } else {
+                "off — no SKILL drafts are generated for this session"
+            }
+        ));
+    }
+
     /// `/llm`: print the current provider/model/effort overrides (or "using server default"
     /// where no override is set).
     fn show_llm_overrides(&self) {
@@ -7094,7 +7138,7 @@ mod tests {
             "status", "tasks", "result", "history", "approve", "quit",
             // The view toggles are commands too: they went missing from this table
             // once and `/help` (and Tab) never mentioned them.
-            "coding", "quiet", "verbose", "tools", "intent",
+            "coding", "quiet", "verbose", "tools", "intent", "autoskill",
         ] {
             assert!(
                 SESSION_HELP.iter().any(|(name, _, _)| *name == expected),
@@ -7785,6 +7829,33 @@ mod tests {
         let payload = repl.payload();
         assert!(payload.get("coding").is_none());
         assert!(payload.get("noopLimit").is_none());
+    }
+
+    /// `/autoskill on|off` reaches the payload; a switch nobody touched leaves the key
+    /// out, so the backend's `browser4.agent.skill.summary.enabled` stays authoritative.
+    #[test]
+    fn auto_skill_toggle_reaches_the_payload_only_when_touched() {
+        let client = Client::new();
+        let params = serde_json::json!({});
+        let mut repl = Repl::new(&client, "http://127.0.0.1:1", &params, Some("work"));
+        assert!(repl.payload().get("autoSkill").is_none());
+
+        repl.set_auto_skill("on");
+        assert_eq!(repl.payload()["autoSkill"], true);
+
+        // `off` is an explicit value: it overrides a server-wide enabled=true for
+        // this session instead of resetting to the server default.
+        repl.set_auto_skill("off");
+        assert_eq!(repl.payload()["autoSkill"], false);
+    }
+
+    /// `agent run -i --auto-skill` starts the session with the switch already on.
+    #[test]
+    fn auto_skill_flag_seeds_the_session_switch() {
+        let client = Client::new();
+        let params = serde_json::json!({ "autoSkill": true });
+        let repl = Repl::new(&client, "http://127.0.0.1:1", &params, Some("work"));
+        assert_eq!(repl.payload()["autoSkill"], true);
     }
 
     /// `/rewind <task-id>` arms exactly one task: the payload carries it, a resume

@@ -87,6 +87,27 @@ class SkillSummaryConfigTest {
     }
 
     @Test
+    @DisplayName("per-task auto skill switch overrides only enabled; null keeps the server default")
+    fun autoSkillOverrideOnlyTouchesEnabled() {
+        val base = SkillSummaryConfig(
+            enabled = false,
+            registerMode = SkillSummaryConfig.RegisterMode.AUTO,
+            minToolCalls = 9,
+        )
+
+        val untouched = base.withAutoSkillOverride(null)
+        assertEquals(base, untouched, "null must keep the server-wide config unchanged")
+
+        val forcedOn = base.withAutoSkillOverride(true)
+        assertTrue(forcedOn.enabled, "an explicit on must enable the summary")
+        assertEquals(SkillSummaryConfig.RegisterMode.AUTO, forcedOn.registerMode)
+        assertEquals(9, forcedOn.minToolCalls)
+
+        val forcedOff = base.copy(enabled = true).withAutoSkillOverride(false)
+        assertFalse(forcedOff.enabled, "an explicit off must override a server-wide enabled=true")
+    }
+
+    @Test
     @DisplayName("invalid property values fall back to defaults without throwing")
     fun invalidValuesFallBack() {
         System.setProperty("browser4.agent.skill.summary.minRounds", "not-a-number")

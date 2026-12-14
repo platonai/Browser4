@@ -4466,6 +4466,7 @@ pub fn all_commands() -> Vec<CommandDef> {
                 OptionDef { name: "provider", description: "Override the LLM provider for this task (e.g. `deepseek`, `openrouter`, `openai`, `anthropic`, `moonshot`). Omit to use the server's default provider (browser4.agent.llm.defaultProvider, or the first provider with an API key). In -i mode: every task of the session uses this provider until changed with /provider or reset", is_bool: false, short: None },
                 OptionDef { name: "model", description: "Override the LLM model name for this task (e.g. `deepseek-v4-flash`, `gpt-5.6-sol`, `claude-sonnet-4-6`). Omit to use the selected provider's defaultModel. In -i mode: every task uses this model until changed with /model or reset", is_bool: false, short: None },
                 OptionDef { name: "effort", description: "Reasoning effort / thinking intensity for this task: `low`, `medium`, `high`, or `off`. Only affects models that support it; unsupported values are ignored silently. Controls how much hidden reasoning the provider performs (and charges for). In -i mode: every task uses this until changed with /effort or reset", is_bool: false, short: None },
+                OptionDef { name: "auto-skill", description: "After a successful task, summarize the run into a reusable SKILL.md draft (best-effort; the task's result is never changed). Off by default; the registration mode stays server policy (draft / auto / off). In -i mode: applies to every task of the session until changed with /autoskill on|off", is_bool: true, short: None },
                 OptionDef { name: "require-login <url>", description: "Declare that this task depends on an existing login on <url>. The channel-selection step runs one read-only `auth check` after binding and reports AUTH_UNVERIFIED (not measured) or AUTH_INSUFFICIENT (confirmed absent). It never logs in or types credentials", is_bool: false, short: None },
                 OptionDef { name: "strict-login", description: "With --require-login: refuse to unlock the browser-channel gate unless the login is verified. A warning-free verified state is required; unknown/absent keeps the gate closed", is_bool: true, short: None },
             ],
@@ -4574,6 +4575,12 @@ pub fn all_commands() -> Vec<CommandDef> {
                 }
                 if let Some(v) = get_opt_str(args, "effort").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
                     p["reasoningEffort"] = json!(v);
+                }
+                // `--auto-skill`: per-task opt-in to the post-success SKILL summary.
+                // Only `true` is forwarded: an absent key keeps the server-wide
+                // `browser4.agent.skill.summary.enabled` default (off).
+                if get_bool(args, "auto-skill").unwrap_or(false) {
+                    p["autoSkill"] = json!(true);
                 }
                 // Task-level login requirement: the backend applies it when the model calls
                 // selectChannel without its own requireLogin. Forward only when named.
@@ -8248,6 +8255,25 @@ mod tests {
         absent.insert("task".to_string(), json!("collect"));
         let params = (cmd.tool_params_fn)(&absent);
         assert!(params.get("unrestricted").is_none(), "got {params}");
+    }
+
+    /// `--auto-skill` is a one-way opt-in: forwarded only when set, never as `false`,
+    /// so an untouched flag leaves the server-wide default authoritative.
+    #[test]
+    fn test_agent_run_forwards_auto_skill_only_when_set() {
+        let map = commands_map();
+        let cmd = map.get("agent-run").unwrap();
+
+        let mut set = HashMap::new();
+        set.insert("task".to_string(), json!("collect"));
+        set.insert("auto-skill".to_string(), json!(true));
+        let params = (cmd.tool_params_fn)(&set);
+        assert_eq!(params["autoSkill"], true, "got {params}");
+
+        let mut absent = HashMap::new();
+        absent.insert("task".to_string(), json!("collect"));
+        let params = (cmd.tool_params_fn)(&absent);
+        assert!(params.get("autoSkill").is_none(), "got {params}");
     }
 
     /// A single `--add-dir` is still one folder, and no flag at all leaves the key

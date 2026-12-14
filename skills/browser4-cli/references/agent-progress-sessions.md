@@ -300,6 +300,7 @@ Session commands:
 | `/verbose [on\|off]` | Also print round markers (`· round 2`) and fast successful tools (`↳ #1 b4.run ok in 40ms`) — the troubleshooting view, off by default |
 | `/intent [on\|off]` | Show the purpose the model states for each next step (`» Intent: open the product page — to read its price`). Off also stops the backend asking for it, so the line costs no tokens |
 | `/tools [on\|off]` | Show the tool call/result lines (`#1 b4.run`, `↳ #1 b4.run ok in 40ms`); the steps stay recorded, so turning it back on shows the next ones |
+| `/autoskill [on\|off]` | Summarize each successful task of this session into a reusable `SKILL.md` draft (same as `--auto-skill`). Off by default; the draft is written server-side and the registration mode stays server policy |
 | `/noop-limit <n>` | Consecutive no-op abort threshold (blank resets) |
 | `/events [n]` | Raw JSON of the last n steps (default 20) |
 | `/history [n]` | Tasks typed in earlier sessions (default 20 entries); `/history clear` forgets them |
