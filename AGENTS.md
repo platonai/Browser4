@@ -135,6 +135,25 @@ sufficient; each gate below has burned this project before.
 | `cdp-protocol` | Chrome DevTools Protocol JSON definitions |
 | `coworker/` | File-queue automation for task-driven AI workflows |
 
+### Module registration and the `ModuleMap` snapshot
+
+`browser4-coding/src/main/kotlin/ai/platon/pulsar/coding/ModuleMap.kt` is a static
+snapshot of the Maven module topology (`MODULES` + `DEPENDENTS`). Adding, removing or
+renaming a Maven module, or changing inter-module dependencies in any `pom.xml`, makes
+the snapshot stale: `coding.verify` (`repo-consistency`) fails and
+`ModuleMapDriftE2ETest` names the drifting modules.
+
+Whenever a module is added/removed/renamed or the pom dependency graph changes:
+
+1. Re-scan the real `pom.xml` graph and update `ModuleMap.MODULES` and
+   `ModuleMap.DEPENDENTS` (include every directory that contains a `pom.xml`, including
+   aggregators and the root `browser4` module).
+2. Keep the `"<module>" to listOf(...)` form for every `DEPENDENTS` entry; an empty list
+   must be written as `to listOf(),` (not `emptyList()`), because `ModuleMapSource` parses
+   that literal shape.
+3. Verify with `mvn test -pl browser4-coding -am -Dtest=ModuleMapDriftE2ETest` and
+   `coding.verify` (the `repo-consistency` check must be green).
+
 ## Development Environment (Running from Source)
 
 When developing or running the CLI from the source tree (not an installed
@@ -467,6 +486,35 @@ Scripts under `browser4-tests/tests-production/` and `bin/test-production.ps1` t
 
 File-queue system for task-driven AI workflows (`coworker/`). Task files (Markdown with optional `Title:`/`Prompt:` headers) route through state directories: `0draft/` → `1ready/` → `2working/` → `3complete/` (or `3aborted/`, `4review/`, `5approved/`). See [Coworker SKILL.md](coworker/SKILL.md).
 
+## Agent Workspace and `.b4scratch/` Cleanup
+
+Agent runs execute in an isolated, mirrored workspace (no `.git`). Helper scripts and
+intermediate output belong under `.b4scratch/` at the top of the working tree — never in
+module sources or the workspace root. **A run ending does not mean ".b4scratch/ must be
+deleted":** the user may still want to inspect, re-run or copy the scripts you wrote.
+
+- **Default: keep the scratch.** Do not run `coding.delete ".b4scratch" recursive`
+  (or `rm -rf .b4scratch`, `Remove-Item -Recurse .b4scratch`) as a closing step. Leave
+  helper scripts (`*.js`, `*.ps1`, `*.sql`), collected rows and `progress.txt` in place.
+- **Delete selectively, never wholesale.** Remove only individual throw-away files you
+  created yourself whose content is already fully reported (a one-line probe, a large
+  temporary download, a log the user asked you to discard). When in doubt, keep it.
+- **Never delete**
+  - a script or data file the user asked about or may want to re-run,
+  - a script whose output you quoted as evidence in your report,
+  - collected data rows / checkpoints,
+  - files you did not create (CLI runtime files such as `.b4scratch/b4-probe.ps1`,
+    `.b4scratch/tmp/`, `.b4scratch/fs-bridge/`), or the `.b4scratch/` directory itself.
+- **Tell the user where the kept scripts are.** List the kept paths in the final report
+  (e.g. `kept .b4scratch/shop_by_class.js`). Note that each run gets a fresh
+  `workspace.<uuid>/` — scratch is not shared across runs and is the only copy — so if a
+  script has lasting value, offer to copy it into the chosen repo path or another
+  user-visible location (and ask before writing outside the workspace).
+- **Ask before cleaning up** when the scratch implements something the user requested
+  (not just internal probing), or when the user has not said the scratch can go.
+- Repo hygiene rules apply to tracked files, not to untracked scratch under `.b4scratch/`;
+  do not cite "clean up before finishing" as a reason to delete the directory.
+
 ## Definition of Done
 
 - [ ] Build and related tests pass
@@ -485,6 +533,7 @@ File-queue system for task-driven AI workflows (`coworker/`). Task files (Markdo
   (`-Dbrowser4.agent.finish.unlistedFiles=reject` restores the fail-fast behaviour).
   A failing verdict is fed back with its diagnostics for `-Dbrowser4.agent.repair.maxRounds` rounds
   (default 3, `0` disables), then the task fails with the verdict as evidence
+- [ ] **ModuleMap in sync** — adding/removing a module or changing pom dependency edges updates `browser4-coding/src/main/kotlin/ai/platon/pulsar/coding/ModuleMap.kt` and `ModuleMapDriftE2ETest` passes
 - [ ] No new high-noise logs or warnings
 - [ ] New/changed logic has tests (main path + edge case)
 - [ ] No secrets or private endpoints committed
@@ -539,4 +588,4 @@ When adding a new CLI option or changing command behavior, always check these lo
 
 ---
 
-*Last updated: 2026-12-10*
+*Last updated: 2026-12-14*
