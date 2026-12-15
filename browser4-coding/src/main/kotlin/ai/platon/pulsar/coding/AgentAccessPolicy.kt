@@ -575,7 +575,7 @@ data class AgentAccessPolicy(
             "write", "replace", "replaceRegex", "editLines", "insertAfter",
             "delete", "mkdir", "copy", "move", "revert",
             "scaffold", "scaffoldToDir", "scaffoldFromExample", "scaffoldFlow",
-            "devTask", "resumeDevTask", "trapCheck",
+            "devTask", "resumeDevTask", "trapCheck", "syncBack",
         )
 
         /** Methods that spawn a shell or execute arbitrary code. */

@@ -34,6 +34,7 @@ import ai.platon.pulsar.coding.RepoConsistencyReporter
 import ai.platon.pulsar.coding.RepoLock
 import ai.platon.pulsar.coding.Request
 import ai.platon.pulsar.coding.SkeletonExtractor
+import ai.platon.pulsar.coding.SourceRepoSync
 import ai.platon.pulsar.coding.TokenEstimator
 import ai.platon.pulsar.coding.TaskWorkspaces
 import ai.platon.pulsar.coding.ToolAccessDeniedException
@@ -1084,6 +1085,40 @@ class CodingToolExecutor : AbstractToolExecutor() {
                 "signatures (via reflection, no javap needed). Use to learn the real API of external " +
                 "library types (e.g. ai.platon.pulsar.common.config.ImmutableConfig) that live outside " +
                 "the workspace and cannot be grepped — prevents guessing accessor names like getString."
+        )
+        toolSpec["syncBack"] = ToolSpec(
+            domain = domain, method = "syncBack",
+            arguments = listOf(
+                ToolSpec.Arg("paths", "String", "null"),
+                ToolSpec.Arg("includeDeleted", "Boolean", "false"),
+                ToolSpec.Arg("dryRun", "Boolean", "true"),
+                ToolSpec.Arg("commit", "Boolean", "false"),
+                ToolSpec.Arg("message", "String", "null"),
+            ),
+            returnType = "String",
+            description = "Sync workspace changes back to the source checkout this self-development " +
+                "workspace mirrors. Only files that are real files inside the workspace (root files " +
+                "such as pom.xml/AGENTS.md and files in non-linked directories) are copied; mirrored " +
+                "module edits already live in the source checkout. Scratch/runtime/build directories " +
+                "are excluded. Defaults to dryRun=true (plan only). paths selects workspace-relative " +
+                "files or directories; includeDeleted=true (requires paths) plans removal of source " +
+                "files missing from the workspace; commit=true stages and commits exactly the synced " +
+                "paths in the source checkout with message.",
+            examples = listOf(
+                ai.platon.pulsar.agentic.model.ToolExample(
+                    title = "plan which files would sync back",
+                    args = mapOf("paths" to "AGENTS.md", "dryRun" to "true"),
+                ),
+                ai.platon.pulsar.agentic.model.ToolExample(
+                    title = "sync AGENTS.md and commit it in the source checkout",
+                    args = mapOf(
+                        "paths" to "AGENTS.md",
+                        "dryRun" to "false",
+                        "commit" to "true",
+                        "message" to "sync AGENTS.md from workspace",
+                    ),
+                ),
+            ),
         )
 
         // B1: freeze the static capability declaration. A method missing from
@@ -2184,6 +2219,72 @@ class CodingToolExecutor : AbstractToolExecutor() {
                 val className = paramString(args, "class", functionName)!!
                 classInfoReport(className)
             }
+            "syncBack" -> {
+                validateArgs(
+                    args,
+                    allowed = setOf("paths", "includeDeleted", "dryRun", "commit", "message"),
+                    required = emptySet(),
+                    functionName,
+                )
+                val reqPaths = paramStringList(args, "paths", functionName, required = false)
+                val includeDeleted =
+                    paramBool(args, "includeDeleted", functionName, required = false, default = false) ?: false
+                val dryRun = paramBool(args, "dryRun", functionName, required = false, default = true) ?: true
+                val commit = paramBool(args, "commit", functionName, required = false, default = false) ?: false
+                val message = paramString(args, "message", functionName, required = false, default = null)
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "sync workspace changes back to source checkout"
+
+                val sourceRoot = SourceRepoSync.resolveSourceRepo(fs.workspaceRoot)
+                    ?: return "syncBack refused: no source checkout found for this workspace " +
+                        "(no usable mirror manifest — nothing to sync back to)."
+                if (!Files.isDirectory(sourceRoot)) {
+                    return "syncBack refused: source checkout $sourceRoot is not a directory."
+                }
+
+                val plan = SourceRepoSync.plan(
+                    workspaceRoot = fs.workspaceRoot,
+                    sourceRoot = sourceRoot,
+                    paths = reqPaths,
+                    includeDeleted = includeDeleted,
+                )
+
+                // Controlled: every destination must pass the same boundary authorizer the file
+                // tools use. The source checkout is in the grant's write scope only when the
+                // mirror is a legitimate self-development checkout (or --add-dir granted it).
+                val denied = plan.pending.firstOrNull { entry ->
+                    val decision = fs.activeBoundaryAuthorizer.decide(
+                        Request(
+                            tool = "coding.syncBack",
+                            effects = setOf(Effect.FS_WRITE),
+                            targets = listOf(CodingTarget.PathTarget(entry.source)),
+                            capabilityId = CodingComponents.CAP_FS_BOUNDARY,
+                        ),
+                    )
+                    decision !is Decision.Allow && decision !is Decision.AllowWithBudget
+                }
+                if (denied != null) {
+                    val audit = PermissionAudit.denied(
+                        tool = "coding.syncBack",
+                        code = PermissionAudit.CODE_TOOL_DENIED,
+                        detail = "destination ${denied.path} is outside the writable scope " +
+                            "(expected ${denied.source})",
+                        hint = "use coding.requestAccess to request write access to the source checkout",
+                        needed = Effect.FS_WRITE.id,
+                    )
+                    throw ToolAccessDeniedException("coding", "syncBack", receiver.policy.preset, audit)
+                }
+
+                if (dryRun) {
+                    return SourceRepoSync.render(plan, dryRun = true)
+                }
+                val applied = SourceRepoSync.apply(plan)
+                if (!commit || !applied.ok || applied.changed.isEmpty()) {
+                    return SourceRepoSync.render(plan, dryRun = false, applied = applied)
+                }
+                val git = SourceRepoSync.commit(sourceRoot, applied.changed, message)
+                SourceRepoSync.render(plan, dryRun = false, applied = applied, git = git)
+            }
 
             else -> throw IllegalArgumentException("Unsupported coding method: $functionName(${args.keys})")
         }
@@ -3238,6 +3339,8 @@ internal object CodingToolEffects {
             "scaffoldFlow" to FS_WRITE,
             "copy" to FS_READ_WRITE,
             "move" to FS_READ_WRITE,
+            // Syncs real workspace files back to the source checkout; commit runs git there.
+            "syncBack" to setOf(Effect.FS_READ, Effect.FS_WRITE, Effect.FS_EXEC),
 
             // Validation and analysis read the workspace sources.
             "validate" to FS_READ,
