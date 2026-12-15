@@ -2352,6 +2352,15 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
                 .to_string(),
         );
         lines.push(
+            "  - --goal runs the task under goal mode explicitly: the instruction is pinned into".to_string(),
+        );
+        lines.push(
+            "    every model request, the plan gate applies, and only an operator can replace the".to_string(),
+        );
+        lines.push(
+            "    goal. Unattended runs get it by default; a watched TTY session must opt in.".to_string(),
+        );
+        lines.push(
             "  - --follow streams the task's steps (tool calls, model text, slow/failed tools)".to_string(),
         );
         lines.push("    and then the result; --ndjson makes every line JSON.".to_string());
@@ -2388,10 +2397,15 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
         );
         lines.push("    form, and the banner prints the id).".to_string());
         lines.push(
-            "    On Windows the console keeps its own line editing (no persisted history, Tab".to_string(),
+            "    On Windows the console is switched to VT input (history, Tab completion, bracketed"
+                .to_string(),
         );
         lines.push(
-            "    completion or bracketed paste): everything else behaves the same.".to_string(),
+            "    paste); a console that refuses it keeps its own line editing and everything else"
+                .to_string(),
+        );
+        lines.push(
+            "    behaves the same (BROWSER4_CLI_NO_KEY_EDITING=1 forces that mode).".to_string(),
         );
         lines.push(
             "    Inside the session, /add-dir <dir> grants the following tasks an extra folder and"

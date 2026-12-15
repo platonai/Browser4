@@ -1,11 +1,12 @@
 //! The goal of a task, as the backend serves it, and how the CLI prints it.
 //!
-//! Every agent task runs under a goal (`docs-dev/copilot/agent-goal-mode.md`): the
-//! instruction it was submitted with, pinned by the engine into every model request so
-//! compaction and elapsed time cannot make the run forget it. The plan the run committed
-//! to rides next to it (`goal.plan`), which is what turns "the run drifted" from a feeling
-//! into a fact a supervisor can read: a plan with pending steps and no mutations is a run
-//! that is not doing what it said.
+//! Every agent task runs under a goal when it is unattended (`docs-dev/copilot/agent-goal-mode.md`):
+//! the instruction it was submitted with, pinned by the engine into every model request so
+//! compaction and elapsed time cannot make the run forget it. A watched `agent run -i` session
+//! opts in with `--goal`; without it the task has no goal and `/goal` says so. The plan the run
+//! committed to rides next to the goal (`goal.plan`), which is what turns "the run drifted"
+//! from a feeling into a fact a supervisor can read: a plan with pending steps and no mutations
+//! is a run that is not doing what it said.
 //!
 //! Two surfaces serve the same JSON object — `GET /api/commands/{id}/goal` and the `goal`
 //! field of every status envelope — so [`parse_goal`] takes either one's `goal` member and

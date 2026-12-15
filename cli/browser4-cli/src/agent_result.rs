@@ -42,6 +42,12 @@ const CELL_PREVIEW: usize = 80;
 const OTHERS_PREVIEW_CHARS: usize = 1_200;
 /// Cap on the unknown-fields block, in lines.
 const OTHERS_LINES_SHOWN: usize = 12;
+/// Cap on the conclusion block, in lines (`--full` lifts it).
+const SUMMARY_SHOWN_LINES: usize = 40;
+/// Cap on the verification checks listed under `Failure detail`.
+const FAILURE_CHECKS_SHOWN: usize = 8;
+/// Cap on the finish-gate violations listed under `Failure detail`.
+const FAILURE_VIOLATIONS_SHOWN: usize = 6;
 
 /// Keys of the shared task envelope: transport plumbing, never content.
 const ENVELOPE_KEYS: &[&str] = &[
@@ -66,6 +72,7 @@ const ENVELOPE_KEYS: &[&str] = &[
 
 /// Keys of the backend's `CommandResult` this renderer knows how to present.
 const RESULT_KEYS: &[&str] = &[
+    "finalModelText",
     "summary",
     "pageSummary",
     "fields",
@@ -84,6 +91,12 @@ const RESULT_KEYS: &[&str] = &[
     "resumable",
     "effectiveTokenBudget",
     "timings",
+    "failureDetail",
+    // Some backends flatten the same evidence to the top level instead of
+    // wrapping it in `failureDetail`; both shapes render as `Failure detail`.
+    "verdict",
+    "finishGate",
+    "repair",
 ];
 
 /// How a payload is rendered.
@@ -273,7 +286,9 @@ pub(crate) fn digest(body: &str) -> ResultDigest {
         return ResultDigest::default();
     };
     ResultDigest {
-        summary: string_of(payload.get("summary")).or_else(|| string_of(payload.get("pageSummary"))),
+        summary: string_of(payload.get("finalModelText"))
+            .or_else(|| string_of(payload.get("summary")))
+            .or_else(|| string_of(payload.get("pageSummary"))),
         findings: strings_of(payload.get("keyFindings")),
         files: strings_of(payload.get("filesChanged")),
         problems: strings_of(payload.get("problems")),
@@ -321,14 +336,28 @@ fn render_sections(
 ) -> Vec<String> {
     let mut lines = Vec::new();
 
-    // `summary` is the agent's own prose; `pageSummary` is the fallback lead.
-    let summary = string_of(result.get("summary"));
-    let page_summary = string_of(result.get("pageSummary"));
-    if let Some(text) = summary.as_deref().or(page_summary.as_deref()) {
+    // The model's own conclusion (`finalModelText`, verbatim Markdown) is what the
+    // reader came for; `summary` is its condensed fallback and `pageSummary` the
+    // last resort for a data-only payload.
+    let conclusion = string_of(result.get("finalModelText"))
+        .or_else(|| string_of(result.get("summary")))
+        .or_else(|| string_of(result.get("pageSummary")));
+    if let Some(text) = conclusion.as_deref() {
         section(
             &mut lines,
             "Summary",
-            wrap_indented(text, 2, options.width),
+            conclusion_block(text, options),
+            options,
+        );
+    }
+
+    // The structured evidence of a failed run (issue #652) belongs right under
+    // the conclusion: what rejected the finish, not just that it was rejected.
+    if let Some(detail) = failure_detail_map(result) {
+        section(
+            &mut lines,
+            "Failure detail",
+            render_failure_detail(&detail, options),
             options,
         );
     }
@@ -540,6 +569,252 @@ fn render_sections(
     }
 
     lines
+}
+
+/// The structured failure evidence (issue #652) of a payload: the backend's
+/// `failureDetail` map, or the same parts flattened to the top level.
+fn failure_detail_map(
+    result: &serde_json::Map<String, Value>,
+) -> Option<serde_json::Map<String, Value>> {
+    if let Some(map) = result.get("failureDetail").and_then(|v| v.as_object()) {
+        if !map.is_empty() {
+            return Some(map.clone());
+        }
+    }
+    let mut flat = serde_json::Map::new();
+    for key in ["verdict", "finishGate", "repair", "reason", "isolation"] {
+        if let Some(value) = result.get(key) {
+            if !value.is_null() {
+                flat.insert(key.to_string(), value.clone());
+            }
+        }
+    }
+    if flat.is_empty() {
+        None
+    } else {
+        Some(flat)
+    }
+}
+
+/// `Failure detail` — the evidence, not the prose: which verification check
+/// failed, which finish-gate rule rejected the report, how the repair budget
+/// ended. Sub-keys this renderer does not know still print (bounded JSON).
+fn render_failure_detail(
+    detail: &serde_json::Map<String, Value>,
+    options: &RenderOptions,
+) -> Vec<String> {
+    let mut body: Vec<String> = Vec::new();
+    let mut unknown = serde_json::Map::new();
+
+    for (key, value) in detail {
+        match key.as_str() {
+            "verdict" => {
+                if let Some(map) = value.as_object() {
+                    failure_field(&mut body, "verdict", verdict_lines(map, options), options);
+                } else if let Some(text) = string_of(Some(value)) {
+                    failure_field(&mut body, "verdict", text_lines(&text, options), options);
+                }
+            }
+            "finishGate" => {
+                if let Some(map) = value.as_object() {
+                    failure_field(
+                        &mut body,
+                        "finishGate",
+                        finish_gate_lines(map, options),
+                        options,
+                    );
+                } else if let Some(text) = string_of(Some(value)) {
+                    failure_field(&mut body, "finishGate", text_lines(&text, options), options);
+                }
+            }
+            "repair" => failure_field(&mut body, "repair", repair_lines(value, options), options),
+            "reason" => {
+                if let Some(text) = string_of(Some(value)) {
+                    failure_field(&mut body, "reason", text_lines(&text, options), options);
+                }
+            }
+            // Already folded into the terminal line / the result envelope.
+            "errorCode" | "resumable" | "effectiveTokenBudget" => {}
+            _ => {
+                unknown.insert(key.clone(), value.clone());
+            }
+        }
+    }
+
+    if !unknown.is_empty() {
+        let mut lines = pretty(&Value::Object(unknown), options);
+        let shown = options.limit(OTHERS_LINES_SHOWN);
+        if lines.len() > shown {
+            let total = lines.len();
+            lines.truncate(shown);
+            lines.push(format!("  \u{2026} {} more line(s)", total - shown));
+        }
+        failure_field(&mut body, "other", lines, options);
+    }
+
+    body
+}
+
+/// One labelled field of the `Failure detail` block: the label in a fixed
+/// column, every further line aligned under the first.
+fn failure_field(
+    body: &mut Vec<String>,
+    label: &str,
+    lines: Vec<String>,
+    options: &RenderOptions,
+) {
+    let mut lines = lines.into_iter();
+    if let Some(first) = lines.next() {
+        let prefix = format!("  {label:<10} ");
+        let pad = " ".repeat(prefix.chars().count());
+        let room = options.width.saturating_sub(prefix.chars().count()).max(20);
+        body.push(format!("{prefix}{}", options.clip(&first, room)));
+        for rest in lines {
+            body.push(format!("{pad}{}", options.clip(&rest, room)));
+        }
+    }
+}
+
+fn text_lines(text: &str, options: &RenderOptions) -> Vec<String> {
+    let width = options.width.saturating_sub(13).max(20);
+    wrap(text, width)
+}
+
+/// `verdict` — the verification verdict: pass/fail plus one line per check.
+fn verdict_lines(
+    verdict: &serde_json::Map<String, Value>,
+    options: &RenderOptions,
+) -> Vec<String> {
+    let checks = verdict
+        .get("checks")
+        .and_then(|v| v.as_array())
+        .map(|items| items.as_slice())
+        .unwrap_or(&[]);
+    let ok_count = checks
+        .iter()
+        .filter(|check| check.get("ok").and_then(|v| v.as_bool()).unwrap_or(false))
+        .count();
+    let passed = verdict
+        .get("passed")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(!checks.is_empty() && ok_count == checks.len());
+    let mut head = if passed {
+        "✔ passed".to_string()
+    } else {
+        "✖ failed".to_string()
+    };
+    if !checks.is_empty() {
+        head.push_str(&format!(" · {ok_count} of {} checks", checks.len()));
+    }
+    if let Some(reason) = string_of(verdict.get("failureReason")) {
+        head.push_str(&format!(" — {reason}"));
+    }
+    let mut lines = vec![head];
+
+    let shown = options.limit(FAILURE_CHECKS_SHOWN);
+    let name_width = checks
+        .iter()
+        .take(shown)
+        .filter_map(|check| string_of(check.get("name")))
+        .map(|name| name.chars().count())
+        .max()
+        .unwrap_or(0);
+    for check in checks.iter().take(shown) {
+        let ok = check.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+        let icon = if ok { "✔" } else { "✖" };
+        let name = string_of(check.get("name"))
+            .or_else(|| string_of(check.get("target")))
+            .unwrap_or_else(|| "(unnamed check)".to_string());
+        let padding = " ".repeat(name_width.saturating_sub(name.chars().count()));
+        let evidence = check_evidence(check, ok);
+        lines.push(format!("{icon} {name}{padding}  {evidence}"));
+    }
+    if checks.len() > shown {
+        lines.push(format!("\u{2026} and {} more", checks.len() - shown));
+    }
+    lines
+}
+
+fn check_evidence(check: &Value, ok: bool) -> String {
+    for key in ["evidence", "detail", "message", "summary", "status"] {
+        if let Some(text) = string_of(check.get(key)) {
+            return text;
+        }
+    }
+    if check.get("ran").and_then(|v| v.as_bool()) == Some(false) {
+        return "not run".to_string();
+    }
+    if ok {
+        "passed".to_string()
+    } else if let Some(code) = check.get("exitCode").and_then(|v| v.as_i64()) {
+        format!("failed (exit {code})")
+    } else {
+        "failed".to_string()
+    }
+}
+
+/// `finishGate` — whether the completion report was accepted, and every
+/// violation that rejected it.
+fn finish_gate_lines(
+    gate: &serde_json::Map<String, Value>,
+    options: &RenderOptions,
+) -> Vec<String> {
+    let violations = strings_of(gate.get("violations"));
+    let passed = gate.get("passed").and_then(|v| v.as_bool());
+    let rejected = passed == Some(false) || !violations.is_empty();
+    let head = if rejected {
+        let mut head = "rejected".to_string();
+        if !violations.is_empty() {
+            head.push_str(&format!(" · {} violation(s)", violations.len()));
+        }
+        head
+    } else {
+        "accepted".to_string()
+    };
+    let mut lines = vec![head];
+
+    let shown = options.limit(FAILURE_VIOLATIONS_SHOWN);
+    for violation in violations.iter().take(shown) {
+        lines.push(format!("• {violation}"));
+    }
+    if violations.len() > shown {
+        lines.push(format!("\u{2026} and {} more", violations.len() - shown));
+    }
+    let unlisted = strings_of(gate.get("unlistedFiles"));
+    if !unlisted.is_empty() {
+        lines.push(format!("unlisted files: {}", unlisted.join(", ")));
+    }
+    let warnings = strings_of(gate.get("warnings"));
+    for warning in warnings.iter().take(shown) {
+        lines.push(format!("⚠ {warning}"));
+    }
+    lines
+}
+
+/// `repair` — one line: the round that was attempted (or exhausted budget).
+fn repair_lines(value: &Value, options: &RenderOptions) -> Vec<String> {
+    let Some(map) = value.as_object() else {
+        return text_lines(&value.to_string(), options);
+    };
+    let reason = string_of(map.get("reason")).or_else(|| string_of(map.get("failureReason")));
+    let rounds = map.get("roundsUsed").and_then(|v| v.as_u64());
+    let round = map.get("round").and_then(|v| v.as_u64());
+    let max = map.get("maxRounds").and_then(|v| v.as_u64());
+    let mut line = match (rounds, round) {
+        (Some(used), _) => format!(
+            "{used} round{} attempted, exhausted",
+            if used == 1 { "" } else { "s" }
+        ),
+        (None, Some(round)) => match max {
+            Some(max) => format!("round {round} of {max} attempted"),
+            None => format!("round {round} attempted"),
+        },
+        _ => "repairs attempted".to_string(),
+    };
+    if let Some(reason) = reason {
+        line.push_str(&format!(" — {reason}"));
+    }
+    text_lines(&line, options)
 }
 
 fn render_array(items: &[Value], options: &RenderOptions) -> Vec<String> {
@@ -821,6 +1096,39 @@ fn wrap_indented(text: &str, indent: usize, width: usize) -> Vec<String> {
             }
         })
         .collect()
+}
+
+/// Render a conclusion as an indented block: the author's own line breaks are
+/// kept (a Markdown conclusion must not reach the reader as one escaped line),
+/// consecutive blank lines fold into one, each line wraps to the render width,
+/// and the block is capped at [`SUMMARY_SHOWN_LINES`] unless `--full` asked for
+/// the whole text.
+fn conclusion_block(text: &str, options: &RenderOptions) -> Vec<String> {
+    let mut body: Vec<String> = Vec::new();
+    for line in wrap_indented(text, 2, options.width) {
+        if line.trim().is_empty() {
+            // Fold a run of blank lines into the single one separating two blocks.
+            if body.last().map_or(true, |last| last.trim().is_empty()) {
+                continue;
+            }
+            body.push(String::new());
+            continue;
+        }
+        body.push(line);
+    }
+    while body.last().is_some_and(|last| last.trim().is_empty()) {
+        body.pop();
+    }
+    let cap = options.limit(SUMMARY_SHOWN_LINES);
+    if body.len() > cap {
+        let total = body.len();
+        body.truncate(cap);
+        body.push(format!(
+            "  \u{2026} {} more line(s) \u{2014} /result --full prints the whole conclusion",
+            total - cap
+        ));
+    }
+    body
 }
 
 fn icon_bullet(icon: &str, text: &str, width: usize) -> Vec<String> {
@@ -1516,5 +1824,181 @@ mod tests {
         assert_eq!(pretty_json("result for agent-task-1"), "result for agent-task-1");
         // Whitespace-only or broken JSON stays as it came.
         assert_eq!(pretty_json("{broken"), "{broken");
+    }
+    // ---- P1-1: the model's own conclusion (`finalModelText`) ----------------
+
+    /// The verbatim conclusion wins over its condensed fallback, in the rendered
+    /// Summary and in the session's follow-up digest alike.
+    #[test]
+    fn final_model_text_wins_over_summary() {
+        let body = json!({
+            "result": {
+                "finalModelText": "The model's own conclusion.",
+                "summary": "A condensed fallback."
+            }
+        })
+        .to_string();
+
+        let text = rendered(body.clone(), 100);
+        assert!(text.contains("Summary"), "{text}");
+        assert!(text.contains("The model's own conclusion."), "{text}");
+        assert!(
+            !text.contains("A condensed fallback."),
+            "summary must not duplicate the conclusion: {text}"
+        );
+        assert_eq!(
+            digest(&body).summary.as_deref(),
+            Some("The model's own conclusion.")
+        );
+    }
+
+    /// The conclusion is Markdown: its newlines become real lines (never a `\n`
+    /// escape) and a run of blank lines folds into one.
+    #[test]
+    fn final_model_text_keeps_real_newlines_and_folds_blank_runs() {
+        let body = json!({
+            "result": {
+                "finalModelText": "## 交付\n\n\n\n- one\n- two"
+            }
+        })
+        .to_string();
+
+        let lines = render(body, 100);
+        assert!(lines.iter().any(|line| line == "  ## 交付"), "{lines:?}");
+        assert!(lines.iter().any(|line| line == "  - one"), "{lines:?}");
+        assert!(lines.iter().any(|line| line == "  - two"), "{lines:?}");
+        assert!(
+            !lines.iter().any(|line| line.contains("\\n")),
+            "the conclusion must not be JSON-escaped: {lines:?}"
+        );
+        let text = lines.join("\n");
+        assert!(text.contains("  ## 交付\n\n  - one"), "{text}");
+        assert!(!text.contains("\n\n\n"), "blank runs must fold: {text}");
+    }
+
+    /// A long conclusion is capped at [`SUMMARY_SHOWN_LINES`] with a hint, and
+    /// `--full` prints every line.
+    #[test]
+    fn final_model_text_is_capped_and_full_lifts_it() {
+        let conclusion: Vec<String> = (1..=60).map(|n| format!("line {n}")).collect();
+        let body = json!({ "result": { "finalModelText": conclusion.join("\n") } }).to_string();
+
+        // Isolate the section cap from the outer line budget of the default path.
+        let mut roomy = options(100);
+        roomy.max_lines = 500;
+        let capped = render_result_text("task-1", &body, &roomy);
+        assert!(capped.iter().any(|line| line.contains("line 40")), "{capped:?}");
+        assert!(
+            !capped.iter().any(|line| line.contains("line 41")),
+            "the 41st line must be capped: {capped:?}"
+        );
+        assert!(
+            capped.iter().any(|line| line
+                .contains("\u{2026} 20 more line(s) \u{2014} /result --full prints the whole conclusion")),
+            "{capped:?}"
+        );
+
+        let full = render_result_text("task-1", &body, &options(100).with_full(true));
+        assert!(full.iter().any(|line| line.contains("line 60")), "{full:?}");
+        assert!(
+            !full.iter().any(|line| line.contains("more line(s)")),
+            "a full render must not claim there is more: {full:?}"
+        );
+    }
+
+    /// A key the renderer knows never falls into the unknown-fields JSON block.
+    #[test]
+    fn final_model_text_never_lands_in_other() {
+        let body = json!({
+            "result": { "finalModelText": "## 交付\n\nDone." }
+        })
+        .to_string();
+
+        let text = rendered(body, 100);
+        assert!(text.contains("Done."), "{text}");
+        assert!(!text.contains("Other ("), "{text}");
+        assert!(
+            !text.contains("\"finalModelText\""),
+            "the key name is plumbing, not content: {text}"
+        );
+    }
+
+    // ---- P1-2: structured failure evidence (`failureDetail`) ----------------
+
+    #[test]
+    fn failure_detail_renders_verdict_checks_and_gate_violations() {
+        let body = json!({
+            "status": "failed",
+            "result": {
+                "summary": "Verification did not pass.",
+                "failureDetail": {
+                    "errorCode": "VERIFY_FAILED",
+                    "verdict": {
+                        "passed": false,
+                        "checks": [
+                            { "name": "cargo check", "ok": true, "ran": true },
+                            {
+                                "name": "cargo test",
+                                "ok": false,
+                                "ran": true,
+                                "detail": "failing: 1 test failed (e2e::agent)"
+                            },
+                            { "name": "repo consistency", "ok": true, "ran": true, "status": "ok" }
+                        ]
+                    },
+                    "finishGate": {
+                        "passed": false,
+                        "violations": [
+                            "verification not run before completion",
+                            "3 changed file(s) missing from the report: foo.rs, bar.rs, baz.rs"
+                        ],
+                        "unlistedFiles": ["foo.rs", "bar.rs", "baz.rs"]
+                    },
+                    "repair": { "roundsUsed": 1, "maxRounds": 2 }
+                }
+            }
+        })
+        .to_string();
+
+        let text = rendered(body, 100);
+        assert!(text.contains("Failure detail"), "{text}");
+        assert!(text.contains("✖ failed · 2 of 3 checks"), "{text}");
+        assert!(text.contains("✔ cargo check"), "{text}");
+        assert!(text.contains("✖ cargo test"), "{text}");
+        assert!(
+            text.contains("failing: 1 test failed (e2e::agent)"),
+            "{text}"
+        );
+        assert!(text.contains("repo consistency"), "{text}");
+        assert!(text.contains("rejected · 2 violation(s)"), "{text}");
+        assert!(
+            text.contains("• verification not run before completion"),
+            "{text}"
+        );
+        assert!(
+            text.contains("• 3 changed file(s) missing from the report: foo.rs, bar.rs, baz.rs"),
+            "{text}"
+        );
+        assert!(text.contains("unlisted files: foo.rs, bar.rs, baz.rs"), "{text}");
+        assert!(text.contains("1 round attempted, exhausted"), "{text}");
+        assert!(!text.contains("Other ("), "{text}");
+        assert!(!text.contains("\"failureDetail\""), "{text}");
+    }
+
+    #[test]
+    fn failure_detail_is_absent_on_success() {
+        let body = json!({
+            "status": "done",
+            "result": {
+                "finalModelText": "Done.",
+                "filesChanged": ["a.rs"]
+            }
+        })
+        .to_string();
+
+        let text = rendered(body, 100);
+        assert!(text.contains("Done."), "{text}");
+        assert!(!text.contains("Failure detail"), "{text}");
+        assert!(!text.contains("verdict"), "{text}");
     }
 }

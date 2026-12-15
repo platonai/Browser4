@@ -456,9 +456,11 @@ Examples:
 
 command.goal(id: String, text?: String, reason?: String)
 
-Every agent task runs under a goal: the instruction it was submitted with,
-pinned into every model request by the engine, so compaction and elapsed
-time cannot make the run forget it. The answer carries `goal.text`,
+An unattended agent task runs under a goal: the instruction it was
+submitted with, pinned into every model request by the engine, so compaction
+and elapsed time cannot make the run forget it. A watched task (`unattended
+= false`) opts in with `command.run(goal = true)`; without it there is no
+goal to read. The answer carries `goal.text`,
 `goal.source` (`instruction` or `operator`), `goal.revision`, the plan
 (`goal.steps[]` with `text`/`status`/`reason`), `goal.doneWhen[]` and the
 counts `pending`/`done`/`dropped`.
@@ -615,7 +617,7 @@ call this directly and treat a non-terminal `status` as "not ready".
 ### `command_run`
 
 ```
-command.run(command: String, async: Boolean = true, noopLimit: Int? = null, coding: Boolean? = null, freshWorkspace: Boolean? = null, sharedWorkspace: Boolean? = null, engine: String? = null, access: String? = null, unattended: Boolean? = true, unrestricted: Boolean? = null, resumeTaskId: String? = null, tokenBudget: Long? = null, addDirs: List<String>? = null, workspace: String? = null, intent: Boolean? = null, providerName: String? = null, modelName: String? = null, reasoningEffort: String? = null)
+command.run(command: String, async: Boolean = true, noopLimit: Int? = null, coding: Boolean? = null, freshWorkspace: Boolean? = null, sharedWorkspace: Boolean? = null, engine: String? = null, access: String? = null, unattended: Boolean? = true, goal: Boolean? = null, unrestricted: Boolean? = null, resumeTaskId: String? = null, tokenBudget: Long? = null, addDirs: List<String>? = null, workspace: String? = null, intent: Boolean? = null, providerName: String? = null, modelName: String? = null, reasoningEffort: String? = null, autoSkill: Boolean? = null)
 ```
 
 Execute a plain command (URL, instruction, or agent task). When async=true (default), returns a task ID immediately. When async=false, blocks until done and returns the CommandStatus as JSON. noopLimit optionally overrides the consecutive no-op abort threshold for agent tasks. engine is a deprecated compatibility argument: the CLI tool loop is the only engine, and the removed 'observe-act' engine is rejected. coding=true explicitly marks an agent task as a coding task (file/build work, no page); omitted or false means a browser task — the default, and never auto-detected.
@@ -630,7 +632,8 @@ Execute a plain command (URL, instruction, or agent task). When async=true (defa
 | `sharedWorkspace` | Boolean? | no | null | True runs this task in the shared <agent data dir>/workspace instead of a per-task workspace, so it sees and mutates previous tasks' files. Omit or false keeps the default isolation (one workspace per task; `resumeTaskId` keeps the interrupted task's workspace). |
 | `engine` | String? | no | null | Deprecated compatibility argument: the CLI tool loop is the only engine. `cli` is accepted and ignored; the removed `observe-act` engine is rejected. |
 | `access` | String? | no | null | Access preset for this task's coding tools: `full` (default), `write` (no shell), `read-build` (read + project build, no shell, no file mutation), `read`. Omit to use the server-wide `browser4.agent.access` default. The preset is reset when the task ends. |
-| `unattended` | Boolean? | no | true | Whether nobody is watching this task (the default). An unattended task that names no `access` preset derives the documented default (`full` with outbound network, audited as ACCESS_APPROVED source=default); pass false from an interactive TTY run so the server-wide policy applies instead. `browser4.agent.access.unattended` narrows the derived default. |
+| `unattended` | Boolean? | no | true | Whether nobody is watching this task (the default). An unattended task that names no `access` preset derives the documented default (`full` with outbound network, audited as ACCESS_APPROVED source=default); pass false from an interactive TTY run so the server-wide policy applies instead. `browser4.agent.access.unattended` narrows the derived default. It also decides goal mode: an unattended task runs under a pinned goal by default; a watched one does not unless `goal = true`. |
+| `goal` | Boolean? | no | null | Run this task under goal mode explicitly (`agent run --goal`): the instruction is pinned into every model request, the plan gate applies, and only an operator can replace the goal. Unattended tasks get this by default; a watched TTY task must opt in. Omit to keep the unattended default, and note that `browser4.agent.goal.mode=off` disables goal mode everywhere. |
 | `unrestricted` | Boolean? | no | null | Run this task with the current OS user's own permissions (`agent run --unrestricted`): full preset, external access, network, destructive commands, no protected/sensitive rails, the OS sandbox is not applied, and the coding shell's command allow-list is off too, so inline scripts and PowerShell cmdlets run as written (shapes it cannot decompose are handed to the platform shell in every mode). Opt-in per task and audited; inherited by `resumeTaskId`. Omit to keep the normal rails. |
 | `resumeTaskId` | String? | no | null | Resume an interrupted task by id: the new run starts from that task's checkpoint — its instruction, workspace and the files already written — and inherits its coding/access flags. `command` may then be empty. The id must be known to this backend (the interrupted row is restored after a restart, within its TTL). |
 | `tokenBudget` | Long? | no | null | **Cache-miss** token budget for THIS task (`agent run --token-budget`), overriding `agent.token.budget.total` for this run only — a per-run override, never a process-wide config write. The charge is uncached prompt + output; prompt-cache reads do not count, and a provider that reports no cache details charges its whole prompt. 0 means unlimited. Omit to use the configured default. |
@@ -640,6 +643,7 @@ Execute a plain command (URL, instruction, or agent task). When async=true (defa
 | `providerName` | String? | no | null | LLM provider override for this task (e.g. `deepseek`, `openrouter`, `openai`, `anthropic`, `moonshot`). Omit to use the server's default provider (`browser4.agent.llm.defaultProvider`, or the first provider with an API key). Accepted values are the canonical provider names in providers.json. |
 | `modelName` | String? | no | null | LLM model name override for this task (e.g. `deepseek-v4-flash`, `gpt-5.6-sol`, `claude-sonnet-4-6`). Omit to use the selected provider's defaultModel (`browser4.agent.llm.defaultModel`, or the provider's built-in default). |
 | `reasoningEffort` | String? | no | null | Reasoning effort / thinking intensity for this task, when the selected model supports it (`low`, `medium`, `high`, or `off`). Controls how much hidden reasoning the provider performs (and charges for). Omit to use the model's default behaviour. Values are provider-specific; an unsupported value is ignored silently. |
+| `autoSkill` | Boolean? | no | null | Summarize this task into a reusable SKILL.md draft after it succeeds (`agent run --auto-skill`, the interactive session's `/autoskill on\|off`). Off by default: omit to use `browser4.agent.skill.summary.enabled`. A summary is a best-effort post-success side effect — it never changes the task's result or verdict, and the registration mode (`draft` / `auto` / `off`) stays server policy. |
 
 Returns: `String`
 
@@ -696,6 +700,13 @@ no worktree, no merge, never archived), incompatible with resumeTaskId and
 sharedWorkspace. With coding=true the backend's own checkout is refused.
 intent=false hides the purpose line the model states with each tool call
 ("model.intent" steps) and drops the instruction that asks for it.
+autoSkill=true summarizes a successful task into a reusable SKILL.md
+draft ("agent run --auto-skill"); it is off by default and never changes
+the task's result.
+goal=true runs the task under goal mode ("agent run --goal"): the
+instruction is pinned into every model request, the plan gate applies,
+and only an operator can replace the goal. Unattended tasks get it by
+default; pass it from a watched TTY run to opt in.
 
 </details>
 

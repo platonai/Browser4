@@ -17321,6 +17321,18 @@ fn apply_auto_skill(extra: &mut Value, auto_skill: Option<bool>) {
     }
 }
 
+/// Forward the explicit goal-mode opt-in (`agent run --goal`).
+///
+/// Goal mode is the unattended default; a watched run (`-i` on a TTY) only gets it
+/// when the user asks. Only `true` is forwarded: an absent key keeps the backend's
+/// unattended decision, so this flag can never switch goal mode on for a run the
+/// backend considers watched.
+fn apply_goal(extra: &mut Value, goal: bool) {
+    if goal {
+        extra["goal"] = json!(true);
+    }
+}
+
 /// Submit one agent task in async mode and return its task id.
 ///
 /// Shared by the one-shot forms and the interactive session, so every mode
@@ -17540,6 +17552,13 @@ async fn handle_agent_run(
     apply_auto_skill(
         &mut extra,
         tool_params.get("autoSkill").and_then(|v| v.as_bool()),
+    );
+    // `--goal`: explicit goal-mode opt-in for a watched run. A one-shot run is
+    // unattended and gets goal mode by default; forwarding only when set keeps the
+    // backend's decision authoritative.
+    apply_goal(
+        &mut extra,
+        tool_params.get("goal").and_then(|v| v.as_bool()) == Some(true),
     );
     // Task-scoped LLM overrides (provider/model/reasoningEffort).
     // Omitted values keep the backend's defaults; blank strings are already dropped by
@@ -48196,11 +48215,25 @@ linkGroups:
     /// `unattended` is forwarded only when the caller decides it: the interactive
     /// REPL passes `false` on a TTY (a watched run), while a one-shot `agent run`
     /// omits the key so the backend's unattended default applies.
+    ///
+    /// A TTY payload must also carry no `goal`: goal mode is the unattended default,
+    /// so the watched path only opts in through `--goal` (covered here too, because
+    /// this is the exact pair of keys the backend gates on).
     #[test]
     fn build_agent_run_extra_forwards_unattended_only_when_decided() {
-        let watched =
+        let mut watched =
             build_agent_run_extra("cli", None, false, false, false, None, Some(false), None, None);
+        apply_goal(&mut watched, false);
         assert_eq!(watched["unattended"], json!(false));
+        assert!(
+            watched.get("goal").is_none(),
+            "a watched TTY session must not enable goal mode by default: {watched}"
+        );
+
+        let mut opted_in = watched.clone();
+        apply_goal(&mut opted_in, true);
+        assert_eq!(opted_in["unattended"], json!(false));
+        assert_eq!(opted_in["goal"], json!(true), "`--goal` opts in explicitly: {opted_in}");
 
         let absent = build_agent_run_extra("cli", None, false, false, false, None, None, None, None);
         assert!(absent.get("unattended").is_none(), "got {absent}");
@@ -48278,6 +48311,21 @@ linkGroups:
             build_agent_run_extra("cli", None, false, false, false, None, None, None, None);
         apply_auto_skill(&mut absent, None);
         assert!(absent.get("autoSkill").is_none(), "got {absent}");
+    }
+
+    /// `--goal` is forwarded only as `true`: an omitted flag leaves the backend's
+    /// unattended decision (goal mode on for a job, off for a watched TTY run) intact.
+    #[test]
+    fn apply_goal_forwards_only_the_opt_in() {
+        let mut extra =
+            build_agent_run_extra("cli", None, false, false, false, None, None, None, None);
+        apply_goal(&mut extra, true);
+        assert_eq!(extra["goal"], json!(true), "got {extra}");
+
+        let mut absent =
+            build_agent_run_extra("cli", None, false, false, false, None, None, None, None);
+        apply_goal(&mut absent, false);
+        assert!(absent.get("goal").is_none(), "got {absent}");
     }
 
     /// The `--workspace` value is read through one helper so the one-shot form and the

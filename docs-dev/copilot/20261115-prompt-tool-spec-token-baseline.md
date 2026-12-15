@@ -7,7 +7,8 @@
 > 基线测量日期：2026-11-15，重测 2026-11-16（4.16.x，含 `b4.batch`）、2026-11-20（coding 提示词加入
 > PowerShell 编码警告）、2026-12-03（4.17.x：移除 `b4.batch` 工具、弃用 CLI `batch` 子命令；见 §8）、
 > 2026-12-10（4.17.x：新增 `b4.selectChannel` 与通道选择提示词；见 §8）、
-> 2026-12-12（4.18.x：新增 `system.askUser` 与两处 hygiene 的 askUser 指引；见 §8）
+> 2026-12-12（4.18.x：新增 `system.askUser` 与两处 hygiene 的 askUser 指引；见 §8）、
+> 2026-12-15（4.18.x：提示词体积去重——quickstart 与引擎块/ SKILL.md 的重复段落、`b4.run` 与 browsing role 的重复段落；见 §8）
 > 测量脚本：`bin/measure-prompt-tokens.ps1`
 > 回归测试：`bin/measure-prompt-tokens.tests.ps1`（`pwsh bin/test.ps1 ps` 会带上它）
 
@@ -19,24 +20,24 @@
 
 | 项 | 字符 | token @4.0 | token @3.5 |
 |---|---:|---:|---:|
-| **系统提示词，coding**（默认 `full` + 无外部访问） | 5,809 | 1,452 | 1,660 |
-| 系统提示词，coding（受限预设，如 `write`）† | 6,739 | 1,685 | 1,925 |
-| 系统提示词，coding（`full` + 允许外部访问） | 5,012 | 1,253 | 1,432 |
-| 系统提示词，browsing（常驻 `quickstart.md`） | 28,789 | 7,197 | 8,225 |
-| **工具披露，coding 任务**（39 个工具 + 2 个元工具） | 25,786 | 6,446 | 7,367 |
-| 工具披露，browsing 任务（29 个工具 + 2 个元工具） | 19,427 | 4,857 | 5,551 |
-| 全量 CLI 注册表，关闭披露（80 个工具） | 43,004 | 10,751 | 12,287 |
-| **固定开销合计，coding**（提示词 + 工具）†† | **31,595** | **7,899** | **9,027** |
+| **系统提示词，coding**（默认 `full` + 无外部访问） | 5,795 | 1,449 | 1,656 |
+| 系统提示词，coding（受限预设，如 `write`）† | 6,725 | 1,681 | 1,921 |
+| 系统提示词，coding（`full` + 允许外部访问） | 4,998 | 1,250 | 1,428 |
+| 系统提示词，browsing（常驻 `quickstart.md`） | 24,064 | 6,016 | 6,875 |
+| **工具披露，coding 任务**（39 个工具 + 2 个元工具） | 24,897 | 6,224 | 7,113 |
+| 工具披露，browsing 任务（29 个工具 + 2 个元工具） | 18,538 | 4,635 | 5,296 |
+| 全量 CLI 注册表，关闭披露（81 个工具） | 43,196 | 10,799 | 12,342 |
+| **固定开销合计，coding**（提示词 + 工具）†† | **30,692** | **7,673** | **8,769** |
 
 † 权限块按"受限预设分支的全部字面量"计，是上界：实际下发的是其中一个分支（依赖 `denyTools`、
 `allowExternalAccess`、`unrestricted`）。
-†† 本表每一行都是 2026-12-12 的源码实测，与 `pwsh bin/measure-prompt-tokens.ps1` 的实时输出逐行一致；
+†† 本表每一行都是 2026-12-15 的源码实测，与 `pwsh bin/measure-prompt-tokens.ps1` 的实时输出逐行一致；
 脚本里的 `$Baseline` 是 `-Check` 的比对口径（容忍 10%）。
 
 两条设计不变量：
 
-1. **coding 的系统提示词约为 browsing 的 1/5**（5,809 vs 28,789 字符）——因为 `quickstart.md`
-   （19,602 字符）只在浏览模式下常驻
+1. **coding 的系统提示词约为 browsing 的 1/4**（5,795 vs 24,064 字符）——因为 `quickstart.md`
+   （14,877 字符）只在浏览模式下常驻
    （`RobustBrowserAgent.cliAgentSystemPrompt()`：`if (!codingMode)`）。编码任务按需用
    `system.skillDoc(...)` 分页取。
 2. **披露后比全量小 40%**——39 个工具 25.8k 字符，全量 80 个 43.0k 字符。
@@ -51,7 +52,7 @@
 | `hygiene`（coding 分支） | 2,403 | `CliAgentPrompt.hygiene()` |
 | 工作区边界块（默认 `full` + `allowExternalAccess=false`） | 797 | `CliAgentPrompt.permissionsBlock()` |
 | 受限预设的 `### Permissions` 块（`read`/`write` 等） | 1,727 | 同上 |
-| `quickstart.md`（仅 browsing） | 19,602 | `skills/browser4-cli/references/quickstart.md` |
+| `quickstart.md`（仅 browsing） | 14,877 | `skills/browser4-cli/references/quickstart.md` |
 
 `role` 里的两处变体（脚本按 Windows + mirror 计入口径，`-Json` 的 `PromptBreakdown` 给出全部组合）：
 
@@ -72,18 +73,18 @@
 | 来源 | 数量 | schema 字符 | 说明 |
 |---|---:|---:|---|
 | `coding.*`（白名单 24） | 24 | 12,506 | 详见 `RobustBrowserAgent.CLI_CORE_CODING_METHODS`；`append` 已并入 `write(mode="append")`，后台会话控制（`shellKill`/`shellWait`）只在全量域内，不进任务初始集 |
-| `b4.*` | 7 | 8,105 | `run/status/wait/kill/version/help/selectChannel`；`b4.run` 的描述 3,919 字符，是单个工具里最长的（`b4.batch` 已在 #661 移除；CLI 的 `batch` 子命令已弃用，描述改指"写脚本"）。`b4.selectChannel` 是通道选择入口，描述 + 5 个参数 schema 约 2,361 字符 |
+| `b4.*` | 7 | 7,216 | `run/status/wait/kill/version/help/selectChannel`；`b4.run` 的描述 3,255 字符（原 3,919 —— BULK COLLECTION / PUBLISHING / 多步脚本三段与 browsing role 逐字重复，已改为指向常驻快速参考）。`b4.selectChannel` 是通道选择入口，描述 + 5 个参数 schema 约 2,361 字符 |
 | `memory.*` | 4 | 2,055 | `search/read/note/forget` |
 | `system.*` | 4 | 2,303 | `help/skillDoc/taskComplete` + `askUser`（向操作员提问并阻塞等待，见 `docs/agent-permissions.md`） |
 | `system.listTools` / `system.exposeTools` | 2 | 817 | 每轮都发，元工具成本 |
-| **合计** | **39** | **25,786** | 平均 ≈ 661 字符/工具（≈ 165–189 token）；含两个元工具共 41 条 |
+| **合计** | **39** | **24,897** | 平均 ≈ 638 字符/工具（≈ 160–182 token）；含两个元工具共 41 条 |
 
 单个工具的最大三项：`b4.run`（描述 3,919 字符，含 stdin 载荷、多步脚本指路与批量采集指引）、
 `b4.selectChannel`（2,361）、`coding.devTask`（1,161）。`b4` 一个域占了披露总量的 32%——它是"一个工具描述
 翻倍"的典型，见 §8。
 
-对照：coding 全域 59 个 spec = 28,965 字符；加上 `b4/system/memory/skill` 的全量 CLI 注册表
-= 43,004 字符 / 80 个工具。
+对照：coding 全域 60 个 spec（2026-12-15 起含 `coding.syncBack`）= 30,046 字符；加上 `b4/system/memory/skill` 的全量 CLI 注册表
+= 43,196 字符 / 81 个工具。
 
 ---
 
@@ -168,7 +169,7 @@ pwsh bin/measure-prompt-tokens.tests.ps1
 
 ## 7. 这些数字意味着什么
 
-- 一次 coding 请求的固定部分是 **≈7.8–9.0k token**；prompt cache 命中（本仓库实测 90%+，
+- 一次 coding 请求的固定部分是 **≈7.7–8.8k token**；prompt cache 命中（本仓库实测 90%+，
   见 `RoundTiming.cachedInTokens`）后，这部分几乎免费。**成本主要是输出 token 与轮数**。
 - 实测一次运行报告形如 `9 rounds · 64 tools · 182.4k tokens`，即每轮约 20k：固定 6k + 历史
   + 工具结果。**工具结果**（`ToolOutcome` 的 1.6–8k 预算）比工具 schema 更能撑爆 context。
@@ -191,3 +192,4 @@ pwsh bin/measure-prompt-tokens.tests.ps1
 | 2026-12-10 | 重测：**新增 `b4.selectChannel`**（通道选择：`reuse` / `attach …` / `open …`，可按 `requireLogin` 追加一次只读 `auth-check`）。描述 + 5 个参数 schema ≈ 2,361 字符，`b4.*` 5,744 → 8,105（6 → 7 个工具），工具披露 coding 22,233 → 24,594（38 → 39 个）、browsing 16,214 → 18,575（28 → 29 个）、全量注册表 38,593 → 40,954（77 → 78 个）。同一特性在 coding 提示词里加入通道选择指引，提示词 5,133 → 5,436、受限预设 6,063 → 6,366，`hygiene` 1,727 → 2,030；`quickstart.md` 也随通道策略扩写，14,977 → 19,298，browsing 提示词 22,216 → 28,117。固定开销 27,366 → 30,030（+9.7%）；`b4.*` 占披露总量的 26% → 33%。同步 `$Baseline`、`bin/measure-prompt-tokens.tests.ps1` 的 39/29/78 断言与本文 §1/§2/§3/§7 |
 | 2026-12-12 | 重测：**新增 `system.askUser`**（PR #674：运行中的任务可向操作员提问并阻塞等待，`agent answer` 回答；见 `docs/agent-permissions.md`）。描述 + 4 个参数 schema ≈ 547 字符，`system.*` 1,756 → 2,303（3 → 4 个工具），工具披露 coding 24,594 → 25,560（39 → 40 个）、browsing 18,575 → 19,541（29 → 30 个）、全量注册表 40,954 → 41,920（78 → 79 个）。同一特性在两个 `hygiene` 分支各加入一段 askUser 指引，coding `hygiene` 2,030 → 2,403，提示词 5,436 → 5,809、受限预设 6,366 → 6,739；`quickstart.md` 同期扩写 19,298 → 19,602，browsing 提示词 28,117 → 28,789；coding 全域 58 个 spec 由 27,462 → 27,881（25560/19541 与提示词均按 2026-12-12 源码实测）。固定开销 30,030 → 31,369（+4.5%）。同步 `$Baseline`、`bin/measure-prompt-tokens.tests.ps1` 的 40/30/79 断言与本文 §1/§2/§3/§7 |
 | 2026-12-12 | 重测：**`coding.append` 并入 `write(mode="append")`，并新增后台会话控制 `coding.shellKill`/`coding.shellWait`**（PR #674：`coding.shell(background=true)` 立即返回会话句柄，输出落 `.b4scratch/.shells` 可按 `offset` 续读）。`append` 退出白名单，任务初始集 coding 40 → 39、browsing 30 → 29 个工具；`shellKill`/`shellWait` 只在全量域（coding 全域 58 → 59 个 spec，27,881 → 28,965 字符），不进任务初始集。工具披露 coding 25,560 → 25,786、browsing 19,541 → 19,427、全量注册表 41,920 → 43,004（79 → 80 个），固定开销 31,369 → 31,595（+0.7%）；提示词两块不变。同步 `$Baseline`、`bin/measure-prompt-tokens.tests.ps1` 的 39/29/59/80 断言与本文 §1/§3 |
+| 2026-12-15 | 重测：**提示词体积去重**（20.04M token 运行诊断的固定开销项）。`quickstart.md` 19,602 → 14,877（−24.1%）：删掉与引擎 `### Browser channel selection` 块重复的通道选择树/方法表、与 SKILL.md §1 重复的 Copy-Paste Template、以及 hygiene / `b4.run` 描述 / `agent.md` / `bulk-collection.md` 已覆盖的 selectChannel、spreadsheet、本地化市场、工作区等告警；`b4.run` 描述 3,919 → 3,255（BULK COLLECTION / PUBLISHING / 多步脚本与 browsing role 逐字重复，改为指向常驻快速参考）。browsing 提示词 28,789 → 24,064，工具披露 coding 25,786 → 24,897、browsing 19,427 → 18,538，固定开销 31,595 → 30,692；coding 提示词不变（5,795）。新增 `SystemToolExecutorTest` 的常驻预算断言（<16K）与 `B4CliToolExecutorTest` 的描述预算断言（<3,300）；同一窗口内 `coding.syncBack`（60 个 spec / 81 个工具）使 ps1 断言 59/80 → 60/81。同步 `$Baseline`、`bin/measure-prompt-tokens.tests.ps1` 的说明与本文 §1/§2/§3/§7 |

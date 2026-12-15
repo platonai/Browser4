@@ -240,14 +240,14 @@ The prompt is a real line editor (cbreak mode, keys decoded as they arrive), not
 
 | Key | Effect |
 |---|---|
-| `←` / `→`, `Home` / `End`, `Ctrl+B` / `Ctrl+F`, `Ctrl+A` / `Ctrl+E` | move the caret |
+| `←` / `→`, `Home` / `End`, `Ctrl+B` / `Ctrl+F`, `Ctrl+A` / `Ctrl+E` | move the caret (`Home`/`End` work within the line the caret is on, so a pasted multi-line task is edited line by line) |
 | `Alt+←` / `Alt+→` (`Ctrl+←/→` on terminals that send `ESC[1;3D/C`) | move by word |
 | `Ctrl+W`, `Ctrl+U`, `Ctrl+K` | delete the word before the caret / to the line start / to the line end |
 | `Backspace`, `Delete` | delete one character |
 | `↑` / `↓` (`Ctrl+P` / `Ctrl+N`) | walk the history — it is **persisted across sessions** |
 | `Tab` | complete a `/command`, an `on`/`off` value, a task id of this session, or a folder for `/add-dir`; several candidates extend to their common prefix, then list |
 | `Ctrl+L` | clear the screen and redraw the prompt with the draft |
-| `Enter` | submit the line (`Enter` inside a paste or after a trailing `\` continues it instead) |
+| `Enter` | submit the line (`Enter` inside a paste adds a line break; after a trailing `\` it continues the instruction) |
 | `Ctrl+C` | cancel the running task; with nothing running, clear the typed line; on an empty line, warn once and leave on the second press |
 | `Ctrl+D` | leave (the shell's end-of-input) |
 
@@ -263,9 +263,9 @@ Every `-i` process uses its own session id (`interactive-<hash>`, printed in the
 
 `--continue` cannot be combined with `-s` (they name different sessions) and needs `-i` — `agent run --continue "task"` fails with `add -i`. With nothing recorded yet it says so and starts a fresh session that the next `/quit` records, and `/new` records its new generation, so `--continue` always resumes the newest one.
 
-A **pasted multi-line task is one task**: the terminal brackets a paste (`ESC[200~` … `ESC[201~`), the line breaks inside it become spaces, and the whole thing is submitted once. Before this, pasting three lines submitted the first as a task and steered the running one with the other two. The same applies to a typed instruction that ends in `\`: the backslash is consumed and the continuation joins with a space, so the instruction stays on one logical line.
+A **pasted multi-line task is one task, with its line breaks kept**: the terminal brackets a paste (`ESC[200~` … `ESC[201~`), the line breaks inside it are part of the text, and the whole thing is submitted once — so a list, a numbered plan or a code block reaches the model with its structure instead of one flattened paragraph. The draft is drawn over as many rows as it has, the prompt only on the first one; `Home`/`End` (`Ctrl+A`/`Ctrl+E`) work within the display line the caret is on, and arrow-up/edit keys work across the whole buffer. A pasted three-line task used to submit the first line as a task and steer the running one with the other two. A console that does *not* bracket a paste (an older Windows console, some IDE terminals) delivers the whole block in one read, and several line breaks in one read are treated the same way — nobody types them that fast — so the pasted text is still one task with its lines intact; a CRLF pair is one line break, never a blank line. The same applies to a typed instruction that ends in `\`: the backslash is consumed and the continuation joins with a space. A tab inside a paste is text too — it becomes a space instead of a `Tab` completion, so a pasted TSV row or indented block keeps its field separators. Both the brackets and the text survive a read boundary that splits them (a `read()` hands back at most 256 bytes), so a long pasted task cannot lose a character or get stuck in paste mode. History is one entry per line, so a multi-line task is stored flattened there; the running session keeps the original text for `↑`, and `/tasks`, the submit header (`▶ task …`) and `-i --json` show it as one line.
 
-**Windows console**: there is no `stty` there, so the session keeps the console's own line editing — the terminal echoes and edits the line as you type, and `←`/`→`, `Home`/`End` and the console's current-line history work as usual. What it cannot do is the table above: no persisted `↑`/`↓` history, no `Tab` completion, no bracketed paste (a pasted multi-line task submits line by line), no `Ctrl+L`. Everything else is the same — steering, `/` commands, the prompt saying what the next line does, `Ctrl+C` cancelling the running task and a second press on an empty prompt leaving. A true raw-mode implementation on the Windows console is a known follow-up, not a behaviour regression: before this work the console was the only implementation there was.
+**Windows console**: the console is switched to Virtual Terminal input (`SetConsoleMode`: its own line editing and echo off, `Ctrl+C` still a console event) and `ReadConsoleW` supplies the text, so `←`/`→`, `Home`/`End`, the persisted `↑`/`↓` history, `Tab` completion, `Ctrl+L` and bracketed paste where the console supports it all behave as in the table above. A console that refuses the mode (an old conhost, a redirected handle) keeps its own line editing and everything else — steering, `/` commands, the prompt saying what the next line does, `Ctrl+C` cancelling the running task and a second press on an empty prompt leaving — behaves the same. `BROWSER4_CLI_NO_KEY_EDITING=1` forces that fallback for a console that misbehaves.
 
 `-i --json` keeps the scalars `task_id` / `raw` / `stats` describing the **last** task (unchanged, so existing readers keep working) and adds `tasks[]`, one entry per task of the session in order (with the capped `task` text `/tasks` shows):
 
@@ -300,6 +300,7 @@ Session commands:
 | `/verbose [on\|off]` | Also print round markers (`· round 2`) and fast successful tools (`↳ #1 b4.run ok in 40ms`) — the troubleshooting view, off by default |
 | `/intent [on\|off]` | Show the purpose the model states for each next step (`» Intent: open the product page — to read its price`). Off also stops the backend asking for it, so the line costs no tokens |
 | `/tools [on\|off]` | Show the tool call/result lines (`#1 b4.run`, `↳ #1 b4.run ok in 40ms`); the steps stay recorded, so turning it back on shows the next ones |
+| `/tool-length [<n>\|default]` | Max characters printed for a tool call's arguments before they are clipped with `…` (clamped to 20–2000; `default` restores 120) |
 | `/autoskill [on\|off]` | Summarize each successful task of this session into a reusable `SKILL.md` draft (same as `--auto-skill`). Off by default; the draft is written server-side and the registration mode stays server policy |
 | `/noop-limit <n>` | Consecutive no-op abort threshold (blank resets) |
 | `/events [n]` | Raw JSON of the last n steps (default 20) |
@@ -370,15 +371,19 @@ The live view is a convenience over a task that keeps running server-side, so th
 
 ## The goal and the plan (`/goal`)
 
-Every agent task runs under a **goal**: the instruction it was submitted with. The goal is
-engine state, not part of the message history, so it is re-rendered into **every** model
-request — compaction, repair rounds and hours of elapsed time cannot make the run forget
-what it was asked to do. A task may also record what it intends to do with the `goal.plan`
-tool (a short plan of steps with `done`/`dropped` status), and a completion report that
-leaves a declared step open is rejected instead of accepted as "done".
+Every **unattended** agent task runs under a **goal**: the instruction it was submitted with
+(a watched `agent run -i` session opts in with `--goal`). The goal is engine state, not part
+of the message history, so it is re-rendered into **every** model request — compaction,
+repair rounds and hours of elapsed time cannot make the run forget what it was asked to do.
+A task may also record what it intends to do with the `goal.plan` tool (a short plan of
+steps with `done`/`dropped` status), and a completion report that leaves a declared step
+open is rejected instead of accepted as "done". The goal text is the user's own words: the
+runner's `## Session context` / `## Resume context` blocks never become the target.
 
 ```bash
-browser4-cli agent run -i            # then, inside the session:
+browser4-cli agent run --goal "collect the top 5 prices"   # force goal mode on a watched run
+browser4-cli agent run -i --goal    # every task of this session opts in
+# then, inside the session:
 #   /goal                          the goal, the plan and the steps still owed
 #   /goal --json                   the same facts as one JSON object
 #   /goal --task <id>              another task of this session
@@ -409,8 +414,9 @@ The same target is served without the CLI:
 | MCP | `command.goal(id)` reads, `command.goal(id, text)` replaces |
 | Status envelope | `goal` on every `command_status` / `agent status` / `agent supervise` |
 
-Configuration (`docs/config.md`): `browser4.agent.goal.mode` (`pinned` default, `off` restores
-the pre-goal-mode engine), `browser4.agent.goal.maxChars` (800), `browser4.agent.goal.maxSteps`
+Configuration (`docs/config.md`): `browser4.agent.goal.mode` (`pinned` default — unattended
+tasks get a goal, a watched TTY run opts in with `--goal`; `off` restores the pre-goal-mode
+engine), `browser4.agent.goal.maxChars` (800), `browser4.agent.goal.maxSteps`
 (12), `browser4.agent.goal.reassertEveryRounds` (6) and `browser4.agent.finish.planCheck`
 (`reject`, `warn` logs only). Design and residual risks:
 `docs-dev/copilot/agent-goal-mode.md`.

@@ -5,6 +5,9 @@ import ai.platon.pulsar.agentic.tools.langchain4j.ToolSpecificationConverter
 import ai.platon.pulsar.coding.AccessPreset
 import ai.platon.pulsar.coding.AgentAccessPolicy
 import dev.langchain4j.agent.tool.ToolSpecification as LangChain4jToolSpec
+import dev.langchain4j.data.message.AiMessage
+import dev.langchain4j.data.message.ChatMessage
+import dev.langchain4j.data.message.UserMessage
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
@@ -210,5 +213,104 @@ class RobustBrowserAgentTest {
         val withoutLog = overflowContinuationMessage("boom", "nothing yet")
         assertFalse(withoutLog.contains("coding.readLines"), withoutLog)
         assertTrue(withoutLog.contains("nothing yet"), withoutLog)
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Outer-round carry (overflow + compaction)
+    // ─────────────────────────────────────────────────────────────────────
+
+    private fun aiCall(id: String) = AiMessage.from(
+        "calling",
+        listOf(
+            dev.langchain4j.agent.tool.ToolExecutionRequest.builder()
+                .id(id).name("coding.read").arguments("{}").build()
+        ),
+    )
+
+    @Test
+    @DisplayName("carry keeps the loop's full round, compaction checkpoint included")
+    fun carryKeepsTheCompactedRound() {
+        val user = UserMessage.from("do it")
+        // What the loop produced after it folded the older history: shorter than the
+        // prefix it grew from, with a checkpoint instead of the old rounds.
+        val produced: List<ChatMessage> = listOf(
+            user,
+            UserMessage.from("<compacted-summary>older rounds</compacted-summary>"),
+            aiCall("c2"),
+            dev.langchain4j.data.message.ToolExecutionResultMessage.from("c2", "coding.read", "new result"),
+        )
+
+        val carried = carryRoundConversation(listOf(user, aiCall("c1")), produced)
+
+        assertEquals(produced, carried, "the produced list IS the conversation after a fold")
+        // The old index slice (`produced.drop(previous.size)`) dropped this whole
+        // round because the fold made the produced list shorter than the prefix.
+        assertTrue(carried.isNotEmpty(), carried.toString())
+    }
+
+    @Test
+    @DisplayName("carry drops the request-only decorations but keeps the round")
+    fun carryStripsVolatileDecorations() {
+        val user = UserMessage.from("do it")
+        val goal = "GOAL: ship P1-2"
+        val produced: List<ChatMessage> = listOf(
+            user,
+            UserMessage.from(goal),
+            aiCall("c1"),
+            dev.langchain4j.data.message.ToolExecutionResultMessage.from("c1", "coding.read", "ok"),
+        )
+
+        val carried = carryRoundConversation(listOf(user), produced, setOf(goal))
+
+        assertEquals(3, carried.size, carried.toString())
+        assertFalse(carried.any { it is UserMessage && it.singleText() == goal }, carried.toString())
+        assertEquals("ok", (carried.last() as dev.langchain4j.data.message.ToolExecutionResultMessage).text())
+    }
+
+    @Test
+    @DisplayName("carry keeps the previous conversation when the loop produced nothing")
+    fun carryKeepsPreviousOnEmptyProduction() {
+        val previous: List<ChatMessage> = listOf(UserMessage.from("do it"), aiCall("c1"))
+        assertEquals(previous, carryRoundConversation(previous, emptyList()))
+    }
+
+    @Test
+    @DisplayName("36 overflow rounds leave one directive and all the real round results")
+    fun repeatedOverflowsKeepOneDirective() {
+        var messages: List<ChatMessage> = listOf(UserMessage.from("collect 20 rows"))
+        repeat(36) { round ->
+            // What the inner loop hands back for a cut round: the conversation it grew
+            // (which already contains the previous directive) plus this round's call+result.
+            val produced = messages +
+                aiCall("c$round") +
+                dev.langchain4j.data.message.ToolExecutionResultMessage.from(
+                    "c$round", "coding.read", "row $round"
+                )
+            messages = withOverflowDirective(carryRoundConversation(messages, produced))
+        }
+
+        val directives = messages.filterIsInstance<UserMessage>()
+            .filter { it.singleText() == CLI_OVERFLOW_CONTINUE_NUDGE }
+        // The directive describes "the tool results above", so a stale copy is a wrong
+        // instruction about a round the model has already moved past — and 36 of them
+        // (with the old digest) were 125 K chars / 60% of a request on the 2026-12-14 run.
+        assertEquals(1, directives.size, "only the newest round's directive may remain")
+        assertEquals(CLI_OVERFLOW_CONTINUE_NUDGE, (messages.last() as UserMessage).singleText())
+
+        val userChars = messages.filterIsInstance<UserMessage>().sumOf { it.singleText().length }
+        assertTrue(userChars < 500, "a run must not accumulate per-overflow text, was $userChars chars")
+
+        // The real work every cut round produced is still there — deduping the directive
+        // must never cost the conversation its tool results.
+        val resultTexts = messages
+            .filterIsInstance<dev.langchain4j.data.message.ToolExecutionResultMessage>()
+            .map { it.text() }
+        assertEquals(36, resultTexts.size, resultTexts.toString())
+        assertTrue(resultTexts.containsAll(listOf("row 0", "row 35")), resultTexts.toString())
+        // The legacy lossy digest path must not reappear in the carried conversation.
+        assertFalse(
+            messages.any { it is UserMessage && it.singleText().contains("## Progress so far") },
+            messages.toString()
+        )
     }
 }

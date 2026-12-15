@@ -59,6 +59,17 @@ private const val COMPACT_INLINE_INSTRUCTION_LENGTH = 100
 private const val CLI_CONTINUE_NUDGE =
     "If the task is fully finished, call system.taskComplete with the final report now. " +
         "Otherwise continue working with tools. Do not answer in plain text unless you are done."
+/**
+ * Directive appended after an overflowed round whose messages were carried in place.
+ *
+ * The cut round's tool calls and results are already in the conversation, so the
+ * multi-KB digest of [overflowContinuationMessage] would only repeat them. One
+ * sentence is enough to say why the round ended and that the results are real.
+ */
+internal const val CLI_OVERFLOW_CONTINUE_NUDGE =
+    "The tool results above are the previous round, which hit the per-round iteration cap. " +
+        "They are real and already executed — continue the task from them and never " +
+        "re-run a tool whose result you can already see."
 /** How often the CLI tool loop emits a liveness event (every N tool executions). */
 private const val CLI_TOOL_PROGRESS_EVENT_INTERVAL = 5
 
@@ -671,6 +682,57 @@ internal fun cliRoundToolDigest(records: List<RoundToolRecord>): String? {
     return "This round executed ${records.size} tool(s): $digest"
 }
 
+/**
+ * The next outer round's conversation after one tool-loop round.
+ *
+ * The loop's own list ([ai.platon.pulsar.agentic.inference.chat.AgentToolCallLoop.finalMessages])
+ * is authoritative: it already holds the assistant tool calls with their results and,
+ * when the compressor fired, the compacted history with its checkpoint. Two things
+ * must not be carried:
+ *
+ * - the request-only decorations in [volatileTexts] (pinned goal block, working-memory
+ *   scratchpad, coding nudge): they are re-rendered at the tail of every request, so
+ *   carrying them would re-send the same multi-KB block once per round;
+ * - anything the loop did not produce, which is why an empty [produced] keeps [previous].
+ *
+ * Slicing by index (`produced.drop(previous.size)`) is WRONG here: compaction rewrites
+ * the list in place, so the produced list can be SHORTER than the prefix it grew from.
+ * The old slice then dropped the whole round (or an unpaired tail of it) silently, and
+ * the model re-read the same documents because it never saw its own results — the
+ * 16 identical document reads measured in the 2026-12-14 run.
+ */
+internal fun carryRoundConversation(
+    previous: List<ChatMessage>,
+    produced: List<ChatMessage>,
+    volatileTexts: Set<String> = emptySet(),
+): List<ChatMessage> {
+    if (produced.isEmpty()) return previous
+    if (volatileTexts.isEmpty()) return produced
+    val carried = produced.filterNot { message ->
+        message is UserMessage &&
+            runCatching { message.singleText() }.getOrNull() in volatileTexts
+    }
+    return carried.ifEmpty { previous }
+}
+
+/**
+ * Close a carried conversation with the overflow directive, keeping exactly ONE copy.
+ *
+ * The directive describes "the tool results ABOVE", so it is only meaningful as the
+ * tail of the round it closes. Appending it unconditionally makes it accumulate: the
+ * carried list already contains the previous round's copy, which then describes a
+ * round the model has since moved past. Measured on the 2026-12-14 run, the old
+ * always-append shape (with the multi-KB digest before it) left 36 copies / 125 K
+ * chars in one request — 60% of the context. Dropping the stale copies keeps the
+ * cost of an overflow constant however many rounds are cut, so a long run's context
+ * grows with real work only.
+ */
+internal fun withOverflowDirective(messages: List<ChatMessage>): List<ChatMessage> =
+    messages.filterNot { message ->
+        message is UserMessage &&
+            runCatching { message.singleText() }.getOrNull() == CLI_OVERFLOW_CONTINUE_NUDGE
+    } + UserMessage.from(CLI_OVERFLOW_CONTINUE_NUDGE)
+
 open class RobustBrowserAgent(
     session: AgenticSession, val maxSteps: Int = 100, config: AgentConfig = AgentConfig(maxSteps = maxSteps)
 ) : BasicBrowserAgent(session, config) {
@@ -827,6 +889,28 @@ open class RobustBrowserAgent(
     @Volatile
     var goalState: GoalState? = null
         private set
+
+    /**
+     * Per-task goal-mode opt-in, set by the task runner.
+     *
+     * Goal mode is the unattended default, not a property of every task: a run a human
+     * is watching must opt in (`--goal` / `command.run(goal = true)`), because pinning a
+     * target every round only competes with the operator's next instruction. `null`
+     * keeps the legacy behaviour for callers outside the task runner (chat, direct
+     * agent tools), which have no unattended flag to consult.
+     */
+    @Volatile
+    var goalEnabledOverride: Boolean? = null
+
+    /**
+     * The goal text for THIS run, set by the task runner.
+     *
+     * The instruction handed to [run] may carry the runner's own blocks (`## Session
+     * context`, `## Resume context`); the goal must be what the user asked for, never
+     * those blocks. `null` falls back to the action text.
+     */
+    @Volatile
+    var goalTextOverride: String? = null
 
     /**
      * Drain for the current run's OPERATOR goal amendments, set by the task runner.
@@ -1373,18 +1457,20 @@ open class RobustBrowserAgent(
             // notes ("todo: verify #price") must not ride into an unrelated task as the
             // strongest (tail) message of every round. A retry keeps them (same id).
             agentMemory.beginTaskScratchpad(taskId)
-            // Goal mode (docs-dev/copilot/agent-goal-mode.md): the task IS the goal — no
-            // flag, no opt-in, every `agent run` included. The goal is engine state from
-            // here on, so it is pinned into every request, no tool can replace it, and the
-            // finish gate checks the plan the run committed to. `-Dbrowser4.agent.goal.mode=off`
-            // restores the pre-goal-mode engine.
-            val runGoal = if (GoalConfig.enabled) {
-                GoalState(AgentGoal.fromInstruction(action.action)).also { state ->
+            // Goal mode (docs-dev/copilot/agent-goal-mode.md): pinning the target is the
+            // UNATTENDED default, not a property of every task. A run a human is watching
+            // opts in explicitly (`agent run --goal`, `command.run(goal = true)`), so the
+            // pinned block never competes with the operator's next instruction; the flag
+            // is decided by the task runner, which is the layer that knows `unattended`.
+            // `-Dbrowser4.agent.goal.mode=off` still disables it everywhere.
+            val runGoal = if (goalEnabledOverride ?: GoalConfig.enabled) {
+                GoalState(AgentGoal.fromInstruction(goalTextOverride ?: action.action)).also { state ->
                     goalState = state
                     ensureGoalToolRegistered(state)
                     emitGoalPinned(state)
                 }
             } else {
+                logger.info("goal mode off for this task (global off, or a watched run without an explicit request)")
                 null
             }
             // Provision the coding workspace mirror HERE, where [codingMode] is
@@ -1474,6 +1560,17 @@ open class RobustBrowserAgent(
             // P2-3: system.exposeTools results are carried across rounds via
             // [exposedSpecsThisRun], so the model never has to re-disclose.
             var exposedSpecsThisRun: List<dev.langchain4j.agent.tool.ToolSpecification>? = null
+            // Run-scoped duplicate memory: the inner loop is rebuilt every outer round,
+            // so a per-round deduper never saw the previous round's identical content and
+            // the model re-read the same unchanged document (12× in the 2026-12-09 run).
+            // Both instances live for the whole run; the loop resets only the deduper's
+            // stale message positions on compression (see PageViewDeduper.reset).
+            val runCompactionLedger = CompactionLedger(
+                enabled = session.sessionConfig
+                    .getBoolean("browser4.agent.toolLoop.compactionLedgerEnabled", true),
+                onEntry = { entry -> cliLoopTracer.logLedgerEntry(entry) },
+            )
+            val runPageViewDeduper = cliPageViewDeduper(runCompactionLedger)
             // P0 cost guard: the CLI engine used to ignore `agent.token.budget.total`
             // entirely — the budget was enforced only in ContextToAction, so a live
             // browsing run consumed 7.87M input tokens against the 5M default with no
@@ -1563,9 +1660,20 @@ open class RobustBrowserAgent(
                 // every round (replace-tail — all earlier prefixes stay intact
                 // for KV reuse, and the compressor never touches the tail).
                 val scratchpadText = agentMemory.scratchpad.render()
+                // Request-only decorations: they are re-rendered at the tail of EVERY
+                // request (KV-cache reuse) and are NOT part of the durable conversation.
+                // Carrying them into the next round would re-send the same multi-KB
+                // block once per round; [carryRoundConversation] strips exactly these.
+                val volatileTexts = mutableSetOf<String>()
                 var roundMessages = messages
-                if (goalBlock != null) roundMessages = roundMessages + UserMessage.from(goalBlock)
-                if (scratchpadText != null) roundMessages = roundMessages + UserMessage.from(scratchpadText)
+                if (goalBlock != null) {
+                    roundMessages = roundMessages + UserMessage.from(goalBlock)
+                    volatileTexts += goalBlock
+                }
+                if (scratchpadText != null) {
+                    roundMessages = roundMessages + UserMessage.from(scratchpadText)
+                    volatileTexts += scratchpadText
+                }
                 // Deterministic "stop surveying, start editing" nudge for coding
                 // runs that keep re-mapping the same file across rounds.
                 if (codingMode) {
@@ -1589,11 +1697,19 @@ open class RobustBrowserAgent(
                             )
                         )
                         roundMessages = roundMessages + UserMessage.from(nudge)
+                        volatileTexts += nudge
                         readOnlyCodingRounds = 0
                     }
                 }
                 // Deterministic "wrap up" nudge near the budget runs inside the loop, before
                 // every inference, so it cannot be skipped by a long round.
+                //
+                // Round boundary: the deduper is run-scoped (see [runPageViewDeduper]), so its
+                // message positions are from the PREVIOUS round's list — this round builds a
+                // new one. [PageViewDeduper.reset] drops exactly those positions and keeps the
+                // fingerprints/call ids, so a re-read still folds while no diff or ledger entry
+                // ever names a message index that now addresses something else.
+                runPageViewDeduper?.reset()
                 val loop = buildCliToolLoop(
                     action.action, completionRef, toolExecutions,
                     initialSpecsOverride = exposedSpecsThisRun,
@@ -1601,6 +1717,8 @@ open class RobustBrowserAgent(
                     turn = turn + 1,
                     tokenBudget = tokenBudget,
                     announcedBudgetNudges = announcedBudgetNudges,
+                    compactionLedger = runCompactionLedger,
+                    pageViewDeduper = runPageViewDeduper,
                 )
                 // P1-1: the inference timeout now applies PER LLM CALL inside
                 // AgentToolCallLoop — NOT to the whole round. A round with many
@@ -1709,15 +1827,34 @@ open class RobustBrowserAgent(
                 } else {
                     CLI_CONTINUE_NUDGE
                 }
-                messages = if (carryRoundMessages && response.modelError == null) {
+                messages = if (carryRoundMessages && loop.finalMessages.isNotEmpty()) {
                     // pi's loop keeps ONE message list for the whole run: the next
                     // outer round continues from exactly what the model just saw —
                     // assistant tool calls WITH their results — so it never re-executes
-                    // a tool whose output it already has. The per-round decorations
-                    // (scratchpad, coding nudge) are request-only, so only the messages
-                    // the loop appended beyond them are kept.
-                    val volatileTail = (roundMessages.size - messages.size).coerceAtLeast(0)
-                    messages + loop.finalMessages.drop(messages.size + volatileTail)
+                    // a tool whose output it already has. That holds for an OVERFLOWED
+                    // round as well: the inner loop hands its list back in
+                    // [AgentToolCallLoop.finalMessages] (compaction included), so the
+                    // cut round no longer has to be replayed as a lossy digest.
+                    val carried = carryRoundConversation(messages, loop.finalMessages, volatileTexts)
+                    if (overflow) {
+                        // The cut round is IN the conversation now, so only the
+                        // directive is left. The old digest (~3.5K chars per cut,
+                        // appended to the durable list and never pruned) reached 36
+                        // stale copies / ~60% of the context in the 2026-12-14 run.
+                        // [withOverflowDirective] also drops the earlier copies of the
+                        // directive itself, so the per-overflow cost stays constant.
+                        //
+                        // No `dumpRoundLog` here: nothing points the model at the file any
+                        // more, and `cli-tool-trace.jsonl` already holds every tool call of
+                        // this round, so writing it would be a second, unread copy.
+                        cliLoopTracer.logEvent(
+                            "overflow",
+                            mapOf("modelError" to response.modelError!!, "carriedMessages" to carried.size),
+                        )
+                        withOverflowDirective(carried)
+                    } else {
+                        carried
+                    }
                 } else when {
                     // Overflow: the inner loop's message list dies with the
                     // generate() call, so without this hand-off the model would
@@ -1805,6 +1942,10 @@ open class RobustBrowserAgent(
                 goalState = null
                 runCatching { agentToolManager.unregisterCustomTarget(GoalToolExecutor.DOMAIN) }
             }
+            // NOTE: goalEnabledOverride/goalTextOverride are NOT cleared here. They are
+            // per-task values owned by the task runner, which clears them after run()
+            // returns: a retry re-enters this loop, and it must see the same gate and the
+            // same goal text as the first attempt.
             // Hand the conversation this run produced back to the session (pi's
             // continuous conversation). The fresh system prompt is dropped — the next
             // task rebuilds it with its own workspace/memory sections. Non-suspending,
@@ -2030,6 +2171,16 @@ open class RobustBrowserAgent(
         tokenBudget: AgentTokenBudget? = null,
         /** Budget thresholds already announced in this run (80 / 95). */
         announcedBudgetNudges: MutableSet<Int> = mutableSetOf(),
+        /**
+         * Run-scoped compaction ledger and page-view deduper.
+         *
+         * They are NOT created here on purpose: this method runs once per outer round, and
+         * a per-round deduper forgot every content it had already delivered — the
+         * 2026-12-09 run re-read one unchanged document 12 times (1,532 chars each, never
+         * folded). The caller creates both once per run so a re-read folds across rounds.
+         */
+        compactionLedger: CompactionLedger,
+        pageViewDeduper: PageViewDeduper?,
     ): AgentToolCallLoop {
         val conf = session.sessionConfig
         val initialToolSet = conf.get("browser4.agent.toolLoop.initialToolSet") ?: "core"
@@ -2055,14 +2206,11 @@ open class RobustBrowserAgent(
         }
         val initialSpecs = initialSpecsOverride ?: toolSet.initialSpecs
         val taskCompleteName = ToolSpecificationConverter.toolName("system", "taskComplete")
-        // One traceability ledger shared by compressor, deduper and loop
-        // (compaction-traceability-design.md): references stay resolvable
-        // after compression. Every durable rewrite is mirrored to the
-        // disk-side audit trail (cli-compactions.jsonl).
-        val compactionLedger = CompactionLedger(
-            enabled = conf.getBoolean("browser4.agent.toolLoop.compactionLedgerEnabled", true),
-            onEntry = { entry -> cliLoopTracer.logLedgerEntry(entry) },
-        )
+        // [compactionLedger] / [pageViewDeduper] are the RUN-scoped instances passed in by
+        // the caller (compaction-traceability-design.md): the compressor built below is
+        // per-round because its tool specs change per round, but the ledger and the
+        // deduper must see the whole run — that is what makes a re-read fold instead of
+        // being sent again.
         logger.info(
             "cli-agent tools exposed: {} initial (of {} CLI-domain, disclosure={}, mode='{}', profile={})",
             initialSpecs.size, toolSet.specs.size, toolSet.disclosureSpecs.isNotEmpty(),
@@ -2075,6 +2223,7 @@ open class RobustBrowserAgent(
             disclosureListingLimit = conf.getLong("browser4.agent.toolLoop.toolDisclosureListingLimit", 200L)
                 .toInt().coerceIn(10, 1_000),
             coordinator = ToolExecutionCoordinator(agentToolManager, toolSet.registry),
+            toolRegistry = toolSet.registry,
             // Browser tasks routinely exceed the default 12-round internal cap
             // (open → snapshot → type → submit → wait → extract); give the CLI
             // engine a higher ceiling, overflow is handled by the outer loop
@@ -2091,12 +2240,12 @@ open class RobustBrowserAgent(
             // of relying on provider defaults.
             maxOutputTokens = conf.getLong("browser4.agent.toolLoop.maxOutputTokens", 8_192L)
                 .toInt().coerceIn(256, 65_536),
-            // One shared traceability ledger across compressor, deduper and
-            // loop (compaction-traceability-design.md).
+            // Shared traceability ledger across compressor, deduper and loop
+            // (compaction-traceability-design.md); run-scoped, see the parameter docs.
             compressor = cliToolLoopCompressor(toolSet.specs, compactionLedger),
-            // Web-context optimization: repeated page views fold into
-            // references/diffs instead of resending full snapshots.
-            pageViewDeduper = cliPageViewDeduper(compactionLedger),
+            // Web-context optimization: repeated page views AND repeated file reads fold
+            // into references/diffs instead of resending identical content.
+            pageViewDeduper = pageViewDeduper,
             maxOverflowRetries = conf.getLong("browser4.agent.toolLoop.maxOverflowRetries", 1L)
                 .toInt().coerceIn(0, 5),
             compactionLedger = compactionLedger,
@@ -2950,6 +3099,10 @@ open class RobustBrowserAgent(
             digestChars = conf.getLong("browser4.agent.toolLoop.pageViewDigestChars", 300L)
                 .toInt().coerceAtLeast(100),
             duplicateFoldEnabled = conf.getBoolean("browser4.agent.toolLoop.duplicateFoldEnabled", true),
+            // A reference cycle the operator can retune: how many references one content may
+            // produce before it is sent in full again (see PageViewDeduper.maxFoldsPerContent).
+            maxFoldsPerContent = conf.getLong("browser4.agent.toolLoop.maxFoldsPerContent", 3L)
+                .toInt().coerceIn(0, 100),
             viewToolNames = cliViewToolNames(conf),
             ledger = ledger,
         )

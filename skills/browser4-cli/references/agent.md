@@ -461,9 +461,10 @@ requirements and step-stream failure handling are in
 
 ## The goal and the plan (`/goal`)
 
-Every task runs under a **goal** with an optional plan, rendered into every model request and
-replaceable only by the operator. The `/goal` command, the REST/MCP surfaces and the
-configuration keys are in [agent-progress-sessions.md](agent-progress-sessions.md#the-goal-and-the-plan-goal).
+Every **unattended** task runs under a **goal** with an optional plan, rendered into every
+model request and replaceable only by the operator; a watched `agent run -i` session opts in
+with `--goal`. The `/goal` command, the REST/MCP surfaces and the configuration keys are in
+[agent-progress-sessions.md](agent-progress-sessions.md#the-goal-and-the-plan-goal).
 
 ## Flags
 
@@ -478,6 +479,7 @@ configuration keys are in [agent-progress-sessions.md](agent-progress-sessions.m
 | `--coding` | `agent run` | Explicitly mark the task as a coding task (plain file/build work; no browser page). Omitted (the default) the task is a browser task — task type is never auto-detected |
 | `--access <preset>` | `agent run` | Access preset for this task's coding tools: `full` (default), `write`, `read-build`, `read`. Omitted, the backend's `browser4.agent.access` applies. Scoped to the task and reset when it ends — see [Permissions](#permissions---access) |
 | `--auto-skill` | `agent run` | After a successful task, summarize the run into a reusable `SKILL.md` draft under `<app data>/agent/skills-drafts` (best-effort; the task's result and verdict never change). Off by default; the registration mode (`draft` / `auto` / `off`) stays server policy. In `-i` it applies to every task of the session, and `/autoskill on\|off` flips it mid-session |
+| `--goal` | `agent run` | Run this task under goal mode explicitly: the instruction is pinned into every model request, the plan gate applies, and only an operator can replace the goal. Unattended runs (one-shot `agent run`, piped stdin) get it by default; a watched TTY run must opt in. In `-i` it applies to every task of the session |
 | `--unrestricted` | `agent run` | Run this task with the current OS user's own permissions: `full` preset, external access, network and destructive commands, no protected rails, no OS sandbox, and the shell's command allow-list off too (programs it never knew, a PowerShell cmdlet included, run as written — shapes the shell cannot decompose are handed to the platform shell in every mode). The OS credential stores (`~/.ssh`, `~/.aws`, …) and the commands that would kill or rebuild the backend stay refused. Opt-in per task, audited, inherited by `--resume` and not removable on it — see [agent-access.md](agent-access.md#unrestricted-tasks--agent-run---unrestricted) |
 | `--json` | `agent status`, `agent result`, `agent list` | Emit the envelope as JSON instead of the human rendering |
 | `--all` | `agent list --clear` | Also untrack tasks that are not finished (they keep running server-side) |

@@ -6,6 +6,7 @@ import ai.platon.pulsar.agentic.AgenticSession
 import ai.platon.pulsar.agentic.PerceptiveAgent
 import ai.platon.pulsar.agentic.agents.AgentRunEvent
 import ai.platon.pulsar.agentic.agents.BasicBrowserAgent
+import ai.platon.pulsar.agentic.agents.GoalConfig
 import ai.platon.pulsar.agentic.agents.PendingGoalAmendment
 import ai.platon.pulsar.agentic.agents.PendingUserMessage
 import ai.platon.pulsar.agentic.agents.RobustBrowserAgent
@@ -1275,12 +1276,13 @@ open class StatefulAgentRunner(
         requireLogin: String? = null,
         strictLogin: Boolean = false,
         autoSkill: Boolean? = null,
+        goal: Boolean? = null,
     ): AgentTaskStatus {
         val status = create()
         execute(
             plainCommand, status, noopLimit, coding, freshWorkspace, sharedWorkspace, access, unattended, resumeTaskId,
             tokenBudget, addDirs, unrestricted, rewindTaskId, workspace, intent,
-            providerName, modelName, reasoningEffort, requireLogin, strictLogin, autoSkill,
+            providerName, modelName, reasoningEffort, requireLogin, strictLogin, autoSkill, goal,
         )
         return status
     }
@@ -1316,12 +1318,13 @@ open class StatefulAgentRunner(
         requireLogin: String? = null,
         strictLogin: Boolean = false,
         autoSkill: Boolean? = null,
+        goal: Boolean? = null,
     ): Job {
         val job = taskScope.launch(start = CoroutineStart.LAZY) {
             execute(
                 plainCommand, status, noopLimit, coding, freshWorkspace, sharedWorkspace, access, unattended,
                 resumeTaskId, tokenBudget, addDirs, unrestricted, rewindTaskId, workspace, intent,
-                providerName, modelName, reasoningEffort, requireLogin, strictLogin, autoSkill,
+                providerName, modelName, reasoningEffort, requireLogin, strictLogin, autoSkill, goal,
             )
         }
         runningJobs[status.id] = job
@@ -1405,6 +1408,7 @@ open class StatefulAgentRunner(
         requireLogin: String? = null,
         strictLogin: Boolean = false,
         autoSkill: Boolean? = null,
+        goal: Boolean? = null,
     ) {
         // Attribute the row to its session before the task is queued: the console's
         // sidebar must show a freshly submitted task under its conversation (and under the
@@ -1417,7 +1421,7 @@ open class StatefulAgentRunner(
                 executeSerialized(
                     plainCommand, status, noopLimit, coding, freshWorkspace, sharedWorkspace, access, unattended,
                     resumeTaskId, tokenBudget, addDirs, unrestricted, rewindTaskId, workspace, intent,
-                    providerName, modelName, reasoningEffort, requireLogin, strictLogin, autoSkill,
+                    providerName, modelName, reasoningEffort, requireLogin, strictLogin, autoSkill, goal,
                 )
             }
         } catch (e: CancellationException) {
@@ -1696,6 +1700,7 @@ open class StatefulAgentRunner(
         requireLogin: String? = null,
         strictLogin: Boolean = false,
         autoSkill: Boolean? = null,
+        goal: Boolean? = null,
     ) {
         val agent = session.companionAgent
 
@@ -1844,7 +1849,11 @@ open class StatefulAgentRunner(
             // step threw (access policy, workspace rebind), so those attempts vanished
             // from the session instead of being remembered. Neither appended block is
             // part of what the user submitted.
-            status.submittedTask = stripResumeBlock(stripSessionBlock(effectiveInstruction))
+            // What the user actually asked for: the runner's own `## Session context` /
+            // `## Resume context` blocks are appended for the model, never part of the task.
+            // The same text is what goal mode pins as the target.
+            val submittedInstruction = stripResumeBlock(stripSessionBlock(effectiveInstruction))
+            status.submittedTask = submittedInstruction
             // Record what this run is: the effective flags decide a later resume's
             // inheritance, and `resumedFrom` links the two task ids.
             status.codingMode = codingMode
@@ -2095,6 +2104,15 @@ open class StatefulAgentRunner(
                 // opt-in per call (`command_run`'s coding argument, e.g. the CLI's
                 // agent run --coding). A resumed run inherits it from its checkpoint.
                 it.codingMode = codingMode
+                // Goal mode (docs-dev/copilot/agent-goal-mode.md): the unattended default,
+                // with an explicit opt-in for a watched run (`--goal`, `goal = true`). The
+                // target is the user's own instruction — never the runner's appended
+                // session/resume blocks.
+                it.goalEnabledOverride = GoalConfig.enabledFor(goal == true, unattended)
+                it.goalTextOverride = submittedInstruction
+                if (it.goalEnabledOverride == false) {
+                    logger.info("Agent task {} (session={}): goal mode off (watched run, no explicit --goal)", status.id, session.uuid)
+                }
                 if (codingMode) {
                     logger.info("Agent task {} (agentSession={}): coding mode (explicit) — skipping driver health check and page navigation", status.id, session.uuid)
                 }
@@ -2265,6 +2283,10 @@ open class StatefulAgentRunner(
                 // to the configured default (a task-level choice must not leak).
                 it.tokenBudgetOverride = null
                 it.codingMode = false
+                // Goal gate/text are per task too: the next task decides from its own
+                // flags, not from a watched/unwatched previous one.
+                it.goalEnabledOverride = null
+                it.goalTextOverride = null
                 // Per-task intent switch: cleared like the other overrides, so a task
                 // that hid the intent line does not hide it for the next one.
                 it.stepIntentOverride = null

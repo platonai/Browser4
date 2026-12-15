@@ -503,6 +503,35 @@ class CommandToolExecutorTest {
     }
 
     @Test
+    @DisplayName("run forwards goal=true as the explicit goal-mode opt-in")
+    fun runForwardsGoalOptIn() {
+        runBlocking {
+            `when`(runner.submitPlainCommand("s1", "task", goal = true)).thenReturn("t-goal")
+
+            val taskId = call(
+                "run",
+                mapOf("command" to "task", "sessionId" to "s1", "goal" to true),
+            )
+
+            assertEquals("t-goal", taskId)
+            Mockito.verify(runner).submitPlainCommand("s1", "task", goal = true)
+        }
+    }
+
+    @Test
+    @DisplayName("run leaves goal mode to the unattended default when the flag is omitted")
+    fun runLeavesGoalModeToTheUnattendedDefault() {
+        runBlocking {
+            `when`(runner.submitPlainCommand("s1", "task", goal = null)).thenReturn("t-default-goal")
+
+            val taskId = call("run", mapOf("command" to "task", "sessionId" to "s1"))
+
+            assertEquals("t-default-goal", taskId)
+            Mockito.verify(runner).submitPlainCommand("s1", "task", goal = null)
+        }
+    }
+
+    @Test
     @DisplayName("run forwards --add-dir folders so the task can reach them")
     fun runForwardsAddedDirs() {
         val dir = Files.createTempDirectory("b4-add-dir-")

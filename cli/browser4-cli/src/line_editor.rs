@@ -2,9 +2,11 @@
 //!
 //! A Linux terminal is a byte device, not a line-oriented console: the tty line
 //! discipline hands the process the raw bytes of special keys — `←` arrives as
-//! `ESC [ D`, `F1` as `ESC O P`, and `Shift+Space` as a NUL byte. Windows is
-//! different: its console line editor has already turned those keys into buffer
-//! edits before the program reads the line.
+//! `ESC [ D`, `F1` as `ESC O P`, and `Shift+Space` as a NUL byte. A Windows
+//! console is different by default: its own line editor turns those keys into
+//! buffer edits before the program reads the line. [RawMode] takes it out of that
+//! mode instead (Virtual Terminal input), so both platforms hand this module the
+//! same byte stream.
 //!
 //! Reading the prompt in cooked mode therefore means the terminal echoes the
 //! escape bytes into the visible line (`agent> 检查^[[D词句`) and the submitted
@@ -91,18 +93,22 @@ pub enum Outcome {
 /// owns the grammar, so Tab travels to the session and comes back as a new line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Input {
-    /// A submitted line (an empty one when the reader hit Ctrl+D).
+    /// A submitted line.
     Line(String),
     /// Tab: complete `line` at the caret.
     Complete { line: String, cursor: usize },
     /// A piped 0x03 — on a real terminal Ctrl+C is a signal, never a byte.
     Interrupt,
+    /// Ctrl+D on an empty line: leave the session, the way a shell prompt does.
+    Eof,
 }
 
 /// Decode one key from the front of `bytes`.
 ///
 /// Returns the key and how many bytes it consumed. `(None, 0)` means the buffer
-/// ends in the middle of a UTF-8 sequence: the caller must read more bytes.
+/// ends **inside** a key — a UTF-8 scalar, an escape sequence, or a bare Esc
+/// whose continuation has not arrived yet: the caller must read more bytes and
+/// must keep these bytes instead of dropping them.
 pub fn decode_key(bytes: &[u8]) -> (Option<Key>, usize) {
     let Some(&first) = bytes.first() else {
         return (None, 0);
@@ -166,9 +172,20 @@ fn decode_char(bytes: &[u8]) -> (Option<Key>, usize) {
     (None, 0)
 }
 
+/// Longest escape sequence worth waiting for.
+///
+/// A CSI/SS3 sequence that carries parameters is a handful of bytes; a longer run
+/// without a final byte is junk (a mangled paste), not a key whose tail is still
+/// in flight, so the decoder stops holding it.
+const MAX_ESCAPE_LEN: usize = 32;
+
 fn decode_escape(bytes: &[u8]) -> (Option<Key>, usize) {
     if bytes.len() == 1 {
-        return (Some(Key::Ignored), 1);
+        // A bare Esc may be the key the user pressed, or the head of a sequence
+        // whose next byte is still in flight (`ESC [ 201 ~` split by a read
+        // boundary). Wait for the next read; `Console::feed` resolves a stray Esc
+        // as soon as a byte that cannot continue a sequence arrives.
+        return (None, 0);
     }
     if bytes[1] != b'[' && bytes[1] != b'O' {
         // `ESC x` with an ASCII x is Alt+x. An `ESC` followed by a non-ASCII
@@ -178,6 +195,9 @@ fn decode_escape(bytes: &[u8]) -> (Option<Key>, usize) {
             // Alt+b / Alt+f: the other spelling terminals use for word movement.
             b'b' => (Some(Key::PrevWord), 2),
             b'f' => (Some(Key::NextWord), 2),
+            // A control byte after ESC is not an Alt+key: drop only the ESC so the
+            // key itself (Enter, Ctrl+C …) still arrives.
+            byte if byte < 0x20 || byte == 0x7f => (Some(Key::Ignored), 1),
             byte if byte < 0x80 => (Some(Key::Ignored), 2),
             _ => (Some(Key::Ignored), 1),
         };
@@ -217,11 +237,85 @@ fn decode_escape(bytes: &[u8]) -> (Option<Key>, usize) {
             };
             return (Some(key), index + 1);
         }
+        if !(0x20..=0x3f).contains(&byte) {
+            // A byte that cannot belong to a CSI/SS3 sequence: this is not a key
+            // whose tail is in flight but a broken sequence. Drop what was read
+            // and leave the offending byte — it is real input (an Enter right
+            // after a truncated paste must still submit).
+            return (Some(Key::Ignored), index);
+        }
+        if index >= MAX_ESCAPE_LEN {
+            return (Some(Key::Ignored), index);
+        }
         index += 1;
     }
 
-    // An unterminated sequence: swallow what we have so far as one key.
-    (Some(Key::Ignored), bytes.len())
+    // The buffer ends inside the sequence: a read boundary, not a malformed key.
+    // The caller holds these bytes and decodes them together with the next read.
+    (None, 0)
+}
+
+/// Whether a read carries the terminal's bracketed-paste markers.
+///
+/// Bytes that arrived in an earlier read were held in [`Line::pending`] and are
+/// part of the same buffer, so a marker split by a read boundary is still seen.
+fn has_paste_marker(bytes: &[u8]) -> bool {
+    bytes
+        .windows(6)
+        .any(|window| window == b"\x1b[200~" || window == b"\x1b[201~")
+}
+
+/// Canonicalize the line breaks of an unbracketed paste.
+///
+/// Two line breaks in one read is a paste: a person cannot type them that fast,
+/// and a console without bracketed paste delivers a whole pasted block in one
+/// read. Rewriting CRLF as a single LF is what keeps one line break per pasted
+/// line — the buffer keeps the line structure, and the caller marks the burst as
+/// a paste so those breaks become text instead of submissions. A single line
+/// break is left alone — that is the Enter the user pressed.
+///
+/// Returns whether the read was such a burst.
+fn collapse_paste_burst(bytes: &mut Vec<u8>) -> bool {
+    if count_line_breaks(bytes) < 2 {
+        return false;
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            // CRLF is one line break, so it becomes one LF.
+            b'\r' | b'\n' => {
+                if bytes[index] == b'\r' && bytes.get(index + 1) == Some(&b'\n') {
+                    index += 1;
+                }
+                out.push(b'\n');
+            }
+            byte => out.push(byte),
+        }
+        index += 1;
+    }
+    *bytes = out;
+    true
+}
+
+/// How many line breaks `bytes` carries, counting CRLF as one.
+fn count_line_breaks(bytes: &[u8]) -> usize {
+    let mut breaks = 0;
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\r' => {
+                breaks += 1;
+                if bytes.get(index + 1) == Some(&b'\n') {
+                    index += 1;
+                }
+            }
+            b'\n' => breaks += 1,
+            _ => {}
+        }
+        index += 1;
+    }
+    breaks
 }
 
 /// The editable line: text, cursor position (in characters) and history.
@@ -235,6 +329,9 @@ pub struct EditorState {
     history_index: Option<usize>,
     /// Inside a bracketed paste: a line break there is text, not a submission.
     pasting: bool,
+    /// The last key was the `\r` of a CRLF pair inside a paste: the `\n` that
+    /// follows is the other half of the same line break, not a second one.
+    pending_cr: bool,
 }
 
 impl EditorState {
@@ -287,6 +384,12 @@ impl EditorState {
         self.chars.clear();
         self.cursor = 0;
         self.history_index = None;
+        // Ctrl+C is also the way out of a paste whose closing marker never
+        // arrived (a read boundary can split `ESC [ 201 ~`): leaving `pasting`
+        // set would turn every later Enter into a newline and the line could never
+        // be submitted again.
+        self.pasting = false;
+        self.pending_cr = false;
     }
 
     /// Apply one key. Returns what the caller should do next.
@@ -346,11 +449,21 @@ impl EditorState {
                 Outcome::Pending
             }
             Key::Home => {
-                self.cursor = 0;
+                // Start of this display line, not of the whole buffer: a pasted
+                // multi-line task is edited line by line, the way any editor does.
+                let mut index = self.cursor;
+                while index > 0 && self.chars[index - 1] != '\n' {
+                    index -= 1;
+                }
+                self.cursor = index;
                 Outcome::Pending
             }
             Key::End => {
-                self.cursor = self.chars.len();
+                let mut index = self.cursor;
+                while index < self.chars.len() && self.chars[index] != '\n' {
+                    index += 1;
+                }
+                self.cursor = index;
                 Outcome::Pending
             }
             Key::Up => {
@@ -361,10 +474,23 @@ impl EditorState {
                 self.recall(1);
                 Outcome::Pending
             }
-            Key::Complete => Outcome::Complete {
-                line: self.text(),
-                cursor: self.cursor,
-            },
+            Key::Complete => {
+                if self.pasting {
+                    // A tab inside a paste is text (a TSV row, an indented code
+                    // block), not a completion request: completing would replace
+                    // the word being pasted, and dropping the byte would glue its
+                    // neighbours together. A tab would also break the caret column
+                    // math (its width depends on where the next tab stop is), so it
+                    // becomes a single space.
+                    self.insert_collapsed_space();
+                    Outcome::Pending
+                } else {
+                    Outcome::Complete {
+                        line: self.text(),
+                        cursor: self.cursor,
+                    }
+                }
+            }
             Key::ClearScreen => Outcome::Pending,
             Key::PasteStart => {
                 self.pasting = true;
@@ -378,8 +504,10 @@ impl EditorState {
                 if self.pasting {
                     // A pasted line break is text: a pasted three-line task is ONE
                     // task (it used to submit the first line and steer twice), and
-                    // the buffer stays on a single row so the caret math holds.
-                    self.insert_collapsed_space();
+                    // the line structure is what the model needs to see — flattening
+                    // it into one paragraph loses lists, steps and code blocks.
+                    self.chars.insert(self.cursor, '\n');
+                    self.cursor += 1;
                     return Outcome::Pending;
                 }
                 if self.continue_on_backslash() {
@@ -411,8 +539,9 @@ impl EditorState {
 
     /// A trailing `\` continues the instruction instead of submitting it.
     ///
-    /// The backslash is consumed and the continuation joins with a single space,
-    /// so a composed instruction stays one logical line (the prompt is one row).
+    /// The backslash is consumed and the continuation joins with a single space, so
+    /// a composed instruction reads as one sentence. A pasted task does not need
+    /// it: the line breaks of a paste are kept as they are.
     fn continue_on_backslash(&mut self) -> bool {
         let mut end = self.chars.len();
         while end > 0 && self.chars[end - 1].is_whitespace() {
@@ -526,9 +655,9 @@ const MAX_TERMINAL_WIDTH: usize = 1_000;
 /// The terminal's width in columns.
 ///
 /// `stty size` is the only answer that reflects the real window — a program
-/// inherits `COLUMNS` only when the shell exports it — so it is tried first;
-/// `COLUMNS` is the fallback for a terminal without `stty`, and
-/// [DEFAULT_TERMINAL_WIDTH] the last resort.
+/// inherits `COLUMNS` only when the shell exports it — so it is tried first; the
+/// Windows console is asked through its own API, `COLUMNS` is the fallback for a
+/// terminal that answers neither, and [DEFAULT_TERMINAL_WIDTH] the last resort.
 pub fn terminal_width() -> usize {
     if let Ok(output) = std::process::Command::new("stty").arg("size").output() {
         if output.status.success() {
@@ -541,6 +670,10 @@ pub fn terminal_width() -> usize {
                 return columns.clamp(MIN_TERMINAL_WIDTH, MAX_TERMINAL_WIDTH);
             }
         }
+    }
+    #[cfg(windows)]
+    if let Some(columns) = console_mode::window_width() {
+        return columns.clamp(MIN_TERMINAL_WIDTH, MAX_TERMINAL_WIDTH);
     }
     std::env::var("COLUMNS")
         .ok()
@@ -573,13 +706,50 @@ fn erase(caret_row: usize) -> String {
     bytes
 }
 
+/// Where writing `chars` from the screen cell `(row, column)` leaves the cursor.
+///
+/// A line break resets the column to 0 on the next row, and a character wider than
+/// what is left of the row (`宽` on a one-column tail) wraps whole: that is what the
+/// terminal does, so the caret arithmetic has to agree with it. `column` may come
+/// back as `width` — the row is full and the terminal is in its deferred-wrap
+/// state, which [`split_position`] resolves.
+fn advance_position(
+    mut row: usize,
+    mut column: usize,
+    chars: &[char],
+    width: usize,
+) -> (usize, usize) {
+    for &ch in chars {
+        if ch == '\n' {
+            row += 1;
+            column = 0;
+            continue;
+        }
+        let cells = cell_width(ch);
+        if column + cells > width {
+            row += 1;
+            column = 0;
+        }
+        column += cells;
+    }
+    (row, column)
+}
+
+/// Resolve a [`advance_position`] result into the row/column the caret can be put
+/// back on: a full row (`column == width`) is the first column of the next one.
+fn split_position(row: usize, column: usize, width: usize) -> (usize, usize) {
+    (row + column / width, column % width)
+}
+
 /// Render the prompt line for a raw-mode terminal.
 ///
-/// The line may wrap: `width` columns make one row, so a long task (or a CJK one,
-/// whose characters take two cells) occupies several, and the caret has to be
-/// put back on the right one. `from_caret_row` is where the caret of the
-/// rendering currently on screen sits — 0 when nothing is drawn yet or when the
-/// cursor is already on its first row.
+/// The draft may span several rows twice over: it can wrap (`width` columns make
+/// one row, and a CJK character takes two cells) and it can carry its own line
+/// breaks, because a pasted multi-line task keeps them. The first row starts with
+/// the prompt, a continuation row starts at column 0, and the caret has to be put
+/// back on the row and column it belongs to. `from_caret_row` is where the caret
+/// of the rendering currently on screen sits — 0 when nothing is drawn yet or when
+/// the cursor is already on its first row.
 pub fn render(
     prompt: &str,
     state: &EditorState,
@@ -589,23 +759,26 @@ pub fn render(
     let width = width.max(1);
     let mut bytes = erase(from_caret_row);
     bytes.push_str(prompt);
-    bytes.push_str(&state.text());
+    for &ch in &state.chars {
+        if ch == '\n' {
+            // CRLF, not a bare LF: LF alone moves down without returning to
+            // column 0 on a terminal that does not translate it, and the caret
+            // arithmetic below assumes every new row starts at column 0.
+            bytes.push_str("\r\n");
+        } else {
+            bytes.push(ch);
+        }
+    }
 
     let prompt_width = text_width(prompt);
-    let head: usize = state.chars[..state.cursor]
-        .iter()
-        .copied()
-        .map(cell_width)
-        .sum();
-    let cells = prompt_width
-        + state.chars.iter().copied().map(cell_width).sum::<usize>();
-    let caret_cell = prompt_width + head;
-    // Where the terminal leaves the cursor after writing the line: the row of the
-    // last written cell. A line that ends exactly on a column boundary has not
-    // wrapped yet (deferred wrap), so that is still the last written row.
-    let last_row = cells.saturating_sub(1) / width;
-    let caret_row = caret_cell / width;
-    let caret_col = caret_cell % width;
+    let (caret_end_row, caret_end_col) = advance_position(
+        0,
+        prompt_width,
+        &state.chars[..state.cursor],
+        width,
+    );
+    let (last_row, _) = advance_position(0, prompt_width, &state.chars, width);
+    let (caret_row, caret_col) = split_position(caret_end_row, caret_end_col, width);
     if last_row > caret_row {
         bytes.push_str(&format!("\x1b[{}A", last_row - caret_row));
     }
@@ -806,6 +979,10 @@ struct Line {
     /// The session ended: the line is no longer claimed, so nothing is drawn on
     /// it again (the shell prompt follows).
     released: bool,
+    /// Bytes the last read ended in the middle of (an escape sequence or a UTF-8
+    /// scalar split by the read boundary). They are decoded with the next read
+    /// instead of being dropped.
+    pending: Vec<u8>,
 }
 
 /// The interactive console: prompt line plus the single writer for human output.
@@ -817,9 +994,10 @@ pub struct Console {
     /// machine, and `-i | tee log` must not carry prompts or escape codes into
     /// the log.
     enabled: bool,
-    /// Whether key-level input is active. A cooked console (no `stty` — the
-    /// Windows console) echoes and edits the input line itself, so clearing that
-    /// line from here would fight it; such a console only writes lines out.
+    /// Whether key-level input is active ([`RawMode::enable`] succeeded). A cooked
+    /// console — piped stdin, `-i | tee`, `BROWSER4_CLI_NO_KEY_EDITING`, a console
+    /// that refused VT input — echoes and edits the input line itself, so clearing
+    /// that line from here would fight it; such a console only writes lines out.
     key_editing: bool,
     /// Where submitted lines are remembered (`None`: not persisted).
     history_path: Option<std::path::PathBuf>,
@@ -894,6 +1072,7 @@ impl Console {
                 drawn: false,
                 caret_row: 0,
                 released: false,
+                pending: Vec::new(),
             }),
             out: Mutex::new(sink),
             enabled,
@@ -985,15 +1164,69 @@ impl Console {
     }
 
     /// Feed raw bytes read from the terminal.
+    ///
+    /// A read boundary can fall anywhere, including inside a UTF-8 scalar and
+    /// inside the bracketed-paste markers. The bytes a read ends in the middle of
+    /// are kept and decoded with the next read ([`Line::pending`]); dropping them
+    /// lost a character of a pasted CJK task, and a split `ESC [ 201 ~` left the
+    /// editor in paste mode, where Enter only inserted a newline and nothing could
+    /// be submitted any more.
+    ///
+    /// The line is redrawn once per read, not once per key: a per-key redraw made
+    /// a 2 KB paste write ~2 MB of escape codes to the terminal.
     pub fn feed(&self, bytes: &[u8]) -> Vec<Input> {
         let mut produced = Vec::new();
         let mut line = self.lock_line();
         let mut out = self.lock_out();
-        let mut remaining = bytes;
+        let mut combined = std::mem::take(&mut line.pending);
+        // A lone Esc left at the end of the previous read was the Esc key unless
+        // this read starts a sequence: then the rest of this read is ordinary
+        // input (Enter must submit, a letter must be typed, not swallowed as
+        // Alt+letter).
+        if combined == [0x1b]
+            && !bytes
+                .first()
+                .is_some_and(|byte| *byte == b'[' || *byte == b'O')
+        {
+            combined.clear();
+        }
+        combined.extend_from_slice(bytes);
+        // A console that does not bracket pastes (an older Windows console, some
+        // IDE terminals) hands the whole paste over in one read, and nobody types
+        // two line breaks in one read: the whole read is one pasted block, so its
+        // line breaks are text (they keep the pasted line structure) instead of
+        // submitting the first line and steering with the rest.
+        let burst_is_paste = if line.state.pasting || has_paste_marker(&combined) {
+            false
+        } else {
+            collapse_paste_burst(&mut combined)
+        };
+        let previous_pasting = line.state.pasting;
+        if burst_is_paste {
+            line.state.pasting = true;
+        }
+        let mut remaining: &[u8] = &combined;
+        let mut dirty = false;
         loop {
             let (key, used) = decode_key(remaining);
-            let Some(key) = key else { break };
+            let Some(key) = key else {
+                // The read ended inside a key: hold these bytes for the next one.
+                break;
+            };
+            let first_byte = remaining[0];
             remaining = &remaining[used..];
+            // `\r\n` inside a paste is ONE line break: the `\n` half must not add a
+            // second (empty) line to the pasted task. The flag survives a read
+            // boundary, which is why it lives on the editor.
+            if key == Key::Enter && line.state.pasting {
+                if first_byte == b'\n' && line.state.pending_cr {
+                    line.state.pending_cr = false;
+                    continue;
+                }
+                line.state.pending_cr = first_byte == b'\r';
+            } else {
+                line.state.pending_cr = false;
+            }
             // Ctrl+L is a display action, not an edit: the buffer stays, the
             // screen starts over with the prompt and the draft redrawn.
             if key == Key::ClearScreen {
@@ -1006,7 +1239,13 @@ impl Console {
                 continue;
             }
             match line.state.apply(key) {
-                Outcome::Pending => self.redraw_locked(&mut line, &mut **out),
+                Outcome::Pending => {
+                    // A key that cannot change the line (a mouse report, a paste
+                    // marker) is not worth a redraw of its own.
+                    if !matches!(key, Key::Ignored) {
+                        dirty = true;
+                    }
+                }
                 Outcome::Submit(text) => {
                     // The submitted line is committed: end the prompt line and stop
                     // claiming it. The caller owns the screen until it asks for a new
@@ -1017,6 +1256,7 @@ impl Console {
                     }
                     line.drawn = false;
                     line.caret_row = 0;
+                    dirty = false;
                     self.append_history(&line.state, &text);
                     produced.push(Input::Line(text));
                 }
@@ -1037,13 +1277,27 @@ impl Console {
                         line.caret_row = 0;
                         self.redraw_locked(&mut line, &mut **out);
                     }
+                    dirty = false;
                     produced.push(Input::Interrupt);
                 }
                 Outcome::Eof => {
-                    produced.push(Input::Line(String::new()));
+                    // Ctrl+D on an empty line is the shell's end-of-input: the
+                    // session leaves. It used to arrive as a submitted empty line,
+                    // which only redrew the prompt while the help said "Ctrl+D
+                    // leaves".
+                    produced.push(Input::Eof);
                     break;
                 }
             }
+        }
+        if burst_is_paste {
+            // The synthesized paste covers this read only: the next read is typing
+            // again (Enter must submit).
+            line.state.pasting = previous_pasting;
+        }
+        line.pending = remaining.to_vec();
+        if dirty {
+            self.redraw_locked(&mut line, &mut **out);
         }
         produced
     }
@@ -1102,6 +1356,11 @@ impl Console {
     /// The editor keeps the in-memory list; this is the same entry written out so
     /// arrow-up survives a restart. Nothing is written when the feature is off,
     /// and a failure to write is never allowed to disturb the session.
+    ///
+    /// The file is one entry per line, so a multi-line task is written flattened:
+    /// an entry that carried its own breaks would come back as several entries
+    /// after a restart. The in-memory entry keeps the breaks, so arrow-up in the
+    /// running session recalls the task exactly as it was submitted.
     fn append_history(&self, state: &EditorState, text: &str) {
         let Some(path) = &self.history_path else {
             return;
@@ -1120,7 +1379,7 @@ impl Console {
             options.mode(0o600);
         }
         if let Ok(mut file) = options.open(path) {
-            let _ = writeln!(file, "{text}");
+            let _ = writeln!(file, "{}", text.replace('\n', " "));
         }
     }
 
@@ -1235,41 +1494,268 @@ impl Drop for ConsoleGuard {
     }
 }
 
-/// Put the terminal into cbreak mode for the lifetime of the guard, restoring the
-/// previous settings on drop (including on panic).
+/// The Windows console modes that hand the session raw keys.
 ///
-/// `-icanon -echo` (not `raw`): the CLI reads one key at a time and echoes the
-/// line itself, while the terminal keeps `ISIG` — so Ctrl+C still raises SIGINT
-/// and the session's existing interrupt handling keeps working.
+/// A Windows console either edits a line for the program or — with
+/// `ENABLE_VIRTUAL_TERMINAL_INPUT` — converts each key into the escape sequences a
+/// Unix terminal sends. Turning its own line editing and echo off is what makes
+/// `←`/`→`, the persisted history, Tab completion and bracketed paste work there,
+/// so it is the Windows half of [`RawMode`].
+#[cfg(windows)]
+mod console_mode {
+    use std::ffi::c_void;
+
+    const STD_INPUT_HANDLE: u32 = -10i32 as u32;
+    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+
+    /// Ctrl+C is processed by the system (it raises the console's Ctrl+C event,
+    /// which is the session's SIGINT path) instead of arriving as a byte.
+    const ENABLE_PROCESSED_INPUT: u32 = 0x0001;
+    /// The console hands the program a line at a time. Off: one key at a time.
+    const ENABLE_LINE_INPUT: u32 = 0x0002;
+    /// The console echoes what is typed. Off: the editor draws the line itself.
+    const ENABLE_ECHO_INPUT: u32 = 0x0004;
+    /// Virtual Terminal sequences on stdout: what the prompt line is drawn with.
+    const ENABLE_VIRTUAL_TERMINAL_PROCESSING: u32 = 0x0004;
+    /// Virtual Terminal sequences on stdin: keys as bytes, not console edits.
+    const ENABLE_VIRTUAL_TERMINAL_INPUT: u32 = 0x0200;
+
+    #[allow(non_snake_case)]
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetStdHandle(n_std_handle: u32) -> *mut c_void;
+        fn GetConsoleMode(console: *mut c_void, mode: *mut u32) -> i32;
+        fn SetConsoleMode(console: *mut c_void, mode: u32) -> i32;
+        fn GetConsoleScreenBufferInfo(
+            console: *mut c_void,
+            info: *mut ConsoleScreenBufferInfo,
+        ) -> i32;
+        fn ReadConsoleW(
+            console: *mut c_void,
+            buffer: *mut u16,
+            length: u32,
+            read: *mut u32,
+            reserved: *mut c_void,
+        ) -> i32;
+    }
+
+    /// `COORD`: two `SHORT`s.
+    #[repr(C)]
+    struct Coord {
+        x: i16,
+        y: i16,
+    }
+
+    /// `SMALL_RECT`: four `SHORT`s.
+    #[repr(C)]
+    struct SmallRect {
+        left: i16,
+        top: i16,
+        right: i16,
+        bottom: i16,
+    }
+
+    /// `CONSOLE_SCREEN_BUFFER_INFO`: the window rectangle is all this module needs.
+    #[repr(C)]
+    struct ConsoleScreenBufferInfo {
+        size: Coord,
+        cursor: Coord,
+        attributes: u16,
+        window: SmallRect,
+        maximum_window: Coord,
+    }
+
+    fn handle(std: u32) -> Option<*mut c_void> {
+        let console = unsafe { GetStdHandle(std) };
+        // `NULL` and `INVALID_HANDLE_VALUE` are both "no console here".
+        if console.is_null() || console as isize == -1 {
+            return None;
+        }
+        Some(console)
+    }
+
+    fn mode(std: u32) -> Option<u32> {
+        let console = handle(std)?;
+        let mut current = 0u32;
+        match unsafe { GetConsoleMode(console, &mut current) } {
+            0 => None,
+            _ => Some(current),
+        }
+    }
+
+    fn set_mode(std: u32, mode: u32) -> bool {
+        let Some(console) = handle(std) else {
+            return false;
+        };
+        unsafe { SetConsoleMode(console, mode) != 0 }
+    }
+
+    /// The stdin mode that delivers one key at a time as VT sequences.
+    ///
+    /// `ENABLE_PROCESSED_INPUT` is kept on purpose: Ctrl+C has to stay the
+    /// console's Ctrl+C event, which is what cancels a running task.
+    pub(super) fn key_input_mode(current: u32) -> u32 {
+        (current & !(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT))
+            | ENABLE_PROCESSED_INPUT
+            | ENABLE_VIRTUAL_TERMINAL_INPUT
+    }
+
+    /// The stdout mode that makes the prompt line's escape sequences work.
+    pub(super) fn ansi_output_mode(current: u32) -> u32 {
+        current | ENABLE_VIRTUAL_TERMINAL_PROCESSING
+    }
+
+    pub(super) fn input_mode() -> Option<u32> {
+        mode(STD_INPUT_HANDLE)
+    }
+
+    pub(super) fn output_mode() -> Option<u32> {
+        mode(STD_OUTPUT_HANDLE)
+    }
+
+    pub(super) fn set_input_mode(mode: u32) -> bool {
+        set_mode(STD_INPUT_HANDLE, mode)
+    }
+
+    pub(super) fn set_output_mode(mode: u32) -> bool {
+        set_mode(STD_OUTPUT_HANDLE, mode)
+    }
+
+    /// The visible console window's width in columns.
+    ///
+    /// `stty size` has no Windows equivalent, and `COLUMNS` is set only when the
+    /// shell exports it: without this the prompt line's wrap and caret arithmetic
+    /// would run on the 100-column default while the window is any other width.
+    pub(super) fn window_width() -> Option<usize> {
+        let console = handle(STD_OUTPUT_HANDLE)?;
+        let mut info = ConsoleScreenBufferInfo {
+            size: Coord { x: 0, y: 0 },
+            cursor: Coord { x: 0, y: 0 },
+            attributes: 0,
+            window: SmallRect {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            },
+            maximum_window: Coord { x: 0, y: 0 },
+        };
+        match unsafe { GetConsoleScreenBufferInfo(console, &mut info) } {
+            0 => None,
+            _ => {
+                let columns = info.window.right - info.window.left + 1;
+                (columns > 0).then_some(columns as usize)
+            }
+        }
+    }
+
+    /// Read one burst of console input as UTF-16 code units.
+    pub(super) fn read_utf16(buffer: &mut [u16]) -> Option<usize> {
+        let console = handle(STD_INPUT_HANDLE)?;
+        let mut read = 0u32;
+        let ok = unsafe {
+            ReadConsoleW(
+                console,
+                buffer.as_mut_ptr(),
+                buffer.len() as u32,
+                &mut read,
+                std::ptr::null_mut(),
+            )
+        };
+        match ok {
+            0 => None,
+            _ => Some(read as usize),
+        }
+    }
+}
+
+/// Read one burst of console input as UTF-16 code units (Windows).
 ///
-/// `None` on a platform without `stty` (the Windows console): the session then
-/// keeps the console's own line editing — no key decoding, no persisted history,
-/// no Tab completion, no bracketed paste — and the rest of the session (steering,
-/// `/` commands, Ctrl+C) is unchanged. A raw-mode implementation for that console
-/// (`SetConsoleMode` + `ReadConsoleInputW`) is a known follow-up; it would reuse
-/// [`Console`] and [`EditorState`] as they are.
+/// `ReadConsoleW` rather than `ReadFile`: the console's input code page (GBK on a
+/// Chinese Windows) must not decide how a typed or pasted task is decoded.
+#[cfg(windows)]
+pub(super) fn read_console_utf16(buffer: &mut [u16]) -> Option<usize> {
+    console_mode::read_utf16(buffer)
+}
+
+/// Put the terminal out of its own line editing for the lifetime of the guard,
+/// restoring the previous settings on drop (including on panic).
+///
+/// Unix: `-icanon -echo` (not `raw`) through `stty` — the CLI reads one key at a
+/// time and echoes the line itself, while the terminal keeps `ISIG`, so Ctrl+C
+/// still raises SIGINT and the session's existing interrupt handling keeps
+/// working.
+///
+/// Windows: the console is switched to Virtual Terminal **input** with its own
+/// line editing and echo off, and stdout gets [Virtual Terminal
+/// processing](console_mode) so the prompt line's escapes move the caret. Keys
+/// then arrive as the same VT sequences a Unix terminal sends, which is why
+/// [`Console`] and [`EditorState`] serve both platforms, bracketed paste
+/// included.
+///
+/// `None` means "keep the console's own line editing": stdin is not a terminal,
+/// the console refuses the mode (an old conhost, a redirected handle), or
+/// `BROWSER4_CLI_NO_KEY_EDITING` is set. The rest of the session (steering, `/`
+/// commands, Ctrl+C) is unchanged in that case.
 pub struct RawMode {
+    /// `stty -g` output (Unix).
+    #[cfg(unix)]
     saved: Option<String>,
+    /// The console modes to put back (Windows).
+    #[cfg(windows)]
+    saved_input: Option<u32>,
+    #[cfg(windows)]
+    saved_output: Option<u32>,
 }
 
 impl RawMode {
-    /// `None` when stdin is not a terminal or `stty` is unavailable.
+    /// `None` when stdin is not a terminal, the terminal refuses key mode, or
+    /// key-level input is switched off.
     pub fn enable() -> Option<Self> {
-        let saved = std::process::Command::new("stty")
-            .arg("-g")
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
-            .filter(|saved| !saved.is_empty())?;
-        let status = std::process::Command::new("stty")
-            .args(["-icanon", "-echo", "min", "1", "time", "0"])
-            .status()
-            .ok()?;
-        if !status.success() {
+        if key_editing_disabled() {
             return None;
         }
-        Some(Self { saved: Some(saved) })
+        #[cfg(unix)]
+        {
+            let saved = std::process::Command::new("stty")
+                .arg("-g")
+                .output()
+                .ok()
+                .filter(|output| output.status.success())
+                .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+                .filter(|saved| !saved.is_empty())?;
+            let status = std::process::Command::new("stty")
+                .args(["-icanon", "-echo", "min", "1", "time", "0"])
+                .status()
+                .ok()?;
+            if !status.success() {
+                return None;
+            }
+            return Some(Self { saved: Some(saved) });
+        }
+        #[cfg(windows)]
+        {
+            let input = console_mode::input_mode()?;
+            let output = console_mode::output_mode()?;
+            // The output side first: the editor draws with escapes, so a console
+            // that would print them literally must keep its own line editing.
+            if !console_mode::set_output_mode(console_mode::ansi_output_mode(output)) {
+                return None;
+            }
+            if !console_mode::set_input_mode(console_mode::key_input_mode(input)) {
+                // Nothing was gained: put the output mode back as it was.
+                let _ = console_mode::set_output_mode(output);
+                return None;
+            }
+            return Some(Self {
+                saved_input: Some(input),
+                saved_output: Some(output),
+            });
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            None
+        }
     }
 
     /// Restore the saved settings now.
@@ -1279,13 +1765,49 @@ impl RawMode {
     /// killed by SIGTERM would never run.
     pub fn restore_now(&mut self) {
         self.restore();
-        self.saved = None;
+        #[cfg(unix)]
+        {
+            self.saved = None;
+        }
+        #[cfg(windows)]
+        {
+            self.saved_input = None;
+            self.saved_output = None;
+        }
     }
 
     fn restore(&self) {
+        #[cfg(unix)]
         if let Some(saved) = &self.saved {
             let _ = std::process::Command::new("stty").arg(saved).status();
         }
+        #[cfg(windows)]
+        {
+            // The console's own line editing comes back first: the line still on
+            // screen has to be editable again even if turning the output escapes
+            // off were to fail.
+            if let Some(mode) = self.saved_input {
+                console_mode::set_input_mode(mode);
+            }
+            if let Some(mode) = self.saved_output {
+                console_mode::set_output_mode(mode);
+            }
+        }
+    }
+}
+
+/// `BROWSER4_CLI_NO_KEY_EDITING=1` keeps the console's own line editing.
+///
+/// The Windows console is the one place the terminal is taken over through APIs
+/// the user cannot see; when they misbehave on a particular console, this is the
+/// way back to the previous behaviour without a rebuild.
+fn key_editing_disabled() -> bool {
+    match std::env::var("BROWSER4_CLI_NO_KEY_EDITING") {
+        Ok(value) => {
+            let value = value.trim().to_ascii_lowercase();
+            !(value.is_empty() || value == "0" || value == "false" || value == "off")
+        }
+        Err(_) => false,
     }
 }
 
@@ -1376,6 +1898,32 @@ mod tests {
     }
 
     #[test]
+    fn home_and_end_stay_on_the_line_the_caret_is_on() {
+        // A pasted multi-line task is edited line by line: Home must not jump to the
+        // start of the whole buffer (that would move the caret to a row the user was
+        // not looking at).
+        let mut state = EditorState::new();
+        state.set_text("one\ntwo\nthree");
+        state.apply(Key::Home);
+        assert_eq!(state.cursor, 8, "Home starts the last line");
+        state.apply(Key::End);
+        assert_eq!(state.cursor, 13, "End finishes the last line");
+
+        for _ in 0..3 {
+            state.apply(Key::Left);
+        }
+        state.apply(Key::Home);
+        assert_eq!(state.cursor, 8, "Home stops at the line break");
+        for _ in 0..2 {
+            state.apply(Key::Left);
+        }
+        state.apply(Key::Home);
+        assert_eq!(state.cursor, 4, "the middle line starts after its own break");
+        state.apply(Key::End);
+        assert_eq!(state.cursor, 7, "End stops before the break that follows");
+    }
+
+    #[test]
     fn history_walks_back_and_returns_the_draft() {
         let mut state = EditorState::new();
         state.set_text("first");
@@ -1432,6 +1980,40 @@ mod tests {
         assert_eq!(rendered.bytes, "\r\x1b[J> 0123456789ab\x1b[1A\r\x1b[3C");
         assert_eq!(rendered.caret_row, 0);
     }
+
+    #[test]
+    fn a_multi_line_draft_keeps_its_breaks_and_its_continuation_column() {
+        // The draft a pasted task leaves behind: the prompt owns the first row, a
+        // continuation starts at column 0, and the caret is put back on the row it
+        // belongs to.
+        let mut state = EditorState::new();
+        state.set_text("one\ntwo");
+        let rendered = render("agent> ", &state, 20, 0);
+        assert_eq!(rendered.bytes, "\r\x1b[Jagent> one\r\ntwo\r\x1b[3C");
+        assert_eq!(rendered.caret_row, 1);
+
+        // The caret on the FIRST line has to go back up over the continuation.
+        let mut state = EditorState::new();
+        state.set_text("one\ntwo");
+        for _ in 0..5 {
+            state.apply(Key::Left);
+        }
+        let rendered = render("agent> ", &state, 20, 0);
+        assert_eq!(rendered.bytes, "\r\x1b[Jagent> one\r\ntwo\x1b[1A\r\x1b[9C");
+        assert_eq!(rendered.caret_row, 0);
+    }
+
+    #[test]
+    fn a_wrapped_line_and_a_line_break_stack_their_rows() {
+        // A line that fills the terminal width wraps, and the line break after it
+        // starts a row of its own: three rows with the caret on the last one.
+        let mut state = EditorState::new();
+        state.set_text("0123456789\nab");
+        let rendered = render("> ", &state, 10, 0);
+        assert_eq!(rendered.bytes, "\r\x1b[J> 0123456789\r\nab\r\x1b[2C");
+        assert_eq!(rendered.caret_row, 2);
+    }
+
 
     #[test]
     fn the_next_render_erases_what_is_on_screen_from_its_first_row() {
@@ -1625,8 +2207,173 @@ mod tests {
         assert_eq!(
             inputs,
             vec![Input::Line(
-                "read the spec summarise it keep it short".to_string()
+                "read the spec\nsummarise it\nkeep it short".to_string()
+            )],
+            "the pasted line structure is the task's structure"
+        );
+    }
+
+    #[test]
+    fn a_paste_survives_a_read_boundary_anywhere() {
+        // A `read()` hands back at most 256 bytes, so on a long paste the boundary
+        // falls inside a UTF-8 character or inside `ESC [ 201 ~`. The bytes used to
+        // be dropped: the character vanished, and a split closing marker left the
+        // editor in paste mode, where Enter only inserted a space and nothing could
+        // ever be submitted again. Every possible split must produce the same one
+        // task.
+        let text = "检查一下这个方案\n然后写个测试";
+        let mut bytes = b"\x1b[200~".to_vec();
+        bytes.extend_from_slice(text.as_bytes());
+        bytes.extend_from_slice(b"\x1b[201~\r");
+        let expected = vec![Input::Line("检查一下这个方案\n然后写个测试".to_string())];
+        for split in 0..=bytes.len() {
+            let console = Console::with_sink("agent> ", false, false, 100, Box::new(io::sink()));
+            let mut produced = console.feed(&bytes[..split]);
+            produced.extend(console.feed(&bytes[split..]));
+            assert_eq!(produced, expected, "split at byte {split}");
+            assert_eq!(console.text(), "", "nothing may be left in the draft");
+        }
+    }
+
+    #[test]
+    fn a_stray_escape_does_not_eat_the_next_key() {
+        // A lone Esc held for the next read must not turn the following keystroke
+        // into Alt+key: Enter still submits, and a letter is still typed.
+        let console = Console::with_sink("agent> ", false, false, 100, Box::new(io::sink()));
+        assert!(
+            console.feed(b"\x1b").is_empty(),
+            "a bare Esc is not a key yet"
+        );
+        assert_eq!(console.feed(b"ok\r"), vec![Input::Line("ok".to_string())]);
+    }
+
+    #[test]
+    fn ctrl_c_leaves_a_paste_whose_marker_was_lost() {
+        // Even with the tail carried over, Ctrl+C must be a way out of paste mode:
+        // it used to leave `pasting` set, so every later Enter added a space and the
+        // line could not be submitted at all.
+        let console = Console::with_sink("agent> ", false, false, 100, Box::new(io::sink()));
+        console.feed(b"\x1b[200~half a task");
+        assert_eq!(console.feed(b"\x03"), vec![Input::Interrupt]);
+        assert_eq!(
+            console.feed(b"a new task\r"),
+            vec![Input::Line("a new task".to_string())]
+        );
+    }
+
+    #[test]
+    fn ctrl_d_on_an_empty_line_leaves_the_session() {
+        // The prompt tells the user Ctrl+D leaves. It used to arrive as a submitted
+        // empty line, which only redrew the prompt and kept the session open.
+        let console = Console::with_sink("agent> ", false, false, 100, Box::new(io::sink()));
+        assert_eq!(console.feed(b"\x04"), vec![Input::Eof]);
+
+        // With a draft on the line it is not end-of-input: the draft stays.
+        let console = Console::with_sink("agent> ", false, false, 100, Box::new(io::sink()));
+        assert!(console.feed(b"half\x04").is_empty());
+        assert_eq!(console.text(), "half");
+    }
+
+    #[test]
+    fn a_tab_inside_a_paste_separates_instead_of_completing() {
+        // Pasting a TSV row or an indented code block used to emit a completion
+        // request per tab and glue the words together ("a\tb" became "ab").
+        let console = Console::with_sink("agent> ", false, false, 100, Box::new(io::sink()));
+        let mut produced = console.feed(b"\x1b[200~name\tvalue\tother");
+        produced.extend(console.feed(b"\x1b[201~\r"));
+        assert_eq!(produced, vec![Input::Line("name value other".to_string())]);
+    }
+
+    #[test]
+    fn one_read_redraws_the_line_once() {
+        // A redraw per character made a 2 KB paste write ~2 MB of escape codes.
+        let (console, sink) = console_with_sink(true, true);
+        let mut paste = b"\x1b[200~".to_vec();
+        paste.extend_from_slice(&vec![b'x'; 2000]);
+        console.feed(&paste);
+        let written = sink.text().len();
+        assert!(
+            written < 4096,
+            "one read must redraw the line once, wrote {written} bytes"
+        );
+    }
+
+    #[test]
+    fn an_unbracketed_multi_line_read_is_one_task() {
+        // A console without bracketed paste (an older Windows console, some IDE
+        // terminals) hands the whole paste over in one read, and two line breaks in
+        // one read cannot be typing. The whole read is one task — its line breaks
+        // stay line breaks instead of submitting the first line and steering the
+        // running task with the rest.
+        let console = Console::with_sink("agent> ", false, false, 100, Box::new(io::sink()));
+        assert!(console
+            .feed(b"read the spec\nsummarise it\nkeep it short")
+            .is_empty());
+        assert_eq!(console.text(), "read the spec\nsummarise it\nkeep it short");
+        assert_eq!(
+            console.feed(b"\r"),
+            vec![Input::Line(
+                "read the spec\nsummarise it\nkeep it short".to_string()
             )]
+        );
+    }
+
+    #[test]
+    fn a_crlf_paste_is_one_task() {
+        // CRLF is one line break per line, not two: the buffer must not gain a
+        // blank line between the pasted lines.
+        let console = Console::with_sink("agent> ", false, false, 100, Box::new(io::sink()));
+        assert!(console
+            .feed(b"read the spec\r\nsummarise it\r\nkeep it short")
+            .is_empty());
+        assert_eq!(console.text(), "read the spec\nsummarise it\nkeep it short");
+    }
+
+    #[test]
+    fn a_crlf_bracketed_paste_does_not_double_its_breaks() {
+        // A Windows console pastes CRLF even inside the bracketed markers: the two
+        // bytes are one line break, so the task keeps its three lines instead of
+        // gaining an empty line after each one.
+        let console = Console::with_sink("agent> ", false, false, 100, Box::new(io::sink()));
+        let inputs =
+            console.feed(b"\x1b[200~one\r\ntwo\r\nthree\x1b[201~\r");
+        assert_eq!(
+            inputs,
+            vec![Input::Line("one\ntwo\nthree".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_typed_enter_is_still_a_submission() {
+        // One line break in a read is the Enter the user pressed, so the burst rule
+        // must not swallow it.
+        let console = Console::with_sink("agent> ", false, false, 100, Box::new(io::sink()));
+        assert_eq!(
+            console.feed(b"do it\r"),
+            vec![Input::Line("do it".to_string())]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_console_takes_raw_keys_and_keeps_ctrl_c() {
+        // ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT |
+        // ENABLE_EXTENDED_FLAGS.
+        let current = 0x0001 | 0x0002 | 0x0004 | 0x0080;
+        let mode = console_mode::key_input_mode(current);
+        assert_eq!(mode & 0x0002, 0, "the console must not edit a line for us");
+        assert_eq!(mode & 0x0004, 0, "the console must not echo what we draw");
+        assert_eq!(
+            mode & 0x0001,
+            0x0001,
+            "Ctrl+C has to stay the console event"
+        );
+        assert_eq!(mode & 0x0200, 0x0200, "keys arrive as VT sequences");
+        assert_eq!(mode & 0x0080, 0x0080, "the other flags are left alone");
+        assert_eq!(
+            console_mode::ansi_output_mode(0) & 0x0004,
+            0x0004,
+            "the prompt line needs VT output processing"
         );
     }
 
@@ -1730,6 +2477,28 @@ mod tests {
             HISTORY_LIMIT,
             "the file is compacted on load"
         );
+    }
+
+    #[test]
+    fn a_multi_line_task_is_recalled_whole_but_stored_on_one_line() {
+        // The history file is one entry per line, so a multi-line task is flattened
+        // for it; the running session keeps the breaks, so arrow-up recalls the task
+        // exactly as it was submitted.
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("agent-repl-history");
+        let console = Console::with_sink_and_history(
+            "agent> ",
+            false,
+            true,
+            100,
+            Box::new(io::sink()),
+            path.clone(),
+        );
+        console.feed(b"\x1b[200~one\ntwo\x1b[201~\r");
+        assert_eq!(console.history(), vec!["one\ntwo".to_string()]);
+        let stored = std::fs::read_to_string(&path).expect("history file");
+        assert_eq!(stored.lines().count(), 1, "one entry per line: {stored:?}");
+        assert_eq!(stored.trim_end(), "one two");
     }
 
     #[test]

@@ -153,10 +153,12 @@
 
 - `browser4-agentic/src/main/kotlin/ai/platon/pulsar/agentic/inference/chat/PageViewDeduper.kt`
   - 规范化指纹（SHA-256 16 位 hex，剥离 `[box=...]` 等易变区域、折叠空白）；
-  - `decorate()`：追加时折叠——完全相同 → 自足引用（digest + fp + refresh 提示）；视图工具新内容 → 前缀/后缀行差异（变化占比 >60% 或超出 `diffMaxChars` 回退全文）；非视图工具仅折叠精确重复（`duplicateFoldEnabled`）；
+  - `decorate()`：追加时折叠——完全相同 → 自足引用（digest + fp + 首次 `callId`）；视图工具新内容 → 前缀/后缀行差异（变化占比 >60% 或超出 `diffMaxChars` 回退全文）；非视图工具仅折叠精确重复（`duplicateFoldEnabled`）；
   - 引用/差异消息保持 `ToolExecutionResultMessage` 角色，轮次结构协议合法；
-  - `reset()` 供压缩后重建索引。
-- `browser4-agentic/src/test/kotlin/ai/platon/pulsar/agentic/inference/chat/PageViewDeduperTest.kt`（12 用例）
+  - `reset()` 供压缩后重建索引：**只丢弃位置，保留指纹与 `callId`**，因此跨外层轮次/跨压缩的同一内容仍会折叠（2026-12-09 run 同一份未改动文档被读 12 次、每次 1,532 字符且 0 次折叠，原因就是 deduper 每轮重建）；
+  - 折叠次数有上限 `maxFoldsPerContent`（默认 3）：达到后重新下发全文并重启计数，避免压缩清理掉旧副本后模型永久拿不到内容（闸门必须可以重开）；
+  - CLI 引擎的 deduper 与 `CompactionLedger` 改为 **run 级**（`RobustBrowserAgent` 每次 run 创建一次并传入每轮的 `buildCliToolLoop`）。
+- `browser4-agentic/src/test/kotlin/ai/platon/pulsar/agentic/inference/chat/PageViewDeduperTest.kt`（17 用例）
 
 ### 修改文件
 
@@ -166,7 +168,7 @@
   - `pruneToolResults`/`enforceResultTokenBudget` 跳过已压缩的引用/差异形态；
   - `COMPACTION_INSTRUCTION` 新增 `## Page State` 小节。
 - `ContextToAction.kt`：新增 8 个配置键，构造 deduper 与增强 compressor。
-- `RobustBrowserAgent.kt`：CLI-agent 路径同样接线 deduper 与三个新参数（`cliPageViewDeduper()` + `cliViewToolNames()`）。
+- `RobustBrowserAgent.kt`：CLI-agent 路径同样接线 deduper 与三个新参数（`cliPageViewDeduper()` + `cliViewToolNames()`）。deduper 与 ledger 是 **run 级**实例（每次 run 创建一次，传入每轮重建的 `buildCliToolLoop` 与 `AgentToolCallLoop`），否则每轮重建会让上一轮已发送的相同内容失去折叠记忆。
 
 ### 配置键与默认值（全部默认开启）
 
@@ -177,6 +179,7 @@
 | `browser4.agent.toolLoop.pageViewDiffMaxChars` | 3000 | 差异文本上限，超限回退全文 |
 | `browser4.agent.toolLoop.pageViewDigestChars` | 300 | 引用 digest 长度 |
 | `browser4.agent.toolLoop.duplicateFoldEnabled` | true | 非视图工具精确重复折叠 |
+| `browser4.agent.toolLoop.maxFoldsPerContent` | 3 | 同一内容最多被引用几次，达到后重新下发全文并重启计数（0 = 不折叠） |
 | `browser4.agent.toolLoop.viewToolNames` | ariaSnapshot,textContent,snapshot,dump,htmlsnapshot,extract | 视图工具名（支持 `domain.` 前缀匹配） |
 | `browser4.agent.toolLoop.retainLatestPageView` | true | 压缩保留最新完整页面视图 |
 | `browser4.agent.toolLoop.maxToolResultTokens` | 20000 | 每请求工具结果 token 预算（0=关） |

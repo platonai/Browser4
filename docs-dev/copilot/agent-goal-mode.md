@@ -42,7 +42,7 @@ data class AgentGoal(
 )
 ```
 
-`AgentGoal.fromInstruction(instruction)` 是 oneshot 的默认构造——**不需要任何开关**：每个 `agent run` 任务都是 goal 任务。
+`AgentGoal.fromInstruction(instruction)` 是 goal 任务的构造：**无人值守任务默认启用**（oneshot `agent run`、piped stdin 的 `-i`），**有人盯的 TTY 交互任务显式启用**（`agent run --goal` / `command.run(goal = true)`）。原因：交互会话里每轮钉住的目标会和操作者的下一条指令竞争注意力；没有显式要求时不建 goal。目标文本只取用户原话，runner 追加的 `## Session context` / `## Resume context` 块在构造前剥离。
 
 `pinnedBlock(round)` 渲染尾部那段：
 
@@ -134,7 +134,7 @@ working on, and drop any work that does not serve them before your next tool cal
 
 | 属性 | 默认 | 作用 |
 |---|---|---|
-| `browser4.agent.goal.mode` | `pinned` | `off` 关闭钉住与计划闸门（回到 2026-11-22 之前的行为） |
+| `browser4.agent.goal.mode` | `pinned` | `pinned` 时无人值守任务默认启用、TTY 交互任务需 `--goal` 显式启用；`off` 关闭钉住与计划闸门（回到 2026-11-22 之前的行为） |
 | `browser4.agent.goal.maxChars` | `800` | 目标正文上限 |
 | `browser4.agent.goal.maxSteps` | `12` | 计划步骤上限 |
 | `browser4.agent.goal.reassertEveryRounds` | `6` | 重申间隔，`0` 关闭 |

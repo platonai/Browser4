@@ -236,6 +236,7 @@ open class ContextToAction(
                 coordinator = ai.platon.pulsar.agentic.tools.langchain4j.ToolExecutionCoordinator(
                     toolManager, registry
                 ),
+                toolRegistry = registry,
                 maxIterations = toolLoopMaxIterations,
                 requestTokenLimiter = requestTokenLimiter,
                 // Per-LLM-call timeout (parity with the CLI engine): a hung

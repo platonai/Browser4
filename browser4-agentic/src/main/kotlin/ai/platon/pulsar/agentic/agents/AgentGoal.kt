@@ -6,10 +6,12 @@ import java.time.Instant
 /**
  * Tunables of goal mode (`docs-dev/copilot/agent-goal-mode.md`).
  *
- * Goal mode is on by default and has no opt-in: every `agent run` task is a goal
- * task, because the alternative — a long run whose original instruction has been
- * compacted away — is the failure this feature exists to prevent. `off` exists
- * for a deployment that needs the 2026-11-22 behaviour bit-for-bit.
+ * Goal mode is the UNATTENDED default (`pinned`): a one-shot `agent run` has nobody
+ * watching it, so pinning the instruction every round is exactly what keeps a long run
+ * from forgetting what it was asked to do. A task a human is watching (`agent run -i`
+ * on a TTY) opts in explicitly (`--goal`, `command.run(goal = true)`); otherwise the
+ * pinned block would compete with the operator's next instruction. `off` exists for a
+ * deployment that needs the 2026-11-22 behaviour bit-for-bit.
  */
 object GoalConfig {
 
@@ -51,6 +53,16 @@ object GoalConfig {
     fun mode(): String = System.getProperty(MODE_PROP, MODE_PINNED).trim().lowercase()
 
     val enabled: Boolean get() = mode() != MODE_OFF
+
+    /**
+     * Whether one task runs under goal mode.
+     *
+     * The gate the product requires: unattended runs get it by default, a watched run
+     * (a human at the TTY) only when the caller explicitly asked for it, and the global
+     * `browser4.agent.goal.mode=off` always wins.
+     */
+    fun enabledFor(explicit: Boolean, unattended: Boolean): Boolean =
+        enabled && (explicit || unattended)
 
     fun maxChars(): Int = intProp("browser4.agent.goal.maxChars", DEFAULT_MAX_CHARS, 80, 8_000)
 
@@ -310,11 +322,11 @@ data class AgentGoal(
 
     companion object {
         /**
-         * The goal of a one-shot task: the instruction itself, verbatim.
+         * The goal of a task that runs under goal mode: the instruction itself, verbatim.
          *
-         * No flag, no mode: `agent run "<task>"` *is* a goal task. Interactive
-         * sessions start the same way; `/goal` is what lets the operator move the
-         * target afterwards, and it is the only thing that can.
+         * The gate is [enabledFor]: an unattended task gets a goal by default, a watched
+         * one only when the caller opted in. The task runner strips its own `## Session
+         * context` / `## Resume context` blocks before this so they never become the goal.
          */
         fun fromInstruction(instruction: String): AgentGoal = AgentGoal(text = boundedText(instruction))
 

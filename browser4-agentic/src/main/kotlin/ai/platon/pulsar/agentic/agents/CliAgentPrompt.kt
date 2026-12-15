@@ -82,16 +82,16 @@ internal object CliAgentPrompt {
 
     private fun codingRole(repairMaxRounds: Int, workspaceDir: Path, windows: Boolean, isolated: Boolean): String {
         val shell = if (windows) {
-            "coding.shell runs through cmd.exe (use `dir`, `type`, `findstr`, `more`; " +
-                "POSIX tools such as `head`, `sed`, `grep` are NOT available) and each call " +
-                "starts in a fresh process — pass `workingDir` instead of a `cd /d … &&` prefix. " +
+                "coding.shell runs through cmd.exe (POSIX tools like `grep`/`head` are absent) " +
+                "and each call starts in a fresh process — pass `workingDir` instead of a " +
+                "`cd /d … &&` prefix. " +
                 "Write `.ps1` files for `pwsh`, not for `powershell.exe`: Windows PowerShell 5.1 " +
                 "reads a BOM-less script as ANSI, so a Chinese literal in the script is corrupted " +
                 "before it runs (measured 2026-11-20: the same file prints 中文 under `pwsh` and " +
                 "涓枃 under `powershell`); if 5.1 is required, keep the script ASCII or put the " +
                 "non-ASCII text in a data file."
         } else {
-            "coding.shell runs through sh -c and each call starts in a fresh process — " +
+                "coding.shell runs through sh -c and each call starts in a fresh process — " +
                 "pass `workingDir` instead of a `cd … &&` prefix."
         }
         val tree = if (isolated) {
@@ -183,8 +183,8 @@ internal object CliAgentPrompt {
           Markdown report (headings, **bold**, - bullets, `inline code`). Plain text paragraphs are
           hard to scan on the console and look unfinished. Put the one-line TL;DR under a short
           heading like "# 交付" or "## 结论".
-        - Read with coding.readLines (bounded ranges) instead of dumping whole files;
-          grep for a symbol before opening the file that defines it.
+          - Search for a symbol before opening the file that defines it; read bounded ranges rather
+            than dumping whole files, and batch 4–8 independent reads in parallel per round.
         - Keep scratch artifacts in `.b4scratch/`; delete them before finishing.
         - When you need to remember something across steps, write it with
           memory_note (the note stays visible and survives compression).

@@ -5,6 +5,7 @@ import ai.platon.pulsar.agentic.inference.RequestTokenLimiter
 import ai.platon.pulsar.agentic.model.ToolSpec
 import ai.platon.pulsar.agentic.tools.langchain4j.ToolExecutionCoordinator
 import ai.platon.pulsar.agentic.tools.langchain4j.ToolSpecificationConverter
+import ai.platon.pulsar.coding.Effect
 import ai.platon.pulsar.coding.SafeText
 import ai.platon.pulsar.external.BrowserChatModel
 import dev.langchain4j.agent.tool.ToolExecutionRequest
@@ -49,10 +50,12 @@ class AgentToolCallLoopTest {
         limiter: RequestTokenLimiter = RequestTokenLimiter(maxTokens = 500_000),
         compressor: ToolLoopCompressor? = null,
         onToolExecuted: () -> Unit = {},
+        toolRegistry: Map<String, ToolSpec> = emptyMap(),
     ): AgentToolCallLoop = AgentToolCallLoop(
         model = model,
         toolSpecifications = emptyList(),
         coordinator = coordinator,
+        toolRegistry = toolRegistry,
         maxIterations = maxIterations,
         requestTokenLimiter = limiter,
         compressor = compressor,
@@ -988,6 +991,120 @@ class AgentToolCallLoopTest {
         assertTrue(outcome.exceptionOrNull() != null, "with retries disabled the error must propagate immediately")
     }
 
+    @Test
+    @DisplayName("independent read-only calls in one round run concurrently and keep result order")
+    fun readOnlyCallsRunConcurrentlyAndKeepResultOrder() = runBlocking {
+        val model = mockk<BrowserChatModel>()
+        val coordinator = mockk<ToolExecutionCoordinator>()
+        val readName = ToolSpecificationConverter.toolName("coding", "read")
+        val globName = ToolSpecificationConverter.toolName("coding", "glob")
+        val registry = mapOf(
+            readName to ToolSpec("coding", "read", effects = setOf(Effect.FS_READ)),
+            globName to ToolSpec("coding", "glob", effects = setOf(Effect.FS_READ)),
+        )
+        val callMessage = AiMessage.from(
+            "reading both",
+            listOf(toolRequest("c1", name = readName), toolRequest("c2", name = globName)),
+        )
+        coEvery { model.langChainChat(any<ChatRequest>(), any()) } returnsMany listOf(
+            chatResponseOf(callMessage),
+            chatResponseOf(AiMessage.from("done")),
+        )
+        val inFlight = AtomicInteger(0)
+        val maxInFlight = AtomicInteger(0)
+        val bothStarted = java.util.concurrent.CountDownLatch(2)
+        every { coordinator.execute(any(), any()) } answers {
+            val request = firstArg<ToolExecutionRequest>()
+            val active = inFlight.incrementAndGet()
+            maxInFlight.accumulateAndGet(active) { a, b -> maxOf(a, b) }
+            bothStarted.countDown()
+            bothStarted.await(3, java.util.concurrent.TimeUnit.SECONDS)
+            inFlight.decrementAndGet()
+            ToolExecutionResultMessage.from(request.id(), request.name(), "ok-${request.id()}")
+        }
+        val resultCallbacks = mutableListOf<String>()
+        val decoratedCallbacks = mutableListOf<String>()
+        val loop = AgentToolCallLoop(
+            model = model,
+            toolSpecifications = emptyList(),
+            coordinator = coordinator,
+            toolRegistry = registry,
+            maxIterations = 2,
+            requestTokenLimiter = RequestTokenLimiter(maxTokens = 500_000),
+            onToolResult = { request, result, _ -> resultCallbacks += "${request.id()}:${result.text()}" },
+            onToolDecorated = { request, _, _ -> decoratedCallbacks += request.id() ?: "" },
+        )
+
+        val response = loop.generate(listOf(UserMessage.from("read both")))
+
+        assertNull(response.modelError)
+        assertEquals(2, maxInFlight.get(), "both read-only calls must be in flight at the same time")
+        assertEquals(0L, bothStarted.count, "both calls must overlap, not run one after the other")
+        assertEquals(listOf("c1:ok-c1", "c2:ok-c2"), resultCallbacks, "tool results keep request order")
+        assertEquals(listOf("c1", "c2"), decoratedCallbacks, "decorated results keep request order")
+        val toolMessages = loop.finalMessages.filterIsInstance<ToolExecutionResultMessage>()
+        assertEquals(listOf("ok-c1", "ok-c2"), toolMessages.map { it.text() })
+    }
+
+    @Test
+    @DisplayName("mutating and undeclared-effect calls stay sequential barriers between read batches")
+    fun mutatingAndUndeclaredCallsAreBarriers() = runBlocking {
+        val model = mockk<BrowserChatModel>()
+        val coordinator = mockk<ToolExecutionCoordinator>()
+        val readName = ToolSpecificationConverter.toolName("coding", "read")
+        val writeName = ToolSpecificationConverter.toolName("coding", "write")
+        val tabName = ToolSpecificationConverter.toolName("tab", "navigate")
+        val registry = mapOf(
+            readName to ToolSpec("coding", "read", effects = setOf(Effect.FS_READ)),
+            writeName to ToolSpec("coding", "write", effects = setOf(Effect.FS_WRITE)),
+            tabName to ToolSpec("tab", "navigate"),
+        )
+        val requests = listOf(
+            toolRequest("c1", name = readName),
+            toolRequest("c2", name = readName),
+            toolRequest("c3", name = writeName),
+            toolRequest("c4", name = tabName),
+            toolRequest("c5", name = readName),
+            toolRequest("c6", name = readName),
+        )
+        coEvery { model.langChainChat(any<ChatRequest>(), any()) } returnsMany listOf(
+            chatResponseOf(AiMessage.from("mixed", requests)),
+            chatResponseOf(AiMessage.from("done")),
+        )
+        val events = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val inFlight = AtomicInteger(0)
+        val maxInFlight = AtomicInteger(0)
+        val firstBatch = java.util.concurrent.CountDownLatch(2)
+        every { coordinator.execute(any(), any()) } answers {
+            val request = firstArg<ToolExecutionRequest>()
+            val active = inFlight.incrementAndGet()
+            maxInFlight.accumulateAndGet(active) { a, b -> maxOf(a, b) }
+            events += "start-${request.id()}"
+            if (request.id() == "c1" || request.id() == "c2") {
+                firstBatch.countDown()
+                firstBatch.await(3, java.util.concurrent.TimeUnit.SECONDS)
+            }
+            Thread.sleep(10)
+            events += "end-${request.id()}"
+            inFlight.decrementAndGet()
+            ToolExecutionResultMessage.from(request.id(), request.name(), "ok-${request.id()}")
+        }
+
+        val loop = loop(model, coordinator, maxIterations = 2, toolRegistry = registry)
+        val response = loop.generate(listOf(UserMessage.from("mixed calls")))
+
+        assertNull(response.modelError)
+        assertEquals(2, maxInFlight.get(), "only the two-call read-only batches may overlap")
+        val snapshot = synchronized(events) { events.toList() }
+        assertTrue(snapshot.indexOf("end-c1") < snapshot.indexOf("start-c3"), "read batch must finish before the write: $snapshot")
+        assertTrue(snapshot.indexOf("end-c2") < snapshot.indexOf("start-c3"), "read batch must finish before the write: $snapshot")
+        assertTrue(snapshot.indexOf("end-c3") < snapshot.indexOf("start-c4"), "mutating call must finish before the next call: $snapshot")
+        assertTrue(snapshot.indexOf("end-c4") < snapshot.indexOf("start-c5"), "undeclared-effect call must finish before the next batch: $snapshot")
+        assertEquals(
+            listOf("ok-c1", "ok-c2", "ok-c3", "ok-c4", "ok-c5", "ok-c6"),
+            loop.finalMessages.filterIsInstance<ToolExecutionResultMessage>().map { it.text() },
+        )
+    }
     private fun validSummary(): String = """
         ## Primary Request and Intent
         - build plugin

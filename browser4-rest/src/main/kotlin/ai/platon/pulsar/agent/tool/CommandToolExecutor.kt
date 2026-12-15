@@ -117,7 +117,16 @@ class CommandToolExecutor(
                         "no `access` preset derives the documented default (`full` with outbound network, " +
                         "audited as ACCESS_APPROVED source=default); pass false from an interactive TTY " +
                         "run so the server-wide policy applies instead. `browser4.agent.access.unattended` " +
-                        "narrows the derived default.",
+                        "narrows the derived default. It also decides goal mode: an unattended task runs " +
+                        "under a pinned goal by default; a watched one does not unless `goal = true`.",
+                ),
+                ToolSpec.Arg(
+                    "goal", "Boolean?", "null",
+                    "Run this task under goal mode explicitly (`agent run --goal`): the instruction is " +
+                        "pinned into every model request, the plan gate applies, and only an operator can " +
+                        "replace the goal. Unattended tasks get this by default; a watched TTY task must " +
+                        "opt in. Omit to keep the unattended default, and note that " +
+                        "`browser4.agent.goal.mode=off` disables goal mode everywhere.",
                 ),
                 ToolSpec.Arg(
                     "unrestricted", "Boolean?", "null",
@@ -238,6 +247,10 @@ class CommandToolExecutor(
                 autoSkill=true summarizes a successful task into a reusable SKILL.md
                 draft ("agent run --auto-skill"); it is off by default and never changes
                 the task's result.
+                goal=true runs the task under goal mode ("agent run --goal"): the
+                instruction is pinned into every model request, the plan gate applies,
+                and only an operator can replace the goal. Unattended tasks get it by
+                default; pass it from a watched TTY run to opt in.
             """.trimIndent(),
             examples = listOf(
                 ToolExample(
@@ -448,9 +461,11 @@ class CommandToolExecutor(
             help = """
                 command.goal(id: String, text?: String, reason?: String)
 
-                Every agent task runs under a goal: the instruction it was submitted with,
-                pinned into every model request by the engine, so compaction and elapsed
-                time cannot make the run forget it. The answer carries `goal.text`,
+                An unattended agent task runs under a goal: the instruction it was
+                submitted with, pinned into every model request by the engine, so compaction
+                and elapsed time cannot make the run forget it. A watched task (`unattended
+                = false`) opts in with `command.run(goal = true)`; without it there is no
+                goal to read. The answer carries `goal.text`,
                 `goal.source` (`instruction` or `operator`), `goal.revision`, the plan
                 (`goal.steps[]` with `text`/`status`/`reason`), `goal.doneWhen[]` and the
                 counts `pending`/`done`/`dropped`.
@@ -608,7 +623,7 @@ class CommandToolExecutor(
                     args,
                     allowed = setOf(
                         "command", "async", "noopLimit", "engine", "coding", "freshWorkspace", "sharedWorkspace",
-                        "access", "unattended", "resumeTaskId", "rewindTaskId", "tokenBudget", "addDirs",
+                        "access", "unattended", "goal", "resumeTaskId", "rewindTaskId", "tokenBudget", "addDirs",
                         "unrestricted", "workspace", "intent",
                         "providerName", "modelName", "reasoningEffort",
                         "requireLogin", "strictLogin", "autoSkill",
@@ -665,6 +680,9 @@ class CommandToolExecutor(
                 // Plan P4-1: nobody is watching a submitted job by default, so it derives the
                 // documented access default. The interactive CLI passes false on a TTY.
                 val unattended = paramBool(args, "unattended", functionName, required = false, default = true) ?: true
+                // Goal mode: unattended runs get it by default; a watched run opts in
+                // explicitly here (`agent run --goal`). Omitted keeps the unattended default.
+                val goal = paramBool(args, "goal", functionName, required = false, default = null)
                 // `--unrestricted` is a capability opt-in, so it is parsed strictly: a non-boolean
                 // value must fail rather than silently leaving the rails in place (or, worse, off).
                 val unrestricted = paramBool(args, "unrestricted", functionName, required = false, default = null)
@@ -729,6 +747,7 @@ class CommandToolExecutor(
                         resumeTaskId, tokenBudget, addDirs, unrestricted, rewindTaskId, workspace, intent,
                         providerName, modelName, reasoningEffort,
                         requireLogin = requireLogin, strictLogin = strictLogin, autoSkill = autoSkill,
+                        goal = goal,
                     )
                 } else {
                     val status = service.executePlainCommand(
@@ -736,6 +755,7 @@ class CommandToolExecutor(
                         resumeTaskId, tokenBudget, addDirs, unrestricted, rewindTaskId, workspace, intent,
                         providerName, modelName, reasoningEffort,
                         requireLogin = requireLogin, strictLogin = strictLogin, autoSkill = autoSkill,
+                        goal = goal,
                     )
                     pulsarObjectMapper().writeValueAsString(status)
                 }
@@ -953,7 +973,8 @@ class CommandToolExecutor(
                         "isDone" to status.isDone,
                         "goal" to status.goal,
                         "message" to if (status.goal == null) {
-                            "no goal recorded for this task (a page visit, or a run older than goal mode)"
+                            "no goal recorded for this task (goal mode was off — a watched run " +
+                                "without `goal = true` — a page visit, or a run older than goal mode)"
                         } else {
                             status.goal?.summary()
                         },

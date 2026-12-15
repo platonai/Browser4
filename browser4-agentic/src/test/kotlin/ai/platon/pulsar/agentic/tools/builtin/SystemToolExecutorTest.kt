@@ -186,6 +186,14 @@ class SystemToolExecutorTest {
         assertFalse(resident.startsWith("---"), "resident embed must not carry YAML frontmatter")
         assertFalse(resident.contains("x-role:"), "frontmatter fields must not leak into the resident prompt")
         assertTrue(resident.contains("Core Loop"), "the body must survive frontmatter stripping")
+        // Resident budget: this text rides in EVERY browsing request, so a section that
+        // another engine block (channel selection, hygiene, the b4.run description) or
+        // SKILL.md already states must not be restated here. 19.6K was the pre-dedup size;
+        // the budget keeps a future edit from silently restoring it.
+        assertTrue(
+            resident.length < 16_000,
+            "resident quickstart budget is 16K chars, got ${resident.length}",
+        )
     }
 
     @Test

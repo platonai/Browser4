@@ -18,7 +18,7 @@
 //! events must be invisible unless `--follow` / `--ndjson` / `-i` is passed.
 
 use std::collections::HashSet;
-use std::io::{self, BufRead, IsTerminal, Read};
+use std::io::{self, BufRead, IsTerminal};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -141,8 +141,14 @@ fn give_up_message(
     )
 }
 
-/// Upper bound on a rendered tool-call argument preview.
+/// Default upper bound on a rendered tool-call argument preview (`/tool-length`).
 const TOOL_ARGS_PREVIEW: usize = 120;
+
+/// Smallest accepted `/tool-length` value: still enough for one readable argument.
+const MIN_TOOL_ARGS_LENGTH: usize = 20;
+
+/// Largest accepted `/tool-length` value: a guard against pinning the whole console.
+const MAX_TOOL_ARGS_LENGTH: usize = 2000;
 
 /// Upper bound on a rendered model-text line.
 const MODEL_TEXT_PREVIEW: usize = 200;
@@ -312,7 +318,7 @@ impl TaskEvent {
                 let args = self
                     .arguments
                     .as_deref()
-                    .map(format_tool_arguments)
+                    .map(|arguments| format_tool_arguments(arguments, TOOL_ARGS_PREVIEW))
                     .unwrap_or_default();
                 Some(format!("{tool}{args}"))
             }
@@ -852,6 +858,8 @@ struct Renderer {
     /// silences them; the call numbering still advances so a re-enabled view is
     /// consistent.
     show_tool_calls: bool,
+    /// `/tool-length`: max characters of one rendered tool call's arguments.
+    tool_length: usize,
     /// The `questionId` of the `system.askUser` question the run is waiting on.
     ///
     /// The status envelope carries it too, but the live view learns about it from the
@@ -887,6 +895,7 @@ impl Renderer {
             verbose: false,
             show_intent: true,
             show_tool_calls: true,
+            tool_length: TOOL_ARGS_PREVIEW,
             pending_question: None,
         }
     }
@@ -946,7 +955,7 @@ impl Renderer {
                 let args = event
                     .arguments
                     .as_deref()
-                    .map(format_tool_arguments)
+                    .map(|arguments| format_tool_arguments(arguments, self.tool_length))
                     .unwrap_or_default();
                 Some(format!(
                     "{} {} {}{}",
@@ -2224,6 +2233,11 @@ const SESSION_HELP: &[(&str, &str, &str)] = &[
         "print the model's one-line purpose before a tool call ([on|off])",
     ),
     (
+        "tool-length",
+        "session",
+        "max characters shown for a tool call's arguments (<n> | default)",
+    ),
+    (
         "noop-limit",
         "session",
         "consecutive no-op abort threshold (<n>; blank resets)",
@@ -2546,12 +2560,17 @@ const TOOL_ARGUMENT_PAIRS: usize = 3;
 const TOOL_ARGUMENT_VALUE: usize = 60;
 
 /// `(selector="#accept", +2)` for a tool-call line; empty for `{}`.
-fn format_tool_arguments(arguments: &str) -> String {
+///
+/// `max_chars` is the session's `/tool-length` budget: the whole rendered
+/// preview (including the parentheses) is clipped to it on a char boundary, and
+/// each value is clipped no later than the whole preview.
+fn format_tool_arguments(arguments: &str, max_chars: usize) -> String {
+    let max_chars = max_chars.max(1);
     let trimmed = arguments.trim();
     if trimmed.is_empty() || trimmed == "{}" {
         return String::new();
     }
-    let compact = || format!("({})", truncate(trimmed, TOOL_ARGS_PREVIEW));
+    let compact = || format!("({})", truncate(trimmed, max_chars));
     let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) else {
         return compact();
     };
@@ -2564,7 +2583,7 @@ fn format_tool_arguments(arguments: &str) -> String {
         let Some(value) = map.get(*key) else {
             continue;
         };
-        pairs.push(format!("{key}={}", quote_argument(value)));
+        pairs.push(format!("{key}={}", quote_argument(value, max_chars)));
     }
     if pairs.is_empty() {
         // Nothing recognisable: keep the compact JSON so the call stays visible.
@@ -2577,18 +2596,25 @@ fn format_tool_arguments(arguments: &str) -> String {
     if hidden > 0 {
         joined.push_str(&format!(", +{hidden}"));
     }
-    format!("({joined})")
+    truncate(&format!("({joined})"), max_chars)
 }
 
 /// One argument value: a JSON string in double quotes (an inner quote would end
 /// the value early, so those become apostrophes), anything else as compact JSON.
-fn quote_argument(value: &Value) -> String {
+fn quote_argument(value: &Value, max_chars: usize) -> String {
+    // The default budget keeps the historical 60-character value clip; a
+    // deliberately raised `/tool-length` lets one long value use the whole budget.
+    let value_limit = if max_chars > TOOL_ARGS_PREVIEW {
+        max_chars
+    } else {
+        TOOL_ARGUMENT_VALUE
+    };
     match value {
         Value::String(text) => {
             let text = text.replace('"', "'");
-            format!("\"{}\"", truncate(&text, TOOL_ARGUMENT_VALUE))
+            format!("\"{}\"", truncate(&text, value_limit))
         }
-        other => truncate(&other.to_string(), TOOL_ARGUMENT_VALUE),
+        other => truncate(&other.to_string(), value_limit),
     }
 }
 
@@ -3622,6 +3648,10 @@ struct Repl {
     /// `/tools off`: hide the tool call/result lines, keeping only the intent (or
     /// model) lines and the events that are always printed.
     show_tool_calls: bool,
+    /// `/tool-length <n>`: max characters of one rendered tool call's arguments.
+    /// Defaults to [TOOL_ARGS_PREVIEW]; the renderer clips the whole argument
+    /// preview (the compact JSON fallback and the `(key=value, …)` form alike).
+    tool_length: usize,
     current: Option<TaskFollower>,
     last_task: Option<String>,
     /// Session generation [Self::last_task] was started in.
@@ -3694,6 +3724,11 @@ struct Repl {
     /// reusable `SKILL.md` draft (`--auto-skill`). `None` means "never touched it":
     /// the backend keeps `browser4.agent.skill.summary.enabled` (off by default).
     auto_skill: Option<bool>,
+    /// `--goal`: every task of this session runs under goal mode explicitly. A TTY
+    /// session is a watched run, so the backend otherwise leaves goal mode off; a
+    /// piped (unattended) session gets it by default and this only makes the intent
+    /// explicit.
+    goal: bool,
 }
 
 impl Repl {
@@ -3737,6 +3772,12 @@ impl Repl {
             .get("unrestricted")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        // `--goal`: explicit goal-mode opt-in for every task of this session. A TTY
+        // session is watched, so the backend would otherwise leave goal mode off.
+        let goal = params
+            .get("goal")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
 
         Self {
             client: client.clone(),
@@ -3760,6 +3801,7 @@ impl Repl {
             show_intent: true,
             intent_override: None,
             show_tool_calls: true,
+            tool_length: TOOL_ARGS_PREVIEW,
             current: None,
             last_task: None,
             last_task_generation: 0,
@@ -3802,6 +3844,7 @@ impl Repl {
             // `--auto-skill`: an explicit opt-in (the key is absent when not passed,
             // so the backend default stays authoritative).
             auto_skill: params.get("autoSkill").and_then(|v| v.as_bool()),
+            goal,
         }
     }
 
@@ -3901,6 +3944,10 @@ impl Repl {
         if self.unrestricted {
             // A session-wide power grant must never be silent.
             line.push_str(" · unrestricted");
+        }
+        if self.goal {
+            // Goal mode is not the default for a watched session: name the opt-in.
+            line.push_str(" · goal=on");
         }
         if let Some(budget) = self.token_budget.filter(|budget| *budget > 0) {
             line.push_str(&format!(" · budget={}", format_token_amount(budget as u64)));
@@ -4110,6 +4157,11 @@ impl Repl {
                                 break;
                             }
                         }
+                        // Ctrl+D on an empty line: the shell's end-of-input, so
+                        // the session leaves through the same teardown `/quit`
+                        // gets (it used to be an empty line that only redrew the
+                        // prompt).
+                        Input::Eof => break,
                     }
                 }
                 _ = ticker.tick() => {
@@ -4388,6 +4440,7 @@ impl Repl {
             follower.renderer.verbose = self.verbose;
             follower.renderer.show_intent = self.show_intent;
             follower.renderer.show_tool_calls = self.show_tool_calls;
+            follower.renderer.tool_length = self.tool_length;
         }
     }
 
@@ -4612,6 +4665,10 @@ impl Repl {
         // client-side switch alone would change nothing. An untouched switch sends
         // nothing and keeps `browser4.agent.skill.summary.enabled`.
         crate::apply_auto_skill(&mut extra, self.auto_skill);
+        // `--goal`: explicit goal-mode opt-in. A TTY session is a watched run, so the
+        // backend leaves goal mode off unless this is set (a piped session is
+        // unattended and already gets it).
+        crate::apply_goal(&mut extra, self.goal);
         extra
     }
 
@@ -4905,6 +4962,11 @@ impl Repl {
                     "",
                     Some(&detail),
                 ));
+                // The failure evidence lives in the result payload (`failureDetail`):
+                // show it here instead of making the operator ask `/status` for it.
+                if let Ok(body) = get_command_result(&self.client, &self.base_url, &task_id).await {
+                    self.print_payload(&task_id, &body, false);
+                }
                 if let Some(hint) = resume_hint_line(&task_id, progress.as_ref()) {
                     self.out(&hint);
                 }
@@ -4961,6 +5023,9 @@ impl Repl {
             // `/tools [on|off]`: the tool call/result lines themselves.
             "intent" => self.set_intent(argument),
             "tools" => self.set_tool_calls(argument),
+            // `/tool-length [<n> | default]`: how much of a tool call's arguments
+            // survives the console preview before it is clipped.
+            "tool-length" => self.set_tool_length(argument),
             "noop-limit" => self.set_noop_limit(argument),
             // LLM overrides — session-wide, every task inherits.
             // `/provider <name>` sets; `/provider off` or blank resets to default.
@@ -5568,7 +5633,8 @@ impl Repl {
         };
         let Some(task_id) = task_id else {
             self.out(
-                "no task in this session yet — a task's instruction IS its goal; type a task to start one",
+                "no task in this session yet — a task's instruction is its goal only when goal mode \
+                 is on (unattended, or this session was started with --goal); type a task to start one",
             );
             return;
         };
@@ -5601,8 +5667,8 @@ impl Repl {
                         }
                     }
                     None => self.out(&format!(
-                        "no goal recorded for {task_id} — a page visit, or a run older than goal \
-                         mode (every new `agent run` task is a goal task)"
+                        "no goal recorded for {task_id} — goal mode was off (a watched run without \
+                         --goal), a page visit, or a run older than goal mode"
                     )),
                 }
             }
@@ -6187,6 +6253,43 @@ impl Repl {
             "tool calls {}",
             if self.show_tool_calls { "on" } else { "off" }
         ));
+    }
+
+    /// `/tool-length [<n> | default]`: max characters of one tool call's rendered
+    /// arguments before it is clipped with `…`.
+    ///
+    /// Bare `/tool-length` reports the current budget; `default` restores
+    /// [TOOL_ARGS_PREVIEW]. Values are clamped to
+    /// [MIN_TOOL_ARGS_LENGTH]..=[MAX_TOOL_ARGS_LENGTH].
+    fn set_tool_length(&mut self, argument: &str) {
+        let argument = argument.trim();
+        if argument.is_empty() {
+            self.out(&format!(
+                "tool call length: {} characters (default {TOOL_ARGS_PREVIEW})",
+                self.tool_length
+            ));
+            return;
+        }
+        let limit = if argument.eq_ignore_ascii_case("default")
+            || argument.eq_ignore_ascii_case("reset")
+        {
+            TOOL_ARGS_PREVIEW
+        } else {
+            match argument.parse::<usize>() {
+                Ok(value) => value.clamp(MIN_TOOL_ARGS_LENGTH, MAX_TOOL_ARGS_LENGTH),
+                Err(_) => {
+                    self.out(&format!(
+                        "usage: /tool-length [<{MIN_TOOL_ARGS_LENGTH}-{MAX_TOOL_ARGS_LENGTH}> | default] (got '{argument}')"
+                    ));
+                    return;
+                }
+            }
+        };
+        self.tool_length = limit;
+        if let Some(follower) = self.current.as_mut() {
+            follower.renderer.tool_length = self.tool_length;
+        }
+        self.out(&format!("tool call length set to {limit} characters"));
     }
 
     fn set_noop_limit(&mut self, argument: &str) {
@@ -6779,35 +6882,31 @@ pub(crate) fn write_human_line(line: &str) -> bool {
 /// whole session: the thread exits at EOF, and the process exits when the
 /// session ends, so a pending read can never leak past the CLI.
 ///
-/// `key_editing` says the terminal hands us individual keys (cbreak mode is on):
-/// then the console decodes them into line edits. Piped stdin — and a console
-/// that never entered cbreak mode — keeps the line-oriented reader and its
-/// sanitiser.
+/// `key_editing` says the terminal hands us individual keys (cbreak mode on Unix,
+/// Virtual Terminal input on Windows): then the console decodes them into line
+/// edits. Piped stdin — and a console that refused key mode — keeps the
+/// line-oriented reader and its sanitiser.
 fn spawn_stdin_reader(
     console: Arc<Console>,
     key_editing: bool,
 ) -> tokio::sync::mpsc::UnboundedReceiver<Input> {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     std::thread::spawn(move || {
-        let mut stdin = io::stdin().lock();
-        // A TTY hands us the bytes of special keys: read them one key at a time
+        // A TTY hands us the bytes of special keys: read them one burst at a time
         // and let the console turn ←/→/Home/Del/Shift+Space into line edits.
         if key_editing && console.enabled() {
-            let mut buffer = [0u8; 256];
             loop {
-                match stdin.read(&mut buffer) {
-                    Ok(0) => return,
-                    Ok(read) => {
-                        for input in console.feed(&buffer[..read]) {
-                            if tx.send(input).is_err() {
-                                return;
-                            }
-                        }
+                let Some(bytes) = read_console_keys() else {
+                    return;
+                };
+                for input in console.feed(&bytes) {
+                    if tx.send(input).is_err() {
+                        return;
                     }
-                    Err(_) => return,
                 }
             }
         }
+        let mut stdin = io::stdin().lock();
         let mut buffer = Vec::new();
         loop {
             buffer.clear();
@@ -6823,6 +6922,32 @@ fn spawn_stdin_reader(
         }
     });
     rx
+}
+
+/// One burst of console input, as the bytes a Unix terminal would send.
+///
+/// `None` means the console reported end of input (or failed), and the reader
+/// thread stops. On Windows the burst is read with `ReadConsoleW` and converted
+/// here: the console's input code page (GBK on a Chinese Windows) must not decide
+/// how a typed or pasted task is decoded.
+#[cfg(not(windows))]
+fn read_console_keys() -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut buffer = [0u8; 256];
+    match io::stdin().lock().read(&mut buffer) {
+        Ok(0) | Err(_) => None,
+        Ok(read) => Some(buffer[..read].to_vec()),
+    }
+}
+
+#[cfg(windows)]
+fn read_console_keys() -> Option<Vec<u8>> {
+    let mut units = [0u16; 256];
+    let read = line_editor::read_console_utf16(&mut units)?;
+    if read == 0 {
+        return None;
+    }
+    Some(String::from_utf16_lossy(&units[..read]).into_bytes())
 }
 
 /// Run the interactive session (`agent run -i`).
@@ -7897,9 +8022,12 @@ mod tests {
 
     #[test]
     fn format_tool_arguments_collapses_empty_objects() {
-        assert_eq!(format_tool_arguments("{}"), "");
-        assert_eq!(format_tool_arguments("  "), "");
-        assert_eq!(format_tool_arguments(r#"{"a":1}"#), r#"({"a":1})"#);
+        assert_eq!(format_tool_arguments("{}", TOOL_ARGS_PREVIEW), "");
+        assert_eq!(format_tool_arguments("  ", TOOL_ARGS_PREVIEW), "");
+        assert_eq!(
+            format_tool_arguments(r#"{"a":1}"#, TOOL_ARGS_PREVIEW),
+            r#"({"a":1})"#
+        );
     }
 
     /// P0-3: the selector/url/args out of the JSON, so a call line can be read
@@ -7907,31 +8035,79 @@ mod tests {
     #[test]
     fn format_tool_arguments_shows_the_keys_a_reader_can_act_on() {
         assert_eq!(
-            format_tool_arguments(r#"{"args":"goto https://example.com/pricing"}"#),
+            format_tool_arguments(
+                r#"{"args":"goto https://example.com/pricing"}"#,
+                TOOL_ARGS_PREVIEW
+            ),
             r#"(args="goto https://example.com/pricing")"#
         );
         assert_eq!(
-            format_tool_arguments(r##"{"selector":"#accept","index":0}"##),
+            format_tool_arguments(r##"{"selector":"#accept","index":0}"##, TOOL_ARGS_PREVIEW),
             r##"(selector="#accept", +1)"##
         );
         // Whitelist order, not JSON order: the selector leads even when it comes last.
         assert_eq!(
-            format_tool_arguments(r##"{"index":0,"text":"hi","selector":"#email"}"##),
+            format_tool_arguments(
+                r##"{"index":0,"text":"hi","selector":"#email"}"##,
+                TOOL_ARGS_PREVIEW
+            ),
             r##"(selector="#email", text="hi", +1)"##
         );
         // At most three pairs, then a count of everything that was not shown.
         assert_eq!(
-            format_tool_arguments(r#"{"selector":"s","url":"u","text":"t","path":"p","sql":"q"}"#),
+            format_tool_arguments(
+                r#"{"selector":"s","url":"u","text":"t","path":"p","sql":"q"}"#,
+                TOOL_ARGS_PREVIEW
+            ),
             r#"(selector="s", url="u", path="p", +2)"#
         );
         // A long value is clipped; an inner quote becomes an apostrophe so the
         // value cannot appear to end early.
-        let long = format_tool_arguments(&format!(
-            r#"{{"text":"oh \"no\" {}"}}"#,
-            "x".repeat(200)
-        ));
+        let long = format_tool_arguments(
+            &format!(r#"{{"text":"oh \"no\" {}"}}"#, "x".repeat(200)),
+            TOOL_ARGS_PREVIEW,
+        );
         assert!(long.len() < 100, "{long}");
         assert!(long.contains("oh 'no'"), "{long}");
+    }
+
+    #[test]
+    fn the_tool_length_budget_clips_the_whole_preview() {
+        let arguments = r#"{"args":"goto https://example.com/a/very/long/path"}"#;
+        let short = format_tool_arguments(arguments, 20);
+        assert!(short.chars().count() <= 21, "{short}");
+        assert!(short.ends_with('…'), "{short}");
+        let long = format_tool_arguments(arguments, 500);
+        assert!(long.contains("very/long/path"), "raised budget keeps the call: {long}");
+        assert_eq!(long, format_tool_arguments(arguments, 500));
+    }
+
+    #[test]
+    fn slash_tool_length_sets_clamps_and_resets_the_budget() {
+        let client = Client::new();
+        let mut repl = Repl::new(&client, "http://127.0.0.1:1", &json!({}), None);
+        repl.current = Some(TaskFollower::new("t1", false, true, false));
+        assert_eq!(repl.tool_length, TOOL_ARGS_PREVIEW);
+
+        repl.set_tool_length("400");
+        assert_eq!(repl.tool_length, 400);
+        assert_eq!(
+            repl.current.as_ref().expect("follower").renderer.tool_length,
+            400,
+            "the new budget must reach the live follower"
+        );
+
+        // Out-of-range values are clamped instead of breaking the view.
+        repl.set_tool_length("1");
+        assert_eq!(repl.tool_length, MIN_TOOL_ARGS_LENGTH);
+        repl.set_tool_length("999999");
+        assert_eq!(repl.tool_length, MAX_TOOL_ARGS_LENGTH);
+
+        // Garbage leaves the current budget alone; `default` restores it.
+        repl.set_tool_length("nonsense");
+        assert_eq!(repl.tool_length, MAX_TOOL_ARGS_LENGTH);
+        repl.set_tool_length("default");
+        assert_eq!(repl.tool_length, TOOL_ARGS_PREVIEW);
     }
 
     // ---- run statistics (`/stats`) -----------------------------------------

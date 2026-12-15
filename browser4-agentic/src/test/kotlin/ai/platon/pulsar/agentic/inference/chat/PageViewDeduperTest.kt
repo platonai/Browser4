@@ -146,16 +146,60 @@ class PageViewDeduperTest {
     }
 
     @Test
-    @DisplayName("reset() forgets prior state so post-compaction content re-registers")
-    fun resetClearsState() {
+    @DisplayName("reset() drops stale positions but keeps folding content already sent this run")
+    fun resetKeepsFoldingAcrossRounds() {
         val deduper = PageViewDeduper()
         val messages = mutableListOf<ChatMessage>()
-        append(messages, deduper.decorate(result(home), messages))
+        append(messages, deduper.decorate(result(home, id = "call-first"), messages))
 
+        // What the CLI engine does between two outer rounds (compression rewrote history).
         deduper.reset()
 
-        val second = deduper.decorate(result(home), messages)
-        assertEquals(home, second.text(), "after reset the same content must be treated as new")
+        val second = deduper.decorate(result(home, id = "call-second"), messages)
+        append(messages, second)
+        // The 2026-12-09 run re-read one unchanged document 12× (1,532 chars each) because
+        // the per-round deduper forgot the previous round's copy; the re-read must fold.
+        assertTrue(
+            second.text().contains(PageViewDeduper.DUPLICATE_MARKER),
+            "content already delivered in this run must still fold: ${second.text()}"
+        )
+        assertTrue(
+            second.text().contains(PageViewDeduper.EARLIER_REF),
+            "the stale position must become 'earlier in this run': ${second.text()}"
+        )
+        assertTrue(
+            second.text().contains("call=call-first"),
+            "the fold still names the copy that was delivered first: ${second.text()}"
+        )
+    }
+
+    @Test
+    @DisplayName("a fresh deduper treats the same content as new (run scope, not process scope)")
+    fun freshDeduperRegistersTheSameContent() {
+        val messages = mutableListOf<ChatMessage>()
+        append(messages, PageViewDeduper().decorate(result(home, id = "call-1"), messages))
+
+        val second = PageViewDeduper().decorate(result(home, id = "call-2"), messages)
+
+        assertEquals(home, second.text(), "a new run must receive the content, not a reference")
+    }
+
+    @Test
+    @DisplayName("the fold gate re-opens after maxFoldsPerContent so a pruned copy stays reachable")
+    fun foldGateReopensWithoutTrappingTheModel() {
+        val deduper = PageViewDeduper(maxFoldsPerContent = 2)
+        val messages = mutableListOf<ChatMessage>()
+        val texts = (0 until 5).map { i ->
+            deduper.decorate(result(home, id = "call-$i"), messages).also { append(messages, it) }.text()
+        }
+
+        assertEquals(home, texts[0], "first delivery is always full")
+        assertTrue(texts[1].contains(PageViewDeduper.DUPLICATE_MARKER), "repeat 2 folds: ${texts[1]}")
+        assertTrue(texts[2].contains(PageViewDeduper.DUPLICATE_MARKER), "repeat 3 folds: ${texts[2]}")
+        // After the bound the content must come back in full: the model may need bytes that
+        // an earlier compaction pruned away, and a gate that never re-opens would trap it.
+        assertEquals(home, texts[3], "repeat 4 must deliver the full content again")
+        assertTrue(texts[4].contains(PageViewDeduper.DUPLICATE_MARKER), "the cycle restarts: ${texts[4]}")
     }
 
     @Test

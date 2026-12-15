@@ -21,20 +21,12 @@ source: ../SKILL.md
               browser4-cli attach --list              # CDP browsers + profile dir (dedicated vs default profile)
               browser4-cli list                       # existing Browser4 sessions + health
               browser4-cli status                      # default session details
-1. CHOOSE      Walk the precedence top to bottom — a later rule never overrides an earlier one:
-              1. the channel the task names  2. authorization  3. task needs  4. reuse  5. cost
-              │
-              ├─ NO logins needed (public pages, docs, prices, search results)
-              │   ├─ discover shows a dedicated browser (AUTH=🟢 ok) → attach --cdp <port>     (rule 4: reuse)
-              │   ├─ healthy Browser4 session already drove this site → -s <name> goto <url>
-              │   ├─ nothing reusable → open --headless <url>                              (rule 5: cost)
-              │   └─ ✗ NEVER attach --extension here — rule 2 forbids driving the user's daily browser for nothing
-              │
-              └─ YES logins needed (dashboards, mail, authenticated pages)
-                  ├─ a bound SESSION or dedicated CDP browser already drove that host → attach --cdp <port> / -s <name> goto <url>
-                  ├─ named managed session was logged in here before → -s <name> goto <url>
-                  ├─ login lives in user's daily browser ONLY → attach --extension [channel]
-                  └─ ✗ no login anywhere → open --headed, let human log in once, persist it
+1. CHOOSE      Walk the five-rule precedence: the channel the task names > authorization >
+               task needs > reuse > cost. Default `--headless`; a login that lives ONLY in the
+               user's daily browser is the one case for `attach --extension`. Method table with
+               the resource/authorization columns: SKILL.md §2 (in an `agent run` the engine
+               states the same rules, with this machine's live environment, in its
+               `### Browser channel selection` block).
               ⚠ If the named/discovered engine is non-standard (lightpanda / moli / obscura),
                 STOP and read its reference first: browser-lightpanda.md (verified), browser-moli.md
                 or browser-obscura.md (not E2E verified). Do not assume Chrome or another engine's behavior.
@@ -46,17 +38,7 @@ source: ../SKILL.md
 
 **DISCOVER is mandatory (Minimize User Disturbance — top rule).** Skipping it means you may `open` a brand-new anonymous browser in front of a site where someone is already logged in (disturbance + login wall), or launch a fourth session when three are already running. Every connection method below DISCOVER is read-only — it launches no browser and creates no session.
 
-**Connection methods against the §1 precedence** (the 🟢/🟡 columns are the two raw dimensions; the last column says where each method sits in the order — a 🟢 resource never outranks an authorization problem):
-
-| Method | Resource | Authorization | Position in the order | Pick when |
-|---|---|---|---|---|
-| `attach --cdp <port>` on dedicated browser | 🟢 | 🟢 automation | 4th — reuse | Dedicated automation browser exists |
-| `-s <name> goto <url>` (reuse session) | 🟡 | 🟢 Browser4-managed | 4th — reuse | Browser4 session already drove this site |
-| `open --headless <url>` | 🔴 | 🟢 automation | 5th — cost | No existing browser, no logins needed |
-| `attach --extension [channel]` | 🟢 | 🟡 user-owned | 3rd — only if the login lives nowhere else | **Only** when login lives nowhere but user's daily browser |
-| `open --headed <url>` | 🔴 | 🟢 automation | 5th — cost | User asks for visible, human must act, or anti-bot escalation |
-
-`attach` never launches a browser — if the target isn't running, it fails loudly (no silent start, no lost login state). Chrome refuses debug ports on its default profile, so `attach --cdp` always connects to an isolated profile with no shared logins; `attach --extension` is the **only** path to Chrome's default profile logins.
+**Connection methods** — `attach --cdp <port>`, reusable `-s <name>`, `open --headless`, `attach --extension`, `open --headed` — are ranked in SKILL.md §2 with their resource/authorization columns; an `agent run` states the same order with this machine's live environment. `attach` never launches a browser (a missing one fails loudly — no silent start, no lost login state); Chrome refuses debug ports on its default profile, so `attach --cdp` always connects to an isolated profile and `attach --extension` is the **only** path to the user's daily-profile logins.
 
 **Headless default:** unless the user explicitly asks for a visible window ("show me the browser" / "open visibly"), always use `--headless`. `goto` inherits the display mode set by `open`.
 
@@ -64,30 +46,7 @@ source: ../SKILL.md
 
 **Bulk / throughput:** `crawl <url> --depth N` for one-site many-pages; `swarm create → swarm query` for parallel across several contexts. SWARM always launches its own browsers (no attach).
 
-## Copy-Paste Template
-
-```bash
-# Step 0: discover what already exists on this machine (lightweight, launches nothing)
-browser4-cli discover
-
-# Step 1: pick the LOWEST-disturbance connection method based on what you found
-# A) Attach to existing browser — BEST if it holds the right login state
-browser4-cli attach --cdp 9222                      # dedicated automation browser
-browser4-cli attach --extension                     # user's daily Chrome/Edge (only for login-needed tasks!)
-# B) Reuse an existing Browser4 session (already open, cookies/profile are there)
-browser4-cli -s my-session goto "https://example.com/task"
-# C) Fresh launch (last resort — new process; only when A and B are unavailable)
-browser4-cli open --headless "https://example.com"  # headless by default
-
-# Step 2-5: interaction loop (connection method differs, interaction commands are identical)
-browser4-cli snapshot -v 0 --stdout        # read the page; note refs
-browser4-cli fill <ref> "<value>"
-browser4-cli press Enter
-browser4-cli wait --load networkidle       # proves the network settled — nothing more
-browser4-cli wait "<result-selector>"      # poll the element carrying the result
-browser4-cli snapshot -v 0 --auto-diff --stdout   # verify changes
-browser4-cli htmlsnapshot get all text "<css-selector>"   # all matches
-```
+## Reading results
 
 `wait --load networkidle` is a network-idle heuristic, not a readiness guarantee: a page whose results are computed by its own JS after load (or fetched by a long-running XHR) can still be empty when it reports success. For result-style pages, poll the result element (`wait "<result-selector>"`, or `eval --wait-selector <css>`) before reading or screenshotting.
 
@@ -131,7 +90,7 @@ refs are temporary handles: any interaction (click/fill/type/press/select/check/
 - **Shell quoting (Windows)**: for complex JS/SQL use `--sql @file.sql`, `--sql-stdin`, `eval --file` / `--stdin` / `--base64`; quote `@file` paths in PowerShell (`--sql "@q.sql"`). Never inline double-quoted CSS selectors.
 - **Git Bash / MSYS**: arguments starting with `/` are path-converted before PowerShell starts, so invoke `./b4w.sh <command>` or prefix `MSYS2_ARG_CONV_EXCL='*'`; prefer the slash-free spelling (`-olp "product/"`), and remember `cookie set --path` already defaults to `/`.
 - **`eval` runs in the page's own JavaScript world** (page-defined globals resolve; `--world isolated` switches to the driver's `__browser4_runtime__` world, where page scripts cannot see what you write and page globals read as `null`). **An async expression needs `--await`** — without it the call fails with "result is a Promise", not with data. **`--ref` takes an arrow function** (`element => element.textContent`); a bare `element.textContent` prints `null` — the most common mistake. JS `undefined` prints a `null` line plus an explanation (`--json` keeps `null`); return an explicit value when it matters. The result goes to **stdout and there is no `--output` option**: write it to a file through the shell (`eval --file x.js > out.json`), or `--json` when you only need the scalar.
-- **`b4.run` runs in the task workspace** (relative paths like `eval --file .b4scratch/x.js` resolve there — the same directory `coding.*` uses, not the checkout or an earlier task's workspace): `timeoutSeconds` above 30s is also passed to the CLI as its own `--timeout`, and a failing command reports `b4.run [fail] …` (a non-zero exit, a JSON `status:error`, a timeout or a cancelled job) with the CLI's own output attached. **One workspace per task** — a file an earlier task wrote is not in this run's workspace or its `filesChanged`; `--resume <id>` continues the interrupted task's workspace, `--shared-workspace` opts into the old shared directory. `--token-budget <n>` caps THIS task (0 = unlimited); `config set agent.token.budget.total <n>` changes every later run.
+- **`b4.run` runs in the task workspace**: relative paths like `eval --file .b4scratch/x.js` resolve there (the same directory `coding.*` uses, not the checkout or an earlier task's workspace), and one workspace per task means a file an earlier task wrote is not in this run's `filesChanged`. Details: [agent-workspace.md](agent-workspace.md).
 - **Verdicts vs exit codes**: `is visible|enabled|checked` print the value and exit 0 even when false — read the value or use `--json`, or pass `--fail-on-false` to make a false/null assertion exit 1. A `wait` whose condition never became true exits non-zero. `wait --download` baselines the directory when the call starts, so only files that appear or change during the wait count as the download — pre-existing files never do.
 - **Paginated output**: read `snapshot -v 0` per screen; locate with `snapshot grep`; `get html` / `grep` and `snapshot --stdout` paginate at 2K lines by default (`--page N` to page; `--all` or `--page-size 0` for the full tree — a `# … output truncated …` hint is appended to stdout when piped). **Don't cat snapshot files** (they can exceed 256KB).
 - **Dialogs**: clicking something that triggers `alert`/`confirm`/`prompt` times out; handle with `dialog accept` / `dialog dismiss` (or `click --auto-dismiss-dialogs <ref>`).
@@ -139,9 +98,6 @@ refs are temporary handles: any interaction (click/fill/type/press/select/check/
 - **Session reuse**: `--headless` / `--headed` only apply when creating a new session; running sessions ignore them with a warning.
 - **`-s <name>` goes BEFORE the command**, like every other global flag: `browser4-cli -s job-1 open …`. Written after the command it is rejected as an unexpected positional argument (`unknown option -s for 'open'`), which reads like a broken option rather than a position rule.
 - **When driving the CLI through `b4.run` (agent runs), lifecycle commands are refused**: `stop`, `close all`, `kill all`, `install`, `uninstall`, `upgrade`, `delete data` and `doctor --fix` would stop or rewrite the backend executing the task, so `b4.run` answers `PERMISSION_DENIED | code=COMMAND_NOT_ALLOWED`. Report the blocker in `system.taskComplete(problems=[...])` instead of retrying — a retried `stop` never helps, and the old failure mode was the task killing its own backend.
-- **Inside `agent run`, `attach` and `open` go through `b4.selectChannel(command, reason)`**, never `b4.run`: the engine collects `browser4-cli discover` before the first model round, and `b4.run` / `b4.batch` answer `PERMISSION_DENIED | code=CHANNEL_NOT_SELECTED` until that call succeeds (read-only probes — `discover`, `attach --list`, `list`, `status`, `version`, `help`, any `--help` / `-h` — and `close` stay available). A failed command does not unlock them: fix the command and call again; a later switch uses the same tool with its own reason. [agent.md](agent.md#browser-channel-selection-mandatory)
-- **Spreadsheet output is not supported**: tabular deliverables are **CSV** (or JSONL); an `.xlsx` is an *input* to parse. A "save it as a spreadsheet" request is a documented downgrade — deliver CSV and state the downgrade in `problems`.
-- **A localized marketplace is fixed by OPERATING THE PAGE, not by a header**: landing on a "change language & currency" / `/customer-preferences/` page (or getting Chinese titles for a US task) means the *site* localized for this profile. Open the storefront, `snapshot -v 0` (or `snapshot grep -i "language|currency|English"`), `select`/`click` the language + currency control, then re-snapshot and verify one known product. The choice lands in the browser profile, so the rest of the session (`crawl --session <name>`) inherits it. `?language=en_US`, `set headers Accept-Language` and a hand-written cookie are hints only — on a fresh profile all three left amazon.com on the Chinese interstitial. Never post-process localized values.
 
 ## Scaling Up: X-SQL / PowerCSS / crawl / swarm
 

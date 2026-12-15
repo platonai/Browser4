@@ -55,6 +55,11 @@ class CliAgentPromptTest {
         // coding.shell is cmd.exe on Windows: POSIX tools fail.
         assertTrue(windowsPrompt.contains("cmd.exe"), windowsPrompt)
         assertTrue(windowsPrompt.contains("workingDir"), windowsPrompt)
+        // The prompt leaves the choice between built-in coding.* tools and the shell to the
+        // model: no timing comparison or tool-selection directive is embedded.
+        assertFalse(windowsPrompt.contains("shelling out"), windowsPrompt)
+        assertFalse(windowsPrompt.contains("12–360 ms"), windowsPrompt)
+        assertFalse(windowsPrompt.contains("findstr"), windowsPrompt)
         // Windows PowerShell 5.1 reads a BOM-less .ps1 as ANSI, so non-ASCII literals corrupt:
         // the prompt has to name the shell that reads UTF-8 (measured 2026-11-20).
         assertTrue(windowsPrompt.contains("pwsh"), windowsPrompt)
@@ -66,6 +71,7 @@ class CliAgentPromptTest {
             codingMode = true, repairMaxRounds = 3, workspaceDir = workspace, windows = false,
         )
         assertTrue(posixPrompt.contains("sh -c"), posixPrompt)
+        assertFalse(posixPrompt.contains("12–360 ms"), posixPrompt)
         assertFalse(posixPrompt.contains("cmd.exe"), posixPrompt)
     }
 

@@ -169,7 +169,8 @@ browser4-cli (Rust)                       browser4-rest (Kotlin)                
   执行的轨迹落盘 `~/.browser4/logs/agent/<start-time>/<agent-uuid>/`。
 - 主循环（`while turn < maxTurns`）：
   - `loop.generate(roundMessages)`：LLM 推理（`llmInferenceTimeoutMs`，requestTokenLimiter，
-    超量/溢出时 `overflowContinuationMessage` 续跑，避免重放已完成工具）；
+    内层迭代超限时优先接上本轮 `finalMessages`（含内部压缩结果）+ 一句短指令继续；
+    仅在关闭 `carryRoundMessages` 时退回 `overflowContinuationMessage` 摘要续跑）；
   - 模型产出工具调用，经 `ToolExecutionCoordinator` → `AgentToolManager.execute` 执行：
     - **`b4.run(args="...")`** → `B4CliToolExecutor`（`B4CliToolExecutor.kt:131`）：
       解析 `browser4-cli` 二进制（bundle / PATH / 自动安装）并启动子进程
@@ -330,7 +331,7 @@ pid+启动时间派生），不再落到后端 DEFAULT 池——否则两个无�
 | 环节 | 位置 | 说明 |
 |---|---|---|
 | 注入 | `RobustBrowserAgent.doRunCliAgentLoop` | `sessionMessages`（runner 从 `SessionConversation.messageHistory()` 取）插在 system 与本次任务 user 之间；system 每次重建，**不继承**旧 system。有消息时 runner 不再拼 `## Session context` 文本块（`StatefulAgentRunner.sessionBlockFor` 提前返回 ""）。 |
-| 轮次续跑 | 同上 + `AgentToolCallLoop.finalMessages` | `browser4.agent.toolLoop.carryRoundMessages`（默认 true）：外层下一轮直接接上本轮 `finalMessages`（assistant tool-call + 全部 tool result），只丢弃本轮装饰消息（scratchpad、coding nudge）。不再需要 nudge+digest；`--follow` 的 digest 事件不受影响。 |
+| 轮次续跑 | 同上 + `AgentToolCallLoop.finalMessages` | `browser4.agent.toolLoop.carryRoundMessages`（默认 true）：外层下一轮直接接上本轮 `finalMessages`（assistant tool-call + 全部 tool result），只丢弃本轮装饰消息（scratchpad、coding nudge）。**溢出轮同样接上**（`carryRoundConversation`）：不再把 3.5K 字符的摘要追加进持久历史（2026-12-14 运行里堆积 36 条、占上下文 ~60%），也不再因压缩让列表变短而按索引切片丢掉整轮。`--follow` 的 digest 事件不受影响。 |
 | 回收 | 同上的 `finally` | `capturedMessages = messages.drop(1)`（去 system）；runner 在 per-task 清理处 `takeCapturedMessages()` 交给 `SessionConversation.adoptConversationMessages`，然后清空 `sessionMessages`。失败/取消的运行也会被继承。 |
 | 压缩 | `ToolLoopCompressor`（复用） | 会话列表里现在有真实 tool 轮次 ⇒ `findRounds` 能识别、按轮边界折叠；阈值走 `windowTokens - reserveTokens`，决策优先 provider 实测 usage。**不再**为跨任务单独调用自由格式压缩指令。 |
 | 重启 | 落盘转录 | `conversationMessages` 只在内存；后端重启后为空 ⇒ 回退到 9.1 的转录（压缩记忆 + turns），语义上"重启丢消息细节、不丢任务脉络"。 |

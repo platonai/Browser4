@@ -2,16 +2,24 @@ package ai.platon.pulsar.agentic.inference.chat
 
 import ai.platon.pulsar.agentic.context.ChannelRunToken
 import ai.platon.pulsar.agentic.inference.RequestTokenLimiter
+import ai.platon.pulsar.agentic.model.ToolSpec
 import ai.platon.pulsar.agentic.tools.langchain4j.ToolExecutionCoordinator
 import ai.platon.pulsar.agentic.tools.langchain4j.ToolSpecificationConverter
+import ai.platon.pulsar.coding.Effect
 import ai.platon.pulsar.common.getLogger
 import ai.platon.pulsar.external.BrowserChatModel
 import ai.platon.pulsar.external.ModelResponse
 import ai.platon.pulsar.external.ResponseState
 import ai.platon.pulsar.external.TokenUsage
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeout
 import dev.langchain4j.agent.tool.ToolExecutionRequest
 import dev.langchain4j.agent.tool.ToolSpecification as LangChain4jToolSpec
@@ -102,6 +110,17 @@ class AgentToolCallLoop(
     private val model: BrowserChatModel,
     private val toolSpecifications: List<LangChain4jToolSpec>,
     private val coordinator: ToolExecutionCoordinator,
+    /**
+     * Reverse registry of the executable tools (LC4j tool name to [ToolSpec]).
+     * Used to decide which calls requested in the SAME round are independent
+     * read-only reads that may run concurrently: only tools that DECLARE
+     * `effects` and whose effects are all [Effect.FS_READ] (or empty, a pure
+     * tool) qualify. Undeclared tools (e.g. browser interactions), meta tools
+     * and anything that writes/executes stay sequential barriers.
+     */
+    private val toolRegistry: Map<String, ToolSpec> = emptyMap(),
+    /** Upper bound for concurrently executing read-only tool calls in one batch. */
+    private val maxConcurrentReadOnlyTools: Int = 4,
     private val maxIterations: Int = 40,
     private val requestTokenLimiter: RequestTokenLimiter = RequestTokenLimiter(),
     /**
@@ -246,6 +265,20 @@ class AgentToolCallLoop(
         allToolSpecifications.associateBy { it.name() }
 
     private val disclosureEnabled: Boolean = allToolSpecifications.isNotEmpty()
+
+    /**
+     * Tool names proven read-only by their declared effects. Undeclared
+     * effects (`null`) are NOT assumed read-only — a browser click and a file
+     * read are indistinguishable without the declaration, so only an explicit
+     * FS_READ-only/pure declaration opts into concurrent execution. Disclosure
+     * meta tools are excluded because exposeTools mutates the exposed set.
+     */
+    private val readOnlyToolNames: Set<String> = toolRegistry.filterValues { spec ->
+        val effects = spec.effects
+        effects != null && effects.all { it == Effect.FS_READ }
+    }.keys - ToolDisclosureTools.META_NAMES
+
+    private val readOnlyPermits = Semaphore(maxConcurrentReadOnlyTools.coerceAtLeast(1))
 
     /** Always-exposed meta tools that drive the disclosure protocol. */
     private val metaSpecs: List<LangChain4jToolSpec> =
@@ -435,31 +468,42 @@ class AgentToolCallLoop(
                 }
             }
 
-            // Execute each tool request and append results
-            for (request in toolRequests) {
-                observed { onToolRequest(request.name(), request.arguments() ?: "{}", request.id()) }
-                val executedAt = System.nanoTime()
+            // Execute each tool request and append results. Contiguous
+            // read-only calls in the same round (tools that explicitly declare
+            // FS_READ-only or pure effects) run concurrently, bounded by
+            // [maxConcurrentReadOnlyTools]; meta tools, mutating tools and
+            // tools with undeclared effects stay sequential barriers.
+            // Request/result callbacks and message appends still run in request
+            // order on the loop coroutine, so observers see the exact same
+            // sequence as a sequential loop.
+            fun executeToolBody(
+                request: ToolExecutionRequest,
+                channelRunToken: String?,
+            ): ToolExecutionResultMessage = when {
+                !disclosureEnabled -> coordinator.execute(request, channelRunToken)
                 // Progressive disclosure: system.listTools / system.exposeTools
                 // are intercepted here — exposeTools mutates exposedToolSpecs,
                 // so the very next request carries the expanded specs.
                 // Carry the task run id into the tool body: the shared AgentToolManager
                 // resolves its channel-selection gate by this token, so a chat or another
                 // run cannot see (or unlock) this task's gate.
-                val channelRunToken = currentCoroutineContext()[ChannelRunToken]?.runId
-                val resultMessage: ToolExecutionResultMessage = when {
-                    !disclosureEnabled -> coordinator.execute(request, channelRunToken)
-                    request.name() == ToolDisclosureTools.LIST_TOOLS_NAME -> ToolDisclosureTools.listToolsResult(
-                        request.id() ?: "", allToolSpecsByName,
-                        exposedToolSpecs.map { it.name() }.toSet(),
-                        ToolDisclosureTools.parseStringArg(request.arguments(), "domain"),
-                        disclosureListingLimit,
-                    )
-                    request.name() == ToolDisclosureTools.EXPOSE_TOOLS_NAME -> ToolDisclosureTools.exposeToolsResult(
-                        request.id() ?: "", request.arguments(), allToolSpecsByName, exposedToolSpecs,
-                    )
-                    else -> coordinator.execute(request, channelRunToken)
-                }
-                val executionMs = (System.nanoTime() - executedAt) / 1_000_000
+                request.name() == ToolDisclosureTools.LIST_TOOLS_NAME -> ToolDisclosureTools.listToolsResult(
+                    request.id() ?: "", allToolSpecsByName,
+                    exposedToolSpecs.map { it.name() }.toSet(),
+                    ToolDisclosureTools.parseStringArg(request.arguments(), "domain"),
+                    disclosureListingLimit,
+                )
+                request.name() == ToolDisclosureTools.EXPOSE_TOOLS_NAME -> ToolDisclosureTools.exposeToolsResult(
+                    request.id() ?: "", request.arguments(), allToolSpecsByName, exposedToolSpecs,
+                )
+                else -> coordinator.execute(request, channelRunToken)
+            }
+
+            fun recordToolResult(
+                request: ToolExecutionRequest,
+                resultMessage: ToolExecutionResultMessage,
+                executionMs: Long,
+            ) {
                 toolsMs += executionMs
                 observed { onToolResult(request, resultMessage, executionMs) }
                 observed {
@@ -480,6 +524,55 @@ class AgentToolCallLoop(
                 }
             }
 
+            fun executeToolInline(request: ToolExecutionRequest, channelRunToken: String?) {
+                observed { onToolRequest(request.name(), request.arguments() ?: "{}", request.id()) }
+                val executedAt = System.nanoTime()
+                val resultMessage = executeToolBody(request, channelRunToken)
+                val executionMs = (System.nanoTime() - executedAt) / 1_000_000
+                recordToolResult(request, resultMessage, executionMs)
+            }
+
+            val channelRunToken = currentCoroutineContext()[ChannelRunToken]?.runId
+            var requestIndex = 0
+            while (requestIndex < toolRequests.size) {
+                val first = toolRequests[requestIndex]
+                if (first.name() !in readOnlyToolNames) {
+                    executeToolInline(first, channelRunToken)
+                    requestIndex++
+                    continue
+                }
+                var batchEnd = requestIndex + 1
+                while (batchEnd < toolRequests.size && toolRequests[batchEnd].name() in readOnlyToolNames) {
+                    batchEnd++
+                }
+                val batch = toolRequests.subList(requestIndex, batchEnd)
+                if (batch.size == 1) {
+                    executeToolInline(first, channelRunToken)
+                } else {
+                    // Fire request callbacks in order before launching; the
+                    // tool bodies overlap, then results are recorded in the
+                    // same request order.
+                    for (request in batch) {
+                        observed { onToolRequest(request.name(), request.arguments() ?: "{}", request.id()) }
+                    }
+                    val results = coroutineScope {
+                        batch.map { request ->
+                            async(Dispatchers.IO) {
+                                val startedAt = System.nanoTime()
+                                val resultMessage = readOnlyPermits.withPermit {
+                                    executeToolBody(request, channelRunToken)
+                                }
+                                resultMessage to ((System.nanoTime() - startedAt) / 1_000_000)
+                            }
+                        }.awaitAll()
+                    }
+                    for (i in batch.indices) {
+                        val (resultMessage, executionMs) = results[i]
+                        recordToolResult(batch[i], resultMessage, executionMs)
+                    }
+                }
+                requestIndex = batchEnd
+            }
             // Measurement must never fail a task: a broken observer is logged, not thrown.
             runCatching {
                 onRoundTiming(RoundTiming(iteration + 1, toolRequests.size, modelMs, toolsMs, callbacksMs, outTokens, cachedInTokens, inTokens))

@@ -242,6 +242,7 @@ class UserCommandExecutor(
         requireLogin: String? = null,
         strictLogin: Boolean = false,
         autoSkill: Boolean? = null,
+        goal: Boolean? = null,
     ): CommandStatus {
         // A resume may omit the task text entirely: the instruction comes from the
         // interrupted task's checkpoint on the backend.
@@ -259,7 +260,7 @@ class UserCommandExecutor(
                 intent = intent,
                 providerName = providerName, modelName = modelName, reasoningEffort = reasoningEffort,
                 requireLogin = requireLogin, strictLogin = strictLogin,
-                autoSkill = autoSkill,
+                autoSkill = autoSkill, goal = goal,
             )
             .toCommandStatus()
     }
@@ -297,6 +298,7 @@ class UserCommandExecutor(
         requireLogin: String? = null,
         strictLogin: Boolean = false,
         autoSkill: Boolean? = null,
+        goal: Boolean? = null,
     ): String {
         val command = plainCommand.trim()
 
@@ -314,6 +316,7 @@ class UserCommandExecutor(
             tokenBudget, addDirs, unrestricted, rewindTaskId, workspace, intent,
             providerName, modelName, reasoningEffort,
             requireLogin = requireLogin, strictLogin = strictLogin, autoSkill = autoSkill,
+            goal = goal,
         )
     }
 
@@ -356,12 +359,13 @@ class UserCommandExecutor(
         requireLogin: String? = null,
         strictLogin: Boolean = false,
         autoSkill: Boolean? = null,
+        goal: Boolean? = null,
     ): String {
         val runner = ensureAgentRunner(sessionId)
         val status = runner.create()
         taskOwner[status.id] = "agent"
         logger.info(
-            "Submitting agent task {} (session={}, noopLimit={}, coding={}, freshWorkspace={}, access={}, unattended={}, resume={}, tokenBudget={}, addDirs={}, workspace={}, intent={}, provider={}, model={}, reasoningEffort={}, autoSkill={})",
+            "Submitting agent task {} (session={}, noopLimit={}, coding={}, freshWorkspace={}, access={}, unattended={}, resume={}, tokenBudget={}, addDirs={}, workspace={}, intent={}, provider={}, model={}, reasoningEffort={}, autoSkill={}, goal={})",
             status.id, sessionId, noopLimit, coding ?: false, freshWorkspace ?: false,
             access?.id ?: "default", unattended, resumeTaskId ?: "none",
             tokenBudget ?: "default",
@@ -372,12 +376,14 @@ class UserCommandExecutor(
             modelName ?: "default",
             reasoningEffort ?: "default",
             autoSkill?.toString() ?: "default",
+            goal?.toString() ?: "default",
         )
         runner.submit(
             plainCommand, status, noopLimit, coding, freshWorkspace, sharedWorkspace, access, unattended, resumeTaskId,
             tokenBudget, addDirs, unrestricted, rewindTaskId, workspace, intent,
             providerName, modelName, reasoningEffort,
             requireLogin = requireLogin, strictLogin = strictLogin, autoSkill = autoSkill,
+            goal = goal,
         )
         return status.id
     }

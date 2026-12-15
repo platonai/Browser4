@@ -84,15 +84,18 @@ $BrowsingTaskCodingMethods = @(
 )
 
 # The recorded baseline (characters). -Check compares against these.
-# Measured 2026-12-12 on 4.18.x: `coding.append` folded into `write(mode="append")` (-1 tool),
-# and `coding.shellKill`/`coding.shellWait` added to the full domain only (not to the task sets);
-# system.askUser added, plus the askUser lines in both hygiene blocks. See the doc for the
-# methodology and for what to do when a change here is intentional.
+# Measured 2026-12-15 on 4.18.x: prompt-volume dedup — quickstart.md lost the channel-choice
+# tree/table (the engine's channel-selection block states it with the live environment), the
+# copy-paste template (SKILL.md §1 has it) and the warnings other engine blocks already carry;
+# `b4.run` lost the BULK COLLECTION / PUBLISHING recipes the browsing role states verbatim.
+# Earlier: 2026-12-12 `coding.append` -> `write(mode="append")`, `shellKill`/`shellWait`
+# (full domain only), `system.askUser`. See the doc for the methodology and for what to do
+# when a change here is intentional.
 $Baseline = @{
     CodingPromptChars           = 5809   # role + hygiene + workspace-boundary block
     CodingPromptRestrictedChars = 6739   # role + hygiene + permissions block (write preset)
-    CodingTaskToolChars         = 25786  # 39 tools + the two disclosure meta tools
-    BrowsingTaskToolChars       = 19427  # 29 tools + the two disclosure meta tools
+    CodingTaskToolChars         = 24897  # 39 tools + the two disclosure meta tools
+    BrowsingTaskToolChars       = 18538  # 29 tools + the two disclosure meta tools
     CodingTaskToolCount         = 39
     BrowsingTaskToolCount       = 29
 }

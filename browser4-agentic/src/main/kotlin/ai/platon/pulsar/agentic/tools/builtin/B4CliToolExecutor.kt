@@ -171,11 +171,7 @@ class B4CliToolExecutor(
                 "text is still PowerShell syntax — quote @file references ('@query.sql' — an " +
                 "unquoted @file is PowerShell splatting) and do not use cmd.exe syntax " +
                 "(dir /b, %VAR%). " +
-                "Several commands in one call: write a script (see MULTI-STEP). " +
-                "Keep one round to roughly 8 tool calls: a round that runs past the per-round cap " +
-                "is cut mid-flight, everything that lived only in the conversation is lost, and " +
-                "the continuation only sees a summary — write collected rows to .b4scratch/ as " +
-                "you go. " +
+                "Several commands in one call: write a script (MULTI-STEP). " +
                 "The binary is resolved automatically (bundled / PATH / auto-install). " +
                 "Default timeout 300s (max 600s); above 30s the CLI is also given a matching " +
                 "global --timeout, so the CLI's own HTTP deadline is longer than the MCP call. " +
@@ -185,21 +181,13 @@ class B4CliToolExecutor(
                 "`wait --selector <css> --timeout <ms>`, `wait --fn '<expr>' --timeout <ms>`, or " +
                 "poll with short evals. Pass timeoutSeconds for longer non-eval commands, or " +
                 "split a long batch (20 pages in 4 batches of 5). " +
-                "MULTI-STEP: a repeatable sequence belongs in a script — write one into the " +
-                "workspace (`.b4scratch/run.ps1` / `.sh`) with coding.write, run it once with " +
-                "coding.shell, and it can branch on an earlier step's output and retry; a fixed " +
-                "command list cannot. The CLI's `batch` subcommand is deprecated (it still runs, " +
-                "but is no longer advertised and says so on stderr). " +
-                "BULK COLLECTION: for more than a page or two of the same shape, use ONE `crawl` " +
-                "(`crawl --seed-file urls.txt -d 0 --sql @q.sql --format csv -o rows.csv --refresh`) " +
-                "or `swarm` call — the engine loads the pages in parallel and returns the rows " +
-                "directly. Do NOT collect page by page: one `eval` per page, and a Python driver " +
-                "that shells out to browser4-cli per page, are both far slower and lose everything " +
-                "at the next round cap. " +
-                "PUBLISHING: `snapshot -v 0` → `fill <ref> <text>` → `click <submit-ref>`, then read " +
-                "the resulting page URL immediately — the permalink is the success signal, not a " +
-                "toast scan and not a re-opened profile page. Do not hand-write framework state with " +
-                "`eval`: `fill` already writes through a React value tracker and rich-text editors. " +
+                "MULTI-STEP: a repeatable sequence belongs in a script (`.b4scratch/run.ps1` / `.sh`), " +
+                "run once with coding.shell — it can branch and retry, which a fixed command list " +
+                "cannot; the CLI's `batch` subcommand is deprecated. " +
+                "BULK COLLECTION / PUBLISHING recipes (ONE `crawl`/`swarm` call instead of one " +
+                "`eval` per page; `snapshot -v 0` → `fill` → `click` → read the permalink, never " +
+                "hand-written framework state) live in the resident quick reference — " +
+                "system.skillDoc(\"quickstart.md\"). " +
                 "Commands that finish quickly return their result directly; commands still " +
                 "running after ~30s return a '[job: <id>]' handle — poll with b4.status(id=...), " +
                 "wait with b4.wait(id=..., timeoutSeconds=...), or cancel with b4.kill(id=...). " +

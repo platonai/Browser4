@@ -1037,14 +1037,18 @@ browser.channel.ego-lite.post-launch.webrtc.policy=disable_non_proxied_udp
   **`browser4.agent.goal.maxSteps`** *(default: `12`)*,
   **`browser4.agent.goal.reassertEveryRounds`** *(default: `6`)* and
   **`browser4.agent.finish.planCheck`** *(default: `reject`)*
-  Every agent task — `agent run "<task>"`, a task submitted over MCP, an `-i` session —
-  runs under a **goal**: the instruction it was submitted with. The goal is engine state,
-  not part of the conversation, so it is re-rendered into **every** model request (the
+  Every agent task runs under a **goal** when it is unattended: `agent run "<task>"`,
+  a task submitted over MCP, or an `-i` session with piped stdin. The goal is the
+  instruction the task was submitted with, and it is engine state, not part of the
+  conversation, so it is re-rendered into **every** model request (the
   `## Goal (pinned by the engine …)` block at the tail). That is the point: a long run is
   compacted, repaired and nudged, and the original instruction is the first thing
   compaction removes, so a 40-round run used to be able to forget what it was asked to do.
-  The block also carries the plan the run committed to (`goal.plan`) and its progress, so
-  the target and the work stay in view together.
+  A watched run (`agent run -i` on a TTY) does **not** get a goal by default — the pinned
+  block would compete with the operator's next instruction — and must opt in with
+  `--goal` (or `command.run(goal = true)`). The block also carries the plan the run
+  committed to (`goal.plan`) and its progress, so the target and the work stay in view
+  together.
 
   The goal is **immutable from inside the run**: no tool the model can call changes it. A
   run that cannot meet it reports that (`problems` in `system.taskComplete`) or marks the
@@ -1058,8 +1062,10 @@ browser.channel.ego-lite.post-launch.webrtc.policy=disable_non_proxied_udp
   refused with `accepted=false` and the reason.
 
   `browser4.agent.goal.mode=off` restores the pre-goal-mode engine (no pinning, no plan
-  gate). `maxChars` bounds the goal text kept verbatim; `maxSteps` bounds the plan (a model
-  that writes 500 steps must not push real work out of the context window).
+  gate). `--goal` (CLI) / `command.run(goal = true)` (MCP/REST) makes a watched run opt in;
+  an unattended run is on by default and cannot opt out per task. `maxChars` bounds the
+  goal text kept verbatim; `maxSteps` bounds the plan (a model that writes 500 steps must
+  not push real work out of the context window).
   `reassertEveryRounds` adds an explicit "restate the goal, name your step" line every N
   rounds — a model stops acting on a paragraph it has read 30 times — and `0` disables it.
 
@@ -1194,7 +1200,12 @@ browser.channel.ego-lite.post-launch.webrtc.policy=disable_non_proxied_udp
   next task, and each outer round continues from the assistant tool-call messages plus
   their tool results instead of a bounded digest. Both keep the tool-call/tool-result pairs
   intact, which is what lets `ToolLoopCompressor` fold that history at round boundaries and
-  what stops the model from re-running a tool it already ran. `continuousMessages=false`
+  what stops the model from re-running a tool it already ran. The same carry also covers a
+  round that hit the per-round iteration cap: its messages (compaction included) go into the
+  next round with one short continue directive, so the multi-KB overflow digest no longer
+  accumulates in the session history. Only the newest copy of that directive is kept — it
+  describes "the results above", so earlier copies are stale — which keeps the cost of an
+  overflow constant however many rounds get cut. `continuousMessages=false`
   returns to the transcript-only continuation; `carryRoundMessages=false` returns each outer
   round to the digest + nudge form (the pre-2026-11-21 behaviour). Neither changes the
   per-task token budget or the model's output cap.
@@ -1403,7 +1414,7 @@ All are JVM system properties (set with `BROWSER4_SERVER_OPTS` or `-D…` when y
 | `browser4.agent.access.unattended` | unset (`full` + network) | Preset derived for a task with no TTY. `deny` removes workspace power entirely; explicit `--access` wins; the derivation is audited `ACCESS_APPROVED(source=default)`. Unknown value warns once and stays `full`. |
 | `browser4.agent.allowTaskWorkspaceWrites` | `true` | A run may also write other tasks' workspaces (`<app data>/agent/<yyyy>/<MM>/<dd>/<agent-uuid>/workspace[.<task-id>]`), inside the `taskWorkspaceWriteDays` window and at most 64 roots; `workspace.archive`, `<app data>/agent/skills` and isolated worktrees stay out, the preset still bounds it. The default costs attribution — `filesChanged` then means "written by this run", not "produced by it"; `false` restores the workspace-only boundary and that guarantee. |
 | `browser4.agent.taskWorkspaceWriteDays` | `7` | Day directories the task-workspace scan looks at, clamped to `1..400` (the root cap stays `TaskWorkspaces.MAX_ROOTS` = 64). |
-| `browser4.agent.goal.mode` | `pinned` | Pin the task's goal into every model request and gate the plan at finish. `off` restores the pre-goal-mode engine (no pinning, no plan gate). |
+| `browser4.agent.goal.mode` | `pinned` | Pin the task's goal into every model request and gate the plan at finish. Unattended runs (one-shot `agent run`, piped `-i`) are on by default; a watched TTY run opts in with `--goal` / `command.run(goal = true)`. `off` restores the pre-goal-mode engine (no pinning, no plan gate). |
 | `browser4.agent.goal.maxChars` | `800` | Goal text kept verbatim in the pinned block; longer instructions are truncated with a marker. |
 | `browser4.agent.goal.maxSteps` | `12` | Plan steps kept (`goal.plan`); bounds what the pinned block can spend on the plan. |
 | `browser4.agent.goal.reassertEveryRounds` | `6` | Rounds between two "restate the goal, name your step" reminders; `0` disables them. |

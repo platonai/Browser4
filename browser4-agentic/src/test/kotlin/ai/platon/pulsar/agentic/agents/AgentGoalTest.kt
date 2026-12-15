@@ -15,6 +15,17 @@ import org.junit.jupiter.api.Test
 class AgentGoalTest {
 
     @Test
+    @DisplayName("goal mode is the unattended default; a watched run must opt in")
+    fun goalModeGatesOnUnattendedOrAnExplicitRequest() {
+        assertTrue(GoalConfig.enabledFor(explicit = false, unattended = true), "unattended default")
+        assertTrue(GoalConfig.enabledFor(explicit = true, unattended = false), "explicit --goal")
+        assertFalse(
+            GoalConfig.enabledFor(explicit = false, unattended = false),
+            "a watched run without an explicit request must not pin a goal",
+        )
+    }
+
+    @Test
     @DisplayName("a one-shot task's goal is its instruction, verbatim and bounded")
     fun theInstructionIsTheGoal() {
         val goal = AgentGoal.fromInstruction("  extract the price of the product  ")

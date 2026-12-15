@@ -251,6 +251,7 @@ class CommandController(
         @RequestParam(name = "providerName", required = false) providerName: String? = null,
         @RequestParam(name = "modelName", required = false) modelName: String? = null,
         @RequestParam(name = "reasoningEffort", required = false) reasoningEffort: String? = null,
+        @RequestParam(name = "goal", required = false) goal: Boolean? = null,
     ): ResponseEntity<Any> {
         fun isAsync(): Boolean {
             val modeIsAsync = mode?.lowercase() == "async"
@@ -292,6 +293,7 @@ class CommandController(
                         commandExecutor.submitPlainCommand(
                             effectiveSessionId, plainCommand, workspace = taskWorkspace, intent = intent,
                             providerName = providerName, modelName = modelName, reasoningEffort = reasoningEffort,
+                            goal = goal,
                         )
                     )
                 )
@@ -300,6 +302,7 @@ class CommandController(
                 commandExecutor.executePlainCommand(
                     effectiveSessionId, plainCommand, workspace = taskWorkspace, intent = intent,
                     providerName = providerName, modelName = modelName, reasoningEffort = reasoningEffort,
+                    goal = goal,
                 )
             )
         }

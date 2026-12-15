@@ -22,6 +22,24 @@ class B4CliToolExecutorTest {
     private val shell = CodingAgentShell(Paths.get("."))
 
     @Test
+    @DisplayName("b4.run description stays inside the fixed-overhead budget")
+    fun runDescriptionStaysWithinTheBudget() {
+        // The description is part of the fixed per-request overhead
+        // (`bin/measure-prompt-tokens.ps1`). The bulk-collection / publishing / multi-step
+        // recipes live in the browsing role and the resident quickstart, so the
+        // description points at them instead of restating them: 3,919 chars before the
+        // 2026-12-15 dedup (3,255 after), and every request paid for the duplicate.
+        val description = executor.getToolSpecs()["run"]?.description ?: error("b4.run must be registered")
+
+        assertTrue(
+            description.length < 3_300,
+            "b4.run description budget is 3,300 chars, got ${description.length}",
+        )
+        assertTrue(description.contains("stdin"), "the stdin payload contract must stay: $description")
+        assertTrue(description.contains("system.skillDoc"), "the recipe pointer must stay: $description")
+    }
+
+    @Test
     fun `rejects agent run subcommand`() = runBlocking {
         val ex = assertThrows<IllegalArgumentException> {
             executor.callFunctionOn(
