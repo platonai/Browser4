@@ -1117,17 +1117,25 @@ browser.channel.ego-lite.post-launch.webrtc.policy=disable_non_proxied_udp
   nothing to remember. `agent run -i`'s `/new` starts a fresh context on purpose (a new
   session id ⇒ a new conversation).
 
-  **The session's memory survives a backend restart.** The conversation is written to
-  `agent-session-context.jsonl` (beside the task registry, one row per task start/end and
-  per steering line, the last row per session id winning), so the CLI keeps submitting to
-  the same `sessionId` and the next task re-reads what the session did instead of silently
-  starting from zero. Rows older than `contextTtlMinutes` are ignored — a `-s work` typed
-  again days later cannot resurrect an unrelated session — and `contextTtlMinutes=0` keeps
-  the conversation in memory only. The anonymous `DEFAULT` session (every session-less
-  `agent run` / MCP caller) is deliberately never persisted, so unrelated one-shot tasks
-  cannot inherit each other across restarts; an `agent run -i` started without `-s` derives
-  its own `interactive-<hash>` session id (printed in the banner) instead of joining that
-  pool.
+  **The session's log survives a backend restart — and so does the real conversation.** The
+  conversation is written to `agent-session-context.jsonl` (beside the task registry) as an
+  **entry log** rather than as whole-session snapshots: one row per task start, transcript
+  turn, real conversation message, compaction, branch summary and context edit. What the next
+  task inherits is a **projection** of those rows, rebuilt on every read, so a restart restores
+  the actual message list — assistant tool calls with their results included — and
+  `agent run --rewind <task-id>` keeps working, because the rewound position is a row and not
+  process memory. A compaction appends one `compaction` row that shadows the rows it replaced,
+  so a second compression never resurrects folded turns. One message is stored up to 20,000
+  characters (head + elision marker + tail) and a wholesale rewrite row above 1 MB is dropped,
+  which keeps a session's prompt bounded. A file written by an older build (whole-session
+  snapshot rows without a `kind`) is still read: such a row becomes the session's baseline.
+
+  Rows older than `contextTtlMinutes` are ignored — a `-s work` typed again days later cannot
+  resurrect an unrelated session — and `contextTtlMinutes=0` keeps the conversation in memory
+  only. The anonymous `DEFAULT` session (every session-less `agent run` / MCP caller) is
+  deliberately never persisted, so unrelated one-shot tasks cannot inherit each other across
+  restarts; an `agent run -i` started without `-s` derives its own `interactive-<hash>` session
+  id (printed in the banner) instead of joining that pool.
 
   A steering line that arrives after the task's last model round can no longer be delivered:
   it is reported (`⚠ steering not delivered — the task ended first`) and appended to the

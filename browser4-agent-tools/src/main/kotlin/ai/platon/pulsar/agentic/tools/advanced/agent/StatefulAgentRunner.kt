@@ -1748,9 +1748,9 @@ open class StatefulAgentRunner(
                     "(browser4.agent.session.contextEnabled=false)"
             )
             val checkpoint = conversation.rewindStartOf(targetId) ?: throw IllegalArgumentException(
-                "No conversation checkpoint for task '$targetId': this backend does not know it, or it " +
-                    "was created before the process restarted (rewind needs the live session; use " +
-                    "--resume <task-id> to start a new run from that task's workspace instead)"
+                "No conversation checkpoint for task '$targetId': this session does not know it — it may " +
+                    "have been compacted away, or the task ran in another session. Use --resume <task-id> " +
+                    "to start a new run from that task's workspace instead"
             )
             val current = conversation.messageHistory()
             val abandoned = if (current.size > checkpoint.size && current.take(checkpoint.size) == checkpoint) {

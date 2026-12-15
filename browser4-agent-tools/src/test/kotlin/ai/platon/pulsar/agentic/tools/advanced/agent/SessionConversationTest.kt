@@ -4,6 +4,9 @@ import ai.platon.pulsar.agentic.agents.AgentRunEvent
 import ai.platon.pulsar.agentic.model.AgentHistory
 import ai.platon.pulsar.agentic.model.AgentState
 import ai.platon.pulsar.common.ResourceStatus
+import dev.langchain4j.agent.tool.ToolExecutionRequest
+import dev.langchain4j.data.message.AiMessage
+import dev.langchain4j.data.message.ToolExecutionResultMessage
 import dev.langchain4j.data.message.UserMessage
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.DisplayName
@@ -346,6 +349,119 @@ class SessionConversationTest {
     }
 
     @Test
+    @DisplayName("the real conversation survives a restart, tool calls and their results included")
+    fun theConversationMessagesSurviveARestart(@TempDir dir: Path) {
+        val first = SessionConversation().apply {
+            attach(storeFor(dir))
+            beginTask("open the page", "task-1")
+            adoptConversationMessages(
+                listOf(
+                    UserMessage.from("open the page"),
+                    AiMessage.from(
+                        "calling",
+                        listOf(
+                            ToolExecutionRequest.builder()
+                                .id("call-1")
+                                .name("b4.open")
+                                .arguments("""{"url":"https://example.com"}""")
+                                .build()
+                        ),
+                    ),
+                    ToolExecutionResultMessage.from("call-1", "b4.open", "opened"),
+                )
+            )
+            endTask(status("open the page"))
+        }
+        assertTrue(first.hasConversationMessages())
+
+        // The restart: the next task must continue the REAL conversation, not a transcript.
+        val restarted = SessionConversation().apply { attach(storeFor(dir)) }
+
+        assertTrue(restarted.hasConversationMessages(), "a restored session continues its messages")
+        val history = restarted.messageHistory()
+        assertEquals(3, history.size)
+        assertEquals("open the page", (history[0] as UserMessage).singleText())
+        val assistant = history[1] as AiMessage
+        assertEquals("calling", assistant.text())
+        assertEquals("b4.open", assistant.toolExecutionRequests().single().name())
+        val result = history[2] as ToolExecutionResultMessage
+        assertEquals("call-1", result.id())
+        assertEquals("opened", result.text())
+    }
+
+    @Test
+    @DisplayName("a rewind is durable: the abandoned branch stays rewound after a restart")
+    fun aRewindSurvivesARestart(@TempDir dir: Path) {
+        val first = SessionConversation().apply {
+            attach(storeFor(dir))
+            beginTask("first task", "task-1")
+            adoptConversationMessages(listOf(UserMessage.from("first task"), AiMessage.from("done")))
+            beginTask("second task", "task-2")
+            adoptConversationMessages(
+                listOf(
+                    UserMessage.from("first task"),
+                    AiMessage.from("done"),
+                    UserMessage.from("second task"),
+                    AiMessage.from("trying the second task"),
+                )
+            )
+        }
+        val checkpoint = requireNotNull(first.rewindStartOf("task-2"))
+        assertEquals(2, checkpoint.size, "the checkpoint is the conversation before task-2")
+
+        val note = UserMessage.from("## Branch summary\n\nthe abandoned branch tried X")
+        first.replaceConversationMessages(checkpoint + note)
+
+        val restarted = SessionConversation().apply { attach(storeFor(dir)) }
+
+        assertEquals(checkpoint + note, restarted.messageHistory())
+        assertEquals(checkpoint, restarted.rewindStartOf("task-2"), "the rewound position survives too")
+    }
+
+    @Test
+    @DisplayName("an oversized conversation base is refused without truncating the session")
+    fun anOversizedRewriteKeepsTheConversation() {
+        val conversation = SessionConversation()
+        val base = listOf<UserMessage>(UserMessage.from("first task"))
+        conversation.adoptConversationMessages(base)
+
+        // 60 messages of 20,000 stored characters exceed the 1 MB rewrite bound.
+        val oversized = (1..60).map { UserMessage.from("$it " + "x".repeat(20_000)) }
+        conversation.replaceConversationMessages(oversized)
+
+        assertEquals(base, conversation.messageHistory(), "the previous base must survive a refused rewrite")
+    }
+
+    @Test
+    @DisplayName("reviving an expired session does not make it look newly active")
+    fun aRevivedSessionKeepsItsOldTimestamp(@TempDir dir: Path) {
+        val file = dir.resolve("agent-session-context.jsonl")
+        val savedAt = 1_000_000L
+        val store = requireNotNull(SessionConversationStore.open("work", 60, file))
+        store.append(
+            SessionLogRow(
+                sessionId = "work",
+                updatedAt = savedAt,
+                taskCount = 1,
+                turns = listOf(SessionTurn(SessionConversation.TASK, "#1 old task")),
+            )
+        )
+
+        // Attaching drops the expired rows but truncates the log with a row of the SAME age,
+        // so the console's history keeps the real age of the session ...
+        SessionConversation().apply { attach(store) }
+
+        val listed = AgentSessionIndex.list(
+            ttlMinutes = AgentSessionIndex.NO_TTL,
+            now = savedAt + 61 * 60_000L,
+            persistencePath = file,
+        )
+        assertEquals(listOf(savedAt), listed.map { it.updatedAt })
+        // ... and the expired conversation itself is not inherited.
+        assertTrue(listed.single().turns.isEmpty())
+    }
+
+    @Test
     @DisplayName("a compressed memory survives a restart")
     fun theCompressedMemorySurvivesARestart(@TempDir dir: Path) {
         SessionConversation().apply {
@@ -365,8 +481,8 @@ class SessionConversationTest {
     fun anExpiredConversationIsNotRestored(@TempDir dir: Path) {
         val store = storeFor(dir, ttlMinutes = 60)
         val savedAt = 1_000_000L
-        store.save(
-            SessionSnapshot(
+        store.append(
+            SessionLogRow(
                 sessionId = "work",
                 updatedAt = savedAt,
                 taskCount = 1,
@@ -386,8 +502,8 @@ class SessionConversationTest {
         val file = dir.resolve("agent-session-context.jsonl")
         val store = requireNotNull(SessionConversationStore.open("old", 720, file))
         val twoDaysAgo = System.currentTimeMillis() - 48 * 60 * 60_000L
-        store.save(
-            SessionSnapshot(
+        store.append(
+            SessionLogRow(
                 sessionId = "old",
                 updatedAt = twoDaysAgo,
                 taskCount = 1,
@@ -417,8 +533,8 @@ class SessionConversationTest {
     @DisplayName("a session restores only its own conversation")
     fun theStoreIsPerSessionId(@TempDir dir: Path) {
         val store = storeFor(dir, sessionKey = "work")
-        store.save(
-            SessionSnapshot(
+        store.append(
+            SessionLogRow(
                 sessionId = "work",
                 updatedAt = System.currentTimeMillis(),
                 taskCount = 1,

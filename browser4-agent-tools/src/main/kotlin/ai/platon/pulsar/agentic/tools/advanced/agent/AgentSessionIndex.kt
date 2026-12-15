@@ -14,8 +14,10 @@ import java.nio.file.Path
  * - the per-session conversation log (`agent-session-context.jsonl`,
  *   [SessionConversation]) — what the next task of that session actually inherits.
  *
- * This file exposes the second one without leaking the mutable conversation object: a
- * snapshot is folded to the newest row per session and returned as plain data.
+ * This file exposes the second one without leaking the mutable conversation object: the
+ * session's entry rows are folded into a [SessionProjection] and returned as plain data.
+ * The projection runs with `includeMessages = false` — the sidebar needs the transcript,
+ * not the decoded conversation.
  *
  * ## Why the TTL filter lives here
  *
@@ -67,19 +69,17 @@ object AgentSessionIndex {
         persistencePath: Path = SessionConversationStore.defaultPath(),
     ): List<AgentSessionContext> {
         val cutoff = if (ttlMinutes > 0) now - ttlMinutes * 60_000L else Long.MIN_VALUE
-        val newest = LinkedHashMap<String, SessionSnapshot>()
-        // The file is an append log: the LAST row per session id is the truth.
+        val sessions = LinkedHashMap<String, MutableList<SessionLogRow>>()
+        // The file is an append log of entries: the projection of a session's rows is the truth.
         for (row in SessionConversationStore.shared(persistencePath).readAll()) {
             if (row.sessionId.isBlank()) continue
-            if (row.updatedAt < cutoff) continue
-            val seen = newest[row.sessionId]
-            if (seen == null || row.updatedAt >= seen.updatedAt) {
-                newest[row.sessionId] = row
-            }
+            sessions.getOrPut(row.sessionId) { mutableListOf() } += row
         }
-        return newest.values
-            .sortedByDescending { it.updatedAt }
-            .map { it.toView() }
+        return sessions.mapNotNull { (sessionId, rows) ->
+            val updatedAt = rows.maxOf { it.updatedAt }
+            if (updatedAt < cutoff) return@mapNotNull null
+            SessionProjector.project(rows, includeMessages = false).toView(sessionId, updatedAt)
+        }.sortedByDescending { it.updatedAt }
     }
 
     /** One session's remembered conversation, or `null` when it is unknown or expired. */
@@ -98,7 +98,7 @@ object AgentSessionIndex {
     fun configuredTtlMinutes(raw: String? = System.getProperty(TTL_PROPERTY)): Long =
         raw?.trim()?.toLongOrNull() ?: DEFAULT_TTL_MINUTES
 
-    private fun SessionSnapshot.toView(): AgentSessionContext {
+    private fun SessionProjection.toView(sessionId: String, updatedAt: Long): AgentSessionContext {
         val all = turns.map { AgentSessionTurn(it.role, it.text) }
         val kept = if (all.size > MAX_TURNS) all.subList(all.size - MAX_TURNS, all.size) else all
         return AgentSessionContext(

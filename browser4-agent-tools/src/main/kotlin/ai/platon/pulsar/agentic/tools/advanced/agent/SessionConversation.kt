@@ -6,6 +6,7 @@ import ai.platon.pulsar.agentic.model.AgentHistory
 import ai.platon.pulsar.agentic.tools.advanced.common.JsonlPersistence
 import ai.platon.pulsar.common.ResourceStatus
 import ai.platon.pulsar.common.config.ImmutableConfig
+import ai.platon.pulsar.common.getLogger
 import ai.platon.pulsar.common.serialize.json.pulsarObjectMapper
 import dev.langchain4j.data.message.AiMessage
 import dev.langchain4j.data.message.ChatMessage
@@ -22,47 +23,6 @@ internal const val SESSION_BLOCK_MARKER = "## Session context"
 internal const val SESSION_MEMORY_MARKER = "### Session memory (compressed earlier context)"
 
 /**
- * One turn of a session's conversation, as the next task reads it.
- *
- * The session keeps the ACTUAL conversation of its earlier tasks instead of a
- * per-task summary: what the user asked (and every steering line typed into it), what
- * the model said, which tools it called and what they answered, and how each task
- * ended. That is what the next task receives, so it can pick up the work instead of
- * being told about it.
- *
- * @property role one of [SessionConversation.TASK] / [MODEL] / [TOOL] / [RESULT] /
- *   [USER] / [OUTCOME]
- * @property text the turn, already collapsed to one bounded line
- */
-internal data class SessionTurn(
-    val role: String,
-    val text: String,
-)
-
-/**
- * The persisted form of one session's conversation.
- *
- * One row is appended per task start/end and per steering line; [SessionConversationStore]
- * folds the file to the LAST row per [sessionId] on read, so the row set is a log
- * (cheap appends, no read-modify-write race) and the newest row is the truth.
- *
- * @property sessionId the transport session id this conversation belongs to
- * @property updatedAt epoch millis of the write, the TTL's clock
- * @property taskCount how many tasks this session already began (for turn numbering)
- * @property currentTaskStart index of the newest task's first turn in [turns]
- * @property compressed the model-written memory of the turns folded away so far
- * @property turns the remembered conversation turns, oldest first
- */
-internal data class SessionSnapshot(
-    val sessionId: String = "",
-    val updatedAt: Long = 0L,
-    val taskCount: Int = 0,
-    val currentTaskStart: Int = 0,
-    val compressed: String? = null,
-    val turns: List<SessionTurn> = emptyList(),
-)
-
-/**
  * The cross-task conversation of one agent session.
  *
  * ## What is inherited, and why it is the whole conversation
@@ -77,6 +37,16 @@ internal data class SessionSnapshot(
  * appends it to the next task's instruction, i.e. the next run really does inherit the
  * previous runs' context.
  *
+ * ## The log, not a snapshot (pi's session model)
+ *
+ * Everything this class remembers is an append-only log of [SessionLogRow] entries:
+ * one row per task start, transcript turn, real conversation message, compaction,
+ * branch summary and context edit. Nothing is a mutable list that has to be re-written
+ * as a whole. The context the next task inherits is a **projection** of that log
+ * ([SessionProjection]), which is what makes the session restart-safe: the real
+ * conversation (tool calls and their results included), the model-written memory and
+ * the rewind points can all be rebuilt from the file.
+ *
  * ## Compression (the "compression instruction")
  *
  * The transcript rides in every prompt of the next run, so it must stay bounded no
@@ -86,7 +56,7 @@ internal data class SessionSnapshot(
  * instruction that asks for a factual record of the transcript — what was asked, what
  * the tools returned, how each task ended. It states nothing about which goal is
  * current or what to prioritize: the meaning of the history is the model's to judge.
- * The result is stored as [compressed] and the folded turns are dropped;
+ * The result is appended as a `compaction` row that shadows the rows it replaced;
  * [adoptCompressed] keeps the newest task's turns raw.
  *
  * If the model call fails the runner sends the transcript uncompressed (bounded by the
@@ -104,14 +74,14 @@ internal data class SessionSnapshot(
  *
  * ## Durability
  *
- * The conversation is written to [SessionConversationStore] (one row per task
- * start/end and per steering line, last row per session wins, with a TTL), so a
+ * The log is written to [SessionConversationStore] (one row per entry, with a TTL), so a
  * backend restart no longer silently wipes the context of a live `agent run -i`
  * session: the CLI keeps submitting to the same session id, and the next task re-reads
- * what the session already did. Only named sessions are persisted — the backend's
- * anonymous DEFAULT pool stays in memory ([SessionConversationStore.open] has no
- * durable home for it), because unrelated session-less callers must not inherit each
- * other's context across restarts.
+ * what the session already did — including the real conversation, which is why a
+ * restarted session continues the message list instead of being told about it in a text
+ * block. Only named sessions are persisted; the backend's anonymous DEFAULT pool stays
+ * in memory ([SessionConversationStore.open] has no durable home for it), because
+ * unrelated session-less callers must not inherit each other's context across restarts.
  *
  * @param budgetChars hard cap on the rendered transcript, in characters (floored at
  *   [MIN_BUDGET_CHARS]); the runner compresses when it is crossed
@@ -122,51 +92,75 @@ internal class SessionConversation(
     budgetChars: Int = DEFAULT_CONTEXT_TOKENS * CHARS_PER_TOKEN,
     private val memoryChars: Int = DEFAULT_MEMORY_TOKENS * CHARS_PER_TOKEN,
 ) {
+    private val logger = getLogger(SessionConversation::class)
+
     private val budgetChars = budgetChars.coerceAtLeast(MIN_BUDGET_CHARS)
 
     /**
-     * The durable home of this session's conversation, or `null` to stay in memory.
+     * The durable home of this session's log, or `null` to stay in memory.
      *
-     * Attached once at construction ([SessionConversationStore.open]); every later
-     * change ([beginTask], [endTask], [noteUserInput], [clear]) is written through it.
+     * Attached once at construction ([SessionConversationStore.open]); every later entry
+     * ([beginTask], [noteEvent], [endTask], [noteUserInput], [clear], …) is written
+     * through it.
      */
     private var store: SessionConversationStore? = null
 
-    private val turns = mutableListOf<SessionTurn>()
+    /** The rows this session wrote in this process, oldest first — the log's live copy. */
+    private val entries = mutableListOf<SessionLogRow>()
+
+    /** The seq the next appended row takes; per session, monotonic. */
+    private var nextSeq = 1L
 
     /**
-     * The session's live message list (pi's continuous conversation), empty after a
-     * backend restart.
+     * The timestamp of the newest row, kept non-decreasing.
      *
-     * This is what the next task actually inherits when it exists: the runner hands it
-     * to the agent, which appends the new task to it, so the model sees the real prior
-     * messages (tool calls and their results included) instead of a text rendering.
-     * It is deliberately not persisted: a restored session falls back to the compacted
-     * `turns` transcript, which is what survives a restart.
+     * Rows are replayed in `(updatedAt, seq)` order, and `System.currentTimeMillis()` can
+     * step backwards (NTP, a restored VM). Pinning the clock to the newest row keeps the
+     * replay in write order, which is what the rewind markers and the compaction boundary
+     * are addressed by.
      */
-    private var conversationMessages: List<ChatMessage> = emptyList()
+    private var lastUpdatedAt = 0L
+
+    /** The projection of [entries], rebuilt on demand after any append. */
+    private var cachedProjection: SessionProjection? = null
 
     /**
-     * True once `agent run --rewind` replaced the conversation, even with an EMPTY list.
+     * Rewind points forgotten in this process ([removeRewindCheckpoint]).
      *
-     * Rewinding to the start of the first task legitimately yields "no messages"; the
-     * transcript fallback must not then re-inject what the user just rewound away from.
+     * The log is append-only, so forgetting cannot delete the row; the checkpoint is
+     * hidden for the rest of the process instead, which is the lifetime the in-memory
+     * checkpoints had before they became durable.
      */
-    private var rewoundConversation = false
+    private val forgottenRewindPoints = mutableSetOf<String>()
+
+    /** The current projection; always consistent with [entries]. */
+    private fun projection(): SessionProjection {
+        cachedProjection?.let { return it }
+        return SessionProjector.project(entries).also { cachedProjection = it }
+    }
 
     /** True when this session still carries the in-process conversation. */
-    fun hasConversationMessages(): Boolean = conversationMessages.isNotEmpty() || rewoundConversation
+    fun hasConversationMessages(): Boolean = projection().hasConversation
 
-    /** The in-process conversation the next task should continue. */
-    fun messageHistory(): List<ChatMessage> = conversationMessages
+    /** The conversation the next task should continue. */
+    fun messageHistory(): List<ChatMessage> = projection().messages
 
     /**
      * Adopt the conversation a run produced; `null`/empty leaves the previous one in
      * place (a run that produced nothing must not erase the session's memory).
+     *
+     * The produced list normally EXTENDS the projection (the agent continued it), so only
+     * the new suffix becomes `message` rows — that is what keeps the log linear. When the
+     * produced list does not extend it (an inner-loop compaction rewrote the base), one
+     * `rewrite` row records the new base instead.
      */
     fun adoptConversationMessages(messages: List<ChatMessage>?) {
-        if (!messages.isNullOrEmpty()) {
-            conversationMessages = messages
+        if (messages.isNullOrEmpty()) return
+        val current = projection().messages
+        if (messages.size >= current.size && messages.subList(0, current.size) == current) {
+            messages.drop(current.size).forEach { appendMessage(it) }
+        } else {
+            appendRewrite(messages)
         }
     }
 
@@ -174,35 +168,70 @@ internal class SessionConversation(
      * Replace the conversation unconditionally — the rewind path.
      *
      * An empty list is meaningful here ("back to before the first task"), which is why
-     * this is separate from [adoptConversationMessages].
+     * this is separate from [adoptConversationMessages]. The abandoned tail is recorded
+     * as a `context_edit` per message and the branch note as a `branch_summary`, so the
+     * rewind is durable: a restart projects the same rewound conversation.
      */
     fun replaceConversationMessages(messages: List<ChatMessage>) {
-        conversationMessages = messages
-        rewoundConversation = true
+        val projection = projection()
+        val current = projection.messages
+        var common = 0
+        while (common < current.size && common < messages.size && current[common] == messages[common]) {
+            common++
+        }
+        val extra = messages.drop(common)
+        val branchNote = extra.size == 1 && extra[0] is UserMessage
+        // The new base is recorded FIRST. A rewrite the log refuses (over its bound) must
+        // leave the conversation untouched — dropping the abandoned tail first would
+        // truncate the session without ever recording what replaced it.
+        if (extra.isNotEmpty() && !branchNote && !appendRewrite(messages)) return
+        current.indices.drop(common).forEach { index ->
+            append(
+                SessionLogRow(
+                    kind = SessionLogKind.CONTEXT_EDIT,
+                    targetSeq = projection.messageSeqs[index],
+                    omit = true,
+                )
+            )
+        }
+        if (branchNote) {
+            append(
+                SessionLogRow(
+                    kind = SessionLogKind.BRANCH_SUMMARY,
+                    summary = (extra[0] as UserMessage).singleText() ?: "",
+                    fromSeq = projection.messageSeqs.getOrNull(common - 1),
+                )
+            )
+        }
     }
 
     /**
-     * Conversation checkpoints of this session, keyed by the task they started.
+     * The conversation as it was when [taskId] began, or `null` when the session does not
+     * know that task — the rewind point `agent run --rewind <task-id>` restores.
      *
-     * A checkpoint is the session's message list exactly as it was when that task
-     * began, which is what `agent run --rewind <task-id>` restores — pi's
-     * `navigateTree`: the user goes back to an earlier point of the session and
-     * continues from there, instead of starting a new session or re-running the
-     * aborted branch. In-memory only (like [conversationMessages]): after a backend
-     * restart the checkpoints are gone and rewind fails loudly.
+     * A checkpoint is the session's message list exactly as it was when that task began
+     * (pi's `navigateTree`): the user goes back to an earlier point of the session and
+     * continues from there, instead of starting a new session or re-running the aborted
+     * branch. Because the checkpoint is a position in the log (the seq of the last message
+     * before that task's `task_start`), it survives a backend restart.
      *
      * Bounded to [MAX_REWIND_CHECKPOINTS]; the oldest checkpoint is dropped first.
      */
-    private val rewindCheckpoints = LinkedHashMap<String, List<ChatMessage>>()
+    fun rewindStartOf(taskId: String): List<ChatMessage>? {
+        if (taskId in forgottenRewindPoints) return null
+        return projection().rewindStartOf(taskId)
+    }
 
-    /** The conversation as it was when [taskId] began, or `null` when unknown. */
-    fun rewindStartOf(taskId: String): List<ChatMessage>? = rewindCheckpoints[taskId]
+    /** Forget the checkpoint of [taskId] for the rest of this process — for diagnostics and tests. */
+    fun removeRewindCheckpoint(taskId: String): List<ChatMessage>? {
+        val checkpoint = rewindStartOf(taskId) ?: return null
+        forgottenRewindPoints += taskId
+        return checkpoint
+    }
 
-    /** Take (and clear) the checkpoint of [taskId] — for diagnostics and tests. */
-    fun removeRewindCheckpoint(taskId: String): List<ChatMessage>? = rewindCheckpoints.remove(taskId)
-
-    /** How many rewind checkpoints this session currently holds. */
-    val rewindCheckpointCount: Int get() = rewindCheckpoints.size
+    /** How many rewind checkpoints this session currently offers. */
+    val rewindCheckpointCount: Int
+        get() = projection().rewindPoints.keys.count { it !in forgottenRewindPoints }
 
     /**
      * The branch-summary instruction for `agent run --rewind <task-id>`.
@@ -256,98 +285,153 @@ internal class SessionConversation(
         if (text.isEmpty()) null else "[$role] ${text.take(SUMMARY_MESSAGE_CHARS)}"
     }.joinToString("\n")
 
-    /** How many tasks this session has begun (turn labels are `#1`, `#2`, …). */
-    private var taskCount = 0
-
-    /**
-     * Index of the first turn of the newest task.
-     *
-     * [compressionInput] folds everything before it and [adoptCompressed] keeps the
-     * whole newest task raw — the fold must never cut away the task the next
-     * instruction refers to.
-     */
-    private var currentTaskStart = 0
-
-    /** The model-written memory of the turns folded away so far, or `null`. */
-    var compressed: String? = null
-        private set
-
     /** The remembered turns, oldest first — for tests and diagnostics. */
-    fun snapshot(): List<SessionTurn> = turns.toList()
+    fun snapshot(): List<SessionTurn> = projection().turns
 
     /** Number of remembered turns. */
-    val size: Int get() = turns.size
+    val size: Int get() = projection().turns.size
 
     /** How many tasks this conversation remembers having begun. */
-    val tasks: Int get() = taskCount
+    val tasks: Int get() = projection().taskCount
 
+    /** The model-written memory of the turns folded away so far, or `null`. */
+    val compressed: String? get() = projection().compressed
+
+    /**
+     * Truncate the session: every row this conversation wrote before now stops counting.
+     *
+     * A cleared session neither restores nor renders; an empty baseline row is what makes
+     * that durable, because the projection starts from the newest baseline.
+     */
     fun clear() {
-        turns.clear()
-        compressed = null
-        taskCount = 0
-        currentTaskStart = 0
-        conversationMessages = emptyList()
-        rewoundConversation = false
-        rewindCheckpoints.clear()
-        persist()
+        append(SessionLogRow(kind = SessionLogKind.LEGACY_SNAPSHOT))
+        forgottenRewindPoints.clear()
     }
 
     /**
      * Attach the durable store and adopt what it remembers for this session.
      *
-     * Called once, right after construction ([SessionConversationStore.open]); the
-     * restored rows are the ones this session id wrote before a backend restart.
-     * Expired rows never reach this point ([SessionConversationStore.restore] drops
-     * them), so a stale session id cannot resurrect an unrelated session's work.
+     * Called once, right after construction ([SessionConversationStore.open]); the rows
+     * read here are the ones this session id wrote before a backend restart. Expired rows
+     * never reach the projection ([SessionConversationStore.restore] drops them), and an
+     * expired session is truncated on attach so a reused id cannot resurrect it later.
      */
     internal fun attach(store: SessionConversationStore) {
         this.store = store
-        val restored = store.restore() ?: return
-        compressed = restored.compressed
-        taskCount = restored.taskCount
-        currentTaskStart = restored.currentTaskStart.coerceIn(0, restored.turns.size)
-        turns += restored.turns
+        val rows = store.rows()
+        store.compactIfNeeded()
+        val expired = rows.isNotEmpty() &&
+            System.currentTimeMillis() - rows.maxOf { it.updatedAt } > store.ttlMillis
+
+        entries.clear()
+        cachedProjection = null
+        forgottenRewindPoints.clear()
+        nextSeq = (rows.maxOfOrNull { it.seq } ?: 0L) + 1
+        lastUpdatedAt = rows.maxOfOrNull { it.updatedAt } ?: 0L
+        if (!expired && rows.isNotEmpty()) {
+            entries += rows
+        }
+        if (expired) {
+            // A reused session id must not resurrect a dead session: truncate the log the
+            // same way `clear()` does, so no later restart can fold the expired rows back in.
+            // The row keeps the old timestamp — reviving a session must not make a week-old
+            // conversation look like the newest activity in the console sidebar.
+            append(SessionLogRow(kind = SessionLogKind.LEGACY_SNAPSHOT), updatedAt = lastUpdatedAt)
+        }
     }
 
-    /** Write the current state through the store; a no-op without one. */
-    private fun persist() {
-        val store = store ?: return
-        store.save(snapshotOf(store.sessionId))
+    /**
+     * Append one entry to the in-process log and, when attached, to the durable one.
+     *
+     * @param updatedAt the write time; it is never allowed below the newest row, so the
+     *   log's replay order stays the append order
+     */
+    private fun append(row: SessionLogRow, updatedAt: Long = System.currentTimeMillis()): SessionLogRow {
+        val stamp = maxOf(updatedAt, lastUpdatedAt)
+        lastUpdatedAt = stamp
+        val stamped = row.copy(
+            sessionId = store?.sessionId ?: row.sessionId,
+            updatedAt = stamp,
+            seq = nextSeq++,
+        )
+        entries += stamped
+        cachedProjection = null
+        store?.append(stamped)
+        return stamped
     }
 
-    private fun snapshotOf(sessionId: String) = SessionSnapshot(
-        sessionId = sessionId,
-        updatedAt = System.currentTimeMillis(),
-        taskCount = taskCount,
-        currentTaskStart = currentTaskStart,
-        compressed = compressed,
-        turns = turns.toList(),
-    )
+    /** One transcript line. */
+    private fun turn(role: String, text: String) =
+        SessionLogRow(kind = SessionLogKind.TURN, role = role, text = text)
+
+    /** One real conversation message. */
+    private fun appendMessage(message: ChatMessage) {
+        val stored = SessionLogCodec.encode(message)
+        if (stored == null) {
+            logger.debug(
+                "Session conversation: not persisting an unsupported message type {}",
+                message.javaClass.simpleName,
+            )
+            return
+        }
+        append(SessionLogRow(kind = SessionLogKind.MESSAGE, messages = listOf(stored)))
+    }
+
+    /**
+     * Record the whole message list as the new base.
+     *
+     * @return false when the list is too large to be worth resending
+     *   ([SessionLogCodec.REWRITE_MAX_CHARS]) and nothing was written, so the caller can
+     *   keep the previous base instead of leaving the session half-updated.
+     */
+    private fun appendRewrite(messages: List<ChatMessage>): Boolean {
+        val stored = messages.mapNotNull { message ->
+            SessionLogCodec.encode(message).also { stored ->
+                if (stored == null) {
+                    logger.warn(
+                        "Session conversation: dropping an unsupported {} message from the conversation base",
+                        message.javaClass.simpleName,
+                    )
+                }
+            }
+        }
+        val chars = stored.sumOf { message ->
+            (message.text?.length ?: 0) + message.toolCalls.sumOf { it.arguments.length }
+        }
+        if (chars > SessionLogCodec.REWRITE_MAX_CHARS) {
+            logger.warn(
+                "Session conversation: the produced conversation is {} chars, over the {} char rewrite bound — " +
+                    "keeping the previous base and the transcript instead",
+                chars, SessionLogCodec.REWRITE_MAX_CHARS,
+            )
+            return false
+        }
+        append(SessionLogRow(kind = SessionLogKind.REWRITE, messages = stored))
+        return true
+    }
 
     /**
      * Start a task: label it and make everything before it foldable.
      *
      * The instruction is the user's own text (never the `## Session context` block the
-     * runner appends), so the transcript carries what was actually asked.
+     * runner appends), so the transcript carries what was actually asked. The row also
+     * opens the rewind point for [taskId]: the projection records where the conversation
+     * stood when the task began.
      */
     fun beginTask(instruction: String, taskId: String? = null) {
-        // Checkpoint the conversation as it is BEFORE this task: `agent run --rewind
-        // <taskId>` restores exactly this state and continues from there (pi's
-        // navigateTree). Bounded, oldest first; the in-memory list is the only copy.
-        if (!taskId.isNullOrBlank()) {
-            rewindCheckpoints[taskId] = conversationMessages
-            while (rewindCheckpoints.size > MAX_REWIND_CHECKPOINTS) {
-                rewindCheckpoints.remove(rewindCheckpoints.keys.first())
-            }
-        }
-        currentTaskStart = turns.size
-        taskCount++
+        val index = projection().taskCount + 1
         // Same redaction and line-collapsing as the live event log: this text is
         // persisted and re-sent to the model, so a credential that reaches a tool
         // argument must not survive in it.
         val text = AgentTaskEventSanitizer.preview(instruction, INSTRUCTION_CHARS) ?: "(no instruction)"
-        turns += SessionTurn(TASK, "#$taskCount $text")
-        persist()
+        append(
+            SessionLogRow(
+                kind = SessionLogKind.TASK_START,
+                taskId = taskId?.takeIf { it.isNotBlank() },
+                taskIndex = index,
+                text = "#$index $text",
+            )
+        )
     }
 
     /**
@@ -363,12 +447,12 @@ internal class SessionConversation(
     fun noteEvent(event: AgentRunEvent) {
         when (event.type) {
             AgentRunEvent.MODEL_TEXT -> AgentTaskEventSanitizer.preview(event.text, MODEL_CHARS)
-                ?.let { turns += SessionTurn(MODEL, it) }
+                ?.let { append(turn(MODEL, it)) }
 
             AgentRunEvent.TOOL_CALL -> {
                 val tool = event.tool?.takeIf { it.isNotBlank() } ?: "tool"
                 val arguments = AgentTaskEventSanitizer.arguments(event.tool, event.arguments) ?: "{}"
-                turns += SessionTurn(TOOL, "$tool(${arguments.take(ARGS_CHARS)})")
+                append(turn(TOOL, "$tool(${arguments.take(ARGS_CHARS)})"))
             }
 
             AgentRunEvent.TOOL_RESULT -> {
@@ -379,11 +463,11 @@ internal class SessionConversation(
                     else -> detail ?: "ok"
                 }
                 val duration = event.durationMs?.takeIf { it >= 1_000 }?.let { " in ${formatElapsed(it)}" }.orEmpty()
-                turns += SessionTurn(RESULT, "$tool: $outcome$duration")
+                append(turn(RESULT, "$tool: $outcome$duration"))
             }
 
             AgentRunEvent.STEER -> AgentTaskEventSanitizer.preview(event.text, STEER_CHARS)
-                ?.let { turns += SessionTurn(USER, "steering: $it") }
+                ?.let { append(turn(USER, "steering: $it")) }
         }
     }
 
@@ -399,13 +483,10 @@ internal class SessionConversation(
      *   point); the transcript names it so the next task can tell them apart
      */
     fun noteUserInput(messages: List<String>, kind: String = "steering") {
-        var changed = false
         messages.forEach { message ->
             val text = AgentTaskEventSanitizer.preview(message, STEER_CHARS) ?: return@forEach
-            turns += SessionTurn(USER, "$kind (not delivered — the task ended first): $text")
-            changed = true
+            append(turn(USER, "$kind (not delivered — the task ended first): $text"))
         }
-        if (changed) persist()
     }
 
     /**
@@ -417,8 +498,7 @@ internal class SessionConversation(
      * workspace, so a bare relative name would point at an empty directory.
      */
     fun endTask(status: AgentTaskStatus) {
-        turns += SessionTurn(OUTCOME, describeOutcome(status))
-        persist()
+        append(turn(OUTCOME, describeOutcome(status)))
     }
 
     private fun describeOutcome(status: AgentTaskStatus): String {
@@ -502,19 +582,29 @@ internal class SessionConversation(
     """.trimIndent()
 
     /**
-     * Replace the folded turns with [memory].
+     * Replace the folded rows with [memory].
      *
      * The newest task's turns are kept raw: they are what the next instruction most
      * likely refers to. When the session has only one task (nothing began after it),
-     * everything is foldable and only the memory remains.
+     * everything is foldable and only the memory remains. The `compaction` row records
+     * the boundary (the seq of the first kept turn), so the projection folds exactly the
+     * same region on every later read and after a restart.
      */
     fun adoptCompressed(memory: String) {
-        val kept = if (currentTaskStart in 1 until turns.size) turns.drop(currentTaskStart) else emptyList()
-        compressed = memory.trim().takeIf { it.isNotBlank() }
-        turns.clear()
-        turns += kept
-        currentTaskStart = 0
-        persist()
+        val projection = projection()
+        val firstKeptSeq = if (projection.currentTaskStart in 1 until projection.turns.size) {
+            projection.turnSeqs[projection.currentTaskStart]
+        } else {
+            SessionProjector.SHADOW_ALL
+        }
+        append(
+            SessionLogRow(
+                kind = SessionLogKind.COMPACTION,
+                summary = memory.trim().takeIf { it.isNotBlank() },
+                firstKeptSeq = firstKeptSeq,
+                taskCount = projection.taskCount,
+            )
+        )
     }
 
     /**
@@ -522,12 +612,14 @@ internal class SessionConversation(
      * session has nothing to remember yet.
      */
     fun renderForPrompt(): String {
+        val turns = projection().turns
+        val compressed = compressed
         if (turns.isEmpty() && compressed.isNullOrBlank()) return ""
         return buildString {
             appendLine(SESSION_BLOCK_MARKER)
             appendLine()
             appendLine(
-                "This session already ran $taskCount task(s). The transcript below is the actual " +
+                "This session already ran ${tasks} task(s). The transcript below is the actual " +
                     "conversation of those tasks: what was asked, the agent's messages, the tool calls " +
                     "with their results, the steering lines typed into them, and how each task ended."
             )
@@ -548,13 +640,19 @@ internal class SessionConversation(
 
     /** The turns that a compression would fold (everything before the newest task). */
     private fun renderFoldable(): String {
-        val foldable = if (currentTaskStart in 1..turns.size) turns.take(currentTaskStart) else turns.toList()
+        val projection = projection()
+        val turns = projection.turns
+        val foldable = if (projection.currentTaskStart in 1..turns.size) {
+            turns.take(projection.currentTaskStart)
+        } else {
+            turns
+        }
         return renderTurns(foldable)
     }
 
     private fun renderTranscript(): String = buildString {
         compressed?.takeIf { it.isNotBlank() }?.let { appendLine(it); appendLine() }
-        append(renderTurns(turns))
+        append(renderTurns(projection().turns))
     }
 
     private fun renderTurns(items: List<SessionTurn>): String = items.joinToString("\n") { turn ->
@@ -635,10 +733,8 @@ internal class SessionConversation(
         /**
          * How many rewind checkpoints a session keeps (oldest dropped first).
          *
-         * Each checkpoint is a reference to that task's starting message list, not a
-         * copy, so the cost is a map entry plus whatever lists the session already
-         * holds. A handful is enough to go back a few tasks; an unbounded map would keep
-         * every intermediate conversation alive for the whole session.
+         * A handful is enough to go back a few tasks; an unbounded set would keep every
+         * intermediate point of a long session addressable for no benefit.
          */
         const val MAX_REWIND_CHECKPOINTS = 8
 
@@ -739,77 +835,77 @@ internal fun stripSessionBlockFromHistory(history: AgentHistory?) {
 }
 
 /**
- * Durable home of one session's conversation, so a backend restart no longer wipes
- * the context of a live session.
+ * Durable home of one session's log, so a backend restart no longer wipes the context of
+ * a live session.
  *
- * ## Why a file
+ * ## Why a file, why an entry log
  *
- * The conversation used to live only in the runner's memory. The CLI keeps submitting
- * to the same session id after a restart, so the second task of an `agent run -i`
- * session silently started from zero while the user believed the session remembered.
- * Rows are written to the same `agent` data directory as the task registry and are
- * bounded before they are stored (the transcript itself is compressed by the model
- * when it grows), so a row stays in the tens of KB at worst.
+ * The conversation used to live only in the runner's memory, and then as one full
+ * session snapshot per task start/end. A snapshot row has to be rewritten as a whole
+ * (so it grows quadratically with the conversation and cannot replay a compaction), and
+ * it could not carry the real messages. This store keeps the **entry log** instead: one
+ * row per [SessionLogRow], appended, folded through [SessionProjection]. Rows are written
+ * to the same `agent` data directory as the task registry, and every row is bounded
+ * before it is stored, so the file stays proportional to the conversation.
  *
  * ## Expiry and compaction
  *
- * [restore] drops rows older than the configured TTL, so a reused session id cannot
- * resurrect a dead session. Once the file crosses [COMPACTION_SIZE_THRESHOLD_BYTES] a
- * restore folds it to one row per session id — the newest row of every session, whatever
- * its age (the same maintenance idea as the task registry's compaction). Folding never
- * ages a session out: the sidebar lists this log as history, and only [restore]'s window
- * decides what a next task inherits.
+ * [restore] drops a session whose newest row is older than the configured TTL, so a
+ * reused session id cannot resurrect a dead session. Once the file crosses
+ * [COMPACTION_SIZE_THRESHOLD_BYTES] a restore folds it per session
+ * ([SessionProjector.fold]): the rows a compaction shadowed are dropped and the newest
+ * baseline is kept. Folding never ages a session out — the sidebar lists this log as
+ * history, and only [restore]'s window decides what a next task inherits.
  */
 internal class SessionConversationStore(
     val sessionId: String,
-    private val persistence: JsonlPersistence<SessionSnapshot>,
+    private val persistence: JsonlPersistence<SessionLogRow>,
     private val ttlMinutes: Long,
 ) {
-    private val ttlMillis: Long get() = ttlMinutes * 60_000L
+    /** The TTL window in millis; `SessionConversation.attach` needs it to detect expiry. */
+    internal val ttlMillis: Long get() = ttlMinutes * 60_000L
+
+    /** Every row of this session, in append order. */
+    fun rows(): List<SessionLogRow> = persistence.readAll().filter { it.sessionId == sessionId }
 
     /**
-     * The newest non-expired snapshot for [sessionId], or `null`.
+     * The projection of this session's rows, or `null` when there is nothing (or nothing
+     * recent enough) to restore.
      *
-     * Never throws to the caller: a corrupt row is skipped by [JsonlPersistence] and
-     * an unreadable file means "nothing to restore", so the conversation starts empty
+     * Never throws to the caller: a corrupt row is skipped by [JsonlPersistence] and an
+     * unreadable file means "nothing to restore", so the conversation starts empty
      * instead of failing the run.
      */
-    fun restore(now: Long = System.currentTimeMillis()): SessionSnapshot? {
-        var latest: SessionSnapshot? = null
-        for (row in persistence.readAll()) {
-            if (row.sessionId != sessionId) continue
-            if (now - row.updatedAt > ttlMillis) continue
-            latest = row
-        }
+    fun restore(now: Long = System.currentTimeMillis()): SessionProjection? {
+        val rows = rows()
         compactIfNeeded()
-        return latest
+        if (rows.isEmpty()) return null
+        if (now - rows.maxOf { it.updatedAt } > ttlMillis) return null
+        return SessionProjector.project(rows)
     }
 
-    /** Append the current state; appends are serialized by [JsonlPersistence]. */
-    fun save(snapshot: SessionSnapshot) {
-        persistence.append(snapshot)
+    /** Append one entry; appends are serialized by [JsonlPersistence]. */
+    fun append(row: SessionLogRow) {
+        persistence.append(row)
     }
 
     /**
-     * Fold the log to one row per session id when it grew too big.
+     * Fold the log per session when it grew too big.
      *
-     * Folding keeps the **newest row of every session**, whatever its age: the log is the
-     * history the console's sidebar lists, and history is not aged out — the TTL only
-     * decides what the *next task* inherits ([restore]). Dropping expired sessions here
-     * made old conversations disappear from the sidebar the moment the file was folded.
+     * Every session keeps the rows its newest compaction did not shadow
+     * ([SessionProjector.fold]), so the file shrinks without changing what any session
+     * projects. Folding keeps every session, whatever its age: the log is the history the
+     * console's sidebar lists, and history is not aged out — the TTL only decides what
+     * the *next task* inherits ([restore]).
      *
-     * Runs inside the persistence's own lock ([JsonlPersistence.rewrite] with a
-     * supplier), so a row appended by a peer session is re-read and kept instead of
-     * vanishing between the scan and the replacement.
+     * Runs inside the persistence's own lock ([JsonlPersistence.rewrite] with a supplier),
+     * so a row appended by a peer session is re-read and kept instead of vanishing between
+     * the scan and the replacement.
      */
-    private fun compactIfNeeded() {
+    internal fun compactIfNeeded() {
         if (persistence.sizeInBytes() <= COMPACTION_SIZE_THRESHOLD_BYTES) return
         persistence.rewrite {
-            val folded = LinkedHashMap<String, SessionSnapshot>()
-            persistence.readAll().forEach { row ->
-                folded[row.sessionId] = row
-            }
-            folded.values
+            persistence.readAll().groupBy { it.sessionId }.values.flatMap { SessionProjector.fold(it) }
         }
     }
 
@@ -817,18 +913,18 @@ internal class SessionConversationStore(
         /** Above this size a restore folds the file (see [compactIfNeeded]). */
         const val COMPACTION_SIZE_THRESHOLD_BYTES = 4L * 1024 * 1024
 
-        private val sharedPersistences = ConcurrentHashMap<Path, JsonlPersistence<SessionSnapshot>>()
+        private val sharedPersistences = ConcurrentHashMap<Path, JsonlPersistence<SessionLogRow>>()
 
         /** `agent-session-context.jsonl`, beside the task registry. */
         fun defaultPath(): Path = StatefulAgentRunner.agentPersistencePath()
             .resolveSibling("agent-session-context.jsonl")
 
         /** The one persistence instance per file in this process. */
-        fun shared(persistencePath: Path = defaultPath()): JsonlPersistence<SessionSnapshot> =
+        fun shared(persistencePath: Path = defaultPath()): JsonlPersistence<SessionLogRow> =
             sharedPersistences.computeIfAbsent(persistencePath) { path ->
                 JsonlPersistence(
                     file = path,
-                    clazz = SessionSnapshot::class,
+                    clazz = SessionLogRow::class,
                     objectMapper = pulsarObjectMapper(),
                 )
             }
