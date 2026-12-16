@@ -2,6 +2,7 @@ package ai.platon.pulsar.agentic.inference.chat
 
 import dev.langchain4j.data.message.ChatMessage
 import dev.langchain4j.data.message.ToolExecutionResultMessage
+import dev.langchain4j.data.message.UserMessage
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
@@ -235,5 +236,45 @@ class PageViewDeduperTest {
 
         assertTrue(resolution is CompactionLedger.Resolution.Live, "a folded form is still live: $resolution")
         assertEquals(1, (resolution as CompactionLedger.Resolution.Live).messageIndex)
+    }
+
+    @Test
+    @DisplayName("dedup state survives the per-round rebuild: a page re-viewed in a later round folds")
+    fun dedupStateSurvivesAcrossRounds() {
+        // One instance per RUN: the CLI engine keeps it across its outer rounds, which
+        // is what makes "the same page never enters twice" hold beyond one round.
+        val deduper = PageViewDeduper()
+        val round1 = mutableListOf<ChatMessage>()
+        append(round1, deduper.decorate(result(home), round1))
+
+        // A later round is a fresh request list: the durable conversation plus a
+        // request-only tail (goal/scratchpad) that never becomes durable.
+        val round2 = round1.toMutableList()
+        round2 += UserMessage.from("goal: finish the task")
+        val second = deduper.decorate(result(homeOtherBox), round2)
+
+        assertTrue(
+            second.text().contains(PageViewDeduper.DUPLICATE_MARKER),
+            "a page viewed in an earlier round must fold instead of re-entering in full: ${second.text()}",
+        )
+    }
+
+    @Test
+    @DisplayName("a changed view is diffed even when the new round repeats the recorded position")
+    fun diffAcrossRoundsIgnoresStalePosition() {
+        val deduper = PageViewDeduper()
+        val prefix: List<ChatMessage> = (1..5).map { UserMessage.from("m$it") }
+        val round1 = prefix.toMutableList()
+        append(round1, deduper.decorate(result(home), round1)) // recorded at index 5
+
+        // The next round happens to append at the same index — the recorded index is
+        // a position in the round that recorded it, not the identity of the message.
+        val round2 = prefix.toMutableList()
+        val second = deduper.decorate(result(homeWithPricing), round2)
+
+        assertTrue(
+            second.text().contains(PageViewDeduper.DIFF_MARKER),
+            "the previous view's TEXT is what a diff needs; a coinciding index must not skip it: ${second.text()}",
+        )
     }
 }

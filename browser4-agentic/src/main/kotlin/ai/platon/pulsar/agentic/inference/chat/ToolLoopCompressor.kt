@@ -67,8 +67,14 @@ class ToolLoopCompressor(
     val maxResultTokens: Long = 0,
     /** Tool-result names exempt from pruning and the result-token budget. */
     val protectedToolNames: Set<String> = emptySet(),
-    /** Traceability ledger; when null no audit trail is recorded. */
-    private val ledger: CompactionLedger? = null,
+    /**
+     * Traceability ledger; when null no audit trail is recorded.
+     *
+     * Reassignable: the CLI engine keeps ONE compressor across the outer rounds of a
+     * run (so [measuredContext] survives the per-round tool-loop rebuild) while the
+     * ledger is per round, because its entries are positions in one message list.
+     */
+    var ledger: CompactionLedger? = null,
     /** Reject a summary that is not smaller than the content it shadows. */
     val requireShrink: Boolean = true,
     /** Extra summarization attempts after a blank / shrink / structure failure. */
@@ -81,7 +87,9 @@ class ToolLoopCompressor(
     private val logger = getLogger(ToolLoopCompressor::class.java)
 
     /**
-     * The size the provider itself reported for the last request into THIS loop.
+     * The size the provider itself reported for the last request into the run this
+     * compressor serves (the CLI engine keeps one instance across its outer rounds,
+     * so a measurement taken in round N still anchors round N+1).
      *
      * Char heuristics under-count CJK and tool JSON by 2-4x, so a pressure decision
      * made only on estimates either compacts too late (a real overflow) or too early

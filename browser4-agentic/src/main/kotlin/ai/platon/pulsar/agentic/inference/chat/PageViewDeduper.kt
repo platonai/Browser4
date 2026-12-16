@@ -23,7 +23,10 @@ import java.security.MessageDigest
  *
  * All rewriting happens at **append time**, before the message is ever sent:
  * already-sent history keeps its shape, so the conversation only ever grows.
- * Not thread-safe — one instance per [AgentToolCallLoop].
+ * Not thread-safe. The CLI engine keeps ONE instance across the outer rounds of a
+ * run — the fingerprints and the last-view text are what must survive the
+ * per-round tool-loop rebuild — and calls [reset] whenever compression rewrites
+ * the message list, because the recorded indices are positions in that list.
  *
  * @param enabled           master switch.
  * @param diffEnabled       emit diffs for changed views (else full text).
@@ -52,7 +55,14 @@ class PageViewDeduper(
     val duplicateFoldEnabled: Boolean = true,
     val viewToolNames: Set<String> = DEFAULT_VIEW_TOOL_NAMES,
     val stripPatterns: List<Regex> = DEFAULT_STRIP_PATTERNS,
-    private val ledger: CompactionLedger? = null,
+    /**
+     * Optional compaction ledger recording every fold so references stay resolvable
+     * after compression (see CompactionLedger / compaction-traceability-design.md).
+     *
+     * Reassignable because the CLI engine keeps ONE deduper across its outer rounds
+     * while the ledger is per round (its entries are positions in one message list).
+     */
+    var ledger: CompactionLedger? = null,
 ) {
     private val logger = getLogger(PageViewDeduper::class)
 
@@ -105,11 +115,14 @@ class PageViewDeduper(
 
         // View diffing: new content of a view tool, compared against the most
         // recent distinct view of the SAME tool (full text kept, so diffs
-        // chain against snapshots, not against earlier diff forms).
+        // chain against snapshots, not against earlier diff forms). No index
+        // guard here: the recorded index is a position in the round that
+        // recorded it, and a later round may legitimately reuse the same
+        // position — the previous view's TEXT is what the diff needs.
         var decorated = result
         if (isView && diffEnabled) {
             val prev = lastViewByTool[tool]
-            if (prev != null && prev.index != newIndex) {
+            if (prev != null) {
                 buildDiff(prev.normalizedText, normalize(text))?.let { diff ->
                     ledger?.recordFolded(result.id(), prev.index, newIndex)
                     decorated = diffMessage(result, prev.index, prev.fingerprint, diff)

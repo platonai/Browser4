@@ -675,6 +675,95 @@ internal fun cliRoundToolDigest(records: List<RoundToolRecord>): String? {
     return "This round executed ${records.size} tool(s): $digest"
 }
 
+/**
+ * Fold one outer round's conversation back into the run's durable message list.
+ *
+ * The inner [AgentToolCallLoop] is handed `requestMessages` (= the durable list plus
+ * the request-only decorations: goal block, scratchpad, coding nudge) and returns the
+ * conversation it ended with. Two shapes are possible:
+ *
+ * - **append-only** (normal): the returned list starts with the exact request list, so
+ *   the durable list grows by everything past `requestMessages.size`;
+ * - **rewritten** ([AgentToolCallLoop.historyRewrittenInLastGenerate]): the inner
+ *   compressor folded older rounds into a `<compacted-summary>` checkpoint, and the
+ *   returned list can be SHORTER than the request it was given. Appending by size would
+ *   address it with a stale offset — silently dropping this round's own tool calls and
+ *   results, and discarding the checkpoint so the next round pays for another
+ *   summarization of the same prefix. The rewritten conversation is adopted instead,
+ *   minus the request-only messages (matched by IDENTITY: the decorations are rebuilt
+ *   every round, and equal text can legitimately be part of the conversation).
+ *
+ * Pure logic — no IO — so it is unit-testable without an agent session.
+ */
+internal fun carryRoundConversation(
+    durable: List<ChatMessage>,
+    requestMessages: List<ChatMessage>,
+    produced: List<ChatMessage>,
+    volatileMessages: List<ChatMessage>,
+    rewritten: Boolean,
+): List<ChatMessage> {
+    if (rewritten) {
+        return produced.filterNot { message -> volatileMessages.any { it === message } }
+    }
+    return durable + produced.drop(requestMessages.size)
+}
+
+/**
+ * Conversation services shared by every outer round of ONE agent run.
+ *
+ * `buildCliToolLoop` runs once per outer round, and the services it used to build
+ * inline started empty every round:
+ *
+ * - [ToolLoopCompressor] lost the provider-measured context size
+ *   (`measuredContext`), so each round's pressure decision fell back to the
+ *   3.5 chars/token estimate the class itself documents as 2-4x low for CJK and
+ *   tool JSON — compaction could fire late (a real overflow) or early (a wasted
+ *   summarization);
+ * - [PageViewDeduper] lost its fingerprints and last-view text, so a page viewed
+ *   again in a later round re-entered the conversation in full instead of as a
+ *   reference or a diff.
+ *
+ * The [CompactionLedger] is deliberately NOT kept here: its entries are message
+ * indices of ONE message list, and the durable list is replaced between rounds
+ * (request-only decorations are dropped, compaction may rewrite it), so a shared
+ * ledger would resolve historical references against offsets that no longer
+ * exist. [bind] re-points the shared services at the round's own ledger instead,
+ * which keeps the disk-side audit trail complete.
+ */
+internal class CliLoopRunContext {
+    var compressor: ToolLoopCompressor? = null
+        private set
+
+    var pageViewDeduper: PageViewDeduper? = null
+        private set
+
+    private var built = false
+
+    /**
+     * Bind this round's [ledger], building the run-scoped services on the first
+     * round of the run.
+     *
+     * The services are built from the first round's configuration and tool specs:
+     * the spec set is scoped by the task's coding mode and access policy, both
+     * constant for the run, and re-reading the configuration every round is what
+     * made a disabled compressor/deduper look "new" each time. A `null` service
+     * (feature switched off) is remembered too.
+     */
+    fun bind(
+        ledger: CompactionLedger,
+        compressorFactory: (CompactionLedger) -> ToolLoopCompressor?,
+        deduperFactory: (CompactionLedger) -> PageViewDeduper?,
+    ) {
+        if (!built) {
+            built = true
+            compressor = compressorFactory(ledger)
+            pageViewDeduper = deduperFactory(ledger)
+        }
+        compressor?.ledger = ledger
+        pageViewDeduper?.ledger = ledger
+    }
+}
+
 open class RobustBrowserAgent(
     session: AgenticSession, val maxSteps: Int = 100, config: AgentConfig = AgentConfig(maxSteps = maxSteps)
 ) : BasicBrowserAgent(session, config) {
@@ -1522,6 +1611,17 @@ open class RobustBrowserAgent(
             // an outer round can be hundreds of steps long — a round-start check fired at
             // 90-95% of the budget (Run G 90.8%, Run H 94.8%), too late to change the plan.
             val announcedBudgetNudges = mutableSetOf<Int>()
+            // Conversation services shared by every outer round of THIS run. The tool
+            // loop is rebuilt per round (exposure, observers and the round's ledger all
+            // change), so services constructed inside it used to start empty every round:
+            // - the compressor forgot the provider-measured context size and fell back to
+            //   its 3.5 chars/token estimate, which its own KDoc calls 2-4x low for CJK
+            //   and tool JSON — so a compaction decision could fire late (a real
+            //   overflow) or early (a wasted summarization);
+            // - the page-view deduper forgot its fingerprints, so a page viewed again in
+            //   a later round re-entered the conversation in full instead of as a
+            //   reference — "the same page never enters twice" only held inside a round.
+            val loopRunContext = CliLoopRunContext()
             while (!isClosed && turn < maxTurns) {
                 val toolsBefore = toolExecutions.get()
                 // Progress gauges (issue #652): the two numbers this very loop uses to
@@ -1580,9 +1680,21 @@ open class RobustBrowserAgent(
                 // every round (replace-tail — all earlier prefixes stay intact
                 // for KV reuse, and the compressor never touches the tail).
                 val scratchpadText = agentMemory.scratchpad.render()
+                // Request-only decorations appended below. They are rebuilt every round,
+                // so the hand-back must never persist them; they are tracked by identity
+                // because a rewriting compressor shifts their positions.
+                val volatileMessages = mutableListOf<ChatMessage>()
                 var roundMessages = messages
-                if (goalBlock != null) roundMessages = roundMessages + UserMessage.from(goalBlock)
-                if (scratchpadText != null) roundMessages = roundMessages + UserMessage.from(scratchpadText)
+                if (goalBlock != null) {
+                    val goalMessage = UserMessage.from(goalBlock)
+                    volatileMessages += goalMessage
+                    roundMessages = roundMessages + goalMessage
+                }
+                if (scratchpadText != null) {
+                    val scratchpadMessage = UserMessage.from(scratchpadText)
+                    volatileMessages += scratchpadMessage
+                    roundMessages = roundMessages + scratchpadMessage
+                }
                 // Deterministic "stop surveying, start editing" nudge for coding
                 // runs that keep re-mapping the same file across rounds.
                 if (codingMode) {
@@ -1605,7 +1717,9 @@ open class RobustBrowserAgent(
                                 ),
                             )
                         )
-                        roundMessages = roundMessages + UserMessage.from(nudge)
+                        val nudgeMessage = UserMessage.from(nudge)
+                        volatileMessages += nudgeMessage
+                        roundMessages = roundMessages + nudgeMessage
                         readOnlyCodingRounds = 0
                     }
                 }
@@ -1613,6 +1727,7 @@ open class RobustBrowserAgent(
                 // every inference, so it cannot be skipped by a long round.
                 val loop = buildCliToolLoop(
                     action.action, completionRef, toolExecutions,
+                    runContext = loopRunContext,
                     initialSpecsOverride = exposedSpecsThisRun,
                     toolRecords = roundToolRecords,
                     turn = turn + 1,
@@ -1731,10 +1846,14 @@ open class RobustBrowserAgent(
                     // outer round continues from exactly what the model just saw —
                     // assistant tool calls WITH their results — so it never re-executes
                     // a tool whose output it already has. The per-round decorations
-                    // (scratchpad, coding nudge) are request-only, so only the messages
-                    // the loop appended beyond them are kept.
-                    val volatileTail = (roundMessages.size - messages.size).coerceAtLeast(0)
-                    messages + loop.finalMessages.drop(messages.size + volatileTail)
+                    // (goal, scratchpad, coding nudge) are request-only and removed.
+                    carryRoundConversation(
+                        durable = messages,
+                        requestMessages = roundMessages,
+                        produced = loop.finalMessages,
+                        volatileMessages = volatileMessages,
+                        rewritten = loop.historyRewrittenInLastGenerate,
+                    )
                 } else when {
                     // Overflow: the inner loop's message list dies with the
                     // generate() call, so without this hand-off the model would
@@ -2027,6 +2146,12 @@ open class RobustBrowserAgent(
         completionRef: AtomicReference<ActionDescription?>,
         toolExecutions: AtomicInteger,
         /**
+         * Conversation services shared by every outer round of this run (compressor,
+         * page-view deduper). Built on the first round; see [CliLoopRunContext] for
+         * why they must outlive the per-round rebuild.
+         */
+        runContext: CliLoopRunContext,
+        /**
          * P2-3: tools exposed by the model in earlier rounds of the SAME run.
          * When non-null it replaces the curated core as the initial set, so
          * `system.exposeTools` results survive across outer rounds instead of
@@ -2079,6 +2204,15 @@ open class RobustBrowserAgent(
             enabled = conf.getBoolean("browser4.agent.toolLoop.compactionLedgerEnabled", true),
             onEntry = { entry -> cliLoopTracer.logLedgerEntry(entry) },
         )
+        // The compressor and deduper live for the whole run (their state must survive
+        // this per-round rebuild); the ledger stays per round because its entries are
+        // positions in ONE message list. [CliLoopRunContext.bind] re-points the shared
+        // services at this round's ledger, so the disk-side audit stays complete.
+        runContext.bind(
+            compactionLedger,
+            compressorFactory = { cliToolLoopCompressor(toolSet.specs, it) },
+            deduperFactory = { cliPageViewDeduper(it) },
+        )
         logger.info(
             "cli-agent tools exposed: {} initial (of {} CLI-domain, disclosure={}, mode='{}', profile={})",
             initialSpecs.size, toolSet.specs.size, toolSet.disclosureSpecs.isNotEmpty(),
@@ -2108,11 +2242,12 @@ open class RobustBrowserAgent(
             maxOutputTokens = conf.getLong("browser4.agent.toolLoop.maxOutputTokens", 8_192L)
                 .toInt().coerceIn(256, 65_536),
             // One shared traceability ledger across compressor, deduper and
-            // loop (compaction-traceability-design.md).
-            compressor = cliToolLoopCompressor(toolSet.specs, compactionLedger),
+            // loop (compaction-traceability-design.md); compressor/deduper are
+            // shared by the run's rounds, the ledger by the round's list.
+            compressor = runContext.compressor,
             // Web-context optimization: repeated page views fold into
             // references/diffs instead of resending full snapshots.
-            pageViewDeduper = cliPageViewDeduper(compactionLedger),
+            pageViewDeduper = runContext.pageViewDeduper,
             maxOverflowRetries = conf.getLong("browser4.agent.toolLoop.maxOverflowRetries", 1L)
                 .toInt().coerceIn(0, 5),
             compactionLedger = compactionLedger,

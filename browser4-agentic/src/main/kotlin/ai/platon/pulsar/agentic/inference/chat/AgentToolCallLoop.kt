@@ -233,6 +233,22 @@ class AgentToolCallLoop(
         private set
 
     /**
+     * True when the last [generate] call **rewrote** the message list instead of
+     * only appending to it: a round span was folded into a `<compacted-summary>`
+     * checkpoint (pressure compaction or provider-confirmed overflow recovery).
+     *
+     * The CLI engine carries a round's conversation into the next outer round by
+     * taking what the loop produced beyond the list it was given. That arithmetic
+     * is only valid for an append-only loop: after a rewrite the produced list can
+     * be SHORTER than the request, so the caller must adopt the rewritten
+     * conversation wholesale — otherwise it addresses the list with a stale size
+     * (dropping the round's own tool calls and results) and throws the checkpoint
+     * away, making the next round pay for another summarization of the same prefix.
+     */
+    var historyRewrittenInLastGenerate: Boolean = false
+        private set
+
+    /**
      * Snapshot of the currently exposed tool specifications.
      *
      * Callers that rebuild the loop every outer round (the CLI engine does)
@@ -267,6 +283,8 @@ class AgentToolCallLoop(
      */
     suspend fun generate(initialMessages: List<ChatMessage>): ModelResponse {
         val messages = initialMessages.toMutableList()
+        // Per-call state: this generate is append-only unless a compression lands.
+        historyRewrittenInLastGenerate = false
         var response: ChatResponse? = null
         // Accumulate real usage across all rounds — previously only the final
         // response's usage was reported, undercounting consumption by every
@@ -301,6 +319,10 @@ class AgentToolCallLoop(
                 val compacted = compressor.compressIfNeeded(messages)
                 if (pruned || budgeted || compacted) {
                     logger.info("🧹 tool-loop compression applied (pruned={}, budgeted={}, compacted={})", pruned, budgeted, compacted)
+                    // A region compaction replaced messages instead of appending to
+                    // them: the caller must adopt the rewritten list (see
+                    // [historyRewrittenInLastGenerate]).
+                    if (compacted) historyRewrittenInLastGenerate = true
                     // Compression rewrote history: the deduper's recorded
                     // message indices may be stale — rebuild from the
                     // post-compression conversation on the next decorate().
@@ -362,6 +384,9 @@ class AgentToolCallLoop(
                     val recovered = compressor.compactForOverflow(messages)
                     if (recovered) {
                         overflowRetries += 1
+                        // Overflow recovery prunes and/or compacts: either way the list
+                        // the caller handed in was rewritten, not appended to.
+                        historyRewrittenInLastGenerate = true
                         continue
                     }
                     logger.warn("🧹 context-window overflow: compaction produced no reduction; propagating the error")
