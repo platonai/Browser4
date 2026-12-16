@@ -43,6 +43,11 @@ import java.security.MessageDigest
  *                          volatile regions (bounding boxes, timestamps...)
  *                          that would otherwise make identical pages look
  *                          different.
+ * @param maxFoldsPerContent how many references one content may produce before it
+ *                          is sent in full again (see [MAX_FOLDS_PER_CONTENT_DEFAULT]).
+ *                          A content that keeps recurring across many rounds would
+ *                          otherwise point at a copy that compaction has long since
+ *                          folded away, leaving the model no way to read it.
  * @param ledger            optional compaction ledger recording every fold so
  *                          references stay resolvable after compression
  *                          (see CompactionLedger / compaction-traceability-design.md).
@@ -55,6 +60,8 @@ class PageViewDeduper(
     val duplicateFoldEnabled: Boolean = true,
     val viewToolNames: Set<String> = DEFAULT_VIEW_TOOL_NAMES,
     val stripPatterns: List<Regex> = DEFAULT_STRIP_PATTERNS,
+    /** References one content may produce before it is delivered in full again. */
+    val maxFoldsPerContent: Int = MAX_FOLDS_PER_CONTENT_DEFAULT,
     /**
      * Optional compaction ledger recording every fold so references stay resolvable
      * after compression (see CompactionLedger / compaction-traceability-design.md).
@@ -69,6 +76,9 @@ class PageViewDeduper(
     /** fingerprint → index in the conversation of the first FULL occurrence. */
     private val seenFingerprints = mutableMapOf<String, Int>()
 
+    /** fingerprint → references emitted since the last full delivery. */
+    private val foldCounts = mutableMapOf<String, Int>()
+
     /** view tool → state of its most recent DISTINCT view. */
     private val lastViewByTool = mutableMapOf<String, ViewState>()
 
@@ -79,6 +89,7 @@ class PageViewDeduper(
      */
     fun reset() {
         seenFingerprints.clear()
+        foldCounts.clear()
         lastViewByTool.clear()
     }
 
@@ -107,11 +118,25 @@ class PageViewDeduper(
         // For view tools always; for other tools only when enabled.
         val firstIndex = seenFingerprints[fp]
         if (firstIndex != null && (isView || duplicateFoldEnabled)) {
-            logger.debug("dedup: {} folded into a reference to result #{}", tool, firstIndex)
-            ledger?.recordFolded(result.id(), firstIndex, newIndex)
-            return referenceMessage(result, firstIndex, fp, isView)
+            val folds = foldCounts[fp] ?: 0
+            if (folds < maxFoldsPerContent) {
+                foldCounts[fp] = folds + 1
+                logger.debug(
+                    "dedup: {} folded into a reference to result #{} (fold {}/{})",
+                    tool, firstIndex, folds + 1, maxFoldsPerContent,
+                )
+                ledger?.recordFolded(result.id(), firstIndex, newIndex)
+                return referenceMessage(result, firstIndex, fp, isView)
+            }
+            // The reference cycle is exhausted: earlier full copies may since have been
+            // pruned or folded away by compaction, so deliver the content again and
+            // re-anchor the reference on THIS delivery instead of one that is gone.
+            seenFingerprints[fp] = newIndex
+            foldCounts[fp] = 0
+        } else if (firstIndex == null) {
+            seenFingerprints[fp] = newIndex
+            foldCounts[fp] = 0
         }
-        if (firstIndex == null) seenFingerprints[fp] = newIndex
 
         // View diffing: new content of a view tool, compared against the most
         // recent distinct view of the SAME tool (full text kept, so diffs
@@ -261,6 +286,13 @@ class PageViewDeduper(
 
         const val DIFF_MAX_CHARS_DEFAULT = 3_000
         const val DIGEST_CHARS_DEFAULT = 300
+
+        /**
+         * Default reference cycle length: after this many references one content is
+         * delivered in full again, so a page the model keeps returning to stays
+         * reachable even when compaction folded the first copy away.
+         */
+        const val MAX_FOLDS_PER_CONTENT_DEFAULT = 3
 
         /** Changed lines vs total lines above which a diff is not worth it. */
         const val MAX_CHANGED_RATIO = 0.6

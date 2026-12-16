@@ -63,6 +63,17 @@ private const val COMPACT_INLINE_INSTRUCTION_LENGTH = 100
 private const val CLI_CONTINUE_NUDGE =
     "If the task is fully finished, call system.taskComplete with the final report now. " +
         "Otherwise continue working with tools. Do not answer in plain text unless you are done."
+/**
+ * Directive appended after an overflowed round whose messages were carried in place.
+ *
+ * The cut round's tool calls and results are already in the conversation, so the
+ * multi-KB [overflowContinuationMessage] digest would only repeat them. One
+ * sentence is enough to say why the round ended and that the results are real.
+ */
+internal const val CLI_OVERFLOW_CONTINUE_NUDGE =
+    "The tool results above are the previous round, which hit the per-round iteration cap. " +
+        "They are real and already executed — continue the task from them and never " +
+        "re-run a tool whose result you can already see."
 /** How often the CLI tool loop emits a liveness event (every N tool executions). */
 private const val CLI_TOOL_PROGRESS_EVENT_INTERVAL = 5
 
@@ -707,6 +718,23 @@ internal fun carryRoundConversation(
     }
     return durable + produced.drop(requestMessages.size)
 }
+
+/**
+ * Close a carried conversation with the overflow directive, keeping exactly ONE copy.
+ *
+ * The directive describes "the tool results ABOVE", so it is only meaningful as the tail
+ * of the round it closes. Appending it unconditionally makes it accumulate: the carried
+ * list already contains the previous round's copy, which then describes a round the model
+ * has since moved past (and, being a stale instruction, is also wrong). Measured on the
+ * 2026-12-14 run, the old always-append digest shape left 36 copies / ~125K chars in one
+ * request — 60% of the context. Dropping the stale copies keeps the cost of an overflow
+ * constant however many rounds get cut.
+ */
+internal fun withOverflowDirective(messages: List<ChatMessage>): List<ChatMessage> =
+    messages.filterNot { message ->
+        message is UserMessage &&
+            runCatching { message.singleText() }.getOrNull() == CLI_OVERFLOW_CONTINUE_NUDGE
+    } + UserMessage.from(CLI_OVERFLOW_CONTINUE_NUDGE)
 
 /**
  * Conversation services shared by every outer round of ONE agent run.
@@ -1841,19 +1869,40 @@ open class RobustBrowserAgent(
                 } else {
                     CLI_CONTINUE_NUDGE
                 }
-                messages = if (carryRoundMessages && response.modelError == null) {
+                messages = if (carryRoundMessages && loop.finalMessages.isNotEmpty()) {
                     // pi's loop keeps ONE message list for the whole run: the next
                     // outer round continues from exactly what the model just saw —
                     // assistant tool calls WITH their results — so it never re-executes
-                    // a tool whose output it already has. The per-round decorations
-                    // (goal, scratchpad, coding nudge) are request-only and removed.
-                    carryRoundConversation(
+                    // a tool whose output it already has. That holds for an OVERFLOWED
+                    // round as well: the inner loop hands its list back in
+                    // [AgentToolCallLoop.finalMessages] (compaction included), so the
+                    // cut round no longer has to be replayed as a lossy digest.
+                    val carried = carryRoundConversation(
                         durable = messages,
                         requestMessages = roundMessages,
                         produced = loop.finalMessages,
                         volatileMessages = volatileMessages,
                         rewritten = loop.historyRewrittenInLastGenerate,
                     )
+                    if (overflow) {
+                        // The cut round is IN the conversation now, so only the directive
+                        // is left. The old digest (~3.5K chars per cut, appended to the
+                        // durable list and never pruned) reached 36 stale copies / ~60% of
+                        // the context in the 2026-12-14 run. [withOverflowDirective] also
+                        // drops earlier copies of the directive itself, so the
+                        // per-overflow cost stays constant.
+                        //
+                        // No `dumpRoundLog` here: nothing points the model at the file any
+                        // more, and `cli-tool-trace.jsonl` already holds every tool call of
+                        // this round, so writing it would be a second, unread copy.
+                        cliLoopTracer.logEvent(
+                            "overflow",
+                            mapOf("modelError" to response.modelError, "carriedMessages" to carried.size),
+                        )
+                        withOverflowDirective(carried)
+                    } else {
+                        carried
+                    }
                 } else when {
                     // Overflow: the inner loop's message list dies with the
                     // generate() call, so without this hand-off the model would
@@ -3101,6 +3150,10 @@ open class RobustBrowserAgent(
             digestChars = conf.getLong("browser4.agent.toolLoop.pageViewDigestChars", 300L)
                 .toInt().coerceAtLeast(100),
             duplicateFoldEnabled = conf.getBoolean("browser4.agent.toolLoop.duplicateFoldEnabled", true),
+            // How many references one content may produce before it is sent in full
+            // again: a copy pruned/folded by compaction must stay reachable.
+            maxFoldsPerContent = conf.getLong("browser4.agent.toolLoop.maxFoldsPerContent", 3L)
+                .toInt().coerceIn(0, 100),
             viewToolNames = cliViewToolNames(conf),
             ledger = ledger,
         )

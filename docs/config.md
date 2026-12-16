@@ -1183,6 +1183,12 @@ browser.channel.ego-lite.post-launch.webrtc.policy=disable_non_proxied_udp
   round to the digest + nudge form (the pre-2026-11-21 behaviour). Neither changes the
   per-task token budget or the model's output cap.
 
+  An **overflowed** round (the inner loop hit its iteration cap) is carried the same way:
+  its tool calls and results stay in the conversation, closed by one short directive.
+  The old multi-KB continuation digest is only used when `carryRoundMessages=false`, and
+  the directive is replaced rather than appended on every cut, so repeated overflows no
+  longer stack copies of the same text in the context.
+
 * **`browser4.agent.intent.enabled`** *(default: `true`)*
   Ask the model to state the purpose of each next step, and report that line as a
   `model.intent` step in the task's event log. The line accompanies the tool call the model

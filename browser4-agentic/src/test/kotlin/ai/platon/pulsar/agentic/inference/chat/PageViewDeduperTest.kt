@@ -260,6 +260,31 @@ class PageViewDeduperTest {
     }
 
     @Test
+    @DisplayName("after maxFoldsPerContent references the content is delivered in full again")
+    fun referenceCycleReopensAfterMaxFolds() {
+        val deduper = PageViewDeduper(maxFoldsPerContent = 2)
+        val messages = mutableListOf<ChatMessage>()
+        append(messages, deduper.decorate(result(home, id = "c0"), messages))
+
+        append(messages, deduper.decorate(result(home, id = "c1"), messages).also {
+            assertTrue(it.text().contains(PageViewDeduper.DUPLICATE_MARKER), "first duplicate folds: ${it.text()}")
+        })
+        append(messages, deduper.decorate(result(home, id = "c2"), messages).also {
+            assertTrue(it.text().contains(PageViewDeduper.DUPLICATE_MARKER), "second duplicate folds: ${it.text()}")
+        })
+
+        val reopened = deduper.decorate(result(home, id = "c3"), messages)
+        append(messages, reopened)
+        assertEquals(home, reopened.text(), "the cycle is exhausted: the content must be delivered in full again")
+
+        val afterReopen = deduper.decorate(result(home, id = "c4"), messages)
+        assertTrue(
+            afterReopen.text().contains(PageViewDeduper.DUPLICATE_MARKER + "3"),
+            "references must re-anchor on the new full copy, not the folded-away one: ${afterReopen.text()}",
+        )
+    }
+
+    @Test
     @DisplayName("a changed view is diffed even when the new round repeats the recorded position")
     fun diffAcrossRoundsIgnoresStalePosition() {
         val deduper = PageViewDeduper()
