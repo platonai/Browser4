@@ -239,6 +239,35 @@ class SessionProjectionTest {
     }
 
     @Test
+    @DisplayName("a rewrite drops the rewind points it replaced instead of resolving them empty")
+    fun aRewriteDropsRewindPointsRecordedBeforeIt() {
+        // An inner-loop compaction ends the run with a rewritten base: every message of the
+        // new base carries the rewrite row's seq, so a checkpoint recorded before it would
+        // resolve to an EMPTY list — `--rewind` would replace the session with a branch
+        // summary. The point must be reported unknown instead.
+        val projection = SessionProjector.project(
+            listOf(
+                taskStart(1, 1, "t1", "#1 first"),
+                user(2, "old message"),
+                taskStart(3, 2, "t2", "#2 second"),
+                SessionLogRow(
+                    updatedAt = 4, seq = 4, kind = SessionLogKind.REWRITE,
+                    messages = listOf(SessionLogMessage(SessionLogCodec.ROLE_USER, "compacted base")),
+                ),
+                taskStart(5, 3, "t3", "#3 third"),
+            )
+        )
+
+        assertNull(projection.rewindStartOf("t1"), "a checkpoint before the rewrite is gone")
+        assertNull(projection.rewindStartOf("t2"))
+        assertEquals(
+            listOf(UserMessage.from("compacted base")),
+            projection.rewindStartOf("t3"),
+            "a task that began after the rewrite still rewinds to it",
+        )
+    }
+
+    @Test
     @DisplayName("the fold keeps the baseline and the rows after the compaction boundary")
     fun theFoldDropsOnlyShadowedRows() {
         val baseline = SessionLogRow(

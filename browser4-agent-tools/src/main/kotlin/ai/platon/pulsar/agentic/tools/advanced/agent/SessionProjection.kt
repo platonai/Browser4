@@ -150,6 +150,14 @@ internal object SessionProjector {
                             SessionLogCodec.decode(stored)?.let { messages += row.seq to it }
                         }
                     }
+                    // A rewind point recorded before this row addressed the OLD base, which
+                    // no longer projects (the rewritten messages all carry this row's seq).
+                    // Keep it and `rewindStartOf` resolves to an EMPTY list, which the
+                    // runner reads as "before the first task" — `--rewind` would then
+                    // replace the whole session with a branch summary. Dropping the point
+                    // makes the rewind fail loudly, exactly like a compaction does below.
+                    val stale = rewindPoints.filterValues { it < row.seq }.keys
+                    rewindPoints.keys.removeAll(stale)
                 }
 
                 SessionLogKind.COMPACTION -> {

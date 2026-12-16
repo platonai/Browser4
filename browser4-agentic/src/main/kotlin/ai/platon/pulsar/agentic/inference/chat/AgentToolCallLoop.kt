@@ -609,12 +609,14 @@ class AgentToolCallLoop(
                 // Reference/diff forms resolve to their original content
                 // through the ledger when it is still live in the conversation.
                 val text = if (PageViewDeduper.isCompactForm(m.text())) {
-                    val resolution = ledger.resolve(m.id())
-                    if (resolution is CompactionLedger.Resolution.Live) {
-                        messageText(messages.getOrNull(resolution.messageIndex)) ?: m.text()
-                    } else {
-                        m.text()
-                    }
+                    // The ledger is run-scoped while its indices address ONE message list:
+                    // an entry recorded in an earlier outer round may now point at an
+                    // unrelated message. Accept the resolution only when it still carries
+                    // this very call id; otherwise keep the compact form the model has.
+                    val resolved = (ledger.resolve(m.id()) as? CompactionLedger.Resolution.Live)
+                        ?.let { messages.getOrNull(it.messageIndex) }
+                        ?.takeIf { it is ToolExecutionResultMessage && it.id() == m.id() }
+                    if (resolved != null) messageText(resolved) ?: m.text() else m.text()
                 } else {
                     m.text()
                 }
