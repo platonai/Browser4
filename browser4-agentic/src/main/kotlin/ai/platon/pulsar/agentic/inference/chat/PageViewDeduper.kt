@@ -150,9 +150,13 @@ class PageViewDeduper(
         // recent distinct view of the SAME tool (full text kept, so diffs
         // chain against snapshots, not against earlier diff forms).
         var decorated = result
+        // Diffing keys on the previous view's TEXT, never on its recorded position: an index
+        // is a position in the round that recorded it, so a later round can append at the same
+        // index and a `prev.index != newIndex` guard would then send the full snapshot instead
+        // of the diff. Identical text cannot reach here (the fold path above already returned).
         if (isView && diffEnabled) {
             val prev = lastViewByTool[tool]
-            if (prev != null && prev.index != newIndex) {
+            if (prev != null) {
                 buildDiff(prev.normalizedText, normalize(text))?.let { diff ->
                     ledger?.recordFolded(result.id(), prev.index, newIndex)
                     decorated = diffMessage(result, prev.index, prev.fingerprint, diff)

@@ -2,6 +2,8 @@ package ai.platon.pulsar.swarm.tools
 
 import ai.platon.pulsar.agentic.tools.advanced.crawl.QueryRequest
 import ai.platon.pulsar.agentic.tools.advanced.crawl.ScrapeRequest
+import ai.platon.pulsar.agentic.tools.advanced.crawl.ScrapeResponse
+import ai.platon.pulsar.agentic.tools.advanced.crawl.ScrapeStatusRequest
 import ai.platon.pulsar.swarm.service.SwarmService
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -50,6 +52,14 @@ class SwarmToolExecutorTest {
     /** `capture()` matcher for the non-null [QueryRequest] parameter. */
     private fun ArgumentCaptor<QueryRequest>.captureQuery(): QueryRequest =
         capture() ?: QueryRequest(query = "SELECT 1")
+
+    /** `any()` matcher for the non-null [ScrapeStatusRequest] parameter. */
+    private fun anyStatusRequest(): ScrapeStatusRequest =
+        ArgumentMatchers.any(ScrapeStatusRequest::class.java) ?: ScrapeStatusRequest("")
+
+    /** `capture()` matcher for the non-null [ScrapeStatusRequest] parameter. */
+    private fun ArgumentCaptor<ScrapeStatusRequest>.captureStatusRequest(): ScrapeStatusRequest =
+        capture() ?: ScrapeStatusRequest("")
 
     @Test
     @DisplayName("submit advertises and forwards a batch id")
@@ -173,5 +183,74 @@ class SwarmToolExecutorTest {
         val batchSpec = specs["batchStatus"]
         assertNotNull(batchSpec, "batchStatus tool must be registered")
         assertEquals(listOf("batchId"), batchSpec!!.arguments.map { it.name })
+    }
+
+    @Test
+    @DisplayName("status fetches the task status from the service")
+    fun statusFetchesTheTaskStatus() = runBlocking {
+        val service = Mockito.mock(SwarmService::class.java)
+        val response = ScrapeResponse("task-7", 200, 200)
+        Mockito.`when`(service.getStatus(anyStatusRequest())).thenReturn(response)
+
+        val result = executor(service).callFunctionOn("swarm", "status", mapOf("id" to "task-7"), service)
+
+        val captor = ArgumentCaptor.forClass(ScrapeStatusRequest::class.java)
+        Mockito.verify(service).getStatus(captor.captureStatusRequest())
+        assertEquals("task-7", captor.value.id)
+        assertEquals(response, result)
+    }
+
+    @Test
+    @DisplayName("result returns the completed task payload")
+    fun resultReturnsTheCompletedPayload() = runBlocking {
+        val service = Mockito.mock(SwarmService::class.java)
+        val response = ScrapeResponse("task-8", 200, 200)
+        Mockito.`when`(service.getStatus(anyStatusRequest())).thenReturn(response)
+
+        val result = executor(service).callFunctionOn("swarm", "result", mapOf("id" to "task-8"), service)
+
+        val captor = ArgumentCaptor.forClass(ScrapeStatusRequest::class.java)
+        Mockito.verify(service).getStatus(captor.captureStatusRequest())
+        assertEquals("task-8", captor.value.id)
+        assertEquals(response, result)
+    }
+
+    @Test
+    @DisplayName("submit rejects a blank payload before touching the service")
+    fun submitRejectsBlankPayload() {
+        val service = Mockito.mock(SwarmService::class.java)
+
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking {
+                executor(service).callFunctionOn("swarm", "submit", mapOf("payload" to "   "), service)
+            }
+        }
+        Mockito.verify(service, Mockito.never()).submit(anyScrapeRequest(), Mockito.any())
+    }
+
+    @Test
+    @DisplayName("submit passes an X-SQL payload through untouched")
+    fun submitPassesXSqlThrough() = runBlocking {
+        val service = Mockito.mock(SwarmService::class.java)
+        Mockito.`when`(service.submit(anyScrapeRequest(), Mockito.any())).thenReturn("task-9")
+
+        executor(service).callFunctionOn("swarm", "submit", mapOf("payload" to "select 1 + 1 as sum"), service)
+
+        val captor = ArgumentCaptor.forClass(ScrapeRequest::class.java)
+        Mockito.verify(service).submit(captor.captureRequest(), Mockito.any())
+        assertEquals("select 1 + 1 as sum", captor.value.sql)
+    }
+
+    @Test
+    @DisplayName("an unknown swarm method is rejected")
+    fun unknownMethodIsRejected() {
+        val service = Mockito.mock(SwarmService::class.java)
+
+        val error = assertThrows(IllegalArgumentException::class.java) {
+            runBlocking {
+                executor(service).callFunctionOn("swarm", "noSuchMethod", emptyMap(), service)
+            }
+        }
+        assertTrue(error.message!!.contains("Unsupported swarm method"), error.message)
     }
 }

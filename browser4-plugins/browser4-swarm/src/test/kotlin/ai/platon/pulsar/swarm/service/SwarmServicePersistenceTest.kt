@@ -2,12 +2,16 @@ package ai.platon.pulsar.swarm.service
 
 import ai.platon.pulsar.agentic.GenericAgenticSession
 import ai.platon.pulsar.agentic.tools.advanced.common.JsonlPersistence
+import ai.platon.pulsar.agentic.tools.advanced.crawl.QueryRequest
 import ai.platon.pulsar.agentic.tools.advanced.crawl.ScrapeResponse
 import ai.platon.pulsar.agentic.tools.advanced.crawl.ScrapeRequest
+import ai.platon.pulsar.agentic.tools.advanced.crawl.ScrapeStatusRequest
 import ai.platon.pulsar.agentic.tools.advanced.crawl.SwarmSessionProvider
+import ai.platon.pulsar.agentic.tools.advanced.crawl.common.AbstractScrapeHyperlink
 import ai.platon.pulsar.common.ResourceStatus
 import ai.platon.pulsar.common.serialize.json.pulsarObjectMapper
 import org.junit.jupiter.api.Assertions.*
+import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.mockito.Mockito
@@ -552,6 +556,212 @@ class SwarmServicePersistenceTest {
         )
     }
 
+    @Test
+    @DisplayName("restoreFromDisk skips terminal tasks whose TTL expired")
+    fun restoreFromDiskSkipsExpiredTerminalTasks(@TempDir tempDir: Path) {
+        val jsonlPath = tempDir.resolve("swarm-tasks.jsonl")
+        val expired = ScrapeResponse(id = "expired", statusCode = 200, pageStatusCode = 200)
+            .apply { isDone = true; createdTime = Instant.now().minusSeconds(7200) }
+        val fresh = ScrapeResponse(id = "fresh", statusCode = 200, pageStatusCode = 200)
+            .apply { isDone = true; createdTime = Instant.now() }
+        Files.createDirectories(tempDir)
+        Files.writeString(
+            jsonlPath,
+            objectMapper.writeValueAsString(expired) + "\n" +
+            objectMapper.writeValueAsString(fresh) + "\n"
+        )
+
+        val service = newService()
+        service.taskTtlMinutes = 1
+        invokeRestore(service, tempDir)
+
+        assertNull(service.responseCache.getIfPresent("expired"), "an expired entry must stay evicted")
+        assertNotNull(service.responseCache.getIfPresent("fresh"))
+        assertEquals(1L, service.responseCache.estimatedSize())
+    }
+
+    // -----------------------------------------------------------------
+    // Task store read path: getStatus / count / cacheStats
+    // -----------------------------------------------------------------
+
+    @Test
+    @DisplayName("getStatus returns the cached task instead of a copy")
+    fun getStatusReturnsTheCachedTask() {
+        val service = newService()
+        val task = ScrapeResponse(id = "g1", statusCode = 200, pageStatusCode = 200)
+            .apply { isDone = true }
+        service.responseCache.put("g1", task)
+
+        val status = service.getStatus(ScrapeStatusRequest("g1"))
+
+        assertSame(task, status, "polling must observe the worker's own state, not a snapshot")
+    }
+
+    @Test
+    @DisplayName("getStatus does not cache a not-found placeholder")
+    fun getStatusDoesNotCacheNotFound() {
+        val service = newService()
+
+        val status = service.getStatus(ScrapeStatusRequest("missing"))
+
+        assertEquals(ResourceStatus.SC_NOT_FOUND, status.statusCode)
+        assertEquals("missing", status.id)
+        assertNull(status.createdTime, "a placeholder must not look like a freshly created task")
+        assertTrue(status.message?.contains("not found") == true, "message: ${status.message}")
+        assertNull(service.responseCache.getIfPresent("missing"), "unknown ids must not grow the task store")
+        assertEquals(0, service.count(0))
+    }
+
+    @Test
+    @DisplayName("count without a status filter returns the whole task store")
+    fun countWithoutFilterReturnsTotal() {
+        val service = newService()
+        listOf("n1", "n2", "n3").forEach {
+            service.responseCache.put(it, ScrapeResponse(id = it, statusCode = 201, pageStatusCode = 200))
+        }
+
+        assertEquals(3, service.count(0), "status 0 means 'no filter'")
+        assertEquals(0, service.count(200))
+    }
+
+    @Test
+    @DisplayName("cacheStats reports the lifecycle split and the cache hit statistics")
+    fun cacheStatsReportsLifecycleSplit() {
+        val service = newService()
+        val done = ScrapeResponse(id = "s-done", statusCode = 200, pageStatusCode = 200)
+            .apply { isDone = true }
+        val running = ScrapeResponse(id = "s-run", statusCode = 201, pageStatusCode = 200)
+        service.responseCache.put("s-done", done)
+        service.responseCache.put("s-run", running)
+
+        service.getStatus(ScrapeStatusRequest("s-done"))
+        service.getStatus(ScrapeStatusRequest("s-absent"))
+
+        val stats = service.cacheStats()
+
+        assertEquals(2L, stats["total"])
+        assertEquals(1, stats["done"])
+        assertEquals(1, stats["running"])
+        assertEquals(1L, stats["hitCount"])
+        assertEquals(1L, stats["missCount"])
+        assertTrue(stats["hitRate"] is String, "hitRate is pre-formatted for the status panel: ${stats["hitRate"]}")
+        assertEquals(stats["total"], stats["estimatedSize"])
+    }
+
+    @Test
+    @DisplayName("evicting a task notifies the cache removal listener")
+    fun evictedTaskNotifiesTheRemovalListener() {
+        val service = newService()
+        // Shrink the cache instead of filling its 100k default: the next
+        // maintenance must evict with a SIZE cause (cause.wasEvicted() == true),
+        // which is the branch the removal listener logs from.
+        service.responseCache.policy().eviction().ifPresent { it.setMaximum(1) }
+
+        val first = ScrapeResponse(id = "v1", statusCode = 200, pageStatusCode = 200)
+            .apply { isDone = true }
+        val second = ScrapeResponse(id = "v2", statusCode = 200, pageStatusCode = 200)
+            .apply { isDone = true }
+        service.responseCache.put("v1", first)
+        service.responseCache.put("v2", second)
+        service.responseCache.cleanUp()
+
+        assertEquals(1L, service.responseCache.estimatedSize(), "the cache must enforce the new maximum")
+        assertTrue(
+            (service.cacheStats()["evictionCount"] as Long) >= 1L,
+            "a size eviction must have run: ${service.cacheStats()}"
+        )
+    }
+
+    // -----------------------------------------------------------------
+    // TTL compaction of the persistence file
+    // -----------------------------------------------------------------
+
+    @Test
+    @DisplayName("compactPersistence drops expired terminal tasks and rewrites the file")
+    fun compactPersistenceDropsExpiredTerminalTasks(@TempDir tempDir: Path) {
+        val service = newService()
+        redirectPersistenceFile(service, tempDir)
+        service.taskTtlMinutes = 1
+        val now = Instant.now()
+
+        val expired = ScrapeResponse(id = "old", statusCode = 200, pageStatusCode = 200)
+            .apply { isDone = true; createdTime = now.minusSeconds(3600) }
+        val fresh = ScrapeResponse(id = "fresh", statusCode = 200, pageStatusCode = 200)
+            .apply { isDone = true; createdTime = now }
+        val running = ScrapeResponse(id = "running", statusCode = 201, pageStatusCode = 200)
+            .apply { createdTime = now.minusSeconds(3600) }
+        listOf(expired, fresh, running).forEach { service.responseCache.put(it.id!!, it) }
+
+        invokeCompactPersistence(service)
+
+        assertNull(service.responseCache.getIfPresent("old"))
+        assertNotNull(service.responseCache.getIfPresent("fresh"), "terminal tasks inside the TTL must survive")
+        assertNotNull(service.responseCache.getIfPresent("running"), "non-terminal tasks are never compacted")
+
+        // The file is rewritten from the surviving cache, so a restart must not
+        // revive the dropped task.
+        val restored = newService()
+        invokeRestore(restored, tempDir)
+        assertNull(restored.responseCache.getIfPresent("old"))
+        assertEquals(2L, restored.responseCache.estimatedSize())
+        assertEquals(1, service.taskTtlMinutes)
+    }
+
+    // -----------------------------------------------------------------
+    // QueryRequest submission keeps options structured
+    // -----------------------------------------------------------------
+
+    @Test
+    @DisplayName("submit binds a QueryRequest url and keeps its options out of the sql")
+    fun submitQueryRequestKeepsOptionsOutOfSql(@TempDir tempDir: Path) {
+        val submitted = java.util.concurrent.atomic.AtomicReference<AbstractScrapeHyperlink>()
+        val session = Mockito.mock(
+            GenericAgenticSession::class.java,
+            Mockito.withSettings().defaultAnswer(Answer<Any?> { invocation: InvocationOnMock ->
+                when (invocation.method.name) {
+                    "getId", "id" -> 1L
+                    "submit" -> {
+                        submitted.set(invocation.arguments[0] as AbstractScrapeHyperlink)
+                        invocation.mock
+                    }
+                    else -> Mockito.RETURNS_DEFAULTS.answer(invocation)
+                }
+            })
+        )
+        val service = SwarmService(SwarmSessionProvider { session })
+        redirectPersistenceFile(service, tempDir)
+
+        val query = QueryRequest(
+            url = "https://example.com/product/42",
+            args = "-cbc '#show-reviews' -requireNotBlank '#title'",
+            query = "select dom_first_text(dom, 'h1') as t from load_and_select(@url, ':root')",
+            batchId = "batch-q",
+        )
+
+        val id = service.submit(query)
+
+        val link = submitted.get()
+        assertNotNull(link, "the hyperlink must reach the session")
+        assertEquals("batch-q", link!!.response.batchId)
+        assertEquals(id, link.uuid)
+        assertFalse(
+            link.request.sql.contains("#show-reviews"),
+            "options must not be interpolated into the sql url: ${link.request.sql}"
+        )
+        assertTrue(
+            link.request.sql.contains("https://example.com/product/42"),
+            "the url placeholder must be substituted: ${link.request.sql}"
+        )
+        assertEquals(query.args, link.request.args, "options must travel as structured args")
+        assertSame(link.response, service.responseCache.getIfPresent(id), "the hyperlink's response is the cached task")
+        assertEquals(1L, service.responseCache.estimatedSize())
+
+        // The onLoaded callback re-indexes the task once its page has loaded.
+        link.eventHandlers.crawlEventHandlers.onLoaded(link, null)
+        assertSame(link.response, service.responseCache.getIfPresent(id), "a loaded page must keep the task indexed")
+        assertEquals(1L, service.responseCache.estimatedSize())
+    }
+
     // -----------------------------------------------------------------
     // Helpers
     // -----------------------------------------------------------------
@@ -586,6 +796,13 @@ class SwarmServicePersistenceTest {
     /** Invokes the private transitionStaleTasks via reflection. */
     private fun invokeTransitionStaleTasks(service: SwarmService) {
         val method = SwarmService::class.java.getDeclaredMethod("transitionStaleTasks")
+        method.isAccessible = true
+        method.invoke(service)
+    }
+
+    /** Invokes the private compactPersistence via reflection. */
+    private fun invokeCompactPersistence(service: SwarmService) {
+        val method = SwarmService::class.java.getDeclaredMethod("compactPersistence")
         method.isAccessible = true
         method.invoke(service)
     }

@@ -67,7 +67,9 @@ class ToolLoopCompressor(
     val maxResultTokens: Long = 0,
     /** Tool-result names exempt from pruning and the result-token budget. */
     val protectedToolNames: Set<String> = emptySet(),
-    /** Traceability ledger; when null no audit trail is recorded. */
+    /**
+     * Traceability ledger; when null no audit trail is recorded.
+     */
     private val ledger: CompactionLedger? = null,
     /** Reject a summary that is not smaller than the content it shadows. */
     val requireShrink: Boolean = true,
