@@ -2,7 +2,7 @@
 
 来源: https://chatgpt.com/s/t_6b0daea61ad08191b71dcc25b2793ce8
 用途: showcase 案例 / e2e 测试 / 功能演示的目标站点备选
-最后更新: 2026-12-01
+最后更新: 2026-12-16
 
 ---
 
@@ -220,6 +220,25 @@
 | form 🔐 | **Quotes to Scrape CSRF 登录** | quotes.toscrape.com/login | CSRF token + 登录 + 保持会话 + 登出(全新) |
 | advanced 🔎 | iframe 穿透 | the-internet.herokuapp.com/iframe | frames / frame selector |
 | advanced 💬 | dialog handle | the-internet.herokuapp.com/javascript_alerts | alert / confirm / prompt 处理 |
+
+### 行业批次（2026-12-16 合入，12 类 / 24 例）
+
+| 案例分类 | 目标站点（zh / en） | 用法 |
+|----------|---------------------|------|
+| industry-ecom 🛒 | Amazon 商品评价页 / 同站；淘宝商家后台 / Shopify admin | 评价翻页主题化；自有后台建 SKU + 截图 |
+| industry-fin 💹 | cninfo / SEC EDGAR；天天基金 / Morningstar | 公告增量；多基金费率对齐 |
+| industry-med 🏥 | DailyMed / 同站；ClinicalTrials.gov / 同站 | 说明书字段；试验状态 diff |
+| industry-hr 🧑‍💼 | Boss 直聘 / Indeed；Boss 直聘 / LinkedIn Jobs | JD 对比；自有投递看板（只读） |
+| industry-sales 📈 | Boss 直聘 / Indeed；G2 / 同站 | 招聘信号线索；评测站差评主题化 |
+| industry-legal ⚖️ | gov.cn / Federal Register；国标公开 / ISO | 政策增量；标准状态分组 |
+| industry-log 🚚 | Digi-Key / 同站；SF / UPS | 供应商交期对齐；自有后台运单异常 |
+| industry-edu 🎓 | MDN / 同站；学信网招生简章 / MIT admissions | 文档目录转大纲；招生简章字段 diff |
+| industry-travel 🧳 | 携程 / Booking；故宫+黄山+文旅部 / NPS | 酒店比价筛选；多站公告巡检 |
+| industry-gov 🏛️ | 中国政府采购网 / SAM.gov；国家政务服务平台 / USA.gov | 采购公告增量；办事指南字段 diff |
+| industry-media 📣 | HN+Reddit+The Verge / 同站；HN / 同站 | 品牌提及去重；正文来源清单 |
+| industry-dev 🧑‍💻 | GitHub Advisories / 同站；HN+MDN+Wikipedia+GitHub+Python.org / 同站 | 漏洞公告筛选；页面冒烟截图 + 错误 |
+
+**口径**：这 12 类是大白话提示词演示，**未声明 selector，不作为 e2e selector 依据**；真实站按 ToS / robots.txt 复核，演示时被持续拦截就换同类型等价站（见 `docs/marketing/0draft/showcase-industry-batch-2026-12-14.md` §2.2），不改任务结构。
 
 ---
 
