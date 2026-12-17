@@ -660,9 +660,7 @@ open class StreamingTaskRunner(
         val page = loadWithTimeout(url)
 
         // A continuous browser system should enable smart retry, while a simple demo can disable it
-        if (isSmartRetryEnabled) {
-            handleRetry(url, page)
-        }
+        val retryScheduled = isSmartRetryEnabled && handleRetry(url, page)
 
         if (page != null) {
             collectStatAfterLoad(page)
@@ -672,6 +670,14 @@ open class StreamingTaskRunner(
             if (!page.isCanceled && !page.protocolStatus.isRetry) {
                 nullPageRetryCounts.remove(url)
             }
+        }
+
+        if (page == null && retryScheduled) {
+            // The url has been re-queued for another attempt. Reporting `loaded` with no page
+            // would make the task handler (e.g. XSQLHyperlink) settle the task as a terminal
+            // failure while the retry is still in flight, and the retry's result would be
+            // ignored. Only an exhausted budget reports the null page.
+            return
         }
 
         emit(CrawlEvents.loaded, url, page)
@@ -758,13 +764,25 @@ open class StreamingTaskRunner(
 
     /**
      * Find a proper strategy to retry the task.
+     *
+     * @return true when a retry was scheduled for a task that produced no page at all; the
+     *   caller must then not emit a terminal `loaded` event for it.
      * */
-    private suspend fun handleRetry(url: UrlAware, page: WebPage?) {
-        when {
-            !isActive -> return
-            page == null -> handleRetry0(url, null)
-            page.isCanceled -> handleCanceled(url, page)
-            page.protocolStatus.isRetry -> handleRetry0(url, page)
+    private suspend fun handleRetry(url: UrlAware, page: WebPage?): Boolean {
+        return when {
+            !isActive -> false
+            page == null -> handleNullPageRetry(url)
+            page.isCanceled -> {
+                handleCanceled(url, page)
+                false
+            }
+
+            page.protocolStatus.isRetry -> {
+                handleRetry0(url, page)
+                false
+            }
+
+            else -> false
         }
     }
 
@@ -900,7 +918,8 @@ open class StreamingTaskRunner(
 
         if (page != null) {
             page.fetchRetries++
-            if (page.fetchRetries > maxRetriesOf(url, page)) {
+            val budgetExhausted = page.fetchRetries > maxRetriesOf(url, page)
+            if (budgetExhausted) {
                 // A task that is canceled over and over (e.g. privacy contexts
                 // recycling) must eventually stop being re-queued, otherwise it
                 // loops forever and never reaches a terminal state. Mark the
@@ -914,6 +933,13 @@ open class StreamingTaskRunner(
                     val message = PageLoadStatusFormatter(page, prefix = "Gone")
                     taskLogger.info("{}, cancel budget exhausted, no more retries", message)
                 }
+            }
+
+            // The counter (and the terminal status) is changed after the load persisted the
+            // page, so write it back or the next attempt is rebuilt from a zero budget
+            persistPageState(page)
+
+            if (budgetExhausted) {
                 return
             }
         }
@@ -961,6 +987,7 @@ open class StreamingTaskRunner(
                 val message = PageLoadStatusFormatter(page, prefix = "Gone")
                 taskLogger.info("{}, retry budget exhausted ({}), no more retries", message, nextRetryNumber)
             }
+            persistPageState(page)
             return
         }
 
@@ -969,6 +996,7 @@ open class StreamingTaskRunner(
         // incremented this counter (the WebDB fetch schedule that does it in
         // batch mode is not used here), which caused unbounded retries.
         page.fetchRetries++
+        persistPageState(page)
 
         val delay = page.retryDelay?.takeIf { !it.isZero } ?: retryDelayPolicy(nextRetryNumber, url)
         fetchDelayed(url, delay)
@@ -982,19 +1010,44 @@ open class StreamingTaskRunner(
     }
 
     /**
+     * Write the state the runner changed after the load (retry counter, terminal
+     * protocol status) back to the page store.
+     *
+     * [LoadComponent] persists the page before the runner advances the retry
+     * budget, so without this write-back the counter is rebuilt from the store as
+     * zero on the next attempt and the retry budget never trips (issue #678).
+     * */
+    private fun persistPageState(page: WebPage) {
+        if (page.isNil) {
+            return
+        }
+
+        try {
+            context.persist(page)
+        } catch (e: Exception) {
+            logger.warn("Failed to persist the page state | {} | {}", page.configuredUrl, e.brief())
+        }
+    }
+
+    /**
      * Handle a retry for an attempt that produced no page at all (timeout or
      * exception in [loadWithTimeout]). There is no page object to carry
      * [WebPage.fetchRetries], so the retry budget is tracked on the runner.
+     *
+     * @return true when the url was re-queued for another attempt, false when the budget
+     *   is exhausted and the task must report the null page.
      * */
-    private fun handleNullPageRetry(url: UrlAware) {
+    private fun handleNullPageRetry(url: UrlAware): Boolean {
         val attempts = nullPageRetryCounts.merge(url, 1, Int::plus) ?: 1
         val maxRetries = maxRetriesOf(url, null)
         if (attempts > maxRetries) {
+            // Forget the exhausted budget so a later submission of the same url starts fresh.
+            nullPageRetryCounts.remove(url)
             globalState.globalMetrics.gone.mark()
             if (taskLogger.isInfoEnabled) {
                 taskLogger.info("Null page for {}: retry budget exhausted ({}), no more retries", url, attempts)
             }
-            return
+            return false
         }
 
         fetchDelayed(url, retryDelayPolicy(attempts, url))
@@ -1003,6 +1056,7 @@ open class StreamingTaskRunner(
             val symbol = PopularEmoji.FENCER
             taskLogger.info("{} Null page for {}, retrying ({}/{})", symbol, url, attempts, maxRetries)
         }
+        return true
     }
 
     /**

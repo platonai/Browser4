@@ -11,6 +11,7 @@ import ai.platon.pulsar.persist.model.GoraWebPage
 import ai.platon.pulsar.skeleton.context.support.AbstractPulsarContext
 import ai.platon.pulsar.skeleton.session.BasicPulsarSession
 import io.mockk.mockk
+import io.mockk.verify
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
@@ -50,6 +51,7 @@ class StreamingTaskRunnerRetryTest {
 
         assertEquals(1, page.fetchRetries, "The streaming loop must advance the retry counter")
         assertTrue(page.protocolStatus.isRetry)
+        verify(exactly = 1) { context.persist(page) }
     }
 
     @Test
@@ -67,6 +69,9 @@ class StreamingTaskRunnerRetryTest {
             "Expected a failed protocol status but got ${page.protocolStatus}"
         )
         assertEquals(ProtocolStatusCodes.SC_REQUEST_TIMEOUT, page.protocolStatus.minorCode)
+        // The terminal status is written back, otherwise the next attempt is rebuilt
+        // from the store in the retry state and loops again (issue #678).
+        verify(exactly = 1) { context.persist(match { it.protocolStatus.isFailed }) }
     }
 
     @Test
@@ -100,5 +105,29 @@ class StreamingTaskRunnerRetryTest {
         @Suppress("UNCHECKED_CAST")
         val map = field.get(runner) as MutableMap<UrlAware, Int>
         return map[url]
+    }
+
+    private fun invokeHandleNullPageRetry(url: UrlAware): Boolean {
+        val method = StreamingTaskRunner::class.java
+            .getDeclaredMethod("handleNullPageRetry", UrlAware::class.java)
+        method.isAccessible = true
+        return method.invoke(runner, url) as Boolean
+    }
+
+    @Test
+    fun `null page retry reports whether another attempt was scheduled`() {
+        val link = PlainUrl("https://example.com/null-page-exhausted")
+
+        // The first three attempts are re-queued...
+        assertTrue(invokeHandleNullPageRetry(link))
+        assertTrue(invokeHandleNullPageRetry(link))
+        assertTrue(invokeHandleNullPageRetry(link))
+
+        // ...the fourth stops the loop, so the caller can report the null page.
+        assertFalse(invokeHandleNullPageRetry(link), "an exhausted budget must let the task report the null page")
+        assertNull(
+            readNullPageRetryCount(runner, link),
+            "an exhausted budget is cleared so a later submission of the same url starts fresh"
+        )
     }
 }
