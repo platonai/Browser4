@@ -44,12 +44,13 @@
 
 - 新增 `MainDocumentFetchStatusE2ETest`（ManualOnly / RequiresBrowser / E2E）：
   经 `DefaultBrowserEmulator.visit`（真实 Chrome + JDK `HttpServer`）覆盖 200 / 空 200 /
-  404 / 500 / 503 / 301→200 / 302→200 / 连接拒绝，断言最终 `Response.protocolStatus`，
-  7 用例全部通过。
-- e2e 观察（与 base #23 相关）：同一 `Browser4WebDriver` 连续 fetch 两个最终落到同一文档
-  的 URL（如 301→`/ok` 后再 302→`/ok`）时，第二次会被 `TabOriginMismatchException` 拒绝
-  （base 的 `NavigateEntry` 未记录后续导航）；当前测试每个用例使用独立 driver 规避，
-  后续需由基库修复或 Browser4 侧快照 origin guard 改用 tracker 状态。
+  404 / 500 / 503 / 301→200 / 302→200 / 连接拒绝 / 同一 driver 复用跨重定向，断言最终
+  `Response.protocolStatus`，8 用例全部通过。
+- 修复 e2e 暴露的快照 origin guard 复用问题：同一 `Browser4WebDriver` 连续 fetch 两个最终
+  落到同一文档的 URL（301→`/ok` 后再 302→`/ok`）时，base `NavigateEntry` 未记录后续导航
+  （与 base #23 同源），原 guard 会抛 `TabOriginMismatchException`；现在
+  `captureNavigationSnapshot` 在 Browser4 会话上同时接受 tracker 作为 commit 证据
+  （`tracked.requestedUrl` 匹配 taskUrl 且 tracker 响应 url 与 `document.URL` 同文档）。
 
 ## 待办（阶段 B 后续）
 
