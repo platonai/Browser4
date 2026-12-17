@@ -162,6 +162,9 @@ class CommandControllerTest {
                     anyOrNull(), anyOrNull(), anyOrNull(),
                     // requireLogin / strictLogin (19th–20th, defaulted): task-level login gate.
                     anyOrNull(), anyOrNull(),
+                    // autoSkill / goal (21st–22nd, defaulted): the post-success skill
+                    // summary and the pinned goal.
+                    anyOrNull(), anyOrNull(),
                 )
             ).thenReturn("agent-task-9")
 
@@ -206,6 +209,9 @@ class CommandControllerTest {
                     anyOrNull(), anyOrNull(), anyOrNull(),
                     // requireLogin / strictLogin (19th–20th, defaulted): task-level login gate.
                     anyOrNull(), anyOrNull(),
+                    // autoSkill / goal (21st–22nd, defaulted): the post-success skill
+                    // summary and the pinned goal.
+                    anyOrNull(), anyOrNull(),
                 )
             ).thenReturn(status)
 
@@ -235,6 +241,8 @@ class CommandControllerTest {
                         anyOrNull(), anyOrNull(), anyOrNull(),
                         // requireLogin / strictLogin (19th–20th, defaulted).
                         anyOrNull(), anyOrNull(),
+                        // autoSkill / goal (21st–22nd, defaulted).
+                        anyOrNull(), anyOrNull(),
                     )
                 ).thenReturn("agent-task-ws")
 
@@ -252,6 +260,8 @@ class CommandControllerTest {
                     anyOrNull(),
                     anyOrNull(), anyOrNull(), anyOrNull(),
                     // requireLogin / strictLogin (19th–20th, defaulted).
+                    anyOrNull(), anyOrNull(),
+                    // autoSkill / goal (21st–22nd, defaulted).
                     anyOrNull(), anyOrNull(),
                 )
             } finally {
