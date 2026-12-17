@@ -74,9 +74,11 @@ class NetworkObserverTest {
         wallTime: Double = 1_700_000_000.0,
         postData: String? = null,
         headers: Map<String, Any?> = mapOf("Accept" to "application/json"),
+        frameId: String = "frame-1",
+        loaderId: String = "loader-1",
     ) = RequestWillBeSent(
         requestId = requestId,
-        loaderId = "loader-1",
+        loaderId = loaderId,
         documentURL = "https://example.com/",
         request = Request(
             url = url,
@@ -96,7 +98,7 @@ class NetworkObserverTest {
         initiator = Initiator(InitiatorType.OTHER, null, null, null, null, null),
         redirectResponse = null,
         type = type,
-        frameId = "frame-1",
+        frameId = frameId,
         hasUserGesture = null,
     )
 
@@ -105,15 +107,20 @@ class NetworkObserverTest {
         timestamp: Double = 10.2,
         status: Int = 200,
         mimeType: String = "application/json",
+        type: ResourceType = ResourceType.XHR,
+        frameId: String = "frame-1",
+        url: String = "https://example.com/api/users?page=1",
+        statusText: String = "OK",
+        loaderId: String = "loader-1",
     ) = ResponseReceived(
         requestId = requestId,
-        loaderId = "loader-1",
+        loaderId = loaderId,
         timestamp = timestamp,
-        type = ResourceType.XHR,
+        type = type,
         response = Response(
-            url = "https://example.com/api/users?page=1",
+            url = url,
             status = status,
-            statusText = "OK",
+            statusText = statusText,
             headers = mapOf("Content-Type" to mimeType),
             headersText = null,
             mimeType = mimeType,
@@ -135,11 +142,26 @@ class NetworkObserverTest {
             securityState = SecurityState.UNKNOWN,
             securityDetails = null,
         ),
-        frameId = "frame-1",
+        frameId = frameId,
     )
 
     private fun loadingFinished(requestId: String, timestamp: Double = 10.5) =
         LoadingFinished(requestId = requestId, timestamp = timestamp, encodedDataLength = 512.0, shouldReportCorbBlocking = null)
+
+    private fun loadingFailed(
+        requestId: String,
+        errorText: String = "net::ERR_NAME_NOT_RESOLVED",
+        canceled: Boolean = false,
+        timestamp: Double = 10.4,
+    ) = LoadingFailed(
+        requestId = requestId,
+        timestamp = timestamp,
+        type = ResourceType.DOCUMENT,
+        errorText = errorText,
+        canceled = canceled,
+        blockedReason = null,
+        corsErrorStatus = null,
+    )
 
     @Test
     @DisplayName("ensureEnabled is idempotent and enables the Network domain once")
@@ -422,5 +444,236 @@ class NetworkObserverTest {
         assertThrows(IllegalArgumentException::class.java) {
             observer.networkRequests(status = "banana")
         }
+    }
+
+    @Test
+    @DisplayName("main document response tracks the final document response of a navigation")
+    fun mainDocumentResponseTracksDocumentResponse() {
+        val (observer, _) = newObserver()
+        observer.markNavigationStart("https://example.com/doc", "frame-1")
+        observer.onRequestWillBeSent(
+            requestWillBeSent("doc-1", url = "https://example.com/doc", type = ResourceType.DOCUMENT, frameId = "frame-1")
+        )
+        observer.onResponseReceived(
+            responseReceived(
+                "doc-1", status = 404, mimeType = "text/html", type = ResourceType.DOCUMENT,
+                frameId = "frame-1", url = "https://example.com/doc", statusText = "Not Found"
+            )
+        )
+        runBlocking { observer.onLoadingFinished(loadingFinished("doc-1")) }
+
+        val response = observer.mainDocumentResponse
+        assertEquals(1L, response.generation)
+        assertTrue(response.hasNavigation)
+        assertTrue(response.hasResponse)
+        assertEquals(404, response.status)
+        assertEquals("Not Found", response.statusText)
+        assertEquals("https://example.com/doc", response.url)
+        assertEquals("doc-1", response.requestId)
+        assertTrue(response.completed)
+        assertFalse(response.failed)
+        assertNull(response.errorText)
+    }
+
+    @Test
+    @DisplayName("main document tracking ignores subframes and non-document responses")
+    fun mainDocumentResponseIgnoresSubframesAndOtherResources() {
+        val (observer, _) = newObserver()
+        observer.markNavigationStart("https://example.com/doc", "frame-1")
+        observer.onRequestWillBeSent(
+            requestWillBeSent("doc-1", url = "https://example.com/doc", type = ResourceType.DOCUMENT, frameId = "frame-1")
+        )
+        // Subframe DOCUMENT request/response must not replace the main document.
+        observer.onRequestWillBeSent(
+            requestWillBeSent(
+                "iframe-1", url = "https://ads.example.com/frame",
+                type = ResourceType.DOCUMENT, frameId = "frame-2"
+            )
+        )
+        observer.onResponseReceived(
+            responseReceived(
+                "iframe-1", status = 500, type = ResourceType.DOCUMENT,
+                frameId = "frame-2", url = "https://ads.example.com/frame"
+            )
+        )
+        // A non-document resource in the main frame must be ignored too.
+        observer.onResponseReceived(responseReceived("xhr-1", status = 503, type = ResourceType.XHR, frameId = "frame-1"))
+        assertTrue(observer.mainDocumentResponse.isUnknown)
+
+        observer.onResponseReceived(
+            responseReceived(
+                "doc-1", status = 200, type = ResourceType.DOCUMENT,
+                frameId = "frame-1", url = "https://example.com/doc"
+            )
+        )
+        assertEquals(200, observer.mainDocumentResponse.status)
+    }
+
+    @Test
+    @DisplayName("main document tracking follows a redirect chain to the final response")
+    fun mainDocumentResponseFollowsRedirects() {
+        val (observer, _) = newObserver()
+        observer.markNavigationStart("https://example.com/old", "frame-1")
+        observer.onRequestWillBeSent(
+            requestWillBeSent("doc-1", url = "https://example.com/old", type = ResourceType.DOCUMENT, frameId = "frame-1")
+        )
+        observer.onResponseReceived(
+            responseReceived(
+                "doc-1", status = 301, type = ResourceType.DOCUMENT, frameId = "frame-1",
+                url = "https://example.com/old", statusText = "Moved Permanently"
+            )
+        )
+        // Redirect hop: same request id, new url.
+        observer.onRequestWillBeSent(
+            requestWillBeSent("doc-1", url = "https://example.com/new", type = ResourceType.DOCUMENT, frameId = "frame-1")
+        )
+        observer.onResponseReceived(
+            responseReceived(
+                "doc-1", status = 200, type = ResourceType.DOCUMENT,
+                frameId = "frame-1", url = "https://example.com/new"
+            )
+        )
+        runBlocking { observer.onLoadingFinished(loadingFinished("doc-1")) }
+
+        val response = observer.mainDocumentResponse
+        assertEquals(200, response.status)
+        assertEquals("https://example.com/new", response.url)
+        assertEquals("doc-1", response.requestId)
+        assertTrue(response.completed)
+    }
+
+    @Test
+    @DisplayName("main document tracking records a loadingFailed error")
+    fun mainDocumentResponseRecordsLoadingFailed() {
+        val (observer, _) = newObserver()
+        observer.markNavigationStart("https://missing.invalid/", "frame-1")
+        observer.onRequestWillBeSent(
+            requestWillBeSent("doc-1", url = "https://missing.invalid/", type = ResourceType.DOCUMENT, frameId = "frame-1")
+        )
+        observer.onLoadingFailed(loadingFailed("doc-1", errorText = "net::ERR_NAME_NOT_RESOLVED"))
+
+        val response = observer.mainDocumentResponse
+        assertTrue(response.failed)
+        assertFalse(response.hasResponse)
+        assertEquals("net::ERR_NAME_NOT_RESOLVED", response.errorText)
+        assertTrue(response.completed)
+        assertFalse(response.isUnknown)
+    }
+
+    @Test
+    @DisplayName("markNavigationStart resets the previous navigation's main document response")
+    fun mainDocumentResponseResetsOnNewNavigation() {
+        val (observer, _) = newObserver()
+        observer.markNavigationStart("https://example.com/a", "frame-1")
+        observer.onRequestWillBeSent(
+            requestWillBeSent("a", url = "https://example.com/a", type = ResourceType.DOCUMENT, frameId = "frame-1")
+        )
+        observer.onResponseReceived(
+            responseReceived("a", status = 404, type = ResourceType.DOCUMENT, frameId = "frame-1", url = "https://example.com/a")
+        )
+        runBlocking { observer.onLoadingFinished(loadingFinished("a")) }
+        assertEquals(404, observer.mainDocumentResponse.status)
+
+        observer.markNavigationStart("https://example.com/b", "frame-1")
+        val reset = observer.mainDocumentResponse
+        assertEquals(2L, reset.generation)
+        assertEquals("https://example.com/b", reset.requestedUrl)
+        assertEquals(-1, reset.status)
+        assertEquals("", reset.requestId)
+        assertFalse(reset.hasResponse)
+        assertTrue(reset.isUnknown)
+        assertFalse(reset.completed)
+    }
+
+    @Test
+    @DisplayName("a new loaderId starts tracking a new main document without an explicit mark")
+    fun mainDocumentResponseTracksNewLoaderId() {
+        val (observer, _) = newObserver()
+        observer.markNavigationStart("https://example.com/a", "frame-1")
+        observer.onRequestWillBeSent(
+            requestWillBeSent(
+                "a", url = "https://example.com/a", type = ResourceType.DOCUMENT,
+                frameId = "frame-1", loaderId = "L1"
+            )
+        )
+        observer.onResponseReceived(
+            responseReceived(
+                "a", status = 200, type = ResourceType.DOCUMENT,
+                frameId = "frame-1", url = "https://example.com/a", loaderId = "L1"
+            )
+        )
+        runBlocking { observer.onLoadingFinished(loadingFinished("a")) }
+
+        observer.onRequestWillBeSent(
+            requestWillBeSent(
+                "b", url = "https://example.com/b", type = ResourceType.DOCUMENT,
+                frameId = "frame-1", loaderId = "L2"
+            )
+        )
+        val pending = observer.mainDocumentResponse
+        assertEquals("b", pending.requestId)
+        assertEquals(-1, pending.status)
+        assertFalse(pending.completed)
+
+        observer.onResponseReceived(
+            responseReceived(
+                "b", status = 500, type = ResourceType.DOCUMENT,
+                frameId = "frame-1", url = "https://example.com/b", loaderId = "L2"
+            )
+        )
+        assertEquals(500, observer.mainDocumentResponse.status)
+    }
+
+    @Test
+    @DisplayName("markNavigationFailed records an explicit navigation failure")
+    fun markNavigationFailedRecordsError() {
+        val (observer, _) = newObserver()
+        assertFalse(observer.mainDocumentResponse.hasNavigation)
+        observer.markNavigationFailed("ignored without a marked navigation")
+        assertFalse(observer.mainDocumentResponse.hasNavigation)
+
+        observer.markNavigationStart("https://example.com/", "frame-1")
+        observer.markNavigationFailed("Page.navigate failed")
+        val response = observer.mainDocumentResponse
+        assertTrue(response.failed)
+        assertEquals("Page.navigate failed", response.errorText)
+        assertEquals("Page.navigate failed", response.lastError)
+        assertTrue(response.completed)
+    }
+
+    @Test
+    @DisplayName("isNetworkIdle is true before any Network event is observed")
+    fun isNetworkIdleBeforeAnyEvent() {
+        val (observer, _) = newObserver()
+        assertTrue(observer.isNetworkIdle(0))
+        assertTrue(observer.isNetworkIdle())
+    }
+
+    @Test
+    @DisplayName("isNetworkIdle stays false while a request is in flight and waits for the quiet window")
+    fun isNetworkIdleTracksInFlightAndQuietWindow() {
+        val (observer, _) = newObserver()
+        observer.onRequestWillBeSent(requestWillBeSent("r1"))
+        assertFalse(observer.isNetworkIdle(0))
+
+        observer.onResponseReceived(responseReceived("r1"))
+        assertFalse(observer.isNetworkIdle(0))
+
+        runBlocking { observer.onLoadingFinished(loadingFinished("r1")) }
+        // No in-flight request: idle once the quiet window has elapsed (0 ms here)...
+        assertTrue(observer.isNetworkIdle(0))
+        // ...but not before a long quiet window passes since the last activity.
+        assertFalse(observer.isNetworkIdle(60_000))
+    }
+
+    @Test
+    @DisplayName("isNetworkIdle releases the in-flight request on loadingFailed")
+    fun isNetworkIdleReleasesOnLoadingFailed() {
+        val (observer, _) = newObserver()
+        observer.onRequestWillBeSent(requestWillBeSent("r1"))
+        assertFalse(observer.isNetworkIdle(0))
+
+        observer.onLoadingFailed(loadingFailed("r1"))
+        assertTrue(observer.isNetworkIdle(0))
     }
 }

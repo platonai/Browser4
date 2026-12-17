@@ -331,6 +331,8 @@ abstract class AbstractPrivacyContext(
         when {
             status.isRetry(RetryScope.PRIVACY, ProxyRetiredException::class.java) -> markLeaked()
             status.isRetry(RetryScope.PRIVACY, HtmlIntegrity.FORBIDDEN) -> markLeaked()
+            status.isRetry(RetryScope.PRIVACY, BlockedChallengeException::class.java) -> markLeaked()
+            status.isRetry(RetryScope.PRIVACY, RateLimitedException::class.java) -> markWarning(2)
 
             status.isRetry(RetryScope.PRIVACY, HtmlIntegrity.ROBOT_CHECK) -> markWarning()
             status.isRetry(RetryScope.PRIVACY, HtmlIntegrity.ROBOT_CHECK_2) -> markWarning(2)

@@ -2,13 +2,14 @@ package ai.platon.pulsar.skeleton.workflow.protocol.http
 
 import ai.platon.pulsar.persist.ProtocolStatus
 import ai.platon.pulsar.persist.ProtocolStatus.Companion.ARG_HTTP_CODE
+import ai.platon.pulsar.persist.ProtocolStatus.Companion.ARG_REASON
 import ai.platon.pulsar.persist.metadata.ProtocolStatusCodes
 import ai.platon.pulsar.persist.metadata.ProtocolStatusCodes.REQUEST_TIMEOUT
 import org.apache.hc.core5.http.HttpStatus
 
 object ProtocolStatusTranslator {
 
-    fun translateHttpCode(httpCode: Int): ProtocolStatus {
+    fun translateHttpCode(httpCode: Int, statusText: String = ""): ProtocolStatus {
         return when (httpCode) {
             200 -> ProtocolStatus.STATUS_SUCCESS
             304 -> ProtocolStatus.STATUS_NOTMODIFIED
@@ -39,6 +40,12 @@ object ProtocolStatusTranslator {
             }
             HttpStatus.SC_GONE -> { // permanently GONE
                 ProtocolStatus.failed(ProtocolStatusCodes.GONE, ARG_HTTP_CODE, httpCode)
+            }
+            in 500..599 -> {
+                // Server errors keep their own HTTP code (500/502/503/504/...) instead of
+                // being collapsed into EXCEPTION(1462), so callers can tell them apart.
+                val reason = if (statusText.isBlank()) "HTTP $httpCode" else "HTTP $httpCode $statusText"
+                ProtocolStatus.failed(httpCode, ARG_HTTP_CODE, httpCode, ARG_REASON, reason)
             }
             else -> {
                 ProtocolStatus.failed(ProtocolStatusCodes.EXCEPTION, ARG_HTTP_CODE, httpCode)
