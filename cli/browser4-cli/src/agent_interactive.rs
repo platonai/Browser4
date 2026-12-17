@@ -611,6 +611,15 @@ pub(crate) struct RunStats {
     pub(crate) events: u64,
     /// Steps evicted from the backend's bounded buffer.
     pub(crate) dropped_events: u64,
+    /// The run's newest reported effective budget in charged (cache-miss) tokens
+    /// (`Some(0)` = unlimited, `None` = never reported).
+    ///
+    /// A gauge, not a sum: every `run.usage` step repeats the run's budget, so with
+    /// [Self::consumed_tokens] `/stats` can answer "how close is this run to its cap"
+    /// mid-flight instead of only discovering it in the abort.
+    pub(crate) budget_tokens: Option<u64>,
+    /// Charged (cache-miss) tokens consumed so far, this request included (gauge).
+    pub(crate) consumed_tokens: Option<u64>,
     /// Per-tool call counts, unordered until rendered.
     pub(crate) tool_counts: Vec<(String, u64)>,
 }
@@ -657,6 +666,15 @@ impl RunStats {
                     self.cache_write_input_tokens += written;
                     self.cache_reported = true;
                 }
+                // Budget gauges: each step repeats the run's budget and its charged
+                // total, so the newest value describes the run NOW (summing would
+                // count the same budget once per request).
+                if let Some(budget) = event.budget_tokens {
+                    self.budget_tokens = Some(budget);
+                }
+                if let Some(consumed) = event.cumulative_tokens {
+                    self.consumed_tokens = Some(consumed);
+                }
             }
             _ => {}
         }
@@ -675,8 +693,8 @@ impl RunStats {
     /// `None` when no model request reported cache details (an unknown cache is
     /// not a 0% hit rate) or when the run counted no prompt tokens.
     pub(crate) fn cache_hit_ratio(&self) -> Option<f64> {
-        if self.cache_reported && self.input_tokens > 0 {
-            Some(self.cached_input_tokens as f64 / self.input_tokens as f64)
+        if self.cache_reported {
+            cache_hit_share(self.cached_input_tokens, self.input_tokens)
         } else {
             None
         }
@@ -711,6 +729,8 @@ impl RunStats {
             "cacheWriteInputTokens": self.cache_write_input_tokens,
             "cacheReported": self.cache_reported,
             "cacheHitRatio": self.cache_hit_ratio(),
+            "budgetTokens": self.budget_tokens,
+            "consumedTokens": self.consumed_tokens,
             "tokensReported": self.tokens_reported(),
             "events": self.events,
             "droppedEvents": self.dropped_events,
@@ -795,6 +815,10 @@ pub(crate) fn parse_task_stats(body: &str) -> Result<TaskStatsReport, String> {
                 }),
             events: u64_field(stats, "events"),
             dropped_events: u64_field(stats, "droppedEvents"),
+            // Budget progress is a gauge and may legitimately be absent (no cap
+            // reported / a backend that predates the fields): absent is "unknown".
+            budget_tokens: stats.get("budgetTokens").and_then(|v| v.as_u64()),
+            consumed_tokens: stats.get("consumedTokens").and_then(|v| v.as_u64()),
             tool_counts,
         },
         local: false,
@@ -1391,10 +1415,12 @@ impl Renderer {
     /// ` · cache 18.0k (75%)` for the run so far, or `""` when the provider
     /// reported no cache details — an unknown cache must not read as 0%.
     fn format_usage_cache(&self) -> String {
-        if !self.usage_cache_reported || self.usage_input_tokens == 0 {
+        if !self.usage_cache_reported {
             return String::new();
         }
-        let ratio = self.usage_cached_tokens as f64 / self.usage_input_tokens as f64;
+        let Some(ratio) = cache_hit_share(self.usage_cached_tokens, self.usage_input_tokens) else {
+            return String::new();
+        };
         format!(
             " · cache {} ({:.0}%)",
             format_token_amount(self.usage_cached_tokens),
@@ -1520,6 +1546,19 @@ pub(crate) fn format_token_amount(value: u64) -> String {
     } else {
         format_thousands(value)
     }
+}
+
+/// Share of a prompt's tokens served from the provider cache, clamped to `0.0..=1.0`.
+///
+/// The ratio is `cached / input`; a provider (or an older backend) that reports more
+/// cache reads than prompt tokens would otherwise render as `cache 120%`, which reads
+/// as a bug in the tool instead of as bad accounting upstream. `None` when no prompt
+/// tokens were counted — a division without a denominator is "unknown", not 0%.
+pub(crate) fn cache_hit_share(cached: u64, input: u64) -> Option<f64> {
+    if input == 0 {
+        return None;
+    }
+    Some((cached as f64 / input as f64).clamp(0.0, 1.0))
 }
 
 /// The budget a terminal line gives the `stats` endpoint.
@@ -2492,6 +2531,25 @@ fn format_stats_report(report: &TaskStatsReport) -> Vec<String> {
         lines.push("  tokens  no model request yet".to_string());
     }
 
+    // Budget progress: the charged (cache-miss) total against the run's cap is the
+    // number that decides whether the run finishes or aborts. A gauge, so it is the
+    // newest value the run reported; printed only when the engine reported one.
+    // Above 100% is printed as-is — that is exactly the state that aborts a run.
+    if let Some(consumed) = stats.consumed_tokens {
+        let progress = match stats.budget_tokens.filter(|limit| *limit > 0) {
+            Some(limit) => format!(
+                " / {} ({:.0}%)",
+                format_token_amount(limit),
+                consumed as f64 / limit as f64 * 100.0
+            ),
+            None => " (no cap)".to_string(),
+        };
+        lines.push(format!(
+            "  budget  {}{progress}",
+            format_token_amount(consumed)
+        ));
+    }
+
     let mut tools = format!(
         "  tools   {} call(s) · {} failed",
         stats.tool_calls, stats.tool_failures
@@ -3002,6 +3060,11 @@ impl TaskFollower {
             return;
         }
         self.resync_noted = true;
+        // The local tally is the fallback `/stats` answers with, so it must carry the
+        // gap this follower already knows about: "counted by this session" still owes
+        // the operator the one number the backend gave it. `dropped` is cumulative for
+        // the log's lifetime, so the newest value wins; it never rewinds.
+        self.observed.dropped_events = self.observed.dropped_events.max(page.dropped);
         if self.ndjson {
             // Machine output end to end: a prose warning would break the stream, so the
             // gap travels as a step-shaped record with the facts in `detail`.
@@ -8142,6 +8205,8 @@ mod tests {
                 cache_reported: true,
                 events: 132,
                 dropped_events: 0,
+                budget_tokens: Some(5_000_000),
+                consumed_tokens: Some(1_240_000),
                 tool_counts: vec![
                     ("b4.run".to_string(), 12),
                     ("browser_snapshot".to_string(), 8),
@@ -9335,6 +9400,62 @@ mod tests {
     }
 
     #[test]
+    fn run_stats_observe_keeps_the_newest_budget_progress() {
+        let mut stats = RunStats::default();
+        let mut first = stats_event("run.usage", None, None);
+        first.budget_tokens = Some(5_000_000);
+        first.cumulative_tokens = Some(1_200_000);
+        stats.observe(&first);
+        let mut second = stats_event("run.usage", None, None);
+        second.budget_tokens = Some(5_000_000);
+        second.cumulative_tokens = Some(1_500_000);
+        stats.observe(&second);
+        // A step that reports no budget fields must not blank the gauges.
+        stats.observe(&stats_event("run.usage", None, None));
+
+        assert_eq!(stats.budget_tokens, Some(5_000_000));
+        assert_eq!(
+            stats.consumed_tokens,
+            Some(1_500_000),
+            "budget progress is a gauge (newest wins), never a sum of the repeated values"
+        );
+    }
+
+    #[test]
+    fn parse_task_stats_reads_the_budget_progress() {
+        let parsed = parse_task_stats(
+            r#"{"taskId":"t9","stats":{"modelRequests":1,"inputTokens":1000,
+                "totalTokens":1100,"budgetTokens":5000000,"consumedTokens":1240000}}"#,
+        )
+        .expect("stats must parse")
+        .stats;
+        assert_eq!(parsed.budget_tokens, Some(5_000_000));
+        assert_eq!(parsed.consumed_tokens, Some(1_240_000));
+
+        // An older backend sends neither field: absent is "unknown", not 0.
+        let old = parse_task_stats(r#"{"taskId":"t9","stats":{"modelRequests":1}}"#)
+            .expect("stats must parse")
+            .stats;
+        assert_eq!(old.budget_tokens, None);
+        assert_eq!(old.consumed_tokens, None);
+    }
+
+    #[test]
+    fn an_unlimited_run_reports_its_charge_without_a_cap() {
+        let mut report = a_served_stats_report();
+        report.stats.budget_tokens = Some(0);
+        report.stats.consumed_tokens = Some(1_240_000);
+
+        let lines = format_stats_report(&report).join("\n");
+
+        assert!(lines.contains("budget  1.24M (no cap)"), "{lines}");
+        assert!(
+            !lines.contains("budget  1.24M /"),
+            "an unlimited run has no ratio:\n{lines}"
+        );
+    }
+
+    #[test]
     fn format_stats_report_lists_llm_tokens_and_tools() {
         let lines = format_stats_report(&a_served_stats_report()).join("\n");
 
@@ -9353,6 +9474,10 @@ mod tests {
         assert!(
             lines.contains("cache   38,585 read · 120 written (80.0% hit)"),
             "the cache line reports reads, writes and the run's hit ratio:\n{lines}"
+        );
+        assert!(
+            lines.contains("budget  1.24M / 5.00M (25%)"),
+            "the budget line reports charged tokens against the run's cap:\n{lines}"
         );
         assert!(
             !lines.contains('⚠'),
@@ -9485,6 +9610,27 @@ mod tests {
         let line = renderer.format_usage(&usage).expect("the first usage line is due");
 
         assert!(!line.contains("cache"), "unknown cache must stay silent: {line}");
+    }
+
+    #[test]
+    fn a_cache_ratio_over_one_is_clamped_instead_of_printed_above_100_percent() {
+        // More cache reads than prompt tokens is mis-accounted upstream (or a field
+        // read from an incompatible response); it must not render as "cache 150%".
+        let mut stats = RunStats::default();
+        let mut usage = stats_event("run.usage", None, None);
+        usage.input_tokens = Some(100);
+        usage.cached_input_tokens = Some(150);
+        stats.observe(&usage);
+        assert_eq!(stats.cache_hit_ratio(), Some(1.0));
+
+        let mut renderer = Renderer::new(Instant::now(), false, false);
+        let mut live = event("run.usage");
+        live.input_tokens = Some(1_000);
+        live.cached_input_tokens = Some(1_500);
+        live.cumulative_tokens = Some(1_000);
+        live.budget_tokens = Some(0);
+        let line = renderer.format_usage(&live).expect("the first usage line is due");
+        assert!(line.contains("cache 1,500 (100%)"), "{line}");
     }
 
     #[test]
@@ -9826,6 +9972,30 @@ mod tests {
             !error.contains("may still be running"),
             "a dead backend must not be reported as alive: {error}"
         );
+    }
+
+    /// A resync is a *known* gap: the local `/stats` tally must carry the backend's
+    /// dropped count instead of only the generic "may undercount" warning.
+    #[test]
+    fn a_resync_records_the_dropped_steps_in_the_local_tally() {
+        let mut follower = TaskFollower::new("t1", false, false, true);
+        let page = EventsPage {
+            status: "running".to_string(),
+            resynced: true,
+            dropped: 37,
+            first_retained_seq: 900,
+            ..Default::default()
+        };
+
+        follower.note_resync(&page);
+
+        assert_eq!(follower.observed.dropped_events, 37);
+        // A later page that is not a resync must not rewind what the tally learned.
+        follower.note_resync(&EventsPage {
+            dropped: 5,
+            ..Default::default()
+        });
+        assert_eq!(follower.observed.dropped_events, 37);
     }
 
     #[tokio::test]

@@ -768,6 +768,8 @@ class CommandControllerTest {
                 cacheWriteInputTokens = 120,
                 cacheReported = true,
                 events = 132,
+                budgetTokens = 5_000_000,
+                consumedTokens = 1_240_000,
                 toolCounts = linkedMapOf("b4.run" to 12L),
             )
         )
@@ -799,6 +801,9 @@ class CommandControllerTest {
             "the cache hit ratio must ride the wire (38,585 / 48,231 ≈ 0.80), got $ratio",
         )
         assertEquals(132, stats["events"])
+        // Budget progress: the CLI reads these names verbatim for its `budget` line.
+        assertEquals(5_000_000, stats["budgetTokens"])
+        assertEquals(1_240_000, stats["consumedTokens"])
         assertEquals(mapOf("b4.run" to 12), stats["toolCounts"])
     }
 

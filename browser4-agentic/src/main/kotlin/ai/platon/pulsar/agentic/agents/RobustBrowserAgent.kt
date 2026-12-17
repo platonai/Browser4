@@ -662,6 +662,42 @@ internal fun nextBudgetNudgePercent(consumed: Long, limit: Long, announced: Set<
 }
 
 /**
+ * Charge one model request's provider usage against [budget], returning the breach
+ * instead of throwing it.
+ *
+ * Both usage-reporting call sites (the tool loop's `onModelResponse` and the compaction
+ * summarizer) must publish their `run.usage` step BEFORE the breach propagates: the
+ * request that exhausts the budget is the one an operator most needs to see in `/stats`
+ * and in the follower's stream, and `charge` throws before that step could otherwise be
+ * written — leaving the run's final tokens and its `cumulativeTokens` permanently
+ * unreported.
+ *
+ * A provider that reports no usage contributes nothing and yields `null`; the request is
+ * still counted by the loop's own totals.
+ *
+ * Pure accounting — no IO — so it is unit-testable without an agent session.
+ */
+internal fun chargeResponseUsageDeferringBreach(
+    response: ChatResponse,
+    budget: AgentTokenBudget?,
+): Throwable? {
+    if (budget == null) return null
+    val rawUsage = runCatching { response.tokenUsage() }.getOrNull() ?: return null
+    // Charge the prompt the request actually processed: cache reads/writes are real
+    // prompt tokens (Anthropic reports them OUTSIDE `input_tokens`, OpenAI-style
+    // providers inside it), and `normalized()` folds them into `inputTokenCount`
+    // exactly once — never twice, or a cache-heavy run would abort early.
+    val usage = TokenUsage.from(rawUsage).normalized()
+    return runCatching {
+        budget.charge(
+            usage.inputTokenCount.toLong(),
+            usage.outputTokenCount.toLong(),
+            usage.cachedInputTokenCount?.toLong() ?: 0L,
+        )
+    }.exceptionOrNull()
+}
+
+/**
  * Bounded digest of what ONE outer round actually executed, fed back to the
  * model in the next round's continuation message.
  *
@@ -2341,25 +2377,15 @@ open class RobustBrowserAgent(
                 // Charged BEFORE the usage event so the reported cumulative total
                 // includes this request (a task-level budget that is about to abort
                 // must still be visible), then reported with the effective budget.
-                tokenBudget?.let { budget ->
-                    runCatching { response.tokenUsage() }.getOrNull()?.let { rawUsage ->
-                        // A provider that omits usage contributes nothing; the request
-                        // is still counted by the loop's own totals.
-                        //
-                        // Charge the prompt the request actually processed: cache
-                        // reads/writes are real prompt tokens (Anthropic reports them
-                        // OUTSIDE `input_tokens`, OpenAI-style providers inside it), and
-                        // `normalized()` folds them into `inputTokenCount` exactly once —
-                        // never twice, or a cache-heavy run would abort early.
-                        val usage = TokenUsage.from(rawUsage).normalized()
-                        budget.charge(
-                            usage.inputTokenCount.toLong(),
-                            usage.outputTokenCount.toLong(),
-                            usage.cachedInputTokenCount?.toLong() ?: 0L,
-                        )
-                    }
-                }
+                //
+                // The breach is rethrown only AFTER the usage step is emitted: the
+                // request that exhausts the budget is the one an operator most needs
+                // to see in `/stats` and in `--ndjson`, and `charge` throws before
+                // that step could otherwise be written — leaving the run's final
+                // tokens and its `cumulativeTokens` permanently unreported.
+                val budgetBreach = chargeResponseUsageDeferringBreach(response, tokenBudget)
                 emitUsageEvent(response, turn, budget = tokenBudget)
+                budgetBreach?.let { throw it }
                 // Live view: the purpose the model stated for the tool calls it just
                 // requested. `model.text` only carries a text-only answer, so without this
                 // the reasoning behind each step never reached a follower.
@@ -3219,21 +3245,19 @@ open class RobustBrowserAgent(
         // bypasses `generateResponseRaw` (it calls the chat model directly), so
         // without the charge a loop that compacts its history many times spends
         // tokens that count neither toward the budget nor toward `cumulativeTokens`.
-        val compactionUsage = runCatching { response.tokenUsage() }.getOrNull()
-            ?.let { TokenUsage.from(it).normalized() }
-        if (compactionUsage != null) {
-            cta.tokenBudget.charge(
-                compactionUsage.inputTokenCount.toLong(),
-                compactionUsage.outputTokenCount.toLong(),
-                compactionUsage.cachedInputTokenCount?.toLong() ?: 0L,
-            )
-        }
+        //
+        // Same ordering as the main loop's `onModelResponse`: the step is emitted even
+        // when this call exhausts the budget, and the breach follows it — otherwise the
+        // request that aborted the run would be missing from `/stats` and from the
+        // follower's `run.usage` stream.
+        val compactionBreach = chargeResponseUsageDeferringBreach(response, cta.tokenBudget)
         emitUsageEvent(
             response,
             turn = 0,
             category = AgentRunEvent.USAGE_CATEGORY_COMPACTION,
             budget = cta.tokenBudget,
         )
+        compactionBreach?.let { throw it }
         return response.aiMessage().text() ?: ""
     }
 

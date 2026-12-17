@@ -1,5 +1,7 @@
 package ai.platon.pulsar.agentic.agents
 
+import ai.platon.pulsar.agentic.inference.AgentTokenBudget
+import ai.platon.pulsar.agentic.inference.TokenBudgetExceededException
 import ai.platon.pulsar.agentic.model.*
 import ai.platon.pulsar.agentic.tools.langchain4j.ToolSpecificationConverter
 import ai.platon.pulsar.coding.AccessPreset
@@ -8,10 +10,14 @@ import dev.langchain4j.agent.tool.ToolSpecification as LangChain4jToolSpec
 import dev.langchain4j.data.message.AiMessage
 import dev.langchain4j.data.message.ChatMessage
 import dev.langchain4j.data.message.UserMessage
+import dev.langchain4j.model.anthropic.AnthropicTokenUsage
+import dev.langchain4j.model.chat.response.ChatResponse
+import dev.langchain4j.model.openai.OpenAiTokenUsage
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class RobustBrowserAgentTest {
@@ -312,5 +318,84 @@ class RobustBrowserAgentTest {
             messages.any { it is UserMessage && it.singleText().contains("## Progress so far") },
             messages.toString()
         )
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Token budget: the aborting request is still reported
+    // ─────────────────────────────────────────────────────────────────────
+
+    private fun usageResponse(usage: dev.langchain4j.model.output.TokenUsage?): ChatResponse =
+        ChatResponse.builder()
+            .aiMessage(AiMessage.from("done"))
+            .apply { if (usage != null) tokenUsage(usage) }
+            .build()
+
+    @Test
+    @DisplayName("the request that exhausts the budget is charged before its breach is returned")
+    fun exhaustedRequestIsChargedBeforeTheBreach() {
+        // 1,000 prompt tokens of which 200 were cache reads, plus 400 output = 1,200
+        // charged cache-miss tokens against a 1,000 budget.
+        val usage = OpenAiTokenUsage.builder()
+            .inputTokenCount(1_000)
+            .outputTokenCount(400)
+            .totalTokenCount(1_400)
+            .inputTokensDetails(OpenAiTokenUsage.InputTokensDetails.builder().cachedTokens(200).build())
+            .build()
+        val budget = AgentTokenBudget(taskTotalTokens = 1_000)
+
+        val breach = chargeResponseUsageDeferringBreach(usageResponse(usage), budget)
+
+        assertTrue(breach is TokenBudgetExceededException, "the breach must be RETURNED, not thrown: $breach")
+        // The charge is already in the tally when the caller emits its `run.usage` step —
+        // that ordering is what keeps the aborting request visible in `/stats` instead of
+        // missing from the run's final total.
+        assertEquals(1_200L, budget.consumedTotal)
+        assertEquals(1_200L, (breach as TokenBudgetExceededException).consumedTokens)
+        assertEquals(1_000L, breach.budgetTokens)
+    }
+
+    @Test
+    @DisplayName("a request inside the budget yields no breach and still moves the tally")
+    fun requestInsideBudgetMovesTheTallyWithoutBreach() {
+        val usage = OpenAiTokenUsage.builder()
+            .inputTokenCount(1_000)
+            .outputTokenCount(400)
+            .totalTokenCount(1_400)
+            .inputTokensDetails(OpenAiTokenUsage.InputTokensDetails.builder().cachedTokens(200).build())
+            .build()
+        val budget = AgentTokenBudget(taskTotalTokens = 10_000)
+
+        assertNull(chargeResponseUsageDeferringBreach(usageResponse(usage), budget))
+        assertEquals(1_200L, budget.consumedTotal)
+    }
+
+    @Test
+    @DisplayName("Anthropic-style cache tokens are charged once, never twice")
+    fun anthropicCacheTokensAreChargedOnce() {
+        // input_tokens 12 is the uncached remainder; 900 cache reads + 88 cache writes
+        // belong to the same prompt. Charged: (12 + 900 + 88) - 900 + 40 output = 140.
+        val usage = AnthropicTokenUsage.builder()
+            .inputTokenCount(12)
+            .outputTokenCount(40)
+            .cacheReadInputTokens(900)
+            .cacheCreationInputTokens(88)
+            .build()
+        val budget = AgentTokenBudget(taskTotalTokens = 10_000)
+
+        assertNull(chargeResponseUsageDeferringBreach(usageResponse(usage), budget))
+        assertEquals(140L, budget.consumedTotal)
+        assertEquals(900L, budget.consumedCacheReadTokens)
+    }
+
+    @Test
+    @DisplayName("an unreported usage or an absent budget yields no breach")
+    fun missingUsageOrBudgetYieldsNoBreach() {
+        val usage = OpenAiTokenUsage.builder()
+            .inputTokenCount(1_000).outputTokenCount(400).totalTokenCount(1_400).build()
+        // A provider that reports nothing contributes nothing (the request is still
+        // counted by the loop's own totals).
+        assertNull(chargeResponseUsageDeferringBreach(usageResponse(null), AgentTokenBudget(taskTotalTokens = 1)))
+        // No budget, no accounting.
+        assertNull(chargeResponseUsageDeferringBreach(usageResponse(usage), null))
     }
 }

@@ -389,6 +389,10 @@ data class AgentTaskEvent(
  *   sum; `null` until the engine reported one — a browsing task never does)
  * @property readOnlyRounds the newest reported count of consecutive coding rounds
  *   without a file mutation (`null` when the engine never reported it)
+ * @property budgetTokens the run's newest reported effective token budget (`0` =
+ *   unlimited; `null` when unreported) — a gauge, not a sum
+ * @property consumedTokens charged (cache-miss) tokens consumed so far, this request
+ *   included (gauge); with [budgetTokens] it is the run's budget progress
  * */
 data class AgentTaskRunStats(
     val rounds: Long = 0,
@@ -422,6 +426,18 @@ data class AgentTaskRunStats(
     val mutations: Long? = null,
     /** Newest count of consecutive coding rounds without a mutation (gauge). */
     val readOnlyRounds: Int? = null,
+    /**
+     * The run's newest reported effective token budget (`0` = unlimited; `null` when
+     * the engine never reported one).
+     *
+     * A gauge, not a sum: every `run.usage` step repeats the run's budget, so with
+     * [consumedTokens] a `/stats` answer can show "1.24M of 5.00M (25%)" **while the
+     * run is in flight** — before this pair the approaching abort was visible only in
+     * the live follower's usage line.
+     */
+    val budgetTokens: Long? = null,
+    /** Charged (cache-miss) tokens consumed so far, this request included (gauge). */
+    val consumedTokens: Long? = null,
 ) {
     /**
      * True when any token counter is non-zero.
@@ -474,6 +490,8 @@ private class RunStatsAccumulator {
     var lastEpochMillis: Long? = null
     var mutations: Long? = null
     var readOnlyRounds: Int? = null
+    var budgetTokens: Long? = null
+    var consumedTokens: Long? = null
     val toolCounts = HashMap<String, Long>()
 
     fun record(
@@ -485,6 +503,8 @@ private class RunStatsAccumulator {
         totalTokens: Int?,
         cachedInputTokens: Int?,
         cacheWriteInputTokens: Int?,
+        budgetTokens: Long?,
+        cumulativeTokens: Long?,
         mutations: Long?,
         readOnlyRounds: Int?,
         epochMillis: Long,
@@ -497,6 +517,11 @@ private class RunStatsAccumulator {
         // Summing them would report 1+2+3 files for a run that changed three.
         mutations?.let { this.mutations = it }
         readOnlyRounds?.let { this.readOnlyRounds = it }
+        // Budget gauges: every `run.usage` repeats the run's budget and its charged
+        // total, so the newest value is the run's state NOW (a sum would count the
+        // same budget once per request).
+        budgetTokens?.let { this.budgetTokens = it }
+        cumulativeTokens?.let { this.consumedTokens = it }
         when (type) {
             AgentTaskEvent.TYPE_ROUND -> rounds++
             AgentTaskEvent.TYPE_TOOL_CALL -> {
@@ -553,6 +578,8 @@ private class RunStatsAccumulator {
             .associateTo(LinkedHashMap()) { it.key to it.value },
         mutations = mutations,
         readOnlyRounds = readOnlyRounds,
+        budgetTokens = budgetTokens,
+        consumedTokens = consumedTokens,
     )
 }
 
@@ -674,7 +701,8 @@ class AgentTaskEventLog(val capacity: Int = DEFAULT_CAPACITY) {
         )
         accumulator.record(
             type, tool, ok, inputTokens, outputTokens, totalTokens,
-            cachedInputTokens, cacheWriteInputTokens, mutations, readOnlyRounds, epochMillis,
+            cachedInputTokens, cacheWriteInputTokens, budgetTokens, cumulativeTokens,
+            mutations, readOnlyRounds, epochMillis,
         )
         events.addLast(event)
         while (events.size > capacity) {
@@ -711,6 +739,7 @@ class AgentTaskEventLog(val capacity: Int = DEFAULT_CAPACITY) {
             accumulator.record(
                 event.type, event.tool, event.ok, event.inputTokens, event.outputTokens,
                 event.totalTokens, event.cachedInputTokens, event.cacheWriteInputTokens,
+                event.budgetTokens, event.cumulativeTokens,
                 event.mutations, event.readOnlyRounds, event.epochMillis,
             )
             events.addLast(event)

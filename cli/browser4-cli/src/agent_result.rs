@@ -847,17 +847,26 @@ fn is_known_key(key: &str) -> bool {
 /// Rendering of the backend's `timings` object (plans N3 + B2): one line for what the tool
 /// loop measured, an optional second line for the phases around it.
 ///
-/// Example: `3 rounds · model 4.8s · tools 170ms · callbacks 54ms · tokens 555 out /
+/// Example: `3 requests · model 4.8s · tools 170ms · callbacks 54ms · tokens 555 out /
 /// 12.8k cached in` followed by `setup 3.2s (isolation 2.8s) · merge 120ms · finalize
 /// 45ms`. Zero buckets and zero phases are omitted, so a read-only run does not claim a
 /// build time, a run that reported no usage does not claim tokens, and a run with no
 /// worktree does not claim an isolation time.
+///
+/// `rounds` counts **model requests of the tool loop**, not outer agent rounds: one
+/// `RoundTiming` arrives per request (`/stats` counts outer rounds separately), and this
+/// accumulator never sees compaction calls or the runner's auxiliary model calls. The
+/// token parts are therefore the loop's own spend, not the `/stats` run total — the
+/// section title stays one word because the line is already at the width budget.
 fn timings_lines(timings: &serde_json::Map<String, Value>) -> Option<Vec<String>> {
     let number = |key: &str| timings.get(key).and_then(|value| value.as_u64());
     let mut parts: Vec<String> = Vec::new();
-    if let Some(rounds) = number("rounds") {
-        if rounds > 0 {
-            parts.push(format!("{rounds} round{}", if rounds == 1 { "" } else { "s" }));
+    if let Some(requests) = number("rounds") {
+        if requests > 0 {
+            parts.push(format!(
+                "{requests} request{}",
+                if requests == 1 { "" } else { "s" }
+            ));
         }
     }
     // Ordered the way a reader thinks about a run: the model, then the tools, then the
@@ -1289,7 +1298,7 @@ mod tests {
         let text = rendered(body, 120);
 
         assert!(text.contains("Timings"), "{text}");
-        assert!(text.contains("3 rounds"), "{text}");
+        assert!(text.contains("3 requests"), "{text}");
         assert!(text.contains("model 4.8s"), "{text}");
         assert!(text.contains("tools 171ms"), "{text}");
         assert!(text.contains("callbacks 54ms"), "{text}");
@@ -1339,8 +1348,8 @@ mod tests {
 
         assert!(text.contains("Timings"), "{text}");
         assert!(text.contains("setup 4.2s (isolation 3.9s)"), "{text}");
-        // Nothing ran, so no round and no zero bucket may be invented.
-        assert!(!text.contains("0 rounds"), "{text}");
+        // Nothing ran, so no request and no zero bucket may be invented.
+        assert!(!text.contains("0 request"), "{text}");
         assert!(!text.contains("merge "), "{text}");
         assert!(!text.contains("finalize "), "{text}");
     }

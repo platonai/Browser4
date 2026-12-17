@@ -311,6 +311,31 @@ class AgentTaskEventLogTest {
     }
 
     @Test
+    @DisplayName("budget progress is the newest reported gauge, not the sum of repeated values")
+    fun budgetProgressIsAGauge() {
+        val log = AgentTaskEventLog()
+        log.append(AgentTaskEvent.TYPE_USAGE, budgetTokens = 5_000_000, cumulativeTokens = 1_200_000)
+        log.append(AgentTaskEvent.TYPE_USAGE, budgetTokens = 5_000_000, cumulativeTokens = 1_500_000)
+        // A step that omits both must not blank the gauges (an older engine event).
+        log.append(AgentTaskEvent.TYPE_USAGE)
+
+        val stats = log.stats()
+
+        assertEquals(5_000_000L, stats.budgetTokens, "the budget is repeated per request, never summed")
+        assertEquals(1_500_000L, stats.consumedTokens, "the newest charge is the run's progress")
+    }
+
+    @Test
+    @DisplayName("a run that never reported a budget says unknown, not zero")
+    fun budgetGaugesStayNullWhenUnreported() {
+        val log = AgentTaskEventLog()
+        log.append(AgentTaskEvent.TYPE_USAGE, inputTokens = 100, outputTokens = 10)
+
+        assertNull(log.stats().budgetTokens)
+        assertNull(log.stats().consumedTokens)
+    }
+
+    @Test
     @DisplayName("lastOfType finds the newest decision step from the retained tail")
     fun lastOfTypeFindsTheNewestDecision() {
         val log = AgentTaskEventLog()
