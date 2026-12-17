@@ -283,11 +283,62 @@ class PulsarSessionManager(
             "Swarm session must have profile mode SEQUENTIAL or TEMPORARY, but got $browserProfileMode"
         }
 
+        // A `swarm create` that asks for a different shape must not silently hand back the
+        // previous session (#678): the caller would plan and measure against a pool it never
+        // asked for, and the CLI then blamed the engine for a limit that does not exist. The
+        // same goes for a session whose browsers were killed between runs — reusing it leaves
+        // every submitted task queued with nothing to run it. Both cases rebuild the session;
+        // its pending tasks are aborted by SwarmService when it observes the new session id.
+        sessions[sessionId]?.let { existing ->
+            swarmSessionRebuildReason(existing, normalizedCapabilities)?.let { reason ->
+                logger.warn("Rebuilding swarm session {}: {}", sessionId, reason)
+                runCatching { deleteSession(sessionId) }
+                    .onFailure { logger.warn("Failed to release the old swarm session {}: {}", sessionId, it.message) }
+            }
+        }
+
         val session = sessions.computeIfAbsent(sessionId) {
             ManagedSession(sessionId, agenticSession, normalizedCapabilities, kind = SessionKind.SWARM)
         }
 
         return session
+    }
+
+    /**
+     * Why a live swarm session must be replaced instead of reused by [ensureSwarmSession],
+     * or null when it can be reused as-is.
+     *
+     * Only a caller that explicitly names a shape (`channel`, `maxOpenTabs`,
+     * `maxBrowserContexts`) is compared: the submit path ensures the session with no
+     * capabilities and must never rebuild — and thereby abort — a batch in flight. Missing
+     * keys on the live session fall back to the same defaults a bare `swarm create` gets, so
+     * "create with 4x8 after a bare create" is a real shape change, not a silent reuse.
+     */
+    private fun swarmSessionRebuildReason(
+        session: ManagedSession,
+        requested: Map<String, String?>,
+    ): String? {
+        val shapeKeys = listOf(CHANNEL_CAPABILITY, MAX_OPEN_TABS_CAPABILITY, MAX_BROWSER_CONTEXTS_CAPABILITY)
+        if (shapeKeys.none { requested[it]?.isNotBlank() == true }) return null
+
+        val current = session.capabilities
+        val defaults = mapOf(
+            MAX_OPEN_TABS_CAPABILITY to DEFAULT_SWARM_MAX_OPEN_TABS.toString(),
+            MAX_BROWSER_CONTEXTS_CAPABILITY to DEFAULT_SWARM_MAX_BROWSER_CONTEXTS.toString(),
+        )
+        val changed = shapeKeys.mapNotNull { key ->
+            val want = requested[key]?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val have = current?.get(key)?.trim()?.takeIf { it.isNotEmpty() } ?: defaults[key]
+            if (want == have) null else "$key ${have ?: "(backend default)"} -> $want"
+        }
+        if (changed.isNotEmpty()) {
+            return "the requested shape differs from the live session (" + changed.joinToString(", ") + ")"
+        }
+
+        // No browser bound yet = a lazily created session, not a wedged one.
+        val boundBrowser = session.agenticSession.boundBrowser ?: return null
+        if (checkHealthyBlocking(session).isOK) return null
+        return "its browsers are no longer healthy (bound browser ${boundBrowser.id})"
     }
 
     /**

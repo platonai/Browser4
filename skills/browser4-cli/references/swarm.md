@@ -91,7 +91,17 @@ browser4-cli swarm create [--profile-mode SEQUENTIAL|TEMPORARY] [--max-open-tabs
 > prints the **effective** values it actually got — `contexts=1, max-tabs=1` for a 6×2 request
 > on moli — and adds an `Effective concurrency: …` line explaining the clamp (`--json` carries
 > `effective_max_open_tabs` / `effective_max_browser_contexts`). Plan batch timeouts for the
-> effective limit, not the requested one.
+> effective limit, not the requested one. The line names an engine cap only when the engine
+> actually declares one (`maxConcurrentPages`); a difference with no declared cap is reported as
+> a lowered request instead of an invented limit.
+
+> **Create honours the requested shape.** `swarm create` rebuilds the live `SWARM` session when
+> the request names a different shape (`--channel`, `--max-open-tabs`, `--max-browser-contexts`)
+> than the session already has, and when the live session's browsers are no longer healthy (for
+> example automation Chrome killed between runs). Pending tasks of the old session are aborted
+> with a recorded reason by that rebuild — `swarm close` is no longer required first, but run it
+> when you want to keep the task history readable. A session that is reused as-is is echoed as
+> `Swarm session reused: …` (with `reused: true` in `--json`), never as `created`.
 
 
 The session persists until `browser4-cli swarm close` or `close`.

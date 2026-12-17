@@ -18749,14 +18749,21 @@ const SWARM_DEFAULT_MAX_OPEN_TABS: &str = "8";
 const SWARM_DEFAULT_MAX_BROWSER_CONTEXTS: &str = "2";
 
 /// Resolve the swarm limits to echo back — the effective values the backend reports
-/// (post-clamp), falling back to the requested ones — and explain a clamp.
+/// (post-clamp), falling back to the requested ones — and explain a difference.
 ///
 /// The backend lowers `maxOpenTabs`/`maxBrowserContexts` to the engine's
 /// concurrent-page ceiling (moli loads one page at a time), and echoing the request
 /// made a 6×2 request look like a 6-way pool that actually runs serially (M-3).
+///
+/// A difference has two very different causes, and the note must name the right one
+/// (issue #678): a *reused* session keeps the shape it was created with (the request
+/// was ignored), while a clamp is the engine's declared ceiling — only report an
+/// engine cap when the engine actually declares one.
 fn swarm_effective_limits(
     requested_tabs: &str,
     requested_contexts: &str,
+    reused: bool,
+    engine_cap: Option<i64>,
     concurrency: Option<&Value>,
 ) -> (String, String, Option<String>) {
     let effective = |key: &str, requested: &str| -> String {
@@ -18772,23 +18779,39 @@ fn swarm_effective_limits(
     if tabs == requested_tabs && contexts == requested_contexts {
         return (tabs, contexts, None);
     }
-    let engine = concurrency
-        .and_then(|c| c.get("channel"))
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .map(|ch| format!("the '{ch}' engine"))
-        .unwrap_or_else(|| "the engine".to_string());
     let capacity = tabs
         .parse::<u64>()
         .ok()
         .zip(contexts.parse::<u64>().ok())
         .map(|(tabs, contexts)| format!("{} page(s) at a time", tabs * contexts))
         .unwrap_or_else(|| format!("contexts={contexts}, max-tabs={tabs}"));
-    let note = format!(
-        "Effective concurrency: {} — requested contexts={}, max-tabs={}; {} caps concurrent \
-         page loads, so the backend clamped the session. Plan batch timeouts for that limit.",
-        capacity, requested_contexts, requested_tabs, engine
-    );
+
+    let note = if reused {
+        format!(
+            "Session '{}' already existed with contexts={}, max-tabs={}, so the requested \
+             contexts={}, max-tabs={} was NOT applied. Run `swarm close` before `swarm create` \
+             to apply a new shape.",
+            SWARM_SESSION_ID, contexts, tabs, requested_contexts, requested_tabs
+        )
+    } else if let Some(cap) = engine_cap {
+        let engine = concurrency
+            .and_then(|c| c.get("channel"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(|ch| format!("the '{ch}' engine"))
+            .unwrap_or_else(|| "the engine".to_string());
+        format!(
+            "Effective concurrency: {} — requested contexts={}, max-tabs={}; {} caps concurrent \
+             page loads at {}, so the backend clamped the session. Plan batch timeouts for that limit.",
+            capacity, requested_contexts, requested_tabs, engine, cap
+        )
+    } else {
+        format!(
+            "Effective concurrency: {} — requested contexts={}, max-tabs={}. The backend lowered \
+             the request while declaring no engine page-load cap; check the backend log for why.",
+            capacity, requested_contexts, requested_tabs
+        )
+    };
     (tabs, contexts, Some(note))
 }
 
@@ -19001,23 +19024,41 @@ async fn handle_swarm_create(
     // The backend reports the *effective* (post-clamp) limits. Echoing the requested
     // values made `--max-open-tabs 6 --max-browser-contexts 2` on a single-page engine
     // look like a 6-way pool while the batch actually ran serially (M-3).
-    let effective_concurrency = serde_json::from_str::<Value>(&result)
-        .ok()
+    let parsed_result = serde_json::from_str::<Value>(&result).ok();
+    let reused = parsed_result
+        .as_ref()
+        .and_then(|v| v.get("reused"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    // Only an engine that declares a ceiling can have clamped the request; a backend that
+    // reports none leaves a shape difference unexplained (session reuse, older backend).
+    let engine_cap = parsed_result
+        .as_ref()
+        .and_then(|v| v.get("engineMaxConcurrentPages"))
+        .and_then(|v| v.as_i64());
+    let effective_concurrency = parsed_result
+        .as_ref()
         .and_then(|v| v.get("concurrency").cloned());
     let requested_tabs = cap_str("maxOpenTabs", SWARM_DEFAULT_MAX_OPEN_TABS);
     let requested_contexts = cap_str("maxBrowserContexts", SWARM_DEFAULT_MAX_BROWSER_CONTEXTS);
     let (effective_tabs, effective_contexts, clamp_note) = swarm_effective_limits(
         &requested_tabs,
         &requested_contexts,
+        reused,
+        engine_cap,
         effective_concurrency.as_ref(),
     );
     cli_println!(
-        "Swarm session created: {} (display={}, contexts={}, max-tabs={})",
+        "Swarm session {}: {} (display={}, contexts={}, max-tabs={})",
+        if reused { "reused" } else { "created" },
         session_id,
         cap_str("displayMode", "HEADLESS"),
         effective_contexts,
         effective_tabs
     );
+    if reused {
+        json_field("reused", json!(true));
+    }
     if let Some(note) = clamp_note {
         cli_println!("  {}", note);
         json_field("effective_max_open_tabs", json!(effective_tabs));
@@ -54076,13 +54117,15 @@ linkGroups:
             "maxBrowserContexts": "1",
         });
 
-        let (tabs, contexts, note) = swarm_effective_limits("6", "2", Some(&concurrency));
+        let (tabs, contexts, note) =
+            swarm_effective_limits("6", "2", false, Some(1), Some(&concurrency));
 
         assert_eq!(tabs, "1", "the echoed tab count must be the effective one");
         assert_eq!(contexts, "1", "the echoed context count must be the effective one");
         let note = note.expect("a clamp must be explained");
         assert!(note.contains("1 page(s) at a time"), "{note}");
         assert!(note.contains("the 'moli' engine"), "{note}");
+        assert!(note.contains("at 1"), "{note}");
         assert!(note.contains("requested contexts=2, max-tabs=6"), "{note}");
     }
 
@@ -54094,7 +54137,8 @@ linkGroups:
             "maxBrowserContexts": "2",
         });
 
-        let (tabs, contexts, note) = swarm_effective_limits("6", "2", Some(&concurrency));
+        let (tabs, contexts, note) =
+            swarm_effective_limits("6", "2", false, None, Some(&concurrency));
 
         assert_eq!((tabs.as_str(), contexts.as_str()), ("6", "2"));
         assert!(note.is_none(), "an unclamped session needs no explanation: {note:?}");
@@ -54102,10 +54146,51 @@ linkGroups:
 
     #[test]
     fn swarm_effective_limits_falls_back_to_the_request_without_a_backend_report() {
-        let (tabs, contexts, note) = swarm_effective_limits("6", "2", None);
+        let (tabs, contexts, note) = swarm_effective_limits("6", "2", false, None, None);
 
         assert_eq!((tabs.as_str(), contexts.as_str()), ("6", "2"));
         assert!(note.is_none());
+    }
+
+    #[test]
+    fn swarm_effective_limits_names_session_reuse_instead_of_an_engine_cap() {
+        // Issue #678: a reused session keeps its old shape, and the note blamed a Chrome
+        // engine cap that does not exist. Reuse must be named as the cause.
+        let concurrency = json!({
+            "channel": "chrome",
+            "maxOpenTabs": "4",
+            "maxBrowserContexts": "2",
+        });
+
+        let (tabs, contexts, note) =
+            swarm_effective_limits("8", "4", true, None, Some(&concurrency));
+
+        assert_eq!((tabs.as_str(), contexts.as_str()), ("4", "2"));
+        let note = note.expect("a reused session with a different shape must be explained");
+        assert!(note.contains("already existed"), "{note}");
+        assert!(note.contains("was NOT applied"), "{note}");
+        assert!(note.contains("swarm close"), "{note}");
+        assert!(
+            !note.contains("caps concurrent page loads"),
+            "an undeclared engine cap must not be invented: {note}"
+        );
+    }
+
+    #[test]
+    fn swarm_effective_limits_does_not_invent_an_engine_cap() {
+        // No engine ceiling reported and no reuse: say the request was lowered, not that an
+        // engine capped it.
+        let concurrency = json!({
+            "channel": "chrome",
+            "maxOpenTabs": "2",
+            "maxBrowserContexts": "1",
+        });
+
+        let (_, _, note) = swarm_effective_limits("8", "4", false, None, Some(&concurrency));
+
+        let note = note.expect("a lowered request must be explained");
+        assert!(!note.contains("caps concurrent page loads"), "{note}");
+        assert!(note.contains("declaring no engine page-load cap"), "{note}");
     }
 
     // -----------------------------------------------------------------------

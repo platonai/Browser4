@@ -44,6 +44,7 @@ import ai.platon.pulsar.common.serialize.json.pulsarObjectMapper
 import ai.platon.pulsar.dom.FeaturedDocument
 import ai.platon.pulsar.skeleton.PulsarSettings
 import ai.platon.browser4.common.B4Constants.SWARM_SESSION_ID
+import ai.platon.browser4.common.B4Constants.CHANNEL_CAPABILITY
 import ai.platon.browser4.common.model.Box
 import ai.platon.browser4.common.model.BoxContract
 import ai.platon.browser4.common.model.BoxSpace
@@ -836,6 +837,11 @@ class MCPToolController(
 
     private fun handleOpenSession(request: MCPToolCallRequest): ResponseEntity<MCPToolCallResponse> {
         val capabilities = request.arguments?.get("capabilities") as? Map<String, String?>
+        // The live session instance survives `getOrCreateSession` only when it was reused:
+        // a swarm create that asked for a different shape (or found a wedged pool) rebuilds
+        // the session. The CLI needs that distinction to name the real cause of a
+        // requested-vs-effective difference (issue #678).
+        val existingSwarmSession = sessionManager.getSession(SWARM_SESSION_ID)
         val session = sessionManager.getOrCreateSession(capabilities)
 
         // Navigate to initial URL if provided
@@ -850,6 +856,14 @@ class MCPToolController(
         val payload = linkedMapOf<String, Any?>("sessionId" to session.sessionId)
         if (session.kind == SessionKind.SWARM) {
             effectiveSwarmLimits(session.capabilities)?.let { payload["concurrency"] = it }
+            // Instance identity, not the agentic session: a rebuild may hand back the same
+            // agentic session object while the managed session (and therefore the pool) is new.
+            payload["reused"] = existingSwarmSession === session
+            // The ceiling the engine actually declares, or null when it declares none (Chrome):
+            // the CLI must not attribute a shape difference to an engine cap that does not
+            // exist.
+            payload["engineMaxConcurrentPages"] =
+                PulsarSessionManager.engineMaxConcurrentPages(session.capabilities?.get(CHANNEL_CAPABILITY))
         }
         return ResponseEntity.ok(
             textResponse(pulsarObjectMapper().writeValueAsString(payload))

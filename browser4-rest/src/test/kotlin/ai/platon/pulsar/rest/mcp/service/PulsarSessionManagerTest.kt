@@ -388,6 +388,61 @@ class PulsarSessionManagerTest {
     }
 
     @Test
+    @DisplayName("a swarm create asking for a different shape replaces the live session")
+    fun ensureSwarmSessionRebuildsWhenTheRequestedShapeChanges() {
+        // Reusing the old session returned contexts=2/max-tabs=4 for a 4x8 request and made the
+        // CLI blame an engine cap that does not exist (issue #678).
+        val first = sessionManager.ensureSwarmSession(
+            mapOf("maxOpenTabs" to "4", "maxBrowserContexts" to "2")
+        )
+
+        val second = sessionManager.ensureSwarmSession(
+            mapOf("maxOpenTabs" to "8", "maxBrowserContexts" to "4")
+        )
+
+        assertNotSame(
+            first.agenticSession,
+            second.agenticSession,
+            "a different requested shape must rebuild the swarm session instead of reusing it"
+        )
+        assertEquals("8", second.capabilities?.get("maxOpenTabs"))
+        assertEquals("4", second.capabilities?.get("maxBrowserContexts"))
+    }
+
+    @Test
+    @DisplayName("a swarm create with the same shape reuses the live session")
+    fun ensureSwarmSessionReusesWhenTheShapeIsUnchanged() {
+        val capabilities = mapOf("maxOpenTabs" to "8", "maxBrowserContexts" to "4")
+
+        val first = sessionManager.ensureSwarmSession(capabilities)
+        val second = sessionManager.ensureSwarmSession(capabilities)
+
+        assertSame(
+            first.agenticSession,
+            second.agenticSession,
+            "an unchanged shape must not tear down a live swarm session"
+        )
+    }
+
+    @Test
+    @DisplayName("the submit path never rebuilds a live swarm session")
+    fun ensureSwarmSessionWithoutCapabilitiesReusesTheLiveSession() {
+        // `swarm submit` resolves the session with no capabilities; rebuilding there would
+        // abort the batch that is about to be submitted.
+        val first = sessionManager.ensureSwarmSession(
+            mapOf("maxOpenTabs" to "4", "maxBrowserContexts" to "2")
+        )
+
+        val second = sessionManager.ensureSwarmSession()
+
+        assertSame(
+            first.agenticSession,
+            second.agenticSession,
+            "an ensure without a requested shape must keep the live session"
+        )
+    }
+
+    @Test
     fun getOrRecoverSessionCreatesEnsureDefaultSessionOnDemand() {
         // The default session is created on demand by the recovery path only;
         // the pure-lookup getSession must NOT create it (see getSessionIsPureLookup).
