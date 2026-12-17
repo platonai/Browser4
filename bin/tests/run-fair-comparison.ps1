@@ -409,8 +409,9 @@ try {
             chromeMedianSumSeconds = [math]::Round($sumMedian.chrome, 2)
             moliMedianSumSeconds = [math]::Round($sumMedian.moli, 2)
             moliOverChrome = if ($sumMedian.chrome -gt 0) { [math]::Round($sumMedian.moli / $sumMedian.chrome, 3) } else { $null }
-            fasterMoli = @($metricCases | Where-Object { $null -ne $_.ratioMedian -and $_.ratioMedian -lt 1 }).Count
-            fasterChrome = @($metricCases | Where-Object { $null -ne $_.ratioMedian -and $_.ratioMedian -gt 1 }).Count
+            fasterMoli = @($metricCases | Where-Object { $null -ne $_.ratioMedian -and $_.ratioMedian -lt 0.9 }).Count
+            fasterChrome = @($metricCases | Where-Object { $null -ne $_.ratioMedian -and $_.ratioMedian -gt 1.1 }).Count
+            tieBand = @($metricCases | Where-Object { $null -ne $_.ratioMedian -and $_.ratioMedian -ge 0.9 -and $_.ratioMedian -le 1.1 }).Count
         }
         $metrics = [ordered]@{
             runId = Split-Path -Leaf $Out
@@ -430,9 +431,9 @@ try {
         $md.Add('')
         $md.Add("Stage: ``$Stage`` | warmup: $Warmup (discarded) | measured rounds: $Rounds | order: alternating")
         $md.Add('')
-        $md.Add("| Cases | Chrome median sum (s) | moli median sum (s) | moli / Chrome | moli faster | Chrome faster |")
-        $md.Add('|---|---|---|---|---|---|')
-        $md.Add("| $($totals.cases) | $($totals.chromeMedianSumSeconds) | $($totals.moliMedianSumSeconds) | $($totals.moliOverChrome) | $($totals.fasterMoli) | $($totals.fasterChrome) |")
+        $md.Add("| Cases | Chrome median sum (s) | moli median sum (s) | moli / Chrome | moli faster (<0.90) | Chrome faster (>1.10) | tie (0.90-1.10) |")
+        $md.Add('|---|---|---|---|---|---|---|')
+        $md.Add("| $($totals.cases) | $($totals.chromeMedianSumSeconds) | $($totals.moliMedianSumSeconds) | $($totals.moliOverChrome) | $($totals.fasterMoli) | $($totals.fasterChrome) | $($totals.tieBand) |")
         $md.Add('')
         $md.Add('| Test | Chrome median | Chrome P90 | moli median | moli P90 | moli / Chrome |')
         $md.Add('|---|---|---|---|---|---|')
@@ -448,7 +449,7 @@ try {
         if (Test-Path $summarizer) { & $summarizer -Out $Out } else { Write-Warning "Summarizer not found: $summarizer" }
 
         Write-Host ''
-        Write-Host "Totals: cases=$($totals.cases) moli/chrome=$($totals.moliOverChrome) moliFaster=$($totals.fasterMoli) chromeFaster=$($totals.fasterChrome)"
+        Write-Host "Totals: cases=$($totals.cases) moli/chrome=$($totals.moliOverChrome) moliFaster=$($totals.fasterMoli) chromeFaster=$($totals.fasterChrome) tie=$($totals.tieBand)"
     }
 
     Write-Host "Fair comparison output: $Out"

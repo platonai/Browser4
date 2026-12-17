@@ -142,3 +142,152 @@ Caveats:
   - single-page only; multi-page throughput reported separately
   - one round deviated by >2x? <yes/no + round id>
 ```
+
+## 10. 执行记录
+
+### 10.1 2026-12-12 03:00 定时运行（产物已丢失）
+
+任务 `e576873e` 执行 1 次，04:20 完成，63 个用例全部通过：
+
+- 中位数之和：Chrome 352.04s，moli 186.59s，`moli/chrome = 53%`
+- 57 个 moli 更快、5 个持平、1 个 Chrome 更快
+- Chrome 第 4 轮有轻度长尾，已标注未剔除
+- 环境：moli 1.1.28、Chrome 159、Win11 / i9-13900H
+
+`target/comparison/fair-20261212-0300` 之后随 `target/` 清理被删除，未保留原始 XML，无法复核 P90。
+
+### 10.2 2026-12-16 重跑（3/5 轮完成，第 4 轮中止）
+
+脚本与 stage 清单完好（语法校验通过），`fair` stage 的 4 个测试类仍在 `browser4-rest-tests` 中，moli 已升级到 1.1.32，代码基线 4.17.9-SNAPSHOT（`4.17.x` @ `508b34b127`）。
+
+**尝试一（`fair-20261216`）：Chrome 预热即失败。** 日志显示 `Failed to start chrome process. alive: false, exit code: 21` 连续 3 次，伴随 `FAILED TO START BROWSER — Chrome processes: 10 | Edge processes: 37`。`CommandXSqlTest#testPageVisitWithXSqlReturnsRows` 因此报 `expected: <200> but was: <0>`。判定为环境污染（残留浏览器进程 + 内存压力），非引擎差异；`git log v4.17.7..HEAD` 显示浏览器模块无改动。
+
+**尝试二（`fair-20261216-r2`）：预热与 1–3 轮完成，第 4 轮 Chrome 中止。**
+
+中止原因：`StorageStateCookiePathE2ETest#deepPathCookieIsScopedByPath` 的 `POST /mcp/call-tool` 读取超时，单用例耗时 2575s（43 分钟），Maven 报 `BUILD FAILURE`。Chrome 第 4 轮合计 3912.5s，是其余轮次（791/815/848s）的 4.7 倍，属明确异常轮。
+
+有效数据（排除 Chrome 第 4 轮，其余各 3 轮）：
+
+| 通道 | round-01 | round-02 | round-03 | 均值 |
+|---|---|---|---|---|
+| Chrome | 791.5s | 815.2s | 847.5s | ~818s |
+| moli | 283.1s | 284.7s | 289.8s | ~286s |
+
+按用例跨轮中位数汇总：
+
+| 项 | 值 |
+|---|---|
+| 用例数 | 63 |
+| Chrome 中位数之和 | 797.35s |
+| moli 中位数之和 | 285.14s |
+| moli/chrome | **35.8%** |
+| moli 更快（ratio<0.9） | 55 |
+| Chrome 更快（ratio>1.1） | 4 |
+| 持平 | 4 |
+
+分测试类：
+
+| 测试类 | 用例数 | Chrome | moli | 比值 |
+|---|---|---|---|---|
+| `StorageStateCookiePathE2ETest` | 4 | 49.86s | 14.96s | 0.30 |
+| `HtmlSnapshotScenariosE2ETest` | 39 | 527.28s | 169.25s | 0.32 |
+| `MCPToolControllerE2ETest` | 18 | 172.80s | 67.91s | 0.39 |
+| `CommandXSqlTest` | 2 | 47.41s | 33.03s | 0.70 |
+
+Chrome 更快的 4 项均为亚秒级微用例或噪声带边界：`testToolsEndpointCoversAllCliCommands` 0.08→0.12s、`testOpenUsesTemporaryProfileMode` 0.10→0.13s、`whenSayHelloThenReturnsHello` 0.06→0.07s、`CommandXSqlTest#whenSayHelloThenReturnsHello` 4.86→5.37s。
+
+**与 12-12 的差异不能直接比较**：当日 Chrome 合计 791–848s，12-12 为 352s，慢约 2.3 倍；moli 285s vs 186s，慢约 1.5 倍。即本机当日整体变慢且 Chrome 降幅更大，绝对秒数跨日不可比，只能用同一次运行内的比值。比值从 53% 降到 35.8% 也混入了 moli 1.1.28→1.1.32 的版本变量，不能单独归因于引擎。
+
+**未完成项**：Chrome 第 4 轮为异常轮（43 分钟挂起），moli 第 4、5 轮与 Chrome 第 5 轮未执行，因此本结果只有 3 轮，未达到 §4 规定的 5 轮。
+
+### 10.3 2026-12-16 23:50 完整 5 轮运行（有效基准结果）
+
+输出目录 `target/comparison/fair-20261216-r3`，命令：
+
+```powershell
+pwsh -NoProfile -File bin/tests/run-fair-comparison.ps1 -Stage fair -Warmup 1 -Rounds 5 -Out target/comparison/fair-20261216-r3
+```
+
+#### 环境
+
+| 项 | 值 |
+|---|---|
+| 开始 / 结束 | 2026-12-16 23:50:49 → 2026-12-17 02:46:26（2h55m） |
+| 代码基线 | `4.17.x` @ `508b34b127`（4.17.9-SNAPSHOT） |
+| CPU / 逻辑核 | 13th Gen Intel Core i9-13900H / 20 |
+| 内存 | 32492 MiB 总，14061 MiB 空闲 |
+| OS | Windows 11 家庭版 中文版（10.0.26300） |
+| 电源计划 | 平衡（381b4222） |
+| Chrome | 159.0.8154.107 |
+| moli | 1.1.32 |
+| Java | 25.0.3 LTS |
+| 运行前残留自动化 Chrome | 0 |
+| 运行前 18182 后端 | 未监听 |
+
+#### 逐轮过程
+
+每轮为独立 Maven 进程 + 独立 Spring 上下文 + 独立浏览器进程。`墙钟` 含 Maven 构建与 JVM 启动，`用例耗时` 为 Surefire `testcase time` 合计（不含构建），二者分开记录。
+
+| 通道 | 阶段 | 墙钟 | 用例耗时 | XSql | Snapshot | MCP | Storage | 失败 |
+|---|---|---|---|---|---|---|---|---|
+| chrome | warmup（丢弃） | 1372.4s | 796.5s | 68.6 | 511.9 | 169.8 | 46.2 | 0 |
+| moli | warmup（丢弃） | 620.6s | 307.9s | 58.7 | 166.5 | 67.8 | 15.0 | 0 |
+| chrome | R1 | 1091.2s | 761.2s | 49.6 | 496.7 | 171.8 | 43.1 | 0 |
+| moli | R1 | 627.4s | 291.5s | 36.8 | 170.9 | 68.9 | 14.9 | 0 |
+| chrome | R2 | 1081.2s | 749.6s | 43.4 | 493.9 | 170.7 | 41.5 | 0 |
+| moli | R2 | 618.6s | 287.4s | 34.8 | 168.6 | 69.2 | 14.8 | 0 |
+| chrome | R3 | 1089.3s | 753.3s | 54.2 | 486.6 | 168.9 | 43.6 | 0 |
+| moli | R3 | 619.1s | 285.4s | 33.7 | 167.7 | 69.1 | 15.0 | 0 |
+| chrome | R4 | 1083.0s | 753.9s | 41.7 | 498.1 | 173.0 | 41.2 | 0 |
+| moli | R4 | 624.7s | 290.5s | 38.4 | 168.3 | 69.2 | 14.6 | 0 |
+| chrome | R5 | 1073.5s | 740.1s | 49.8 | 473.0 | 174.9 | 42.5 | 0 |
+| moli | R5 | 622.8s | 295.4s | 40.5 | 170.9 | 68.9 | 15.1 | 0 |
+
+稳定性：Chrome 5 轮用例耗时 740.1–761.2s（极差 2.8%），moli 285.4–295.4s（极差 3.5%）。12 次运行全部 `exitCode=0`，63 个用例零失败、零跳过。没有任何一轮偏离其余轮次 2 倍以上，按 §5 无需标注可疑轮。
+
+#### 结果
+
+| 项 | 值 |
+|---|---|
+| 用例数 | 63 |
+| Chrome 中位数之和 | 747.29s |
+| moli 中位数之和 | 290.75s |
+| **moli / Chrome** | **0.389（38.9%）** |
+| 判定 moli 更快（ratio<0.9） | **55** |
+| 判定 Chrome 更快（ratio>1.1） | 3 |
+| 持平（0.9–1.1） | 5 |
+
+按「5 轮中至少 4 轮同侧」的稳定性标准：
+
+| 分类 | 用例数 | 说明 |
+|---|---|---|
+| moli 稳定更快 | **55** | 5 轮中 ≥4 轮 moli 更快 |
+| Chrome 稳定更快 | 2 | `testToolsEndpointCoversAllCliCommands` 0.07→0.12s（1.74×）、`testSessionLifecycle` 0.18→0.21s（1.14×），均为毫秒级固定开销 |
+| 无稳定方向 | 6 | 全部为亚秒级微用例；唯一例外 `CommandXSqlTest#whenSayHelloThenReturnsHello` 5.51→5.27s，实际 moli 略快 |
+
+分测试类（中位数之和）：
+
+| 测试类 | 用例数 | Chrome | moli | 比值 |
+|---|---|---|---|---|
+| `HtmlSnapshotScenariosE2ETest` | 39 | 483.24s | 169.70s | 0.351 |
+| `MCPToolControllerE2ETest` | 18 | 172.19s | 69.21s | 0.402 |
+| `StorageStateCookiePathE2ETest` | 4 | 42.34s | 14.82s | 0.350 |
+| `CommandXSqlTest` | 2 | 49.52s | 37.01s | 0.747 |
+
+单例差距最大与最重要的几项：
+
+| 用例 | Chrome 中位数（P90） | moli 中位数（P90） | 比值 |
+|---|---|---|---|
+| `test1k_anInvalidExpiresValueIsRejectedByName` | 12.59（15.22） | 2.89（2.99） | 0.23 |
+| `test4b_queryMultipleUrls` | 21.09（28.04） | 11.12（12.14） | 0.53 |
+| `testPageVisitWithXSqlReturnsRows` | 44.00（48.64） | 31.74（35.28） | 0.72 |
+| `deepPathCookieIsScopedByPath` | 15.09（16.53） | 6.07（6.10） | 0.40 |
+| `testInteractionCommands` | 17.20（17.98） | 9.77（9.90） | 0.57 |
+
+#### 结论与边界
+
+1. 在单页/单会话路径上，moli 1.1.32 的稳态耗时约为 Chrome 159 的 **39%**，且结论在 5 轮内高度稳定（55/63 用例稳定同侧）。
+2. Chrome 唯一「稳定更快」的两项都是毫秒级固定开销，不影响吞吐判断。
+3. 结论仅覆盖 `fair` stage 的单页路径。多页并发（`throughput` stage）未在本次运行中执行，考虑到 moli `maxConcurrentPages=1`，那里的结论会不同，不能由 38.9% 外推。
+4. 本次与 12-12（53%）不可直接比较：机器状态不同（Chrome 352s→747s、moli 186s→291s）且 moli 版本从 1.1.28 升到 1.1.32。38.9% 只能作为同一环境内、同一日的比值使用。
+5. 12 次运行均无失败，未触发 §5 第 4 条的异常处理，因此本轮没有作废轮次，也没有事后剔除。
