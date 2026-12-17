@@ -21,18 +21,18 @@
 - 🎛️ [按页面实际版式定位内容](#powercss) — 7 examples
 - 🎬 [视频网站实操](#video) — 6 examples
 - 💻 [开发日常辅助](#coding) — 8 examples
-- 🛒 [电商零售：评价、上架与活动核对](#industry-ecom) — 2 examples
-- 💹 [金融证券：公告与基金费率对齐](#industry-fin) — 2 examples
-- 🏥 [医疗医药：说明书与试验状态](#industry-med) — 2 examples
-- 🧑‍💼 [招聘 HR：岗位对比与投递看板](#industry-hr) — 2 examples
-- 📈 [销售增长：线索信号与竞品口碑](#industry-sales) — 2 examples
-- ⚖️ [法务合规：政策与标准状态跟踪](#industry-legal) — 2 examples
-- 🚚 [物流供应链：交期与运单异常](#industry-log) — 2 examples
-- 🎓 [教育培训：课程大纲与招生简章](#industry-edu) — 2 examples
-- 🧳 [旅游酒店：酒店比价与景区公告](#industry-travel) — 2 examples
-- 🏛️ [政务公共：采购公告与办事指南](#industry-gov) — 2 examples
-- 📣 [媒体内容：品牌提及与来源核对](#industry-media) — 2 examples
-- 🧑‍💻 [软件与 QA：漏洞公告与页面冒烟](#industry-dev) — 2 examples
+- 🛒 [电商零售：评价、上架与活动核对](#industry-ecom) — 5 examples
+- 💹 [金融证券：公告与基金费率对齐](#industry-fin) — 5 examples
+- 🏥 [医疗医药：说明书与试验状态](#industry-med) — 5 examples
+- 🧑‍💼 [招聘 HR：岗位对比与投递看板](#industry-hr) — 5 examples
+- 📈 [销售增长：线索信号与竞品口碑](#industry-sales) — 5 examples
+- ⚖️ [法务合规：政策与标准状态跟踪](#industry-legal) — 5 examples
+- 🚚 [物流供应链：交期与运单异常](#industry-log) — 5 examples
+- 🎓 [教育培训：课程大纲与招生简章](#industry-edu) — 5 examples
+- 🧳 [旅游酒店：酒店比价与景区公告](#industry-travel) — 5 examples
+- 🏛️ [政务公共：采购公告与办事指南](#industry-gov) — 5 examples
+- 📣 [媒体内容：品牌提及与来源核对](#industry-media) — 5 examples
+- 🧑‍💻 [软件与 QA：漏洞公告与页面冒烟](#industry-dev) — 5 examples
 
 ---
 
@@ -3904,7 +3904,7 @@ Do not open any website — just write the files locally.
 
 *Turn reviews, listings, and admin work into tables and notes ops can act on.*
 
-共 **2** 个案例
+共 **5** 个案例
 
 ### 1. 💬 差评主题聚类：别只看平均分
 
@@ -3976,6 +3976,105 @@ Stop and tell me on a CAPTCHA, a permission error, or zero stock; never bypass a
 
 ---
 
+### 3. 🚚 发货时效看板：超时订单单独列
+
+*Shipping SLA board: pull out the late ones*
+
+- **难度**: 🔴 Hard
+- **技术栈**: attach + 时间字段对齐 + 分组 / attach + time-field alignment + grouping
+
+**描述**: 从自有店铺后台取待发货订单，按承诺时效标出超时和高风险。
+
+*Pull pending orders from my store admin and flag late and at-risk ones against the promised SLA.*
+
+**Prompt**:
+
+```
+连上我已登录的店铺后台（例如 https://login.taobao.com），停在订单列表页
+取最近 7 天待发货订单的下单时间、承诺发货时间、商品数、买家地区
+按「已超时 / 12 小时内超时 / 正常」分三组，只统计公开给我的订单字段
+输出 shipping_sla.md：每组条数 + 超时订单明细
+买家姓名和地址打码；遇到验证码停下来让我手动过，不要绕
+```
+
+*English prompt*
+
+```
+Attach to the store admin I am signed in to (for example https://admin.shopify.com), leaving it on the orders list
+Take pending orders from the last 7 days: ordered at, promised ship-by time, item count, buyer region
+Group into already late / late within 12 hours / on track; use only the order fields shown to me
+Save shipping_sla.md with a count per group plus the late-order detail
+Mask buyer names and addresses; stop for a CAPTCHA and let me solve it manually, never bypass it
+```
+
+---
+
+### 4. 🏷️ 活动规则对齐：优惠门槛拉成一张表
+
+*Campaign rules side by side: put thresholds in one table*
+
+- **难度**: 🟡 Medium
+- **技术栈**: 多页字段对齐 + 缺值标注 / multi-page field alignment + N/A marking
+
+**描述**: 公开活动页按商品取优惠门槛、叠加规则和有效期，缺的标 N/A。
+
+*Pull thresholds, stacking rules, and validity from public campaign pages; mark N/A when absent.*
+
+**Prompt**:
+
+```
+打开 https://www.jd.com 的活动专区，或我给出的活动页链接
+取前 8 个活动的名称、优惠门槛、折扣力度、能否叠加、起止日期、链接
+页面没写清的字段统一写 N/A，不要用别的活动规则推
+按优惠门槛从低到高排序，输出 promo_rules.csv
+只采公开展示的页面字段，不登录、不领券、不下单
+```
+
+*English prompt*
+
+```
+Open the deals area at https://www.walmart.com, or the campaign pages I provide
+Take the first 8 campaigns: name, threshold, discount, stackable or not, start/end dates, link
+Write N/A when a field is not stated; never infer rules from another campaign
+Sort by threshold ascending and save promo_rules.csv
+Use only publicly shown fields; do not sign in, claim coupons, or place orders
+```
+
+---
+
+### 5. 🆕 新品上新速报：只报没见过的
+
+*New-arrival digest: only what is new to me*
+
+- **难度**: 🔴 Hard
+- **技术栈**: 定时 + 列表比对 + 增量 / schedule + list diff + incremental
+
+**描述**: 定时巡看竞品新品列表，和上一份基线比对，只报新增。
+
+*Watch a competitor new-arrivals list on a schedule and report only additions.*
+
+**Prompt**:
+
+```
+打开 https://www.jd.com 搜索我给的关键词，按上架时间倒序
+取前 20 个商品的标题、价格、上架时间、链接，存成 new_arrivals.json
+如果我给了昨天的同一份清单，只列出新增的标题和链接；没有就先写基线
+每小时跑一轮，跑 8 轮就停，每轮追加一行到 arrivals_watch.jsonl
+不翻页超过 2 页，遇到登录或验证码就停下报告
+```
+
+*English prompt*
+
+```
+Open https://www.ebay.com and search the keywords I give, sorted by newest
+Take the first 20: title, price, listed time, link; save new_arrivals.json
+If I give yesterday’s list, report only newly added titles and links; otherwise write the baseline
+Run once an hour, stop after 8 rounds, and append one line per round to arrivals_watch.jsonl
+Do not go past page 2; stop and report on a login wall or CAPTCHA
+```
+
+---
+
 ## 💹 金融证券：公告与基金费率对齐
 
 *Finance: filings and fund fee alignment*
@@ -3984,7 +4083,7 @@ Stop and tell me on a CAPTCHA, a permission error, or zero stock; never bypass a
 
 *Read public filings and profiles, align fields, and stamp the data date.*
 
-共 **2** 个案例
+共 **5** 个案例
 
 ### 1. 📄 公告增量简报：先看标题，再看变化
 
@@ -4054,6 +4153,105 @@ Add one sentence of conclusion with the data date and "not investment advice"
 
 ---
 
+### 3. 📑 财报字段抽取：三张表拉齐
+
+*Financial report fields: align the three statements*
+
+- **难度**: 🔴 Hard
+- **技术栈**: 检索 + 列表抽取 + 字段对齐 / search + list extraction + field alignment
+
+**描述**: 从公开披露页定位财报，取关键字段并注明报告期，缺值写 null。
+
+*Locate filings on a public disclosure page, pull key fields, and stamp the reporting period.*
+
+**Prompt**:
+
+```
+打开 https://www.cninfo.com.cn 的公告检索页，搜我给的公司名
+按发布日期倒序取最近 3 份年报，记录标题、报告期、公告类型、链接
+进入每份的摘要页，取营业收入、净利润、经营现金流、总资产；页面没给就写 null
+按报告期对齐成 finance_fields.csv，每行注明来源链接
+只取公开摘要页字段，不下整本 PDF、不登录；文末写「不构成投资建议」
+```
+
+*English prompt*
+
+```
+Open the filing search at https://www.sec.gov/edgar and search the company I give
+Take the latest 3 annual filings: title, reporting period, form type, link
+Open each summary page and collect revenue, net income, operating cash flow, total assets; use null if absent
+Align by reporting period into finance_fields.csv with a source link on every row
+Use only public summary fields; no full PDFs, no sign-in; end with "not investment advice"
+```
+
+---
+
+### 4. 📊 净值序列整理：只看最近一年
+
+*NAV series: just the last twelve months*
+
+- **难度**: 🟡 Medium
+- **技术栈**: 列表抽取 + 排序 + 描述统计 / list extraction + sort + descriptive stats
+
+**描述**: 从公开基金档案取近一年净值序列，按日期排序并算几个描述值。
+
+*Pull a twelve-month NAV series from a public fund profile, sort by date, and compute a few descriptors.*
+
+**Prompt**:
+
+```
+打开 https://fund.eastmoney.com 的基金档案，搜我给的基金代码
+取最近一年每条净值记录的日期和单位净值，页面没显示就跳过并记一行说明
+按日期升序排好，输出 nav_series.csv
+再写三行结论：最高、最低、期末值，注明数据日期
+数据有时效，必须写抓取日期；不构成投资建议；不采会员数据
+```
+
+*English prompt*
+
+```
+Open the fund profile at https://www.morningstar.com/funds and search the ticker I give
+Take the last twelve months of NAV records: date and unit NAV; skip and note any row not shown
+Sort ascending by date and save nav_series.csv
+Add three conclusion lines: highest, lowest, latest value, with the data date
+Stamp the retrieval date; not investment advice; no subscription-only data
+```
+
+---
+
+### 5. 🧾 对账单只读汇总：分类别统计
+
+*Statement rollup: totals by category*
+
+- **难度**: 🔴 Hard
+- **技术栈**: attach + 只读列表 + 分类汇总 / attach + read-only list + category rollup
+
+**描述**: 连上我已登录的账户页，只读交易列表，按类别汇总，不下载附件。
+
+*Attach to my signed-in account, read the transaction list only, and roll up by category.*
+
+**Prompt**:
+
+```
+连上我已登录的账户页（例如 https://www.alipay.com 的账单页），停在交易列表
+只读最近一个月交易的日期、摘要、金额、类别，不点任何按钮
+按类别汇总笔数和金额，输出 statement_rollup.md
+账号、订单号、姓名一律打码；遇到验证码或二次验证停下让我手动过
+遇到登录失效就停，不要重新登录，也不要换账号
+```
+
+*English prompt*
+
+```
+Attach to the account page I am signed in to (for example https://www.paypal.com); leave it on the transaction list
+Read only last month’s transactions: date, description, amount, category; click nothing
+Roll up counts and totals by category into statement_rollup.md
+Mask account numbers, order IDs, and names; stop for a CAPTCHA or second factor and let me handle it
+Stop if the session expires; do not sign in again or switch accounts
+```
+
+---
+
 ## 🏥 医疗医药：说明书与试验状态
 
 *Healthcare: drug labels and trial status*
@@ -4062,7 +4260,7 @@ Add one sentence of conclusion with the data date and "not investment advice"
 
 *Pull fields from official labels and registries; never touch patient data.*
 
-共 **2** 个案例
+共 **5** 个案例
 
 ### 1. 💊 药品说明书字段汇总，来源链接一条不少
 
@@ -4132,6 +4330,105 @@ Save trial_changes.json and a 150-word summary
 
 ---
 
+### 3. 💊 用法用量对齐：同成分横向比
+
+*Dosage alignment: compare the same ingredient*
+
+- **难度**: 🟡 Medium
+- **技术栈**: 字段抽取 + 横向对齐 / field extraction + side-by-side alignment
+
+**描述**: 从官方公开说明书取用法用量字段，按药品对齐，缺失写 null。
+
+*Pull dosage fields from official public labels and align them by drug; use null when absent.*
+
+**Prompt**:
+
+```
+打开 https://dailymed.nlm.nih.gov/dailymed/，搜「metformin」
+取前 6 条说明书的药品名、厂家、剂型、规格、成人用法用量、更新时间
+把用法用量压成一行，不改原意；字段缺失写 null
+对齐成 dosage_compare.csv，每条带来源链接
+仅公开说明书；不构成医疗建议；不采患者数据，不宣称 HIPAA 合规
+```
+
+*English prompt*
+
+```
+Open https://dailymed.nlm.nih.gov/dailymed/ and search "metformin"
+Take the first 6 labels: drug name, manufacturer, form, strength, adult dosage, updated date
+Compress dosage to one line without changing meaning; use null for missing fields
+Align into dosage_compare.csv with a source link on every row
+Public labels only; not medical advice; no patient data; no HIPAA claim
+```
+
+---
+
+### 4. 📚 文献摘要批量抽取：标题作者分开存
+
+*Batch abstract extraction: keep title and author apart*
+
+- **难度**: 🟡 Medium
+- **技术栈**: 检索 + 正文抽取 + 分字段落盘 / search + body extraction + field-separated output
+
+**描述**: 从公开文献库按关键词取摘要，标题、作者、日期、正文分字段存。
+
+*Pull abstracts by keyword from a public literature database, storing title, author, date, and body apart.*
+
+**Prompt**:
+
+```
+打开 https://pubmed.ncbi.nlm.nih.gov，搜「GLP-1 obesity」
+取前 15 条结果的标题、第一作者、发表年份、期刊、链接
+进详情页取摘要正文，标题 / 作者 / 日期 / 正文分开存，不要把整页 HTML 交给模型
+输出 literature.jsonl，每条带来源链接
+仅公开摘要；不采全文付费内容；不构成医疗建议
+```
+
+*English prompt*
+
+```
+Open https://pubmed.ncbi.nlm.nih.gov and search "GLP-1 obesity"
+Take the first 15: title, first author, year, journal, link
+Open each detail page for the abstract; keep title / author / date / body separate; do not feed full HTML to the model
+Save literature.jsonl with a source link on every record
+Public abstracts only; no paywalled full text; not medical advice
+```
+
+---
+
+### 5. 🔔 说明书更新巡检：只报改过的
+
+*Label update watch: only the changed ones*
+
+- **难度**: 🔴 Hard
+- **技术栈**: 定时 + 日期字段比对 / schedule + date-field diff
+
+**描述**: 定时巡看说明书更新时间，和基线比，只报有变化的条目。
+
+*Watch label update dates on a schedule and report only records that changed.*
+
+**Prompt**:
+
+```
+打开 https://dailymed.nlm.nih.gov/dailymed/，取我给的 10 个药品的说明书更新时间
+和上一份 label_baseline.json 比：哪些更新时间变了，哪些是新增
+只报变化和新增，输出 label_changes.json 和一段摘要
+每天跑一轮，跑 7 轮就停，每轮追加到 label_watch.jsonl
+只取公开字段；不采患者信息；不构成医疗建议
+```
+
+*English prompt*
+
+```
+Open https://dailymed.nlm.nih.gov/dailymed/ and take update dates for the 10 drugs I give
+Compare with label_baseline.json: which update dates changed, which records are new
+Report only changes and additions into label_changes.json plus a short summary
+Run once a day, stop after 7 rounds, and append each round to label_watch.jsonl
+Public fields only; no patient information; not medical advice
+```
+
+---
+
 ## 🧑‍💼 招聘 HR：岗位对比与投递看板
 
 *Hiring: job comparison and application board*
@@ -4140,7 +4437,7 @@ Save trial_changes.json and a 150-word summary
 
 *Organize public jobs and your own application status; read only, never apply.*
 
-共 **2** 个案例
+共 **5** 个案例
 
 ### 1. 📋 职位对比：详情页打不开就标「待人工核对」
 
@@ -4212,6 +4509,105 @@ Save application_status.md; do not export my resume or contact details
 
 ---
 
+### 3. 🗂️ 简历初筛：只标匹配与待定
+
+*Resume pre-screen: mark match and maybe only*
+
+- **难度**: 🔴 Hard
+- **技术栈**: attach + 只读列表 + 规则标注 / attach + read-only list + rule tagging
+
+**描述**: 连上我已登录的招聘后台，只读简历列表，按硬性条件打标。
+
+*Attach to my signed-in hiring admin and read the resume list only, tagging against hard criteria.*
+
+**Prompt**:
+
+```
+连上我已登录的招聘后台（例如 https://www.zhipin.com），停在候选人列表
+只读前 30 份简历的工作年限、现城市、学历、关键技能，不点下载附件
+按我给的硬性条件标「匹配 / 待定 / 不匹配」，待定的写明缺哪项
+输出 candidate_tags.csv；姓名、手机号、邮箱一律打码
+不做自动淘汰、不批量联系；遇到验证码停下让我手动过
+```
+
+*English prompt*
+
+```
+Attach to the hiring account I am signed in to (for example https://www.indeed.com/jobs) and leave it on the candidate list
+Read only the first 30 resumes: years of experience, city, education, key skills; do not download attachments
+Tag each as match / maybe / no against my hard criteria, noting which criterion is missing for "maybe"
+Save candidate_tags.csv; mask names, phone numbers, and emails
+No auto-rejection and no bulk outreach; stop for a CAPTCHA and let me handle it
+```
+
+---
+
+### 4. 💰 薪酬区间采集：同岗位跨城市
+
+*Salary bands: same role across cities*
+
+- **难度**: 🟡 Medium
+- **技术栈**: 公开搜索 + 薪资字段对齐 + 分组 / public search + salary alignment + grouping
+
+**描述**: 从公开职位页取同岗位薪资，按城市分组给出区间，缺的标 N/A。
+
+*Pull salaries for one role from public job pages, group by city, and mark N/A when absent.*
+
+**Prompt**:
+
+```
+打开 https://www.zhipin.com 的公开搜索页，搜「数据分析师」
+取前 30 条在招岗位的标题、城市、薪资区间、经验要求、发布时间
+薪资没写的标 N/A，不要按同城其他岗位推
+按城市分组，输出 salary_bands.csv：每组最低、最高、样本数
+不登录、不投递、不批量联系；薪资是页面展示值，不是 offer 依据
+```
+
+*English prompt*
+
+```
+Open the public search at https://www.indeed.com/jobs?q=data+analyst
+Take the first 30 postings: title, city, salary range, experience, posted date
+Mark N/A where no salary is shown; do not infer from other roles in the same city
+Group by city into salary_bands.csv: min, max, and sample count per group
+Do not sign in, apply, or bulk-message; salaries are displayed values, not offer basis
+```
+
+---
+
+### 5. 📅 面试日历核对：撞车和空档一起报
+
+*Interview calendar check: clashes and gaps*
+
+- **难度**: 🔴 Hard
+- **技术栈**: attach + 日历读取 + 冲突检测 / attach + calendar read + clash detection
+
+**描述**: 连上我已登录的面试日历，只读安排，按人按时间找冲突。
+
+*Attach to my signed-in interview calendar, read schedules only, and find clashes by person and time.*
+
+**Prompt**:
+
+```
+连上我已登录的面试安排页（例如 https://www.zhipin.com 的招聘后台），停在日程列表
+只读本周安排的候选人代号、面试官、开始结束时间、会议链接
+找出同一面试官时间重叠的安排，和单场超过 90 分钟的安排
+输出 interview_conflicts.md：冲突清单 + 空档时段
+只用代号不打真名；不改日程、不发通知；遇到验证码停下让我手动过
+```
+
+*English prompt*
+
+```
+Attach to the interview schedule I am signed in to (for example https://www.linkedin.com/jobs/); leave it on the week view
+Read only this week’s entries: candidate code, interviewer, start/end time, meeting link
+Find overlapping slots for the same interviewer and any single session over 90 minutes
+Save interview_conflicts.md with a clash list and free slots
+Use candidate codes only; do not edit the calendar or send notices; stop for a CAPTCHA
+```
+
+---
+
 ## 📈 销售增长：线索信号与竞品口碑
 
 *Sales: lead signals and competitor feedback*
@@ -4220,7 +4616,7 @@ Save application_status.md; do not export my resume or contact details
 
 *Turn public signals into lead lists and complaint rankings.*
 
-共 **2** 个案例
+共 **5** 个案例
 
 ### 1. 🔎 潜客信号：招聘 + 官网两句简介
 
@@ -4292,6 +4688,105 @@ Do not create an account and do not post reviews
 
 ---
 
+### 3. 🏢 潜客画像补全：只取官网公开信息
+
+*Account profile fill-in: public site facts only*
+
+- **难度**: 🟡 Medium
+- **技术栈**: 官网多页读取 + 字段汇总 / multi-page site read + field rollup
+
+**描述**: 从目标公司官网取产品、行业、地区等公开字段，拼成一页简报。
+
+*Pull products, industry, and region from a target company’s public site into a one-page brief.*
+
+**Prompt**:
+
+```
+打开我给的 8 家公司官网首页（例如 https://www.mi.com）
+每家取：主营产品、所属行业、总部地区、团队规模（页面有才写）、官网链接
+页面没写的字段写 N/A，不要用新闻稿里的说法补
+拼成 account_profiles.md，一页一家，标清来源链接
+只取官网公开信息；不采联系人私人信息、不发触达消息
+```
+
+*English prompt*
+
+```
+Open the homepages of the 8 companies I give (for example https://www.apple.com)
+For each: main products, industry, HQ region, team size only if stated, and the site link
+Write N/A for fields not on the page; do not fill in from press releases
+Compile account_profiles.md, one company per page, with source links
+Public site facts only; no private contact data and no outreach messages
+```
+
+---
+
+### 4. 📢 中标结果跟踪：按关键词增量
+
+*Award tracking: incremental by keyword*
+
+- **难度**: 🟡 Medium
+- **技术栈**: 公开检索 + 列表抽取 + 增量 / public search + list extraction + incremental
+
+**描述**: 从公开采购平台取中标公告，和基线比，只报新增。
+
+*Pull award notices from a public procurement portal and report only additions against a baseline.*
+
+**Prompt**:
+
+```
+打开 https://www.ccgp.gov.cn 的公开公告检索页，搜「数据中台」
+取最近 20 条中标公告的标题、采购人、中标人、金额、日期、链接
+和我给的 award_baseline.json 比，只列新增的中标人
+输出 award_watch.md，注明公告日期和检索日期
+不采联系人电话；不构成投标建议；金额以公告原文为准
+```
+
+*English prompt*
+
+```
+Open the public notice search at https://sam.gov and search "data platform"
+Take the latest 20 award notices: title, buyer, awardee, amount, date, link
+Compare with the award_baseline.json I provide and list only new awardees
+Save award_watch.md with notice dates and the retrieval date
+No contact phone numbers; not bidding advice; amounts as written in the notice
+```
+
+---
+
+### 5. 📇 CRM 记录回填：写完截图留证
+
+*CRM backfill: screenshot each write*
+
+- **难度**: 🔴 Hard
+- **技术栈**: attach + 表单填写 + 截图留证 / attach + form fill + screenshot proof
+
+**描述**: 连上我已登录的 CRM，按我给的清单逐条补字段，写完截图。
+
+*Attach to my signed-in CRM and fill fields from my list one by one, screenshotting each.*
+
+**Prompt**:
+
+```
+连上我已登录的 CRM（例如 https://www.hubspot.com），停在客户列表页
+按我给的 15 行清单逐条打开客户：补行业、规模、上次联系日期三个字段
+每补完一条截一张图，文件名用客户代号
+输出 crm_backfill.md：成功条数、失败清单和原因
+只写我清单里的字段；遇到验证码或权限不足停下；不发邮件、不改主人
+```
+
+*English prompt*
+
+```
+Attach to the CRM I am signed in to (for example https://www.hubspot.com); leave it on the contacts list
+Open each of my 15 rows in turn: fill industry, size, and last-contact date only
+Screenshot after each record, naming the file after the account code
+Save crm_backfill.md with success count and a failure list with reasons
+Write only the fields on my list; stop on CAPTCHA or permission errors; no emails, no owner changes
+```
+
+---
+
 ## ⚖️ 法务合规：政策与标准状态跟踪
 
 *Legal: policy and standards tracking*
@@ -4300,7 +4795,7 @@ Do not create an account and do not post reviews
 
 *Track public policies and standards; report status as written, not inferred from dates.*
 
-共 **2** 个案例
+共 **5** 个案例
 
 ### 1. 📜 政策巡看：只留命中关键词的条目
 
@@ -4372,6 +4867,105 @@ Save standards.csv and list every code marked "needs check"
 
 ---
 
+### 3. 🚫 处罚公示检索：按主体和时间过滤
+
+*Penalty notice search: filter by entity and date*
+
+- **难度**: 🟡 Medium
+- **技术栈**: 官方检索 + 过滤 + 来源留痕 / official search + filter + source trail
+
+**描述**: 从官方公开处罚栏目取记录，按主体和时间过滤，注明来源。
+
+*Pull records from an official public penalty section, filter by entity and date, and cite sources.*
+
+**Prompt**:
+
+```
+打开 https://www.creditchina.gov.cn 的公开处罚公示栏目，或我给的官方公示页
+搜我给的公司名，取处罚决定日期、事由、处罚机关、金额、链接
+只保留最近 12 个月的，输出 penalty_watch.csv
+每条带来源链接；页面没写的字段写 N/A
+只采官方公示；不构成法律意见；不采个人信息
+```
+
+*English prompt*
+
+```
+Open an official public penalty section, for example https://www.federalregister.gov, or the page I give
+Search the company I give and collect decision date, cause, authority, amount, and link
+Keep only the last 12 months and save penalty_watch.csv
+Cite a source link on every row; write N/A for fields not shown
+Official notices only; not legal advice; no personal data
+```
+
+---
+
+### 4. 📜 法规版本对照：逐条给差异
+
+*Regulation version diff: clause by clause*
+
+- **难度**: 🔴 Hard
+- **技术栈**: 正文抽取 + 条号对齐 + 差异 / body extraction + article alignment + diff
+
+**描述**: 取同一规定的新旧两版正文，按条号对齐，只列有变化的条。
+
+*Pull old and new text of one regulation, align by article number, and list only changed clauses.*
+
+**Prompt**:
+
+```
+打开我给出的两版规定页面（旧版和新版），或 https://www.gov.cn 政策库里的两个版本
+用正文抽取取两版全文，按条号切段，不要把整页 HTML 交给模型
+逐条比对：只列出新增、删除、改字的条，其余不列
+输出 regulation_diff.md，每条注明新旧链接
+不构成法律意见；以官方发布为准；不推断生效范围
+```
+
+*English prompt*
+
+```
+Open the two versions of a regulation I give (old and new), or two versions at https://www.federalregister.gov
+Extract both bodies of text, split by article number, and do not feed full HTML to the model
+Compare article by article: list only added, removed, or reworded clauses
+Save regulation_diff.md with old and new links on every item
+Not legal advice; the official publication governs; do not infer scope
+```
+
+---
+
+### 5. 🔤 商标公告字段整理：状态不猜
+
+*Trademark notice fields: never guess status*
+
+- **难度**: 🟡 Medium
+- **技术栈**: 官方检索 + 字段分组 / official search + field grouping
+
+**描述**: 从官方商标公告取编号、类别、状态等字段，按状态分组，不推断。
+
+*Pull number, class, and status from official trademark notices, group by status, and never infer.*
+
+**Prompt**:
+
+```
+打开我给的官方商标公告检索页（例如 https://www.cnipa.gov.cn）
+取前 20 条的商标号、名称、类别、公告日期、状态、链接
+状态只按页面原文分组，不用公告日期推断异议期
+输出 trademark_notices.csv，缺字段写 N/A
+只采公开公告；不构成法律意见；不采申请人私人信息
+```
+
+*English prompt*
+
+```
+Open the official trademark notice search I provide (for example https://tmsearch.uspto.gov)
+Take the first 20: mark number, name, class, publication date, status, and link
+Group by the status exactly as written; never infer an opposition window from the date
+Save trademark_notices.csv with N/A for missing fields
+Public notices only; not legal advice; no applicant private data
+```
+
+---
+
 ## 🚚 物流供应链：交期与运单异常
 
 *Logistics: lead times and waybill exceptions*
@@ -4380,7 +4974,7 @@ Save standards.csv and list every code marked "needs check"
 
 *Compare lead times on public supplier pages and redact exceptions from your own admin.*
 
-共 **2** 个案例
+共 **5** 个案例
 
 ### 1. 📦 供应商字段对齐：没给就是没给
 
@@ -4450,6 +5044,105 @@ Do not collect recipient names, phone numbers, or addresses
 
 ---
 
+### 3. 📍 物流轨迹批量查询：只报异常
+
+*Batch tracking: report exceptions only*
+
+- **难度**: 🟡 Medium
+- **技术栈**: 公开查询 + 状态分类 / public lookup + status classification
+
+**描述**: 在公开查询页逐票查轨迹，按状态分类，只展开异常票。
+
+*Check each waybill on a public tracking page, classify by status, and expand exceptions only.*
+
+**Prompt**:
+
+```
+打开 https://www.sf-express.com 的运单查询页，或我给的公开查询页
+按我给的 12 个单号逐个查：当前状态、更新时间、最近一条轨迹
+正常的只记状态；异常（滞留 / 派送失败）的展开轨迹全文
+输出 tracking_digest.md；单号落盘前打码中间 6 位
+遇到验证码停下让我手动过；不登录、不代签收
+```
+
+*English prompt*
+
+```
+Open the tracking page at https://www.fedex.com, or the public lookup page I give
+Check each of my 12 waybills: current status, updated time, latest tracking line
+Record only status for normal ones; expand the full trail for exceptions (stalled / failed delivery)
+Save tracking_digest.md; mask the middle six digits of each waybill number
+Stop for a CAPTCHA and let me handle it; no sign-in, no delivery confirmation
+```
+
+---
+
+### 4. 📉 运价指数采集：按周对齐
+
+*Freight index collection: align by week*
+
+- **难度**: 🟡 Medium
+- **技术栈**: 公开列表抽取 + 按周对齐 / public list extraction + weekly alignment
+
+**描述**: 从公开运价页取周度指数，按周对齐成表，缺的写 N/A。
+
+*Pull weekly indices from a public freight page, align by week, and mark N/A when absent.*
+
+**Prompt**:
+
+```
+打开我给的公开运价指数页面（例如 https://www.sse.net.cn）
+取最近 12 周的日期、指数名、数值、单位、页面更新时间
+按周对齐成 freight_index.csv，没发布的周写 N/A
+写三行结论：最高周、最低周、最近趋势；注明抓取日期
+只采公开数据；指数是观测值，不构成报价或预测
+```
+
+*English prompt*
+
+```
+Open the public freight index page I give (for example https://www.freightos.com)
+Take the last 12 weeks: date, index name, value, unit, page updated time
+Align by week into freight_index.csv; write N/A for weeks not published
+Add three conclusion lines: highest week, lowest week, recent trend; stamp the retrieval date
+Public data only; indices are observations, not quotes or forecasts
+```
+
+---
+
+### 5. 🗃️ 资质到期巡检：只报临期和过期
+
+*Credential expiry watch: near-term and expired only*
+
+- **难度**: 🔴 Hard
+- **技术栈**: attach + 日期筛选 + 分组 / attach + date filter + grouping
+
+**描述**: 连上我已登录的供应商门户，只读证照页，按到期日筛临期。
+
+*Attach to my signed-in supplier portal, read the credential page only, and flag near-term expiries.*
+
+**Prompt**:
+
+```
+连上我已登录的供应商门户（例如 https://www.sf-express.com 的客户后台），停在证照列表
+只读供应商名、证照类型、到期日、状态、附件链接，不下载附件
+按到期日筛出 30 天内到期和已过期的，输出 credential_watch.md
+供应商联系人打码；遇到验证码或权限不足停下
+不改证照信息、不代提交年审；状态以页面为准
+```
+
+*English prompt*
+
+```
+Attach to the supplier portal I am signed in to (for example https://www.sap.com); leave it on the credentials list
+Read only supplier name, credential type, expiry date, status, and attachment link; do not download files
+Filter to expiring within 30 days and already expired into credential_watch.md
+Mask supplier contact details; stop on CAPTCHA or permission errors
+Do not edit credentials or submit renewals; status as shown on the page
+```
+
+---
+
 ## 🎓 教育培训：课程大纲与招生简章
 
 *Education: course outlines and admissions pages*
@@ -4458,7 +5151,7 @@ Do not collect recipient names, phone numbers, or addresses
 
 *Turn public doc trees and admissions pages into checkable structured material.*
 
-共 **2** 个案例
+共 **5** 个案例
 
 ### 1. 📚 从 API 目录生成课程大纲
 
@@ -4528,6 +5221,105 @@ Run one round; do not loop
 
 ---
 
+### 3. 📖 课程大纲抽取：目录和课时分开
+
+*Course outline extraction: contents and lessons apart*
+
+- **难度**: 🟡 Medium
+- **技术栈**: 目录遍历 + 结构化抽取 / contents traversal + structured extraction
+
+**描述**: 从公开课程页取目录、课时、评分字段，按结构落盘。
+
+*Pull contents, lesson count, and rating from a public course page into a structured file.*
+
+**Prompt**:
+
+```
+打开 https://www.icourse163.org 的一门公开课，或我给的课程页
+取课程名、授课方、章节目录、总课时数、评分、更新日期、链接
+章节目录按顺序编号，不要把整页 HTML 交给模型
+输出 course_outline.md：概览 + 分章目录
+只取公开页面；不登录、不下载课程资料、不复制整篇讲义
+```
+
+*English prompt*
+
+```
+Open a public course at https://www.coursera.org, or the course page I give
+Take course name, provider, contents, total lessons, rating, updated date, and link
+Number the contents in order; do not feed full HTML to the model
+Save course_outline.md with an overview plus the numbered contents
+Public pages only; no sign-in, no material downloads, no copying full lecture text
+```
+
+---
+
+### 4. 🏫 师资字段汇总：一校一张表
+
+*Faculty fields: one table per school*
+
+- **难度**: 🟡 Medium
+- **技术栈**: 多站列表抽取 + 字段对齐 / multi-site list extraction + field alignment
+
+**描述**: 从院校官网公开师资页取姓名、职称、方向等字段，按校汇总。
+
+*Pull public faculty fields from school sites and roll up one table per school.*
+
+**Prompt**:
+
+```
+打开我给出的 5 个院校官网师资页（例如 https://www.tsinghua.edu.cn）
+每页取前 10 位教师的姓名、职称、所属院系、研究方向、个人页链接
+字段缺失写 N/A，不用其他学校页面补；按校分组
+输出 faculty_rollup.csv，每行带来源链接
+只取官网公开信息；不采私人联系方式；不用于骚扰式触达
+```
+
+*English prompt*
+
+```
+Open the faculty pages of the 5 schools I give (for example https://www.mit.edu)
+From each, take the first 10: name, title, department, research area, profile link
+Write N/A for missing fields; never fill from another school; group by school
+Save faculty_rollup.csv with a source link on every row
+Public site info only; no private contact details; no unsolicited outreach
+```
+
+---
+
+### 5. ✅ 作业提交看板：未交和迟交分开
+
+*Submission board: missing and late apart*
+
+- **难度**: 🔴 Hard
+- **技术栈**: attach + 只读列表 + 状态分组 / attach + read-only list + status grouping
+
+**描述**: 连上我已登录的教学平台，只读作业列表，按状态分组。
+
+*Attach to my signed-in teaching platform, read the assignment list only, and group by status.*
+
+**Prompt**:
+
+```
+连上我已登录的教学平台（例如 https://www.icourse163.org 的教师端），停在作业列表
+只读学员代号、作业名、提交时间、状态、分数，不点任何评分按钮
+分三组：已交、迟交、未交；输出 submission_board.md
+学员用代号不用真名；遇到验证码或权限不足停下
+不改分数、不批量提醒；最终名单由人确认
+```
+
+*English prompt*
+
+```
+Attach to the teaching platform I am signed in to (for example https://www.coursera.org); leave it on the assignment list
+Read only student code, assignment name, submitted time, status, and score; click no grading control
+Group into submitted / late / missing and save submission_board.md
+Use student codes, not real names; stop on CAPTCHA or permission errors
+Do not change scores or send bulk reminders; a human confirms the final list
+```
+
+---
+
 ## 🧳 旅游酒店：酒店比价与景区公告
 
 *Travel: hotel comparison and venue notices*
@@ -4536,7 +5328,7 @@ Run one round; do not loop
 
 *Filter public comparison results and watch notices across sites.*
 
-共 **2** 个案例
+共 **5** 个案例
 
 ### 1. 🏨 酒店条件对比：价格不自己折算
 
@@ -4608,6 +5400,105 @@ Do not book tickets and do not collect personal details from visitor comments
 
 ---
 
+### 3. ✈️ 航班规则对比：票价和行李额一起看
+
+*Flight rules: fare and baggage together*
+
+- **难度**: 🟡 Medium
+- **技术栈**: 公开检索 + 多字段对齐 / public search + multi-field alignment
+
+**描述**: 从公开航班页取票价、行李额、退改规则，按航班对齐。
+
+*Pull fare, baggage allowance, and change rules from public flight pages and align by flight.*
+
+**Prompt**:
+
+```
+打开 https://www.ctrip.com 的航班搜索结果页，或我给出的航班页
+取 6 个航班的航班号、起降时间、含税价、免费行李额、退改规则、链接
+行李额没写就写 N/A，不用同类航班推
+按含税价升序排成 flight_compare.csv
+不下单、不占座；价格是某一时刻的展示值
+```
+
+*English prompt*
+
+```
+Open the flight results at https://www.booking.com, or the flight pages I give
+Take 6 flights: flight number, departure/arrival time, price with tax, free baggage, change rules, link
+Write N/A when baggage is not stated; do not infer from similar flights
+Sort by taxed price ascending into flight_compare.csv
+No booking and no seat hold; prices are a point-in-time display
+```
+
+---
+
+### 4. 🗺️ 目的地攻略汇总：只取官方公开信息
+
+*Destination brief: official public facts only*
+
+- **难度**: 🟡 Medium
+- **技术栈**: 多页读取 + 结构化汇总 / multi-page read + structured rollup
+
+**描述**: 从官方旅游站取景点、开放时间、门票、交通提示，汇总成一页。
+
+*Pull attractions, hours, tickets, and transit tips from official tourism sites into one page.*
+
+**Prompt**:
+
+```
+打开 https://www.mct.gov.cn 或我给的官方旅游站，找到目的地页
+取景点名、开放时间、门票政策、交通提示、公告链接，每类最多 8 条
+开放时间或票价页面没给就写 N/A，不用第三方攻略补
+输出 destination_guide.md，每条带来源链接
+只取官方公开信息；不采游记里的个人信息；不构成出行承诺
+```
+
+*English prompt*
+
+```
+Open an official tourism site such as https://www.nps.gov, or the one I give, and find the destination page
+Take attraction, opening hours, ticket policy, transit tips, and notice links, up to 8 per category
+Write N/A when hours or prices are absent; do not fill from third-party blogs
+Save destination_guide.md with a source link on every item
+Official public info only; no personal data from travel logs; not a travel commitment
+```
+
+---
+
+### 5. 🧾 团队订单核对：出行人字段对齐
+
+*Group booking check: traveller fields aligned*
+
+- **难度**: 🔴 Hard
+- **技术栈**: attach + 字段对齐 + 脱敏 / attach + field alignment + redaction
+
+**描述**: 连上我已登录的订单后台，只读团队订单，对齐出行人字段并打码。
+
+*Attach to my signed-in booking admin, read group orders only, align traveller fields, and redact.*
+
+**Prompt**:
+
+```
+连上我已登录的订单后台（例如 https://www.ctrip.com 的订单页），停在团队订单列表
+只读前 8 单的订单号、出行日期、人数、目的地、状态、证件类型
+按出行日期升序对齐成 group_orders.md，缺字段写 N/A
+订单号和证件号打码；不采证件号码明文；遇到验证码停下让我手动过
+不改动订单、不发起退款、不下载含个人信息的附件
+```
+
+*English prompt*
+
+```
+Attach to the booking admin I am signed in to (for example https://www.booking.com) and leave it on group orders
+Read only the first 8 orders: order ID, travel date, party size, destination, status, ID document type
+Align by travel date into group_orders.md; write N/A for missing fields
+Mask order IDs and document details; never store document numbers in clear text; stop for a CAPTCHA
+Do not modify orders, issue refunds, or download attachments with personal data
+```
+
+---
+
 ## 🏛️ 政务公共：采购公告与办事指南
 
 *Public sector: tenders and service guides*
@@ -4616,7 +5507,7 @@ Do not book tickets and do not collect personal details from visitor comments
 
 *Extract changes from public tenders and service guides; never submit applications.*
 
-共 **2** 个案例
+共 **5** 个案例
 
 ### 1. 📢 采购公告增量：转载要去重
 
@@ -4686,6 +5577,105 @@ Run one round and stop
 
 ---
 
+### 3. 📄 政策原文归档：正文和元数据分开
+
+*Policy text archive: body and metadata apart*
+
+- **难度**: 🟡 Medium
+- **技术栈**: 正文抽取 + 元数据对齐 / body extraction + metadata alignment
+
+**描述**: 从官方政策库取原文正文与元数据，分字段归档，注来源。
+
+*Pull official policy text and metadata, store them in separate fields, and cite sources.*
+
+**Prompt**:
+
+```
+打开 https://www.gov.cn/zhengce/ 或我给的官方政策库
+按我给的 10 个标题找到对应原文页
+每件取标题、发文机关、文号、发布日期、正文；正文用正文抽取，不要把整页 HTML 交给模型
+输出 policy_archive.jsonl：元数据和正文分开存，每条带链接
+以官方发布为准；不构成法律意见；不推断生效范围
+```
+
+*English prompt*
+
+```
+Open an official policy library such as https://www.federalregister.gov, or the one I give
+Find the original pages for the 10 titles I provide
+For each: title, issuing body, document number, publication date, and body; extract the body, do not feed full HTML to the model
+Save policy_archive.jsonl with metadata and body in separate fields and a link on each record
+Official publication governs; not legal advice; do not infer scope
+```
+
+---
+
+### 4. 🔎 公示名单筛选：按主体和时间
+
+*Public list filter: by entity and date*
+
+- **难度**: 🟡 Medium
+- **技术栈**: 列表抽取 + 条件过滤 / list extraction + conditional filter
+
+**描述**: 从官方公示页取名单，按主体关键词和时间过滤，注明来源。
+
+*Pull a list from an official notice page, filter by entity keyword and date, and cite sources.*
+
+**Prompt**:
+
+```
+打开我给的官方公示页（例如 https://gjzwfw.www.gov.cn 的公示栏目）
+取最近 30 天的公示：标题、主体名称、发布日期、状态、链接
+只保留主体名含我给关键词的，输出 public_list.csv
+主体名含个人信息的打码；状态按页面原文，不推断
+只采官方公示；不构成法律意见；不采联系人电话
+```
+
+*English prompt*
+
+```
+Open the official notice page I give, for example a public listing section on https://www.usa.gov
+Take notices from the last 30 days: title, entity name, publication date, status, link
+Keep only entities matching my keyword and save public_list.csv
+Mask personal names inside entity fields; use status exactly as written, never inferred
+Official notices only; not legal advice; no contact phone numbers
+```
+
+---
+
+### 5. 🧭 办事材料跨地区对比：材料清单对齐
+
+*Service documents across regions: checklist alignment*
+
+- **难度**: 🔴 Hard
+- **技术栈**: 多站指南抽取 + 清单对齐 / multi-site guide extraction + checklist alignment
+
+**描述**: 从多地官方办事指南取材料清单，按事项对齐，缺的写 N/A。
+
+*Pull required-document lists from official guides in several regions and align by service.*
+
+**Prompt**:
+
+```
+打开我给出的 5 个地区政务服务网的事项详情页，例如 https://gjzwfw.www.gov.cn
+取事项名、办理条件、材料清单、办理时限、页面更新日期、链接
+按事项名把材料清单对齐成 service_compare.csv，缺的写 N/A
+只列差异项并写一段摘要；以各地官网原文为准
+不构成法律意见；不代提交申请；不采办事人个人信息
+```
+
+*English prompt*
+
+```
+Open the service detail pages in the 5 regions I give, for example https://www.usa.gov
+Take service name, eligibility, required documents, processing time, page updated date, and link
+Align required documents by service into service_compare.csv; write N/A where absent
+List only the differences plus a short summary; each region’s official text governs
+Not legal advice; do not submit applications; no applicant personal data
+```
+
+---
+
 ## 📣 媒体内容：品牌提及与来源核对
 
 *Media: brand mentions and source checks*
@@ -4694,7 +5684,7 @@ Run one round and stop
 
 *Find mentions in parallel and keep a source trail; no engagement gaming.*
 
-共 **2** 个案例
+共 **5** 个案例
 
 ### 1. 🔊 跨站品牌提及：去重后看增量
 
@@ -4764,6 +5754,105 @@ Do not rewrite the original text and do not draw conclusions for me
 
 ---
 
+### 3. ⏱️ 话题时间线：按发布时间串起来
+
+*Topic timeline: string it together by post time*
+
+- **难度**: 🟡 Medium
+- **技术栈**: 多站搜集 + 时间排序 + 去重 / multi-site collect + time sort + dedupe
+
+**描述**: 从公开搜索结果取同一话题的帖子，按时间排序成时间线。
+
+*Pull posts on one topic from public searches and sort them into a timeline.*
+
+**Prompt**:
+
+```
+打开 https://news.ycombinator.com 和 https://36kr.com 的搜索页，都搜我给的关键词
+取前 10 条结果的标题、链接、发布时间、来源站
+去掉重复标题，按发布时间升序排成 timeline.md
+每条一行，注明来源；页面没给时间的标「时间未知」并排最后
+不刷赞、不评论、不注册；只取公开搜索结果
+```
+
+*English prompt*
+
+```
+Open searches on https://news.ycombinator.com and https://www.reddit.com and search my keyword on both
+Take the first 10 results per site: title, link, posted time, source site
+Drop duplicate titles and sort ascending by time into timeline.md
+One line per item with its source; mark "time unknown" and move to the end when absent
+No voting, no comments, no sign-up; public search results only
+```
+
+---
+
+### 4. 🔗 稿件链接巡检：失效的单独列
+
+*Article link check: broken ones apart*
+
+- **难度**: 🟡 Medium
+- **技术栈**: 正文抽取 + 链接逐条访问 + 分类 / body extraction + link visits + classification
+
+**描述**: 打开我已发布的稿件页，逐条检查正文里的链接是否可打开。
+
+*Open my published article pages and check whether each body link still resolves.*
+
+**Prompt**:
+
+```
+打开我给出的 5 篇已发布稿件页（例如 https://mp.weixin.qq.com 的历史页）
+先抽取正文里的所有外链和锚文本，不要把整页 HTML 交给模型
+逐个访问这些链接，记下状态码和是否跳转；超时记「超时」
+输出 link_check.md：正常 / 失效 / 超时三组，每组带锚文本
+只读不评论；登录墙后的链接标「需登录」，不尝试绕过
+```
+
+*English prompt*
+
+```
+Open the 5 published article pages I give (for example https://news.ycombinator.com)
+Extract all outbound links and anchor text from the body; do not feed full HTML to the model
+Visit each link, record status code and whether it redirects; mark timeouts as "timeout"
+Save link_check.md with three groups: ok / broken / timeout, each with anchor text
+Read-only, no comments; mark login-walled links as "requires sign-in" and never bypass
+```
+
+---
+
+### 5. 📈 自媒体数据日报：只读取公开给我的后台
+
+*Channel daily report: read only my own dashboard*
+
+- **难度**: 🔴 Hard
+- **技术栈**: attach + 只读数据页 + 汇总 / attach + read-only dashboard + rollup
+
+**描述**: 连上我已登录的内容后台，只读数据页，按篇汇总阅读与互动。
+
+*Attach to my signed-in content dashboard, read the data page only, and roll up reads and engagement per article.*
+
+**Prompt**:
+
+```
+连上我已登录的内容后台（例如 https://mp.weixin.qq.com 的公众号后台），停在数据中心
+只读最近 7 天文章的标题、发布日期、阅读数、点赞数、评论数
+按篇汇总成 channel_daily.md，并列出阅读最高的一篇
+不点赞、不评论、不删改；遇到验证码停下让我手动过
+数据是后台展示值；不对外发布完整明细
+```
+
+*English prompt*
+
+```
+Attach to the content dashboard I am signed in to (for example https://www.blogger.com); leave it on the analytics page
+Read only the last 7 days of articles: title, published date, views, likes, comments
+Roll up into channel_daily.md and name the most-viewed article
+No likes, no comments, no edits; stop for a CAPTCHA and let me handle it
+Figures are dashboard values; do not publish the full detail externally
+```
+
+---
+
 ## 🧑‍💻 软件与 QA：漏洞公告与页面冒烟
 
 *Software & QA: advisories and smoke checks*
@@ -4772,7 +5861,7 @@ Do not rewrite the original text and do not draw conclusions for me
 
 *Filter advisories by version and capture screenshots and console errors.*
 
-共 **2** 个案例
+共 **5** 个案例
 
 ### 1. 🛡️ 安全公告巡看：只报 Critical 和 High
 
@@ -4838,6 +5927,105 @@ Wait for each page to finish loading; for each: full-page screenshot, load time,
 Write smoke_report.md with a one-to-one mapping between screenshot filenames and URLs
 If a page fails, record the failure and continue to the next; finish with success/failure counts
 Mask tokens and internal paths in error logs
+```
+
+---
+
+### 3. 📘 API 文档对照：端点清单和变更
+
+*API doc diff: endpoint list and changes*
+
+- **难度**: 🟡 Medium
+- **技术栈**: 文档目录遍历 + 基线比对 / doc traversal + baseline diff
+
+**描述**: 从公开文档站取端点清单，和上一份基线比，只报新增和改动。
+
+*Pull an endpoint list from public docs and report only additions and changes against a baseline.*
+
+**Prompt**:
+
+```
+打开 https://developer.mozilla.org 的 API 参考目录，或我给的文档站
+取我指定的 20 个接口的名字、方法、路径、状态（稳定 / 实验）、链接
+和上一份 api_baseline.json 比：新增了什么、哪些状态变了
+输出 api_doc_diff.md，只列变化和新增，不带全文
+不复制整篇文档；以官方文档为准；不推断未发布的接口
+```
+
+*English prompt*
+
+```
+Open the API reference at https://developer.mozilla.org, or the doc site I give
+Take the 20 interfaces I name: name, method, path, status (stable / experimental), link
+Compare with api_baseline.json: what is new and which statuses changed
+Save api_doc_diff.md with only changes and additions, no full text
+Do not copy full docs; official docs govern; do not infer unpublished endpoints
+```
+
+---
+
+### 4. ⚖️ 依赖许可证清单：按类型分组
+
+*Dependency licence inventory: group by type*
+
+- **难度**: 🟡 Medium
+- **技术栈**: 公开包页抽取 + 分组 + 缺值标注 / public package page extraction + grouping + N/A
+
+**描述**: 从公开包仓库页取依赖的许可证字段，按类型分组并标缺失。
+
+*Pull licence fields from public package registries, group by type, and flag missing ones.*
+
+**Prompt**:
+
+```
+打开 https://pypi.org 或 https://www.npmjs.com，搜我给的 15 个依赖名
+每个取最新版本、许可证、主页链接、最近更新日期
+按许可证类型分组输出 license_inventory.csv，缺的写 N/A
+单列一组「许可证缺失或未知」，写明需要人工确认的条目
+只取公开页面字段；不构成法律意见；不下载包内容
+```
+
+*English prompt*
+
+```
+Open https://pypi.org or https://www.npmjs.com and search the 15 dependencies I give
+For each: latest version, licence, homepage link, last updated date
+Group by licence type into license_inventory.csv; write N/A where absent
+Add a separate group for missing or unknown licences, listing items needing a human check
+Public page fields only; not legal advice; do not download package contents
+```
+
+---
+
+### 5. 🧯 构建失败归类：连上我已登录的 CI
+
+*Build failure triage: attach to my CI*
+
+- **难度**: 🔴 Hard
+- **技术栈**: attach + 日志只读 + 分类 / attach + read-only logs + classification
+
+**描述**: 连上我已登录的 CI 页，只读失败构建，按原因归类并打码。
+
+*Attach to my signed-in CI page, read failed builds only, and triage by cause with redaction.*
+
+**Prompt**:
+
+```
+连上我已登录的 CI 平台（例如 https://github.com 的 Actions），停在构建列表
+只读最近 20 次失败构建的编号、分支、触发人、失败步骤、耗时
+按失败步骤归类成 build_failures.md：编译 / 测试 / 依赖 / 部署 / 其他
+日志里的 token 和内部路径打码；不重跑、不改配置、不取消构建
+遇到验证码或权限不足停下；耗时是一次观测，不是性能承诺
+```
+
+*English prompt*
+
+```
+Attach to the CI platform I am signed in to (for example https://github.com Actions); leave it on the builds list
+Read only the last 20 failed builds: number, branch, triggered by, failing step, duration
+Triage into build_failures.md by failing step: compile / test / dependency / deploy / other
+Mask tokens and internal paths in logs; no reruns, no config edits, no cancellations
+Stop on CAPTCHA or permission errors; durations are observations, not performance commitments
 ```
 
 ---
