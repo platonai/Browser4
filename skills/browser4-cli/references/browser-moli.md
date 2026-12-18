@@ -1,6 +1,6 @@
 ---
 title: "moli — capability notes (not E2E verified)"
-description: "Required reading before using moli with Browser4. What the resolver configures, the measured single-page concurrency limit, and which capabilities (HTTP status, accessibility refs) are still unverified."
+description: "Required reading before using moli with Browser4. What the resolver configures, the 1.1.32 multi-tab capability (no declared concurrency ceiling), and which capabilities (HTTP status, accessibility refs) are still unverified."
 tier: procedure
 ---
 
@@ -33,7 +33,7 @@ browser4-cli eval "() => document.title"
 ## When to Use
 
 Use moli when a probe passes: it is an AI-agent-oriented headless engine, so it
-fits selector-based extraction and single-page work. A moli process is one
+fits selector-based extraction and multi-page work. A moli process is one
 browser context (its default native context, bound to `--profile-dir`); it can
 host **multiple tabs** that share cookies/storage like Chrome tabs in one
 browser context. Do not rely on any capability listed under Errors & Recovery

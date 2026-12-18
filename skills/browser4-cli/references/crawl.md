@@ -30,10 +30,10 @@ Use **crawl** for sequential multi-page workflows with built-in link discovery, 
 
 **Engine note:** `lightpanda` and `moli` are the lightweight engines recommended for large
 seed-file crawls in this project — no Chromium/V8 footprint, single binary, fast startup, and a
-lower deployment/runtime cost per page are what make bulk collection scale. `moli` runs one active
-page per process, so Browser4 clamps and serializes its pages automatically and you scale out with
-processes rather than tabs; `lightpanda` declares no concurrency ceiling. Use Chrome instead when
-the site needs Chromium-only behavior.
+lower deployment/runtime cost per page are what make bulk collection scale. Both run the normal
+shape (one browser process per context, multiple tabs per context — moli 1.1.32 supports 4×8
+tabs across contexts) and neither declares a concurrency ceiling. Use Chrome instead when the
+site needs Chromium-only behavior.
 
 ## How It Works
 

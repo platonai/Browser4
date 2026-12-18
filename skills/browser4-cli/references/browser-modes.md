@@ -15,7 +15,7 @@ session (whose state container) × display (how it renders) × source (whose bro
 **Decision order:** source first (does it reuse an existing login? who owns the browser process?) → session (concurrency and state isolation) → display (must a human participate?) → secondary knobs (§4).
 
 > **Two hard constraints** limit the combinations:
-> 1. **SWARM always launches its own browsers.** A swarm session cannot attach to an existing browser — `swarm create` only accepts `--profile-mode`/`--max-open-tabs`/`--max-browser-contexts`/`--display-mode`.
+> 1. **SWARM always launches its own browsers.** A swarm session cannot attach to an existing browser — `swarm create` only accepts the swarm knobs `--profile-mode`, `--max-open-tabs`, `--max-browser-contexts`, `--display-mode`, `--channel`, `--clear-stale`, and the shared-profile `--session`/`--profile`.
 > 2. **The display mode is fixed when the session is created.** Reconnecting with `open --headed` on an existing session ignores the flag (the CLI warns only when the requested mode differs from the active session's; re-running `open --headed` on a headed session stays silent). Use `close` + `open`, or `open --fresh`, to change mode.
 
 ---
@@ -40,7 +40,7 @@ session (whose state container) × display (how it renders) × source (whose bro
 |---|---|---|---|
 | Slot | exactly one | one per name | fixed id `SWARM` |
 | State file | `~/.browser4/cli-state.json` | `~/.browser4/sessions/<name>.json` | `sessions/SWARM.json` |
-| Second session in the slot | **refused** (`An unnamed session already exists…`) | always allowed | reused if it already exists (create capabilities are ignored) |
+| Second session in the slot | **refused** (`An unnamed session already exists…`) | always allowed | reused when the shape matches; a different `--channel` / `--max-open-tabs` / `--max-browser-contexts` rebuilds it (pending tasks aborted) |
 | Browser profile | shared Browser4 profile (`DEFAULT`) | dedicated dir `…/context/groups/named/PULSAR_CHROME/cx.<sessionUuid>` | rotation (`SEQUENTIAL`) or one-shot (`TEMPORARY`) |
 | Concurrency | singleton — two processes without `-s` **navigate each other's pages** | isolated per name; parallel-safe | parallel browser contexts + job queue |
 | Interaction | full command set | full command set | jobs only: `create` / `submit` / `query` / `status` / `result` / `list` / `close` |
@@ -52,7 +52,7 @@ session (whose state container) × display (how it renders) × source (whose bro
 - `session default <name>` promotes an existing named session into the unnamed slot (useful when a workflow should switch which session is "current").
 - Bulk, non-interactive, throughput-oriented → **SWARM** (`swarm create` → `swarm query --sql @q.sql --seed-file urls.txt --refresh`). Sequential multi-page crawling with link discovery is `crawl`; periodic repeats are `loop` — do not use swarm for either.
 - `attach` and `open` share the session namespace: `attach --extension` fails with `An unnamed session already exists` unless you pass `-s <name>` or `close` first.
-- A swarm session is isolated from default/named sessions and needs the `browser4-swarm` runtime plugin — without it the API answers `503 {"error":"Swarm not installed"}`.
+- A swarm session is isolated from default/named sessions and needs the `browser4-swarm` runtime plugin — without it (or with `swarm.enabled=false`) the API answers `503 {"error":"Swarm not installed","message":"..."}`.
 - On a fresh swarm session the first jobs stay `queued` for ~30–60 s while the browser contexts boot. That is normal, not a stall.
 - One `close` = one session. `close all` closes all sessions and clears local state but leaves the backend running. Named sessions create one permanent profile directory each; there is no automatic retention/eviction.
 

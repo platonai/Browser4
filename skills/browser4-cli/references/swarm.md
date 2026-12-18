@@ -15,7 +15,7 @@ browser4-cli swarm create --display-mode HEADLESS
 browser4-cli swarm query --sql @query.sql --seed-file ./urls.txt --refresh
 browser4-cli swarm status <task-id>       # poll until isDone: true
 browser4-cli swarm result <task-id>       # fetch the result payload
-browser4-cli swarm close                  # release resources (or use close)
+browser4-cli swarm close                  # release resources
 ```
 
 ## When to Use
@@ -25,9 +25,9 @@ Use **swarm** when you need parallel execution across multiple browser contexts 
 **Engine choice:** `lightpanda` and `moli` are Browser4's lightweight collection engines, intended
 for large-scale `crawl` / `swarm` data acquisition. No Chromium/V8 footprint, single-binary
 deployment and fast startup buy more pages per host and a lower cost per page; keep Chrome for
-compatibility checks or interactive work. `moli` serves one page per **process**, and every swarm
-context is its own process, so parallelize it with contexts (`--max-browser-contexts`), not with
-extra tabs on one context. `lightpanda` declares no page ceiling at all.
+compatibility checks or interactive work. Both run the normal swarm shape (one browser process
+per context, multiple tabs per context — e.g. 4 contexts × 8 tabs on moli 1.1.32), and neither
+declares a page-load ceiling.
 
 ## How It Works
 
@@ -50,10 +50,11 @@ swarm close         →  closes the swarm session and releases resources
 > **Backend note:** The swarm task backend (task store, X-SQL pipeline, JSONL
 > persistence, `swarm` MCP tools) is delivered as the **`browser4-swarm` runtime
 > plugin**, not compiled into the REST server. The `/api/swarm/**` endpoints and
-> all CLI behavior are unchanged. If the plugin is missing, the server returns
-> `503 {"error":"Swarm not installed"}` and swarm commands fail with that
-> message. The plugin JAR ships in the runtime bundle's `plugins/` directory
-> and can be disabled with `swarm.enabled=false`.
+> all CLI behavior are unchanged. If the plugin is missing (or disabled with
+> `swarm.enabled=false` at startup), the server returns
+> `503 {"error":"Swarm not installed","message":"..."}` and swarm commands fail
+> with that message. The plugin JAR ships in the runtime bundle's `plugins/`
+> directory.
 
 ## Patterns
 
@@ -69,7 +70,7 @@ browser4-cli swarm create [--profile-mode SEQUENTIAL|TEMPORARY] [--max-open-tabs
 | `--max-open-tabs` | `8` | Max open tabs per browser context |
 | `--max-browser-contexts` | `2` | Number of isolated browser instances |
 | `--display-mode` | `HEADLESS` | `GUI`, `HEADLESS`, or `SUPERVISED` (headless-first convention: only an explicit `GUI` opens visible windows) |
-| `--channel` | — | Browser engine the swarm should drive (`chrome`, `moli`, `lightpanda`, …). The shared swarm pool is created from the backend's own `browser.channel`, so a **mismatching** channel is refused with the restart hint instead of being silently ignored (issue #664) |
+| `--channel` | — | Browser engine the swarm should drive (`chrome`, `moli`, `lightpanda`, …). Any channel the backend can resolve is honoured per session (independent of the server's `browser.channel`); an **unknown** channel is refused with the list of supported aliases (issue #664) |
 | `--clear-stale` | (flag) | Clear the **still-pending** swarm tasks left by prior sessions before creating (finished tasks of prior sessions are pruned automatically, without this flag) |
 | `--session` | — | Reuse that session's **dedicated profile directory** for the swarm browser: the site is read with the cookies the session already warmed (locale, currency, delivery location, login). The session must already drive a browser (`-s <name> open <url>`). **Forces one browser context** — a Chrome user-data directory can only be used by one browser process at a time |
 | `--profile` | — | Launch the swarm browser on an explicit Chrome user-data directory instead of a pooled profile. Also forces one browser context. Mutually exclusive with `--session` |
@@ -81,29 +82,26 @@ browser4-cli swarm create [--profile-mode SEQUENTIAL|TEMPORARY] [--max-open-tabs
 > the server's `browser.channel` only decides the engine for pages that name none.
 >
 > Concurrency is clamped automatically, and the clamp names the ceiling it applied. Two kinds
-> exist:
+> are understood, and an engine declares at most one (no first-party engine — Chrome, moli,
+> lightpanda — declares either today):
 >
-> - **Per process** (`maxConcurrentPagesPerContext`, moli: 1). Every browser context is a separate
+> - **Per process** (`maxConcurrentPagesPerContext`). Every browser context is a separate
 >   browser process, so only `--max-open-tabs` is lowered and the requested contexts are kept:
->   `--max-open-tabs 8 --max-browser-contexts 4` on moli runs **4 contexts × 1 tab = 4 pages in
->   flight**, the same swarm shape Chrome gets. The backend logs a WARN and `swarm create` prints
->   an `Effective concurrency: …` line saying the engine allows one concurrent page load per
->   browser process.
-> - **Per engine** (`maxConcurrentPages`, no first-party engine declares one today). Both
->   `--max-open-tabs` and `--max-browser-contexts` are lowered so `tabs × contexts` stays within
->   the ceiling.
+>   an engine declaring 1 turns an 8×4 request into **4 contexts × 1 tab = 4 pages in flight**.
+>   The backend logs a WARN and `swarm create` prints an `Effective concurrency: …` line saying
+>   the engine allows that many concurrent page loads per browser process. (moli 1.1.28 declared
+>   1; moli 1.1.32 supports multiple tabs per process and declares no ceiling.)
+> - **Per engine** (`maxConcurrentPages`). Both `--max-open-tabs` and `--max-browser-contexts`
+>   are lowered so `tabs × contexts` stays within the ceiling.
 >
-> Pages on a gated engine are also **limited at the fetcher**, so a batch cannot land two pages on
-> one single-tab process: with 4 contexts a 4-page batch runs in parallel, a 5th page waits.
-> This is not a Browser4 misjudgement: Moli's team confirmed in issue #664 that one process
-> handles one active page, and that real parallelism requires one process per worker — which is
-> exactly what one context per process gives you. `swarm create` prints the **effective** values it
-> actually got (`contexts=4, max-tabs=1` for an 8×4 request on moli) and adds an
-> `Effective concurrency: …` line explaining the clamp (`--json` carries
-> `effective_max_open_tabs` / `effective_max_browser_contexts`). Plan batch timeouts for the
-> effective limit, not the requested one. The line names an engine cap only when the engine
-> actually declares one; a difference with no declared cap is reported as a lowered request
-> instead of an invented limit.
+> Pages on a gated engine are also **limited at the fetcher**, so a batch cannot land more pages
+> on one process than its cap allows: with a per-process cap of 1 and 4 contexts, a 4-page batch
+> runs in parallel and a 5th page waits. `swarm create` prints the **effective** values it
+> actually got and adds an `Effective concurrency: …` line explaining the clamp (`--json`
+> carries `effective_max_open_tabs` / `effective_max_browser_contexts`). Plan batch timeouts
+> for the effective limit, not the requested one. The line names an engine cap only when the
+> engine actually declares one; a difference with no declared cap is reported as a lowered
+> request instead of an invented limit.
 
 > **Create honours the requested shape.** `swarm create` rebuilds the live `SWARM` session when
 > the request names a different shape (`--channel`, `--max-open-tabs`, `--max-browser-contexts`)
@@ -114,7 +112,9 @@ browser4-cli swarm create [--profile-mode SEQUENTIAL|TEMPORARY] [--max-open-tabs
 > `Swarm session reused: …` (with `reused: true` in `--json`), never as `created`.
 
 
-The session persists until `browser4-cli swarm close` or `close`.
+The session persists until `browser4-cli swarm close`, `close all`, or `kill all`. A bare `close`
+only targets the default/named session slot — use `close -s SWARM` to close the swarm session
+through the session command.
 
 > **Why pin the profile:** swarm browsers are otherwise leased from the managed sequential pool,
 > and a fresh pool profile carries no cookies — a marketplace then answers for the region the exit
@@ -126,20 +126,22 @@ The session persists until `browser4-cli swarm close` or `close`.
 ### 2. Submit Scrape Jobs
 
 ```bash
-browser4-cli swarm submit <url> [--seed-file ./urls.txt] [--deadline ISO] [--expires 1d] [--refresh] [--parse] [--load-options "<opts>"] [--batch-id <id>] [--wait]
+browser4-cli swarm submit <url> [--seed-file ./urls.txt] [--sql "<query>"] [--deadline ISO] [--expires 1d] [--refresh] [--parse] [--load-options "<opts>"] [--batch-id <id>] [--wait] [--wait-timeout <secs>]
 ```
 
 | Argument/Option | Description |
 |---|---|
 | `url` (positional) | Direct URL to scrape. Omit when using `--seed-file` alone |
 | `--seed-file` | Plain-text file, one URL per line. Blank lines and `#` comments ignored |
+| `--sql` | X-SQL query executed after fetching (inline text or `@file.sql`, `@url` placeholder). `swarm query` is preferred for extraction |
 | `--deadline` | ISO 8601 deadline (e.g. `2026-03-30T23:59:59Z`) |
 | `--expires` | Cache expiration (e.g. `1d`, `1h`, `30m`) |
 | `--refresh` | Force fresh fetch, ignore cache |
 | `--parse` | Parse page immediately after fetching (required for later X-SQL queries) |
 | `--load-options` | Free-form LoadOptions appended verbatim: page-quality gates, cache freshness, retry control (e.g. `-requireNotBlank "[id=productTitle]" -nMaxRetry 3`). A `#` is only safe in `swarm query` — see the note below |
 | `--batch-id` | Batch id stamped on every task of this submission. Generated when omitted; use your own to correlate with an external system |
-| `--wait` | Block until all submitted jobs reach a terminal state (polls every 2s, 5-minute window) |
+| `--wait` | Block until all submitted jobs reach a terminal state (polls every 2s; default 300s window, override with `--wait-timeout` or `BROWSER4_CLI_SWARM_WAIT_TIMEOUT_SECS`) |
+| `--wait-timeout` | Max seconds to block with `--wait` (default: 300). Jobs keep running server-side after a timeout |
 
 #### Batch ids
 
@@ -172,7 +174,7 @@ afterwards — no need to remember individual task uuids.
 
 > **Tip:** Use `--wait` to avoid manual polling for short-lived jobs. The CLI prints a progress summary when all jobs reach a terminal state.
 
-> **Exit status:** with `--wait`, exit `0` requires every submitted job to finish successfully. The command exits `6` (`PartialFailure`) when at least one job failed or is still pending after the 5-minute window — a timeout is not reported as success.
+> **Exit status:** with `--wait`, exit `0` requires every submitted job to finish successfully. The command exits `6` (`PartialFailure`) when at least one job failed or is still pending after the wait window (default 300s; `--wait-timeout` / `BROWSER4_CLI_SWARM_WAIT_TIMEOUT_SECS`) — a timeout is not reported as success.
 
 > **LoadOptions for real data collection:** crawling almost always needs tuning —
 > `-requireNotBlank '<selector>'` (page-quality gate), `-requireSize`,
@@ -199,10 +201,12 @@ afterwards — no need to remember individual task uuids.
 > (default 600s), so a large one-shot batch legitimately spends minutes in the
 > queue while earlier pages of the same batch complete.
 
-> **Backend note — resource throttling:** the runner pauses when free memory
-> drops below its reserve (~2 GiB) and resumes automatically once pages finish
-> and memory is released.  A batch of heavy JavaScript pages is bounded by the
-> box, not by the number of URLs submitted: size the session with
+> **Backend note — host memory:** the backend reserves memory (auto-detected:
+> 3 GiB on hosts with ≥14 GiB RAM, smaller-host defaults otherwise) and treats
+> available memory below that reserve as critical; driver creation is refused
+> and the loop runner pauses while memory is critical, resuming automatically
+> once pages finish and memory is released.  A batch of heavy JavaScript pages
+> is bounded by the box, not by the number of URLs submitted: size the session with
 > `--max-browser-contexts` / `--max-open-tabs` for the machine (2 × 4 is a safe
 > default for JS-heavy product pages) and prefer many small batches over one
 > huge burst on a memory-constrained host.
@@ -221,22 +225,25 @@ afterwards — no need to remember individual task uuids.
 > For `swarm submit`, use an attribute selector — `-requireNotBlank
 > "[id=productTitle]"` — or switch to `swarm query`.
 
-> **Note:** Prefer `swarm query` over `swarm submit --sql` for X-SQL extraction — it enforces `--sql` as required.
-
 ### 3. Submit X-SQL Extraction Jobs (Preferred)
 
 ```bash
-browser4-cli swarm query [url] --sql "<query>" [--seed-file ./urls.txt] [--refresh] [--wait]
+browser4-cli swarm query [url] --sql "<query>" [--sql-stdin] [--sql-base64 <b64>] [--seed-file ./urls.txt] [--deadline ISO] [--expires 1d] [--refresh] [--load-options "<opts>"] [--batch-id <id>] [--wait] [--wait-timeout <secs>]
 ```
 
 | Argument/Option | Required | Description |
 |---|---|---|
 | `url` (positional) | No | Target page URL. Omit when using `--seed-file` alone |
 | `--sql` | **Yes** | X-SQL query. Inline text or file path prefixed with `@` (e.g. `--sql @query.sql`). Use `@url` as placeholder |
+| `--sql-stdin` | No | Read the X-SQL query from stdin (avoids shell quoting issues on Windows) |
+| `--sql-base64 <b64>` | No | Base64-encoded X-SQL query; both `--sql-base64 <b64>` and a bare `--sql-base64` flag decoding `--sql`/stdin work |
 | `--seed-file` | No | Run the same query against every URL in the file |
-| `--wait` | No | Block until all submitted jobs complete (polls every 2s, 5-minute timeout) |
-
-`--deadline` and `--expires` also supported.
+| `--deadline` / `--expires` | No | Task deadline (ISO 8601) / cache expiration (e.g. `1d`, `1h`, `30m`) |
+| `--refresh` | No | Force a fresh fetch, ignore cache |
+| `--load-options` | No | Free-form LoadOptions appended verbatim, passed as a structured field (so `#id` selectors work) |
+| `--batch-id` | No | Batch id stamped on every task (generated when omitted) |
+| `--wait` | No | Block until all submitted jobs complete (polls every 2s; default 300s window, override with `--wait-timeout` or `BROWSER4_CLI_SWARM_WAIT_TIMEOUT_SECS`) |
+| `--wait-timeout` | No | Max seconds to block with `--wait` (default: 300) |
 
 ```bash
 # Query file against every URL in a seed file
@@ -246,7 +253,7 @@ browser4-cli swarm query --sql @query.sql --seed-file ./urls.txt --refresh
 browser4-cli swarm query --sql @query.sql --seed-file ./urls.txt --refresh --wait
 ```
 
-> `--wait` exits `6` (`PartialFailure`) if any job failed or is still pending when the 5-minute window closes; exit `0` means every job succeeded.
+> `--wait` exits `6` (`PartialFailure`) if any job failed or is still pending when the wait window closes (default 300s; override with `--wait-timeout` or `BROWSER4_CLI_SWARM_WAIT_TIMEOUT_SECS`); exit `0` means every job succeeded.
 
 Core X-SQL pattern: `SELECT <fn>(dom, <selector>) FROM DOM_LOAD_AND_SELECT(@url, '<scope>');`
 
@@ -292,12 +299,12 @@ Batch amazon-run3: 100 task(s)
 
 Example single-task status output:
 ```json
-{"id":"<task-id>","isDone":true,"statusCode":200,"message":"","lastModifiedTime":"2026-03-30T12:00:00Z"}
+{"id":"<task-id>","isDone":true,"statusCode":200,"status":"OK","lifecycleState":"completed","message":"","lastModifiedTime":"2026-03-30T12:00:00Z"}
 ```
 
 Example result output:
 ```json
-{"id":"<task-id>","resultSet":[{"url":"...","title":"...","price":"$29.99"}],"pageContentBytes":null,"error":null}
+{"id":"<task-id>","resultSet":[{"url":"...","title":"...","price":"$29.99"}],"pageContentBytes":null,"error":null,"message":null,"statusCode":200}
 ```
 
 > **Terminal ≠ successful, and `statusCode: 200` ≠ finished.**  `isDone: true` is
@@ -309,21 +316,29 @@ Example result output:
 
 ### 4b. Check Batch Completion
 
-`--wait` separates the three outcomes instead of lumping every terminal task
+`--wait` separates the outcomes instead of lumping every terminal task
 into "completed", and names the batch it waited on:
 
 ```
-100 job(s) finished in 312s (batch 9f2c1d84-7a3e-4a1c-9d5f-2b8e6c4a1f03): 96 succeeded, 3 failed, 1 pending.
+100 job(s) finished in 312s (batch 9f2c1d84-7a3e-4a1c-9d5f-2b8e6c4a1f03): 96 succeeded, 4 failed, 0 pending.
 
   Failed job(s):
     [a1b2c3d4] https://example.com/p/42 (status 408) — Task timed out: no progress for 120s
-  Still pending after the wait window: 1
-    [e5f6a7b8] https://example.com/p/99
-  Check with: swarm status <id>
+  Re-submit the failed URLs with: swarm submit --seed-file <file> --wait
 ```
 
-It also emits the counts (and the failed task list) as JSON fields
-(`batch_id`, `succeeded`, `failed`, `pending`, `failed_tasks`) for scripts.
+When the wait window expires while jobs are still running, it prints a
+different summary instead:
+
+```
+Timeout after 300s: 95 succeeded, 3 failed, 2 still pending.
+  Use 'swarm list --status pending' to see what is still running, or 'swarm list --status failed' to see what failed.
+```
+
+The settled path emits `batch_id`, `succeeded`, `failed`, `pending` and
+`failed_tasks` as JSON fields; the timeout path emits `succeeded`, `failed`
+and `pending_task_ids` (no `pending` / `failed_tasks`). Scripts should treat a
+timeout as a partial failure (exit `6`).
 
 For a batch you did not wait on — or to re-check one later — filter the tracked
 list by batch and lifecycle state:
@@ -331,7 +346,7 @@ list by batch and lifecycle state:
 ```bash
 browser4-cli swarm list --batch 9f2c1d84-7a3e-4a1c-9d5f-2b8e6c4a1f03              # just this submission
 browser4-cli swarm list --batch <id> --status failed     # only failures (matches "failed (...)" variants)
-browser4-cli swarm list --batch <id> --status pending    # queued + processing
+browser4-cli swarm list --batch <id> --status pending    # queued + processing (and never-polled tasks)
 browser4-cli swarm list --batch <id> --json              # machine-readable, includes duration_ms
 ```
 
@@ -342,7 +357,7 @@ submission's window:
 
 ```
 Status: 100 total, 96 completed, 3 failed, 1 queued
-Batch window: 10:04:11 -> 10:09:23 (5m12s), 100 task(s)
+Batch window (local): 2026-09-12 10:04:11 -> 2026-09-12 10:09:23 (5m12s), 100 task(s)
   TASK ID       COMMAND       DESCRIPTION   STARTED              FINISHED             DURATION  STATUS
   ------------  ------------  ------------  -------------------  -------------------  --------  -----------
   4b6b4309-d2a8  swarm-submit  https://…/p1  2026-09-12 10:04:11  2026-09-12 10:04:38  27.4s     completed
@@ -373,7 +388,7 @@ browser4-cli swarm list           # list all tracked swarm tasks with live backe
 browser4-cli swarm list --clear   # remove all tracked swarm tasks
 ```
 
-> **Note:** `swarm list` queries the backend for live status of each tracked task on every invocation. It shows a status summary (N total, X completed, Y queued, Z failed) followed by the task table. The STATUS column uses task-oriented labels: `queued` (waiting for worker), `processing`, `completed`, or `failed (<reason>)`. The COMMAND column distinguishes `swarm-submit` from `swarm-query`. Use `--clear` to clean up stale entries between sessions.
+> **Note:** `swarm list` queries the backend for live status of each tracked task on every invocation. It shows a status summary (N total, X completed, Y queued, Z failed) followed by the task table. The STATUS column uses task-oriented labels: `queued` (waiting for worker), `processing`, `completed`, or `failed (<status text>)`. The COMMAND column distinguishes `swarm-submit` from `swarm-query`. Use `--clear` to clean up stale entries between sessions.
 
 > **Tip:** `swarm create` cleans up task history for you, in two different ways:
 > **finished tasks are pruned automatically** — every `swarm create` drops the tracked
@@ -393,22 +408,43 @@ browser4-cli swarm list --clear   # remove all tracked swarm tasks
 ### 6. Close the Swarm Session
 
 ```bash
-browser4-cli swarm close   # equivalent to close when swarm session is active
+browser4-cli swarm close   # close the SWARM session and abort its pending tasks
 ```
 
-Also accessible via: `close`, `close all`, or `kill all`. The swarm session is included in `close all` enumeration — if `close all` reports "0 session(s)" but swarm tasks are still tracked, the swarm session was already closed.
+To close the swarm session through the session command, address the `SWARM` slot explicitly:
+`close -s SWARM`. `close all` and `kill all` also enumerate and close the swarm session. If
+`close all` reports "0 session(s)" but swarm tasks are still tracked, the swarm session was
+already closed.
 
 ## Flags
 
 | Flag | Applies to | Description |
 |------|-----------|-------------|
-| `--display-mode <mode>` | `swarm create` | Browser display mode for the session (e.g. `HEADLESS`) |
+| `--profile-mode <mode>` | `swarm create` | `SEQUENTIAL` (default) or `TEMPORARY` |
+| `--max-open-tabs <n>` | `swarm create` | Max open tabs per browser context (default: 8) |
+| `--max-browser-contexts <n>` | `swarm create` | Number of isolated browser contexts (default: 2) |
+| `--display-mode <mode>` | `swarm create` | Browser display mode: `GUI`, `HEADLESS` (default), `SUPERVISED` |
+| `--channel <name>` | `swarm create` | Browser engine channel (`chrome`, `moli`, `lightpanda`, …); unknown channels are refused with the supported alias list |
 | `--clear-stale` | `swarm create` | Clear the still-pending tasks left by previous sessions (finished ones are pruned automatically) |
-| `--sql <query>` | `swarm query` | X-SQL query template; `@file` reads from file |
+| `--session <name>` | `swarm create` | Reuse that session's profile directory; forces one browser context; mutually exclusive with `--profile` |
+| `--profile <dir>` | `swarm create` | Launch on an explicit Chrome user-data directory; forces one browser context; mutually exclusive with `--session` |
+| `--sql <query>` | `swarm query` / `swarm submit` | X-SQL query template; `@file` reads from file (`@url` placeholder). `swarm query` is preferred |
+| `--sql-stdin` | `swarm query` | Read the X-SQL query from stdin |
+| `--sql-base64 <b64>` | `swarm query` | Base64-encoded X-SQL query (bare flag decodes `--sql`/stdin) |
 | `--seed-file <file>` | `swarm query` / `swarm submit` | Read target URLs from a file |
-| `--refresh` | `swarm query` | Re-fetch pages instead of reusing the cache |
-| `--wait` | `swarm query` / `swarm submit` | Block until all submitted jobs complete |
-| `--wait-timeout <secs>` | `swarm query` / `swarm submit` | Max seconds to block with `--wait` (default: 300). Jobs keep running server-side after a timeout |
+| `--deadline <iso>` | `swarm query` / `swarm submit` | ISO 8601 task deadline |
+| `--expires <dur>` | `swarm query` / `swarm submit` | Cache expiration (e.g. `1d`, `1h`, `30m`) |
+| `--refresh` | `swarm query` / `swarm submit` | Re-fetch pages instead of reusing the cache |
+| `--parse` | `swarm submit` | Parse the page immediately after fetching |
+| `--load-options <opts>` | `swarm query` / `swarm submit` | Free-form LoadOptions appended verbatim (see the `#` note above) |
+| `--batch-id <id>` | `swarm query` / `swarm submit` | Batch id stamped on every task (generated when omitted) |
+| `--wait` | `swarm query` / `swarm submit` | Block until all submitted jobs reach a terminal state |
+| `--wait-timeout <secs>` | `swarm query` / `swarm submit` | Max seconds to block with `--wait` (default: 300; env `BROWSER4_CLI_SWARM_WAIT_TIMEOUT_SECS`). Jobs keep running server-side after a timeout |
+| `--clear` | `swarm list` | Remove all tracked swarm tasks |
+| `--batch <id>` | `swarm list` | Filter to one batch submission |
+| `--status <state>` | `swarm list` | Filter by lifecycle state: `queued`, `processing`, `completed`, `failed`, `pending`, `all` |
+| `--json` | `swarm list` | Machine-readable JSON envelope (includes `batch_id` and `duration_ms`) |
+| `--limit <n>` / `--offset <n>` | `swarm list` | Pagination |
 
 ## Task Lifecycle States
 
@@ -418,9 +454,8 @@ Swarm tasks progress through these states:
 |---|---|---|---|
 | `queued` | `201` | `Created` | Task submitted, waiting for an available worker |
 | `processing` | `202` | `Accepted` | Task picked up by a worker, page is loading or X-SQL is running |
-| `completed` | `200` | `OK` | Task finished successfully; use `swarm result <id>` to get data |
-| `completed` | `200` | `OK` | `isDone: true` — the canonical completion indicator |
-| `failed (<reason>)` | `4xx`/`5xx` | varies | Task failed with an error code; check `message` for details |
+| `completed` | `200` | `OK` | Task finished successfully (`isDone: true` is the canonical completion indicator); use `swarm result <id>` to get data |
+| `failed (<status text>)` | `4xx`/`5xx` | varies | Task failed with an error code; `message` carries the details |
 
 > **Tip:** `swarm status` outputs both the raw `status` (HTTP-derived) and a `lifecycleState` field with task-oriented labels. Use `lifecycleState` for programmatic checks; use the raw fields for debugging. Note that `lifecycleState` is derived from `statusCode` alone, so pair it with `isDone` before treating a job as finished.
 
@@ -432,7 +467,6 @@ Swarm tasks progress through these states:
 | Task not done yet | `swarm status` shows `isDone: false` — wait and retry, or use `--wait` on submission. Terminal means `isDone: true` (or a recorded `finishTime`, or a 4xx/5xx `statusCode`); a bare `statusCode: 200` does **not** mean finished — the backend sets 200 when the page's X-SQL *starts executing*, well before extraction ends, so `--wait` would return early. |
 | `status 408` on every job | A fetch that times out is **retried**, not settled: the task stays non-terminal and is re-queued while its retry budget lasts (`fetch.maxPrivacyRetries`, default 5, bounds the privacy-layer refusals; LoadOptions `-nMaxRetry` bounds the per-page retries) — only once the budget is exhausted is the page marked failed with 408. If the page's bytes arrived anyway, extraction still runs and the response says "Extracted anyway; verify the results" instead of dropping the data. When *every* job ends failed with 408, the browser/fetch pool is the suspect rather than the pages: `swarm close` + `swarm create --clear-stale`, then re-submit with `-refresh`. |
 | Task stuck as "queued" (201) | Workers may be busy. Check with `swarm list`. **On a freshly created session, a queued phase of up to ~60s is normal cold start** while the browser contexts boot — check once after 60–90s before suspecting a stall. If all tasks still show `queued` after warm-up, the worker pool may be stalled — try `swarm list --clear` to remove stale tasks, then `swarm close` and `swarm create` to restart the session. Add `--wait` to block until jobs complete. |
-| Missing LLM/API key | Surfaces as task-level error in `swarm status` / `swarm result` |
 | Long-running tasks | Set `--deadline` to bound execution |
 | Swarm subcommands in batch mode | Not supported — use standalone commands |
 | Lost task IDs | Use `swarm list` to rediscover all tracked tasks |
@@ -442,9 +476,9 @@ Swarm tasks progress through these states:
 
 - The swarm session uses fixed session ID `SWARM` — it doesn't share state with named (`-s <name>`) or default sessions.
 - Seed files support thousands of URLs; control parallelism with `--max-open-tabs` and `--max-browser-contexts`.
-- Always close the swarm session when done (`browser4-cli swarm close` or `close`) to free resources.
+- Always close the swarm session when done (`browser4-cli swarm close`, `close all`, or `kill all`) to free resources.
 - Task IDs are UUIDs (e.g. `ca40ced0-2239-4209-9d81-34bcd50e50c1`). Save them or use `swarm list` to rediscover.
-- `swarm status` shows metadata only (isDone, statusCode, message). Use `swarm result` for the actual data payload (resultSet).
+- `swarm status` shows metadata only (isDone, statusCode, status, lifecycleState, message). Use `swarm result` for the actual data payload (resultSet, pageContentBytes, error, message, statusCode).
 - Both `swarm submit` and `swarm query` tasks are tracked and appear in `swarm list`.
-- **Testing with MockSite:** discover product URLs via `curl -s http://localhost:18080/ec/sitemap.xml` instead of guessing IDs — the bare `/ec/dp/` path (trailing slash) 404s; product pages always require an ID. See `crawl.md` → "MockSite URL discovery" for a seed-file one-liner.
+- **Testing with MockSite:** discover product URLs via `curl -s http://localhost:18080/ec/sitemap.xml` instead of guessing IDs — the bare `/ec/dp/` path (trailing slash) 404s; product pages always require an ID. See `crawl.md` → "Testing locally with MockSite" for a seed-file one-liner.
 - **Windows Git Bash users:** Arguments with dashes (`--sql`, `--stdout`, `-v`) can be mangled by the bash→pwsh boundary. Quote them individually: `./b4w.ps1 "swarm" "query" "--sql" "@query.sql" "--seed-file" "./urls.txt"`. Or use `pwsh` directly and run commands inside PowerShell, or use the `b4w.sh` bash wrapper which handles the quoting automatically.

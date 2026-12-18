@@ -150,7 +150,7 @@ coverage are **engine-specific**. Never generalize one engine's limits or workar
 | Engine | Read before use | Verification status |
 |---|---|---|
 | **lightpanda** | [browser-lightpanda.md](references/browser-lightpanda.md) | **E2E verified**: every page reports `200` (no `Network.*` events); `snapshot` fails and refs do not exist → CSS selectors + content gates. |
-| **moli** | [browser-moli.md](references/browser-moli.md) | **Resolver integrated, not E2E verified**: heavy pages are limited to 1 concurrent page (1.1.28); HTTP status / AX support must be probed. |
+| **moli** | [browser-moli.md](references/browser-moli.md) | **Resolver integrated, not E2E verified**: moli 1.1.32 hosts multiple tabs per context/process and declares no concurrency ceiling (the 1.1.28 one-page-per-process clamp is gone); HTTP status / AX support must be probed. |
 | **obscura** | [browser-obscura.md](references/browser-obscura.md) | **Resolver integrated, not E2E verified**: has its own stealth (Browser4 does not double-inject); HTTP status / AX support must be probed. |
 
 Selection is a **backend** decision (`browser.channel=<engine>`) or
