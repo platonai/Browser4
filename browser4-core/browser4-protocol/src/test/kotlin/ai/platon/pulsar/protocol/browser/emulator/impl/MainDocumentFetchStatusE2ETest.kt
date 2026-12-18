@@ -137,6 +137,26 @@ class MainDocumentFetchStatusE2ETest {
     }
 
     @Test
+    @DisplayName("real L1/L2 sites (books.toscrape.com, scrapeme.live) resolve to success")
+    fun realL1L2SitesResolveToSuccess() = runBlocking {
+        listOf("https://books.toscrape.com/", "https://scrapeme.live/shop/").forEach { url ->
+            val result = fetch(url)
+            assertTrue(result.status.isSuccess, "expected success for $url, got ${result.status}")
+            assertEquals(200, result.response.protocolStatus.minorCode)
+            assertTrue(result.response.pageDatum.contentLength > 0, "expected non-empty content for $url")
+        }
+    }
+
+    @Test
+    @DisplayName("a real 200 site (example.com) resolves to success")
+    fun realSiteResolvesToSuccess() = runBlocking {
+        val result = fetch("https://example.com/")
+        assertTrue(result.status.isSuccess, "expected success, got ${result.status}")
+        assertEquals(200, result.response.protocolStatus.minorCode)
+        assertTrue(result.response.pageDatum.contentLength > 0)
+    }
+
+    @Test
     @DisplayName("reusing one driver across redirects resolves each fetch to success")
     fun reusedDriverAcrossRedirects() = runBlocking {
         val first = fetch("$baseUrl/redirect-301")

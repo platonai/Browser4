@@ -46,6 +46,20 @@ class ProtocolStatusTranslatorTest {
     }
 
     @Test
+    @DisplayName("201/202 resolve to success; 204/206 keep their own failed code")
+    fun other2xxStatuses() {
+        listOf(201, 202, 203, 205).forEach { code ->
+            assertTrue(ProtocolStatusTranslator.translateHttpCode(code).isSuccess, "expected success for $code")
+        }
+        listOf(204 to "No Content", 206 to "Partial Content").forEach { (code, text) ->
+            val status = ProtocolStatusTranslator.translateHttpCode(code, text)
+            assertTrue(status.isFailed, "expected failed for $code")
+            assertEquals(code, status.minorCode)
+            assertEquals("HTTP $code $text", status.reason)
+        }
+    }
+
+    @Test
     @DisplayName("unspecified client errors still collapse to EXCEPTION")
     fun otherStatusesUnchanged() {
         val forbidden = ProtocolStatusTranslator.translateHttpCode(403)

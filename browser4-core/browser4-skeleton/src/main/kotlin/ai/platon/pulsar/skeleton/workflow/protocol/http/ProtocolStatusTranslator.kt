@@ -12,6 +12,18 @@ object ProtocolStatusTranslator {
     fun translateHttpCode(httpCode: Int, statusText: String = ""): ProtocolStatus {
         return when (httpCode) {
             200 -> ProtocolStatus.STATUS_SUCCESS
+            in 201..299 -> {
+                // Other 2xx responses are success, except 204 (no content) and 206
+                // (partial content): a crawler cannot treat a missing or truncated
+                // document as a complete page, so they keep their own HTTP code.
+                when (httpCode) {
+                    204, 206 -> {
+                        val reason = if (statusText.isBlank()) "HTTP $httpCode" else "HTTP $httpCode $statusText"
+                        ProtocolStatus.failed(httpCode, ARG_HTTP_CODE, httpCode, ARG_REASON, reason)
+                    }
+                    else -> ProtocolStatus.STATUS_SUCCESS
+                }
+            }
             304 -> ProtocolStatus.STATUS_NOTMODIFIED
             in 300..399 -> {
                 // handle redirect

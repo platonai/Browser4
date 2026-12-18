@@ -52,11 +52,25 @@
   `captureNavigationSnapshot` 在 Browser4 会话上同时接受 tracker 作为 commit 证据
   （`tracked.requestedUrl` 匹配 taskUrl 且 tracker 响应 url 与 `document.URL` 同文档）。
 
-## 待办（阶段 B 后续）
+## 已完成（真实站点验证 + 非 200 的 2xx 映射，2026-12-18）
 
-- 真实站点/后端观察一轮，确认 200 正常页不受影响。
-- 201/202/204/206 等非 200 的 2xx 当前仍按 `translateHttpCode` 走 `failed(1462)`，是否需要
-  单独映射待确认。
+- `MainDocumentFetchStatusE2ETest.realSiteResolvesToSuccess`：经真实 fetch 工作流抓取
+  `https://example.com/`，确认 200 正常页仍为 success 且内容非空（已跑通）。
+- `ProtocolStatusTranslator`：201/202/203/205 等 2xx 映射为 success；204（No Content）与
+  206（Partial Content）保留自身 HTTP 码 `failed(204/206)` 并带 reason（缺失/截断文档不能当
+  完整页面）；`ProtocolStatusTranslatorTest` 新增用例通过。
+
+## 已完成（真实 L1/L2 站点验证，2026-12-18）
+
+- `MainDocumentFetchStatusE2ETest.realL1L2SitesResolveToSuccess`：经真实 fetch 工作流抓取
+  `https://books.toscrape.com/`（L1）与 `https://scrapeme.live/shop/`（L2），两者均为
+  success 200 且内容非空（已跑通）；`MainDocumentStatusResolverTest` 仍全部通过。
+
+## 待办
+
+- 204/206 映射如业务上期望不同语义（例如 206 视作可接受的部分内容），可再调整。
+- 基库 issue [Browser4base#23](https://github.com/platonai/Browser4base/issues/23) 跟踪；
+  上游修复后可简化 Browser4 侧 tracker / origin guard 兼容逻辑。
 
 ## 已完成（waitForNetworkIdle 优化，2026-12-17）
 
