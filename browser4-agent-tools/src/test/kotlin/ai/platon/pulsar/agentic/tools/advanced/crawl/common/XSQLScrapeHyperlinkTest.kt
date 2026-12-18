@@ -1,6 +1,8 @@
 package ai.platon.pulsar.agentic.tools.advanced.crawl.common
 
 import ai.platon.pulsar.agentic.context.sql.AbstractBrowser4SQLContext
+import ai.platon.pulsar.browser.privacy.BlockedChallengeException
+import ai.platon.pulsar.browser.privacy.BlockedResponseArgs
 import ai.platon.pulsar.agentic.tools.advanced.crawl.ScrapeRequest
 import ai.platon.pulsar.agentic.tools.advanced.crawl.refresh
 import ai.platon.pulsar.common.ResourceStatus
@@ -220,6 +222,31 @@ class XSQLScrapeHyperlinkTest {
         assertEquals("retry", response.event)
         assertNotNull(response.message)
         assertTrue(response.message!!.contains("retried"), "Message: ${response.message}")
+    }
+
+    @Test
+    fun `blocked retry page message includes the classification detail`() {
+        val link = hyperlink()
+        val page = newPage()
+        val status = ProtocolStatus.retry(
+            RetryScope.PRIVACY,
+            BlockedChallengeException("header:cf-mitigated", "blocked"),
+        )
+        status.args[ProtocolStatus.ARG_HTTP_CODE] = "403"
+        status.args[BlockedResponseArgs.KIND] = "challenge"
+        status.args[BlockedResponseArgs.RULE] = "header:cf-mitigated"
+        status.args[BlockedResponseArgs.MESSAGE] = "HTTP 403 blocked by anti-bot header: cf-mitigated"
+        page.protocolStatus = status
+        page.isFetched = true
+
+        fireLoaded(link, page)
+
+        val response = link.response
+        assertFalse(response.isDone, "A retrying task must not be reported as done")
+        assertEquals("retry", response.event)
+        val message = response.message.orEmpty()
+        assertTrue(message.contains("anti-bot header"), "Message: $message")
+        assertTrue(message.contains("[challenge: header:cf-mitigated]"), "Message: $message")
     }
 
     @Test

@@ -19,7 +19,9 @@ object FetchState {
     val codes = HashMap<Int, String>()
     val symbols = HashMap<Int, String>()
 
-    val refreshCodes = listOf(NEW_PAGE, RETRY, REFRESH, EXPIRED, SCHEDULED, NO_CONTENT, SMALL_CONTENT, MISS_FIELD)
+    // TEMP_MOVED is a temporary redirect: the page must be fetched again on the next access,
+    // and -refresh must be able to force it like any other fetchable state.
+    val refreshCodes = listOf(NEW_PAGE, RETRY, REFRESH, EXPIRED, SCHEDULED, NO_CONTENT, SMALL_CONTENT, MISS_FIELD, TEMP_MOVED)
 
     fun toString(code: Int): String {
         return codes.getOrDefault(code, "unknown")

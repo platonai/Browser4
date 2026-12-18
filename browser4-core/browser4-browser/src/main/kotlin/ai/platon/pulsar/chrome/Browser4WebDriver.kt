@@ -29,6 +29,7 @@ import ai.platon.pulsar.api.model.PageTarget
 import ai.platon.pulsar.api.model.SnapshotOptions
 import ai.platon.pulsar.api.model.WebDriverException
 import ai.platon.pulsar.chrome.network.HarContentMode
+import ai.platon.pulsar.chrome.network.MainDocumentResponse
 import ai.platon.pulsar.chrome.network.NetworkObserver
 import ai.platon.pulsar.chrome.network.RobustRPC
 import ai.platon.pulsar.chrome.network.RouteManager
@@ -175,6 +176,13 @@ open class Browser4WebDriver(
     browser
 ) {
 
+    /**
+     * The tab's raw CDP protocol (the constructor argument, not the per-driver
+     * [StealthAwareBrowserProtocol] wrapper): the key under which the shared
+     * [NetworkObserver] is registered.
+     */
+    private val tabProtocol: BrowserProtocol = browserProtocol
+
     init {
         // The injected `vi` scripts (vendored dom_rect.js + the base library's
         // node_ops.js/__pulsar_utils__.js) must come from one generation. A
@@ -208,6 +216,54 @@ open class Browser4WebDriver(
     override fun onDriverCreated() {
         super.onDriverCreated()
         startConsoleCaptureOnAttach()
+    }
+
+    /**
+     * Snapshot of the main document HTTP response tracked by the tab's [NetworkObserver]
+     * for the most recent navigation started on this tab.
+     *
+     * The base library's `mainResponseStatus` is always `-1` on Browser4 sessions because
+     * [NetworkObserver] owns the tab's CDP `Network.*` listener slots before the base
+     * `NetworkManager` registers them; this property is the Browser4-side source of truth.
+     */
+    val mainDocumentResponse: MainDocumentResponse
+        get() = NetworkObserver.forProtocol(tabProtocol).mainDocumentResponse
+
+    /**
+     * Whether the tab's network has been idle for at least [idleTimeoutMillis], according
+     * to the Browser4 [NetworkObserver]. The base `NetworkManager` never receives Network
+     * events on Browser4 sessions, so the inherited `isNetworkIdle` always reports true.
+     */
+    fun isNetworkActivityIdle(
+        idleTimeoutMillis: Long = NetworkObserver.DEFAULT_IDLE_TIMEOUT_MILLIS,
+    ): Boolean = NetworkObserver.forProtocol(tabProtocol).isNetworkIdle(idleTimeoutMillis)
+
+    /**
+     * Start main-document response tracking for a new navigation on this tab.
+     *
+     * The main frame id is read up front (best effort; a failure degrades to "the first
+     * `DOCUMENT` request is the main document") so subframe responses can be filtered out.
+     *
+     * @param requestedUrl the url the navigation command requested, for diagnostics.
+     * @return the new navigation generation.
+     */
+    suspend fun markMainDocumentNavigationStart(requestedUrl: String): Long {
+        val mainFrameId = try {
+            tabProtocol.getFrameTree().frame.id
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+        return NetworkObserver.forProtocol(tabProtocol).markNavigationStart(requestedUrl, mainFrameId)
+    }
+
+    /** Record that a navigation command threw before/without a network failure event. */
+    private fun recordMainDocumentNavigationFailure(e: Exception) {
+        runCatching {
+            NetworkObserver.forProtocol(tabProtocol)
+                .markNavigationFailed(e.message ?: e.javaClass.simpleName)
+        }
     }
 
     /**
@@ -3068,7 +3124,13 @@ internal enum class DragDropPosition(val key: String) {
         ensureFocusEmulation()
         clearFrameScopeBeforeNavigation("navigation")
         startConsoleCaptureIfEnabled()
-        super.navigate(entry)
+        markMainDocumentNavigationStart(entry.userTypedUrl)
+        try {
+            super.navigate(entry)
+        } catch (e: Exception) {
+            recordMainDocumentNavigationFailure(e)
+            throw e
+        }
     }
 
     /**
@@ -3078,7 +3140,13 @@ internal enum class DragDropPosition(val key: String) {
     @Throws(WebDriverException::class)
     override suspend fun reload() {
         clearFrameScopeBeforeNavigation("reload")
-        super.reload()
+        markMainDocumentNavigationStart(navigateEntry.userTypedUrl)
+        try {
+            super.reload()
+        } catch (e: Exception) {
+            recordMainDocumentNavigationFailure(e)
+            throw e
+        }
     }
 
     /**
@@ -3088,7 +3156,13 @@ internal enum class DragDropPosition(val key: String) {
     @Throws(WebDriverException::class)
     override suspend fun goBack() {
         clearFrameScopeBeforeNavigation("goBack")
-        super.goBack()
+        markMainDocumentNavigationStart(navigateEntry.userTypedUrl)
+        try {
+            super.goBack()
+        } catch (e: Exception) {
+            recordMainDocumentNavigationFailure(e)
+            throw e
+        }
     }
 
     /**
@@ -3099,7 +3173,13 @@ internal enum class DragDropPosition(val key: String) {
     @Throws(WebDriverException::class)
     override suspend fun goForward() {
         clearFrameScopeBeforeNavigation("goForward")
-        super.goForward()
+        markMainDocumentNavigationStart(navigateEntry.userTypedUrl)
+        try {
+            super.goForward()
+        } catch (e: Exception) {
+            recordMainDocumentNavigationFailure(e)
+            throw e
+        }
     }
 
     /**

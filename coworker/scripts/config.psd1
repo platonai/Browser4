@@ -28,8 +28,13 @@
     # exits (0 = completed).  The task is a trailing positional argument; `-`
     # reads it from stdin (agent.ps1 uses this for long prompts on Windows).
     # Do NOT re-add `run`: dsh has no `run` subcommand.
-    # Headless runs fail closed when a tool asks for approval (no answerer); set
-    # DSH_PERMISSION_MODE=danger-full-access for an unfenced run.
+    # Headless runs fail closed when a tool asks for approval (no answerer), and
+    # the default workspace-write sandbox cannot grant itself write access on
+    # Windows (SetNamedSecurityInfoW), so shell/tests/git never run.  The key
+    # below is exported as DSH_PERMISSION_MODE for every agent process;
+    # danger-full-access disables both the sandbox and the approval prompt.
+    # Accepted values: read-only, workspace-write, danger-full-access.
+    DSH_PERMISSION_MODE = 'danger-full-access'
     DSH = @(
         'dsh'
         '--profile'

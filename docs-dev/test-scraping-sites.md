@@ -221,7 +221,7 @@
 | advanced 🔎 | iframe 穿透 | the-internet.herokuapp.com/iframe | frames / frame selector |
 | advanced 💬 | dialog handle | the-internet.herokuapp.com/javascript_alerts | alert / confirm / prompt 处理 |
 
-### 行业批次（2026-12-16 合入，12 类 / 24 例）
+### 行业批次（2026-12-16 合入，12 类 / 60 例；第一批 24 例 + 第二批 36 例）
 
 | 案例分类 | 目标站点（zh / en） | 用法 |
 |----------|---------------------|------|
@@ -238,7 +238,24 @@
 | industry-media 📣 | HN+Reddit+The Verge / 同站；HN / 同站 | 品牌提及去重；正文来源清单 |
 | industry-dev 🧑‍💻 | GitHub Advisories / 同站；HN+MDN+Wikipedia+GitHub+Python.org / 同站 | 漏洞公告筛选；页面冒烟截图 + 错误 |
 
-**口径**：这 12 类是大白话提示词演示，**未声明 selector，不作为 e2e selector 依据**；真实站按 ToS / robots.txt 复核，演示时被持续拦截就换同类型等价站（见 `docs/marketing/0draft/showcase-industry-batch-2026-12-14.md` §2.2），不改任务结构。
+### 行业批次第二批（2026-12-16 合入，每行业 +3 例）
+
+| 案例分类 | 目标站点（zh / en） | 用法 |
+|----------|---------------------|------|
+| industry-ecom 🛒 | 淘宝后台 / Shopify；京东 / Walmart；京东 / eBay | 发货 SLA；活动规则对齐；新品增量 |
+| industry-fin 💹 | 巨潮 / SEC EDGAR；天天基金 / Morningstar；支付宝 / PayPal | 财报字段；净值序列；对账单只读汇总 |
+| industry-med 🏥 | DailyMed / 同站；PubMed / 同站；DailyMed / 同站 | 用法用量对齐；文献摘要；更新巡检 |
+| industry-hr 🧑‍💼 | Boss 直聘 / Indeed；Boss 直聘 / Indeed；Boss 直聘 / LinkedIn | 简历初筛；薪酬区间；面试冲突检测 |
+| industry-sales 📈 | 小米官网 / Apple；中国政府采购网 / SAM.gov；HubSpot / 同站 | 潜客画像；中标增量；CRM 回填 |
+| industry-legal ⚖️ | 信用中国 / Federal Register；gov.cn / Federal Register；CNIPA / USPTO | 处罚公示；法规版本 diff；商标公告 |
+| industry-log 🚚 | SF / FedEx；航运交易所 / Freightos；SF 客户后台 / SAP | 轨迹批量查询；运价指数；证照到期 |
+| industry-edu 🎓 | 中国大学 MOOC / Coursera；清华官网 / MIT；MOOC 教师端 / Coursera | 课程大纲；师资字段；作业看板 |
+| industry-travel 🧳 | 携程 / Booking；文旅部 / NPS；携程 / Booking | 航班规则；目的地攻略；团队订单核对 |
+| industry-gov 🏛️ | gov.cn / Federal Register；国家政务平台 / USA.gov；国家政务平台 / USA.gov | 政策归档；公示筛选；材料清单对比 |
+| industry-media 📣 | HN+36氪 / HN+Reddit；公众号历史页 / HN；公众号后台 / Blogger | 话题时间线；链接巡检；数据日报 |
+| industry-dev 🧑‍💻 | MDN / 同站；PyPI+npmjs / 同站；GitHub Actions / 同站 | API 文档 diff；许可证清单；构建失败归类 |
+
+**口径**：这 12 类共 60 例是大白话提示词演示，**未声明 selector，不作为 e2e selector 依据**；真实站按 ToS / robots.txt 复核，演示时被持续拦截就换同类型等价站（见 `docs/marketing/0draft/showcase-industry-batch-2026-12-14.md` §2.2），不改任务结构。
 
 ---
 

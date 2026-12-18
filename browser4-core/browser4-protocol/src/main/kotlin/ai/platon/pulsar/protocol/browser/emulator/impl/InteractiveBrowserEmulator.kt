@@ -31,10 +31,10 @@ import ai.platon.pulsar.persist.AbstractWebPage
 import ai.platon.pulsar.persist.ProtocolStatus
 import ai.platon.pulsar.persist.RetryScope
 import ai.platon.pulsar.persist.WebPage
-import ai.platon.pulsar.persist.metadata.ProtocolStatusCodes
 import ai.platon.pulsar.persist.model.ActiveDOMMessage
 import ai.platon.pulsar.protocol.browser.driver.WebDriverPoolManager
 import ai.platon.pulsar.protocol.browser.emulator.*
+import ai.platon.pulsar.protocol.browser.emulator.util.BlockedResponsePolicy
 import ai.platon.pulsar.skeleton.common.metrics.MetricsSystem
 import ai.platon.pulsar.skeleton.common.persist.ext.browseEventHandlers
 import ai.platon.pulsar.skeleton.common.persist.ext.options
@@ -78,6 +78,10 @@ open class InteractiveBrowserEmulator(
     private val taskLogger = getLogger(InteractiveBrowserEmulator::class, ".Task")
 
     private val numDeferredNavigates by lazy { MetricsSystem.reg.meter(this, "deferredNavigates") }
+
+    private val blockedResponsePolicy: BlockedResponsePolicy by lazy {
+        BlockedResponsePolicy.from(immutableConfig)
+    }
 
     override var eventExceptionHandler: (Throwable) -> Unit = {
         warnInterruptible(AbstractEventEmitter::class, it)
@@ -491,16 +495,48 @@ open class InteractiveBrowserEmulator(
             navigateAndInteract(navigateTask, driver, browserSettings)
         }
 
-        // TODO: separate status code of pulsar system and the status code from browser
+        // On Browser4 sessions the base library's `mainResponseStatus` is always -1
+        // (NetworkObserver owns the tab's CDP Network listener slots), so the status is
+        // resolved from the Browser4-side main document tracker; non-Browser4 drivers,
+        // unmarked snapshots, and capture snapshots that do not describe the current
+        // document keep the legacy fallback. See [resolveFinalProtocolStatus].
+        val trackedResponse = (driver as? Browser4WebDriver)?.mainDocumentResponse
         val httpCode = driver.mainResponseStatus
-        val finalProtocolStatus =
-            if (httpCode < 0 || interactResult.protocolStatus.minorCode >= ProtocolStatusCodes.INCOMPATIBLE_CODE_START) {
-                // Browser4 status
-                interactResult.protocolStatus
-            } else {
-                // HTTP status
-                ProtocolStatusTranslator.translateHttpCode(httpCode)
-            }
+        val captureCurrentUrl = if (capture) {
+            runCatching { driver.currentUrl() }.getOrNull()?.takeIf { it.isNotBlank() } ?: navigateTask.url
+        } else {
+            null
+        }
+        val blockedPolicy = blockedResponsePolicy
+
+        // HTTP 403/429 classification reads the document content. Read it once here and
+        // reuse it below; a classified response never resolves to success, so the
+        // origin-guarded snapshot path is skipped and the content is discarded downstream.
+        var content: String? = null
+        val responseToClassify = trackedResponse?.takeIf { response ->
+            response.hasResponse &&
+                (response.status == 403 || response.status == 429) &&
+                trackedResponseApplies(response, capture, captureCurrentUrl)
+        }
+        if (blockedPolicy.enabled && responseToClassify != null) {
+            content = runCatching { driver.pageSource() }.getOrNull()
+        }
+
+        val finalProtocolStatus = resolveFinalProtocolStatus(
+            trackedResponse = trackedResponse,
+            capture = capture,
+            interactStatus = interactResult.protocolStatus,
+            legacyHttpCode = httpCode,
+            currentUrl = captureCurrentUrl,
+            pageSource = content,
+            blockedPolicy = blockedPolicy,
+        )
+
+        // A rate-limited response carries the parsed Retry-After delay; schedule the retry
+        // with that delay instead of retrying immediately (StreamingTaskRunner consumes it).
+        finalProtocolStatus.getArgOrElse(ARG_RETRY_AFTER, "").toLongOrNull()
+            ?.takeIf { it > 0 }
+            ?.let { navigateTask.page.retryDelay = Duration.ofMillis(it) }
 
         navigateTask.pageDatum.apply {
             protocolStatus = finalProtocolStatus
@@ -521,9 +557,8 @@ open class InteractiveBrowserEmulator(
         // mode the tab may legitimately show a document navigated to outside
         // this call — there, and whenever the snapshot cannot be produced, the
         // page source is read as before, without an origin check.
-        var content: String? = null
         if (!capture) {
-            content = captureNavigationSnapshot(navigateTask, driver, finalProtocolStatus)
+            content = content ?: captureNavigationSnapshot(navigateTask, driver, finalProtocolStatus)
         }
         if (content == null) {
             content = driver.pageSource()
@@ -537,6 +572,7 @@ open class InteractiveBrowserEmulator(
             responseHandler.onResponseCreated(fetchTask, driver, it)
         }
     }
+
 
     /**
      * Capture the document this fetch produced — origin and content together —
@@ -618,9 +654,16 @@ open class InteractiveBrowserEmulator(
         // its typed URL is the earlier fetch's URL, so it can never be mistaken
         // for this fetch's redirect.
         val entry = driver.navigateEntry
-        if (entry.userTypedUrl.isBlank() ||
-            !urlsReferToSameDocument(entry.userTypedUrl, taskUrl)
-        ) {
+        // On Browser4 sessions the base NavigateEntry only records the first navigation
+        // (NetworkObserver owns the CDP listener slots, see Browser4base#23), so the
+        // Browser4 main-document tracker is an equal commit record: its requestedUrl is
+        // this fetch's URL and its response url is the committed document.
+        val tracked = (driver as? Browser4WebDriver)?.mainDocumentResponse
+        val trackedMatchesTask = tracked != null && tracked.hasNavigation &&
+            tracked.requestedUrl.isNotBlank() && urlsReferToSameDocument(tracked.requestedUrl, taskUrl)
+        val entryMatchesTask = entry.userTypedUrl.isNotBlank() &&
+            urlsReferToSameDocument(entry.userTypedUrl, taskUrl)
+        if (!entryMatchesTask && !trackedMatchesTask) {
             val stale = if (entry.userTypedUrl.isBlank()) {
                 "the driver recorded no navigation for it"
             } else {
@@ -635,13 +678,18 @@ open class InteractiveBrowserEmulator(
             logger.warn(message)
             throw TabOriginMismatchException(message, driver = driver)
         }
+        val trackedUrl = tracked?.takeIf { it.hasNavigation && it.hasResponse }
+            ?.let { it.url.ifEmpty { it.requestedUrl } }
+        val trackedCommitVerified = trackedMatchesTask && !trackedUrl.isNullOrBlank() &&
+            (urlsReferToSameDocument(trackedUrl, committedUrl) ||
+                UrlDocumentMatcher.referToSamePageIgnoringQuery(trackedUrl, committedUrl))
         // Either record is proof that a document committed for this navigation:
         // Chromium reports both, while a non-Chromium CDP engine (moli) reports
         // only `Page.frameNavigated` — its `Network.requestWillBeSent` payload is
         // missing a schema-required field and is dropped before it can reach the
         // entry. Requiring the network record alone refused every redirect such an
         // engine committed, one retry per refusal.
-        if (isSnapshotOriginVerified(
+        if (trackedCommitVerified || isSnapshotOriginVerified(
                 taskUrl, committedUrl, entry.mainRequestId.isNotBlank(), entry.mainFrameReceived
             )
         ) {
@@ -1106,7 +1154,14 @@ open class InteractiveBrowserEmulator(
         val maxRound = NETWORK_IDLE_TOTAL_MS / pollMillis
         var i = 0
         while (i++ < maxRound && isActive && !interactTask.navigateTask.fetchTask.isCanceled) {
-            if (driver.isNetworkIdle) {
+            // On Browser4 sessions the base `driver.isNetworkIdle` is always true (the base
+            // NetworkManager never receives Network.* events); use the Browser4 observer instead.
+            val idle = if (driver is Browser4WebDriver) {
+                driver.isNetworkActivityIdle(NETWORK_IDLE_TIMEOUT_MS)
+            } else {
+                driver.isNetworkIdle
+            }
+            if (idle) {
                 break
             }
             delay(pollMillis.milliseconds)
@@ -1280,6 +1335,7 @@ open class InteractiveBrowserEmulator(
         private const val MAX_DOCUMENT_SETTLE_ROUNDS = 60
         private const val DOCUMENT_SETTLE_POLL_MS = 1000L
         private const val NETWORK_IDLE_POLL_MS = 200L
+        private const val NETWORK_IDLE_TIMEOUT_MS = 1_000L
         private const val NETWORK_IDLE_TOTAL_MS = 60_000L
         private const val PULSAR_UTILS_FUNCTION = "__pulsar_utils__"
         private const val INITIAL_SCROLL_WHEN_SCROLL_ENABLED = 5

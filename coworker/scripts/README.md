@@ -248,6 +248,14 @@ DSH = @(
     'headless'
 )
 
+# config.psd1 — dsh permission mode. Headless runs fail closed on the first
+# approval request, and the default workspace-write sandbox cannot repair its
+# own Windows ACLs (SetNamedSecurityInfoW), so shell/tests/git never run.
+# config.ps1 exports this as DSH_PERMISSION_MODE for agent processes (the GUI
+# sets the same value in gui/llm.js). Accepted: read-only, workspace-write,
+# danger-full-access. Comment the key out to fall back to dsh's default.
+DSH_PERMISSION_MODE = 'danger-full-access'
+
 # config.psd1 — opencode backend. --auto auto-approves permissions that are
 # not explicitly denied; without it headless runs fail closed.
 OPENCODE = @(

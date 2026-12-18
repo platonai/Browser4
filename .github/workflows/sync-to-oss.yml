@@ -70,6 +70,14 @@ jobs:
           ref: ${{ steps.resolve.outputs.tag_name }}
 
       - name: Download Release Assets
+        # A single `gh release download` of the whole ~875 MB asset set has no
+        # retry and fails the entire sync on one transient 5xx or stream reset:
+        # v4.17.8 (run 49752435572) failed here after 22 s while downloading
+        # 14 already-published assets.  Download each asset under its own
+        # retry loop, re-download with --clobber so a partial file from a
+        # failed attempt is never reused, and verify both size and the
+        # release's sha256 digest before accepting it.
+        timeout-minutes: 20
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -77,7 +85,90 @@ jobs:
           TAG_NAME="${{ steps.resolve.outputs.tag_name }}"
           mkdir -p release-assets
 
-          gh release download "$TAG_NAME" --repo "${{ github.repository }}" --dir release-assets
+          verify_asset() {
+            local path="$1" name="$2" expected_size="$3" expected_digest="$4"
+            [ -f "$path" ] || return 1
+            local actual_size
+            actual_size=$(stat -c%s "$path")
+            if [ "$actual_size" != "$expected_size" ]; then
+              echo "  $name: size mismatch (got $actual_size, expected $expected_size)"
+              return 1
+            fi
+            if [[ "$expected_digest" == sha256:* ]]; then
+              local expected_sha actual_sha
+              expected_sha="${expected_digest#sha256:}"
+              actual_sha=$(sha256sum "$path" | awk '{print $1}')
+              if [ "$actual_sha" != "$expected_sha" ]; then
+                echo "  $name: sha256 mismatch (got $actual_sha, expected $expected_sha)"
+                return 1
+              fi
+            fi
+            return 0
+          }
+
+          # Enumerate once so every expected asset (including its size and
+          # digest) is accounted for individually.  Retry the listing too: it
+          # goes through the same API that can answer with a transient 5xx.
+          ASSETS_TSV=''
+          listed=false
+          for attempt in 1 2 3; do
+            if ASSETS_TSV=$(gh release view "$TAG_NAME" --repo "${{ github.repository }}" \
+              --json assets \
+              --jq '.assets[] | [.name, .size, (.digest // "")] | @tsv'); then
+              listed=true
+              break
+            fi
+            echo "::warning::Could not list release assets for ${TAG_NAME} (attempt ${attempt}/3)"
+            if [ "$attempt" -lt 3 ]; then
+              sleep $((attempt * 5))
+            fi
+          done
+          if [ "$listed" != true ]; then
+            echo "::error::Failed to list release assets for ${TAG_NAME}"
+            exit 1
+          fi
+
+          mapfile -t ASSETS <<< "$ASSETS_TSV"
+          if [ "${#ASSETS[@]}" -eq 0 ] || [ -z "${ASSETS[0]}" ]; then
+            echo "::error::Release ${TAG_NAME} has no downloadable assets"
+            exit 1
+          fi
+
+          for spec in "${ASSETS[@]}"; do
+            IFS=$'\t' read -r asset_name expected_size expected_digest <<< "$spec"
+            dest="release-assets/${asset_name}"
+
+            if verify_asset "$dest" "$asset_name" "$expected_size" "$expected_digest"; then
+              echo "Already downloaded and verified: ${asset_name}"
+              continue
+            fi
+
+            downloaded=false
+            for attempt in 1 2 3 4; do
+              rm -f "$dest"
+              echo "Downloading: ${asset_name} (${expected_size} bytes; attempt ${attempt}/4)"
+              if gh release download "$TAG_NAME" --repo "${{ github.repository }}" \
+                --dir release-assets \
+                --pattern "$asset_name" \
+                --clobber; then
+                if verify_asset "$dest" "$asset_name" "$expected_size" "$expected_digest"; then
+                  downloaded=true
+                  break
+                fi
+                echo "::warning::${asset_name} failed verification after attempt ${attempt}"
+              else
+                echo "::warning::Download failed for ${asset_name} on attempt ${attempt}"
+              fi
+              if [ "$attempt" -lt 4 ]; then
+                sleep $((attempt * 5))
+              fi
+            done
+
+            if [ "$downloaded" != true ]; then
+              echo "::error::Failed to download and verify release asset ${asset_name}"
+              exit 1
+            fi
+          done
 
           echo ""
           echo "Assets downloaded:"

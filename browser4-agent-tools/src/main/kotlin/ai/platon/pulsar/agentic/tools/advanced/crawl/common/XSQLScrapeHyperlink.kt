@@ -16,6 +16,7 @@ import ai.platon.pulsar.skeleton.event.impl.DefaultCrawlEventHandlers
 import ai.platon.pulsar.skeleton.event.impl.DefaultLoadEventHandlers
 import ai.platon.pulsar.skeleton.event.impl.PageEventHandlersFactory
 import ai.platon.pulsar.skeleton.session.PulsarSession
+import ai.platon.pulsar.skeleton.workflow.protocol.http.ProtocolStatusTranslator
 import java.util.*
 
 open class XSQLHyperlink(
@@ -51,7 +52,8 @@ open class XSQLHyperlink(
                     // retry protocol statuses also report isFailed.
                     p.isCanceled || p.protocolStatus.isRetry -> {
                         response.emitEvent("retry")
-                        response.message = "Page fetch is being retried: ${p.protocolStatus.reason ?: "transient failure"}"
+                        response.message =
+                            "Page fetch is being retried: ${ProtocolStatusTranslator.describeRetryReason(p.protocolStatus)}"
                         // The rows (if any) belong to the attempt being retried,
                         // not to the result the caller will eventually receive.
                         // Drop them so a later terminal failure cannot publish

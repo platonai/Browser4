@@ -13,6 +13,7 @@ import ai.platon.pulsar.common.measure.ByteUnitConverter
 import ai.platon.pulsar.common.urls.URLUtils
 import ai.platon.pulsar.api.WebDriver
 import ai.platon.pulsar.persist.*
+import ai.platon.pulsar.persist.metadata.ProtocolStatusCodes
 import ai.platon.pulsar.persist.gora.generated.GWebPage
 import ai.platon.pulsar.persist.model.ActiveDOMStat
 import ai.platon.pulsar.persist.model.GoraWebPage
@@ -62,6 +63,43 @@ class LoadComponent(
     companion object {
         val pageCacheHits = AtomicLong()
         val dbGetCount = AtomicLong()
+
+        /** Protocol-status arg key the reason is recorded under (`ProtocolStatus.reason`). */
+        private const val ARG_REASON = "rs"
+
+        /** Page var holding [WebPage.fetchRetries] as it was when the fetch started. */
+        private const val VAR_FETCH_RETRIES_BEFORE_FETCH = "b4.fetchRetriesBeforeFetch"
+
+        /**
+         * The protocol status a failed parse leaves the page in.
+         *
+         * A page whose fetched content is empty cannot be parsed, and a retry parses the same
+         * bytes again — so the `retry` state re-queued the url forever: the page store kept
+         * growing while every scrape/swarm task stayed non-terminal and `--wait` never
+         * returned (issue #678). An empty capture is a failed fetch, not a retryable parse
+         * state, so it is reported as one; a non-empty page that still fails to parse keeps the
+         * retry (a later fetch may return the page intact).
+         *
+         * A `retry` or `cancel` status was produced by the fetch layer (e.g. the privacy/browser
+         * layer refusing before any network I/O), not by the parser: its zero-byte content is
+         * the expected symptom. Overwriting it with a terminal failure would skip the retry
+         * budget the task runner keeps for exactly this case, so the status is left untouched.
+         */
+        fun protocolStatusForParseFailure(page: WebPage): ProtocolStatus {
+            val current = page.protocolStatus
+            if (current.isRetry || current.isCanceled) {
+                return current
+            }
+
+            return if (page.contentLength <= 0L) {
+                ProtocolStatus.failed(
+                    ProtocolStatusCodes.SC_REQUEST_TIMEOUT,
+                    ARG_REASON, "empty page content: the fetch returned 0 bytes"
+                )
+            } else {
+                ProtocolStatus.retry(RetryScope.CRAWL, "parse failed")
+            }
+        }
     }
 
     private val logger = LoggerFactory.getLogger(LoadComponent::class.java)
@@ -282,9 +320,32 @@ class LoadComponent(
 
         onWillLoad(normURL, page)
 
-        fetchContentIfNecessaryDeferred(normURL, page)
+        var failure: Throwable? = null
+        try {
+            fetchContentIfNecessaryDeferred(normURL, page)
 
-        onLoaded(page, normURL)
+            onLoaded(page, normURL)
+        } catch (e: Throwable) {
+            failure = e
+            throw e
+        } finally {
+            // Persist on the abnormal path too: the page is the only durable record of the
+            // attempt (protocol status, retry budget). Skipping the write when the fetch, the
+            // parser or an event handler throws made every retry start from a zero budget and
+            // left the page store with the previous, stale state (issue #678).
+            try {
+                if (normURL.options.persist && !page.isCanceled && !normURL.options.readonly) {
+                    persist(page, normURL.options)
+                }
+            } catch (e: Throwable) {
+                if (failure == null) {
+                    throw e
+                }
+                // Never hide the failure that ended the load behind a storage error
+                failure.addSuppressed(e)
+                logger.warn("Failed to persist the page state after a load failure | ${page.configuredUrl}", e)
+            }
+        }
 
         return page
     }
@@ -438,19 +499,33 @@ class LoadComponent(
         if (options.parserEngaged()) {
             // TODO: do we need page.protocolStatus.isSuccess?
             if (!page.isCanceled) {
-                parse(page, normURL.options)
+                try {
+                    parse(page, normURL.options)
+                } catch (e: Exception) {
+                    // A parser crash must not abort the load before the page is persisted, and
+                    // must not be reported as a successful load either
+                    logger.warn("Failed to parse page | {}", page.configuredUrl, e)
+                }
                 if (page.parseStatus.isFailed) {
-                    // re-fetch the page if failed to parse
-                    page.protocolStatus = ProtocolStatus.retry(RetryScope.CRAWL, "parse failed")
+                    // re-fetch the page if failed to parse — unless there is nothing to
+                    // parse: a retry of a zero-byte page re-parses the same empty bytes and
+                    // never reaches a terminal state (issue #678).
+                    page.protocolStatus = protocolStatusForParseFailure(page)
+
+                    // A fetch that "succeeds" (e.g. 200 with an empty body) resets the retry
+                    // counter in the fetch schedule, which runs before this parse. Restore the
+                    // budget the attempt started with so the failed attempt still consumes one
+                    // retry — otherwise `-nMaxRetry` can never be reached.
+                    val retriesBeforeFetch = (page as? AbstractWebPage)
+                        ?.getVar(VAR_FETCH_RETRIES_BEFORE_FETCH) as? Int
+                    if (page.isFetched && retriesBeforeFetch != null) {
+                        page.fetchRetries = retriesBeforeFetch
+                    }
                 }
             }
         }
 
         doHandleOnLoadedEvent(normURL, page)
-
-        if (options.persist && !page.isCanceled && !options.readonly) {
-            persist(page, options)
-        }
     }
 
     private fun doHandleLoadEventWithoutFetch(normURL: NormURL) {
@@ -556,6 +631,19 @@ class LoadComponent(
         val now = Instant.now()
         val cachedPage = pageCache.getDatum(url, options.expires, now)
         if (cachedPage != null && !options.isExpired(cachedPage.prevFetchTime)) {
+            // A retry/canceled page is not a usable cached result: the fetch layer asked for
+            // another attempt, and serving the cached copy would skip the network while burning
+            // the retry budget (its prevFetchTime was just updated, so it looks fresh for the
+            // default DECADES expiry). Let the fetch state decide instead.
+            if (cachedPage.isCanceled || cachedPage.protocolStatus.isRetry) {
+                return null
+            }
+            // -ignoreFailure explicitly asks to fetch a failed page again instead of serving
+            // the stored copy, so a cached failure must not answer the load.
+            if (options.ignoreFailure && cachedPage.protocolStatus.isFailed) {
+                return null
+            }
+
             // TODO: properly handle page conf, a page might work in different context which have different conf
             // TODO: properly handle ListenableHyperlink
             // here is a complex logic for a ScrapingHyperlink: the page have an event handlers, and the page can
@@ -579,6 +667,9 @@ class LoadComponent(
         // require(page.options == options)
         require(page is AbstractWebPage)
         page.setVar(VAR_PREV_FETCH_TIME_BEFORE_UPDATE, page.prevFetchTime)
+        // Remember the budget this attempt started with: the fetch schedule resets the counter
+        // once the fetch succeeds, but the attempt can still end in a parse failure
+        page.setVar(VAR_FETCH_RETRIES_BEFORE_FETCH, page.fetchRetries)
         globalCache.fetchingCache.add(page.url)
         logger.takeIf { it.isDebugEnabled }?.debug("Loading url | {} {}", page.url, page.args)
     }
@@ -621,10 +712,16 @@ class LoadComponent(
         val ignoreFailure = options.ignoreFailure
         if (protocolStatus.isRetry) {
             return CheckState(FetchState.RETRY, "retry")
-        } else if (protocolStatus.isFailed && !ignoreFailure) {
-            // Failed to fetch the page last time, it might be caused by page is gone
-            // in such case, do not fetch it even it's expired, unless the retryFailed flag is set
-            return CheckState(FetchState.DO_NOT_FETCH, "failed")
+        } else if (protocolStatus.isFailed) {
+            if (!ignoreFailure) {
+                // Failed to fetch the page last time, it might be caused by page is gone
+                // in such case, do not fetch it even it's expired, unless the retryFailed flag is set
+                return CheckState(FetchState.DO_NOT_FETCH, "failed")
+            }
+            // -ignoreFailure asks to retry a page that failed last time. The page's fetch
+            // schedule (prevFetchTime = now, expires = DECADES) would otherwise fall through to
+            // "unknown" and serve the stored copy without fetching at all.
+            return CheckState(FetchState.EXPIRED, "failed, ignoreFailure")
         }
 
         val now = Instant.now()

@@ -7,6 +7,7 @@ import ai.platon.cdt.kt.protocol.events.network.RequestWillBeSentExtraInfo
 import ai.platon.cdt.kt.protocol.events.network.ResponseReceived
 import ai.platon.cdt.kt.protocol.events.network.ResponseReceivedExtraInfo
 import ai.platon.cdt.kt.protocol.support.types.EventListener
+import ai.platon.cdt.kt.protocol.types.network.ResourceType
 import ai.platon.pulsar.api.BrowserProtocol
 import ai.platon.pulsar.common.getLogger
 import ai.platon.pulsar.common.serialize.json.pulsarObjectMapper
@@ -15,6 +16,56 @@ import java.util.Base64
 import java.util.WeakHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CompletableDeferred
+
+/**
+ * Immutable snapshot of the main document HTTP response tracked for the current
+ * navigation of a tab.
+ *
+ * The base library's `NavigateEntry.mainResponseStatus` is always `-1` on Browser4
+ * sessions because [NetworkObserver] owns the tab's CDP `Network.*` listener slots
+ * before the base `NetworkManager` can register them. This snapshot is the
+ * Browser4-side replacement, built from the same events.
+ *
+ * @property generation monotonically increasing navigation id, bumped by
+ *   [NetworkObserver.markNavigationStart]; `0` means no navigation was marked yet.
+ * @property requestedUrl the url requested by the navigation command.
+ * @property requestId the CDP request id of the main document request, empty when unknown.
+ * @property url the url of the latest observed main document request/response (redirect-aware).
+ * @property status the HTTP status of the latest main document response, `-1` when unknown.
+ * @property errorText the network error text when the main document request failed.
+ * @property completed whether the main document request finished (successfully or not).
+ * @property lastError tracker-internal failure (event handling error), null when healthy.
+ */
+data class MainDocumentResponse(
+    val generation: Long = 0L,
+    val requestedUrl: String = "",
+    val requestId: String = "",
+    val url: String = "",
+    val loaderId: String = "",
+    val frameId: String = "",
+    val status: Int = -1,
+    val statusText: String = "",
+    val headers: Map<String, Any?> = emptyMap(),
+    val mimeType: String = "",
+    val fromDiskCache: Boolean = false,
+    val protocol: String = "",
+    val errorText: String? = null,
+    val canceled: Boolean = false,
+    val completed: Boolean = false,
+    val lastError: String? = null,
+) {
+    /** Whether [NetworkObserver.markNavigationStart] was called for a navigation. */
+    val hasNavigation: Boolean get() = generation > 0L
+
+    /** Whether an HTTP response for the main document was observed. */
+    val hasResponse: Boolean get() = status > 0
+
+    /** Whether the main document request failed at the network layer. */
+    val failed: Boolean get() = errorText != null || canceled
+
+    /** Whether a navigation was started but neither a response nor a failure was observed yet. */
+    val isUnknown: Boolean get() = hasNavigation && !hasResponse && !failed
+}
 
 /**
  * Observes the CDP `Network` domain of one tab: tracks every request/response
@@ -68,6 +119,9 @@ class NetworkObserver(
         /** Bodies larger than this are never captured for request detail. */
         const val MAX_DETAIL_BODY_BYTES = 1 * 1024 * 1024
 
+        /** Default quiet window for [isNetworkIdle]. */
+        const val DEFAULT_IDLE_TIMEOUT_MILLIS = 1_000L
+
         /**
          * One observer per tab protocol, shared by every driver wrapping that
          * tab. The base library's event dispatcher keeps only ONE listener per
@@ -94,6 +148,19 @@ class NetworkObserver(
     private val requests = mutableListOf<TrackedNetworkRequest>()
     private val listeners = CopyOnWriteArrayList<EventListener>()
 
+    /** In-flight request ids, used by [isNetworkIdle]. Guarded by [lock]. */
+    private val activeRequestIds = mutableSetOf<String>()
+
+    /** Wall-clock millis of the last observed Network event; 0 when none. Guarded by [lock]. */
+    private var lastNetworkActivityMillis = 0L
+
+    /**
+     * Main document response snapshot for the current navigation. Written under
+     * [lock] as a whole immutable value, read lock-free through the volatile field.
+     */
+    @Volatile
+    private var mainDocumentState = MainDocumentResponse()
+
     @Volatile
     private var enabled = false
 
@@ -115,6 +182,73 @@ class NetworkObserver(
 
     /** Whether a HAR recording is currently active. */
     val isHarRecording: Boolean get() = harRecording
+
+    /**
+     * Snapshot of the main document HTTP response for the most recent navigation
+     * marked on this tab. Safe to read from any thread; never throws.
+     */
+    val mainDocumentResponse: MainDocumentResponse
+        get() = mainDocumentState
+
+    /**
+     * Whether the tab's network has been idle for at least [idleTimeoutMillis]:
+     * no in-flight request and no Network event within the timeout. Returns true
+     * when no Network event has ever been observed on this observer.
+     *
+     * This is the Browser4-side replacement for the base `NetworkManager.isIdle`,
+     * which never sees events on Browser4 sessions (the base `NetworkManager` loses
+     * the CDP listener slots to this observer) and therefore reports idle immediately.
+     */
+    fun isNetworkIdle(idleTimeoutMillis: Long = DEFAULT_IDLE_TIMEOUT_MILLIS): Boolean {
+        synchronized(lock) {
+            if (activeRequestIds.isNotEmpty()) return false
+            if (lastNetworkActivityMillis <= 0L) return true
+            return System.currentTimeMillis() - lastNetworkActivityMillis >= idleTimeoutMillis
+        }
+    }
+
+    /**
+     * Start tracking the main document response for a new navigation on this tab.
+     *
+     * Resets the previous navigation's snapshot (a new [MainDocumentResponse.generation]
+     * is assigned) and returns the generation id. The tracker then records the
+     * main frame's `DOCUMENT` request/response, follows redirect hops, and records
+     * `loadingFailed` errors — all from the CDP listeners this observer already owns.
+     *
+     * @param requestedUrl the url the navigation command requested (for diagnostics).
+     * @param mainFrameId the top-level frame id when known; null falls back to the
+     *   first `DOCUMENT` request of the navigation.
+     * @return the new navigation generation.
+     */
+    fun markNavigationStart(requestedUrl: String, mainFrameId: String? = null): Long {
+        synchronized(lock) {
+            val next = mainDocumentState.generation + 1
+            mainDocumentState = MainDocumentResponse(
+                generation = next,
+                requestedUrl = requestedUrl,
+                frameId = mainFrameId ?: "",
+            )
+            return next
+        }
+    }
+
+    /**
+     * Record that the current navigation failed before a network failure event
+     * could be observed (for example the navigation command itself threw).
+     *
+     * A no-op when no navigation was marked on this tab.
+     */
+    fun markNavigationFailed(errorText: String) {
+        synchronized(lock) {
+            val state = mainDocumentState
+            if (!state.hasNavigation) return
+            mainDocumentState = state.copy(
+                errorText = errorText,
+                completed = true,
+                lastError = errorText,
+            )
+        }
+    }
 
     /**
      * Register the CDP event listeners WITHOUT enabling the Network domain.
@@ -346,6 +480,7 @@ class NetworkObserver(
     // ------------------------------------------------------------------
 
     internal fun onRequestWillBeSent(event: RequestWillBeSent) {
+        trackMainDocument { updateMainDocumentOnRequest(event) }
         try {
             val request = event.request
             val timestampMillis = if (event.wallTime > 0) (event.wallTime * 1000.0).toLong()
@@ -363,6 +498,8 @@ class NetworkObserver(
                 postData = request.postData,
             )
             synchronized(lock) {
+                activeRequestIds.add(event.requestId)
+                lastNetworkActivityMillis = System.currentTimeMillis()
                 // Keep every hop of a redirect chain as its own entry, like
                 // agent-browser's tracked_requests list.
                 requests.add(tracked)
@@ -386,9 +523,11 @@ class NetworkObserver(
     }
 
     internal fun onResponseReceived(event: ResponseReceived) {
+        trackMainDocument { updateMainDocumentOnResponse(event) }
         try {
             val response = event.response
             synchronized(lock) {
+                lastNetworkActivityMillis = System.currentTimeMillis()
                 val index = lastIndexById(event.requestId) ?: return
                 val current = requests[index]
                 requests[index] = current.copy(
@@ -422,8 +561,11 @@ class NetworkObserver(
     }
 
     internal suspend fun onLoadingFinished(event: LoadingFinished) {
+        trackMainDocument { updateMainDocumentOnFinished(event) }
         try {
             synchronized(lock) {
+                activeRequestIds.remove(event.requestId)
+                lastNetworkActivityMillis = System.currentTimeMillis()
                 val index = lastIndexById(event.requestId) ?: return
                 val current = requests[index]
                 requests[index] = current.copy(
@@ -441,8 +583,11 @@ class NetworkObserver(
     }
 
     internal fun onLoadingFailed(event: LoadingFailed) {
+        trackMainDocument { updateMainDocumentOnFailed(event) }
         try {
             synchronized(lock) {
+                activeRequestIds.remove(event.requestId)
+                lastNetworkActivityMillis = System.currentTimeMillis()
                 val index = lastIndexById(event.requestId) ?: return
                 val current = requests[index]
                 requests[index] = current.copy(
@@ -460,6 +605,113 @@ class NetworkObserver(
     // ------------------------------------------------------------------
     // Internals
     // ------------------------------------------------------------------
+
+    /**
+     * Run a main-document tracker update without letting an exception escape into
+     * the transport's event dispatch loop. A failure is recorded in the snapshot's
+     * `lastError` so readers see a broken tracker instead of a silently stale `-1`.
+     */
+    private inline fun trackMainDocument(action: () -> Unit) {
+        try {
+            action()
+        } catch (e: Exception) {
+            logger.warn("Failed to track main document response: {}", e.message)
+            synchronized(lock) {
+                val state = mainDocumentState
+                if (state.hasNavigation) {
+                    mainDocumentState = state.copy(lastError = e.message ?: e.javaClass.simpleName)
+                }
+            }
+        }
+    }
+
+    /**
+     * Track the main document request of the current navigation.
+     *
+     * A redirect hop keeps the same `requestId` and only updates the url; a new
+     * document navigation (new `loaderId`, e.g. a link click that bypassed
+     * [markNavigationStart]) resets the response fields. Subframe `DOCUMENT`
+     * requests are filtered out once the main frame id is known.
+     */
+    private fun updateMainDocumentOnRequest(event: RequestWillBeSent) {
+        if (event.type != ResourceType.DOCUMENT) return
+        synchronized(lock) {
+            val state = mainDocumentState
+            if (!state.hasNavigation) return
+            val eventFrameId = event.frameId
+            if (state.frameId.isNotEmpty() && eventFrameId != null && eventFrameId != state.frameId) {
+                return
+            }
+            val isRedirectHop = state.requestId.isNotEmpty() && state.requestId == event.requestId
+            val isNewDocument = state.requestId.isEmpty() ||
+                (event.loaderId != null && state.loaderId.isNotEmpty() && event.loaderId != state.loaderId)
+            if (!isRedirectHop && !isNewDocument) return
+
+            val reset = isNewDocument && !isRedirectHop
+            mainDocumentState = state.copy(
+                requestId = event.requestId,
+                url = event.request.url,
+                loaderId = event.loaderId ?: state.loaderId,
+                frameId = event.frameId ?: state.frameId,
+                status = if (reset) -1 else state.status,
+                statusText = if (reset) "" else state.statusText,
+                headers = if (reset) emptyMap() else state.headers,
+                mimeType = if (reset) "" else state.mimeType,
+                fromDiskCache = if (reset) false else state.fromDiskCache,
+                protocol = if (reset) "" else state.protocol,
+                errorText = if (reset) null else state.errorText,
+                canceled = if (reset) false else state.canceled,
+                completed = if (reset) false else state.completed,
+                lastError = if (reset) null else state.lastError,
+            )
+        }
+    }
+
+    /**
+     * Track the main document response. The latest hop overwrites earlier ones, so
+     * a redirect chain naturally settles on the final response status.
+     */
+    private fun updateMainDocumentOnResponse(event: ResponseReceived) {
+        if (event.type != ResourceType.DOCUMENT) return
+        synchronized(lock) {
+            val state = mainDocumentState
+            if (!state.hasNavigation || state.requestId.isEmpty() || state.requestId != event.requestId) return
+            if (state.frameId.isNotEmpty() && event.frameId != state.frameId) return
+            val response = event.response
+            val headers = mutableMapOf<String, Any?>()
+            response.headers.forEach { (key, value) -> headers[key] = value }
+            mainDocumentState = state.copy(
+                url = response.url.ifEmpty { state.url },
+                status = response.status,
+                statusText = response.statusText,
+                headers = headers,
+                mimeType = response.mimeType,
+                fromDiskCache = response.fromDiskCache == true,
+                protocol = response.protocol ?: "",
+            )
+        }
+    }
+
+    private fun updateMainDocumentOnFinished(event: LoadingFinished) {
+        synchronized(lock) {
+            val state = mainDocumentState
+            if (!state.hasNavigation || state.requestId.isEmpty() || state.requestId != event.requestId) return
+            mainDocumentState = state.copy(completed = true)
+        }
+    }
+
+    private fun updateMainDocumentOnFailed(event: LoadingFailed) {
+        synchronized(lock) {
+            val state = mainDocumentState
+            if (!state.hasNavigation || state.requestId.isEmpty() || state.requestId != event.requestId) return
+            mainDocumentState = state.copy(
+                errorText = event.errorText,
+                canceled = event.canceled == true,
+                completed = true,
+                lastError = event.errorText,
+            )
+        }
+    }
 
     private fun registerListeners() {
         // Called only from the single-flight creator of ensureEnabled, so a
