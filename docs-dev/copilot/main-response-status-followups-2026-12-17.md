@@ -110,6 +110,23 @@
 - 单测：`BlockedResponseClassifierTest`（15 用例）、`MainDocumentStatusResolverTest`
   （扩展至 19 用例，覆盖 403/429 与 capture 同文档匹配）。
 
+## 已完成（重试耗尽保留反爬/限流原因，2026-12-18）
+
+- `ProtocolStatusTranslator.translateExhaustedRetry(status, attempts)`：重试预算耗尽时
+  不再覆写成无 reason 的 `failed(SC_REQUEST_TIMEOUT)`：
+  - `BlockedChallengeException` / `RateLimitedException` → `failed(httpCode)`（403/429），
+    reason 保留分类 message、kind/rule、`retryAfter` 与尝试次数（如
+    `HTTP 403 blocked by anti-bot header: cf-mitigated [challenge: header:cf-mitigated] after 4 attempts (retry budget exhausted)`）；
+    同时复制 `httpCode`、`blockedKind`、`blockedRule`、`blockedMessage`、`retryAfter` args；
+  - 其他 retry → 仍是 `failed(SC_REQUEST_TIMEOUT)`，但 reason 记录原 retry reason 与尝试次数。
+- `MainDocumentStatusResolver` 在 403/429 retry status 上写入 `BlockedResponseArgs`
+  （kind/rule/message），使上述信息跨重试可用。
+- `ProtocolStatusTranslator.describeRetryReason(status)` + `XSQLScrapeHyperlink`：swarm
+  重试中的 `response.message` 现在展示分类细节（如 `HTTP 403 blocked by anti-bot header: cf-mitigated [challenge: header:cf-mitigated]`），
+  不再只有异常类名。
+- 单测：`ProtocolStatusTranslatorTest`、`StreamingTaskRunnerRetryTest`、
+  `XSQLScrapeHyperlinkTest`、`MainDocumentStatusResolverTest` 覆盖耗尽后的 403/429 与通用重试场景。
+
 ## 基库（pulsar-browser）改进（已提 issue，待单独讨论）
 
 - 基库 issue：https://github.com/platonai/Browser4base/issues/23

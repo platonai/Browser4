@@ -1,6 +1,10 @@
 package ai.platon.pulsar.skeleton.workflow.protocol.http
 
+import ai.platon.pulsar.browser.privacy.BlockedChallengeException
+import ai.platon.pulsar.browser.privacy.BlockedResponseArgs
+import ai.platon.pulsar.browser.privacy.RateLimitedException
 import ai.platon.pulsar.persist.ProtocolStatus
+import ai.platon.pulsar.persist.RetryScope
 import ai.platon.pulsar.persist.metadata.ProtocolStatusCodes
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -66,5 +70,115 @@ class ProtocolStatusTranslatorTest {
         assertTrue(forbidden.isFailed)
         assertEquals(ProtocolStatusCodes.EXCEPTION, forbidden.minorCode)
         assertFalse(forbidden.isSuccess)
+    }
+
+    @Test
+    @DisplayName("retry exhaustion preserves a blocked challenge cause instead of a bare timeout")
+    fun exhaustedBlockedChallengePreservesCause() {
+        val retry = ProtocolStatus.retry(
+            RetryScope.PRIVACY,
+            BlockedChallengeException("header:cf-mitigated", "HTTP 403 blocked by anti-bot header: cf-mitigated"),
+        )
+        retry.args[ProtocolStatus.ARG_HTTP_CODE] = "403"
+        retry.args[BlockedResponseArgs.KIND] = "challenge"
+        retry.args[BlockedResponseArgs.RULE] = "header:cf-mitigated"
+        retry.args[BlockedResponseArgs.MESSAGE] = "HTTP 403 blocked by anti-bot header: cf-mitigated"
+
+        val failed = ProtocolStatusTranslator.translateExhaustedRetry(retry, 4)
+
+        assertTrue(failed.isFailed)
+        assertFalse(failed.isRetry)
+        assertEquals(403, failed.minorCode)
+        assertEquals("403", failed.getArgOrElse(ProtocolStatus.ARG_HTTP_CODE, ""))
+        assertEquals("challenge", failed.getArgOrElse(BlockedResponseArgs.KIND, ""))
+        assertEquals("header:cf-mitigated", failed.getArgOrElse(BlockedResponseArgs.RULE, ""))
+        val reason = failed.reason.toString()
+        assertTrue(reason.contains("blocked by anti-bot header"), reason)
+        assertTrue(reason.contains("[challenge: header:cf-mitigated]"), reason)
+        assertTrue(reason.contains("after 4 attempts"), reason)
+        assertTrue(reason.contains("retry budget exhausted"), reason)
+    }
+
+    @Test
+    @DisplayName("retry exhaustion preserves a rate-limited cause and retryAfter")
+    fun exhaustedRateLimitPreservesCause() {
+        val retry = ProtocolStatus.retry(
+            RetryScope.PRIVACY,
+            RateLimitedException(120_000L, "http-429", "HTTP 429 rate limited", 429),
+        )
+        retry.args[ProtocolStatus.ARG_HTTP_CODE] = "429"
+        retry.args[BlockedResponseArgs.KIND] = "rate_limited"
+        retry.args[BlockedResponseArgs.RULE] = "http-429"
+        retry.args[BlockedResponseArgs.MESSAGE] = "HTTP 429 rate limited, retryAfter=120000ms"
+        retry.args[BlockedResponseArgs.RETRY_AFTER] = "120000"
+
+        val failed = ProtocolStatusTranslator.translateExhaustedRetry(retry, 4)
+
+        assertTrue(failed.isFailed)
+        assertEquals(429, failed.minorCode)
+        assertEquals("429", failed.getArgOrElse(ProtocolStatus.ARG_HTTP_CODE, ""))
+        assertEquals("rate_limited", failed.getArgOrElse(BlockedResponseArgs.KIND, ""))
+        assertEquals("120000", failed.getArgOrElse(BlockedResponseArgs.RETRY_AFTER, ""))
+        val reason = failed.reason.toString()
+        assertTrue(reason.contains("HTTP 429 rate limited"), reason)
+        assertTrue(reason.contains("[rate_limited: http-429]"), reason)
+        assertEquals(
+            1,
+            Regex("retryAfter=").findAll(reason).count(),
+            "retryAfter must not be duplicated in the reason: $reason",
+        )
+        assertTrue(reason.contains("after 4 attempts"), reason)
+    }
+
+    @Test
+    @DisplayName("retry exhaustion falls back to the reason class when blocked args are absent")
+    fun exhaustedBlockedWithoutArgsFallsBack() {
+        val retry = ProtocolStatus.retry(
+            RetryScope.PRIVACY,
+            BlockedChallengeException("marker:captcha", "blocked"),
+        )
+
+        val failed = ProtocolStatusTranslator.translateExhaustedRetry(retry, 2)
+
+        assertTrue(failed.isFailed)
+        assertEquals(403, failed.minorCode)
+        val reason = failed.reason.toString()
+        assertTrue(reason.contains("[challenge]"), reason)
+        assertTrue(reason.contains("after 2 attempts"), reason)
+    }
+
+    @Test
+    @DisplayName("retry exhaustion keeps a generic retry timeout but preserves its reason")
+    fun exhaustedGenericRetryPreservesReason() {
+        val retry = ProtocolStatus.retry(RetryScope.CRAWL, "PrivacyException")
+
+        val failed = ProtocolStatusTranslator.translateExhaustedRetry(retry, 4)
+
+        assertTrue(failed.isFailed)
+        assertEquals(ProtocolStatusCodes.SC_REQUEST_TIMEOUT, failed.minorCode)
+        val reason = failed.reason.toString()
+        assertTrue(reason.contains("retry budget exhausted"), reason)
+        assertTrue(reason.contains("after 4 attempts"), reason)
+        assertTrue(reason.contains("PrivacyException"), reason)
+    }
+
+    @Test
+    @DisplayName("describeRetryReason formats blocked retries and falls back to the raw reason")
+    fun describeRetryReasonFormatsBlockedRetry() {
+        val retry = ProtocolStatus.retry(
+            RetryScope.PRIVACY,
+            BlockedChallengeException("header:cf-mitigated", "blocked"),
+        )
+        retry.args[ProtocolStatus.ARG_HTTP_CODE] = "403"
+        retry.args[BlockedResponseArgs.KIND] = "challenge"
+        retry.args[BlockedResponseArgs.RULE] = "header:cf-mitigated"
+        retry.args[BlockedResponseArgs.MESSAGE] = "HTTP 403 blocked by anti-bot header: cf-mitigated"
+
+        val described = ProtocolStatusTranslator.describeRetryReason(retry)
+        assertTrue(described.contains("HTTP 403 blocked by anti-bot header: cf-mitigated"), described)
+        assertTrue(described.contains("[challenge: header:cf-mitigated]"), described)
+
+        val generic = ProtocolStatus.retry(RetryScope.CRAWL, "PrivacyException")
+        assertEquals("PrivacyException", ProtocolStatusTranslator.describeRetryReason(generic))
     }
 }

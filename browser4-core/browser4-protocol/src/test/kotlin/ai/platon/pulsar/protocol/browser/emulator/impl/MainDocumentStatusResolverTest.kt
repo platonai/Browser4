@@ -1,6 +1,7 @@
 package ai.platon.pulsar.protocol.browser.emulator.impl
 
 import ai.platon.pulsar.browser.privacy.BlockedChallengeException
+import ai.platon.pulsar.browser.privacy.BlockedResponseArgs
 import ai.platon.pulsar.browser.privacy.RateLimitedException
 import ai.platon.pulsar.chrome.network.MainDocumentResponse
 import ai.platon.pulsar.persist.ProtocolStatus
@@ -188,6 +189,8 @@ class MainDocumentStatusResolverTest {
         assertTrue(resolved.isRetry(RetryScope.PRIVACY))
         assertTrue(resolved.isRetry(RetryScope.PRIVACY, BlockedChallengeException::class.java))
         assertEquals("403", resolved.getArgOrElse(ProtocolStatus.ARG_HTTP_CODE, ""))
+        assertEquals("challenge", resolved.getArgOrElse(BlockedResponseArgs.KIND, ""))
+        assertTrue(resolved.getArgOrElse(BlockedResponseArgs.RULE, "").isNotBlank())
     }
 
     @Test
@@ -270,6 +273,9 @@ class MainDocumentStatusResolverTest {
         assertTrue(resolved.isRetry(RetryScope.PRIVACY, RateLimitedException::class.java))
         assertEquals("429", resolved.getArgOrElse(ProtocolStatus.ARG_HTTP_CODE, ""))
         assertEquals("120000", resolved.getArgOrElse(ARG_RETRY_AFTER, ""))
+        assertEquals("rate_limited", resolved.getArgOrElse(BlockedResponseArgs.KIND, ""))
+        assertEquals("http-429", resolved.getArgOrElse(BlockedResponseArgs.RULE, ""))
+        assertTrue(resolved.getArgOrElse(BlockedResponseArgs.MESSAGE, "").contains("HTTP 429"))
     }
 
     @Test

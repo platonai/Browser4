@@ -28,6 +28,7 @@ import ai.platon.pulsar.skeleton.context.support.AbstractPulsarContext
 import ai.platon.pulsar.skeleton.session.PulsarSession
 import ai.platon.pulsar.skeleton.workflow.common.url.CompletableHyperlink
 import ai.platon.pulsar.skeleton.workflow.common.url.ListenableUrl
+import ai.platon.pulsar.skeleton.workflow.protocol.http.ProtocolStatusTranslator
 import com.codahale.metrics.Gauge
 import kotlinx.coroutines.*
 import org.apache.commons.lang3.RandomStringUtils
@@ -982,7 +983,13 @@ open class StreamingTaskRunner(
             // this guard never tripped and tasks like PrivacyException-driven
             // crawl retries ran unbounded.
             globalState.globalMetrics.gone.mark()
-            page.protocolStatus = ProtocolStatus.failed(ProtocolStatusCodes.SC_REQUEST_TIMEOUT)
+            // Preserve the last retry cause (blocked challenge / rate limit / ...) in
+            // the terminal status so consumers can tell anti-bot or throttling apart
+            // from a plain timeout.
+            page.protocolStatus = ProtocolStatusTranslator.translateExhaustedRetry(
+                page.protocolStatus,
+                nextRetryNumber,
+            )
             if (taskLogger.isInfoEnabled) {
                 val message = PageLoadStatusFormatter(page, prefix = "Gone")
                 taskLogger.info("{}, retry budget exhausted ({}), no more retries", message, nextRetryNumber)

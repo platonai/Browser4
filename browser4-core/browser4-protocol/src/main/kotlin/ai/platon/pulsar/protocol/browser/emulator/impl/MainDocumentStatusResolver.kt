@@ -1,6 +1,7 @@
 package ai.platon.pulsar.protocol.browser.emulator.impl
 
 import ai.platon.pulsar.browser.privacy.BlockedChallengeException
+import ai.platon.pulsar.browser.privacy.BlockedResponseArgs
 import ai.platon.pulsar.browser.privacy.RateLimitedException
 import ai.platon.pulsar.chrome.network.MainDocumentResponse
 import ai.platon.pulsar.persist.ProtocolStatus
@@ -15,7 +16,7 @@ import ai.platon.pulsar.protocol.browser.emulator.util.BlockedResponsePolicy
 import ai.platon.pulsar.skeleton.workflow.protocol.http.ProtocolStatusTranslator
 
 /** Arg key carrying the parsed Retry-After delay in milliseconds for a rate-limited retry. */
-internal const val ARG_RETRY_AFTER = "retryAfter"
+internal const val ARG_RETRY_AFTER = BlockedResponseArgs.RETRY_AFTER
 
 /**
  * Resolve the final [ProtocolStatus] of a fetch from the Browser4 main-document
@@ -166,6 +167,7 @@ private fun rateLimitedRetry(classification: BlockedClassification, url: String)
     val status = ProtocolStatus.retry(RetryScope.PRIVACY, exception)
     status.args[ARG_HTTP_CODE] = classification.httpCode.toString()
     classification.retryAfterMillis?.let { status.args[ARG_RETRY_AFTER] = it.toString() }
+    copyBlockedArgs(status, classification)
     return status
 }
 
@@ -177,7 +179,14 @@ private fun challengeRetry(classification: BlockedClassification, url: String): 
     )
     val status = ProtocolStatus.retry(RetryScope.PRIVACY, exception)
     status.args[ARG_HTTP_CODE] = classification.httpCode.toString()
+    copyBlockedArgs(status, classification)
     return status
+}
+
+private fun copyBlockedArgs(status: ProtocolStatus, classification: BlockedClassification) {
+    status.args[BlockedResponseArgs.KIND] = classification.kind.name.lowercase()
+    status.args[BlockedResponseArgs.RULE] = classification.rule
+    status.args[BlockedResponseArgs.MESSAGE] = classification.message
 }
 
 private fun failedHttp(

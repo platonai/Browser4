@@ -1,6 +1,18 @@
 package ai.platon.pulsar.browser.privacy
 
 /**
+ * Extra [ai.platon.pulsar.persist.ProtocolStatus] arg keys carrying the blocked-response
+ * classification across retry attempts, so a terminal retry-exhaustion status can
+ * still tell consumers what happened (`httpCode`, `retryAfter`, matched rule, ...).
+ */
+object BlockedResponseArgs {
+    const val KIND = "blockedKind"
+    const val RULE = "blockedRule"
+    const val MESSAGE = "blockedMessage"
+    const val RETRY_AFTER = "retryAfter"
+}
+
+/**
  * Base type for retry reasons caused by the remote site refusing or throttling
  * the main document (HTTP 403 anti-bot/challenge, HTTP 429 rate limiting).
  *
