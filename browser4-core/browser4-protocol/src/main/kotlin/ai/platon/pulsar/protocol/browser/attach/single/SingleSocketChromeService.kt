@@ -301,3 +301,23 @@ internal class SingleSocketChromeService(
         }
     }
 }
+
+/**
+ * Open a [ChromeService] that drives a browser-level CDP WebSocket end to end over one socket,
+ * with flattened `Target.attachToTarget` sessions for the tabs.
+ *
+ * Engine compat layers use this generic seam to supply a transport wrapper (for example a CDP
+ * payload patch) while keeping the single-socket multi-tab behavior. When [transportFactory] is
+ * omitted the JDK WebSocket transport is used.
+ */
+fun openSingleSocketChromeService(
+    host: String,
+    port: Int,
+    browserWebSocketUrl: String,
+    transportFactory: SingleSocketTransportFactory? = null,
+): ChromeService =
+    if (transportFactory == null) {
+        SingleSocketChromeService(host, port, browserWebSocketUrl)
+    } else {
+        SingleSocketChromeService(host, port, browserWebSocketUrl, transportFactory)
+    }

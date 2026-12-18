@@ -25,9 +25,9 @@ Use **swarm** when you need parallel execution across multiple browser contexts 
 **Engine choice:** `lightpanda` and `moli` are Browser4's lightweight collection engines, intended
 for large-scale `crawl` / `swarm` data acquisition. No Chromium/V8 footprint, single-binary
 deployment and fast startup buy more pages per host and a lower cost per page; keep Chrome for
-compatibility checks or interactive work. For `moli`, scale out with one process per worker rather
-than more tabs on one process — see the concurrency note below. `lightpanda` declares no
-`maxConcurrentPages` ceiling.
+compatibility checks or interactive work. `moli` serves one page per **process**, and every swarm
+context is its own process, so parallelize it with contexts (`--max-browser-contexts`), not with
+extra tabs on one context. `lightpanda` declares no page ceiling at all.
 
 ## How It Works
 
@@ -80,20 +80,30 @@ browser4-cli swarm create [--profile-mode SEQUENTIAL|TEMPORARY] [--max-open-tabs
 > `-Dbrowser.channel=moli`. An **unknown** channel is refused with the supported alias list;
 > the server's `browser.channel` only decides the engine for pages that name none.
 >
-> Concurrency is clamped automatically: an engine that declares a `maxConcurrentPages` ceiling
-> (moli: 1) caps the session's `--max-open-tabs` / `--max-browser-contexts`, and the backend
-> logs a WARN naming the reduction (`maxOpenTabs 6 -> 1`). Pages on that engine are also
-> **serialized at the fetcher**, so a multi-page batch cannot land two pages on a single-tab
-> engine: a 2-page batch runs back-to-back (~30 s + ~30 s), not in parallel. This is not a
-> Browser4 misjudgement: Moli's team confirmed in issue #664 that one process handles one
-> active page, and that real parallelism requires one process per worker. The clamp plus the
-> fetcher gate already prevent the empty-200 pages seen in the original report. `swarm create`
-> prints the **effective** values it actually got — `contexts=1, max-tabs=1` for a 6×2 request
-> on moli — and adds an `Effective concurrency: …` line explaining the clamp (`--json` carries
+> Concurrency is clamped automatically, and the clamp names the ceiling it applied. Two kinds
+> exist:
+>
+> - **Per process** (`maxConcurrentPagesPerContext`, moli: 1). Every browser context is a separate
+>   browser process, so only `--max-open-tabs` is lowered and the requested contexts are kept:
+>   `--max-open-tabs 8 --max-browser-contexts 4` on moli runs **4 contexts × 1 tab = 4 pages in
+>   flight**, the same swarm shape Chrome gets. The backend logs a WARN and `swarm create` prints
+>   an `Effective concurrency: …` line saying the engine allows one concurrent page load per
+>   browser process.
+> - **Per engine** (`maxConcurrentPages`, no first-party engine declares one today). Both
+>   `--max-open-tabs` and `--max-browser-contexts` are lowered so `tabs × contexts` stays within
+>   the ceiling.
+>
+> Pages on a gated engine are also **limited at the fetcher**, so a batch cannot land two pages on
+> one single-tab process: with 4 contexts a 4-page batch runs in parallel, a 5th page waits.
+> This is not a Browser4 misjudgement: Moli's team confirmed in issue #664 that one process
+> handles one active page, and that real parallelism requires one process per worker — which is
+> exactly what one context per process gives you. `swarm create` prints the **effective** values it
+> actually got (`contexts=4, max-tabs=1` for an 8×4 request on moli) and adds an
+> `Effective concurrency: …` line explaining the clamp (`--json` carries
 > `effective_max_open_tabs` / `effective_max_browser_contexts`). Plan batch timeouts for the
 > effective limit, not the requested one. The line names an engine cap only when the engine
-> actually declares one (`maxConcurrentPages`); a difference with no declared cap is reported as
-> a lowered request instead of an invented limit.
+> actually declares one; a difference with no declared cap is reported as a lowered request
+> instead of an invented limit.
 
 > **Create honours the requested shape.** `swarm create` rebuilds the live `SWARM` session when
 > the request names a different shape (`--channel`, `--max-open-tabs`, `--max-browser-contexts`)

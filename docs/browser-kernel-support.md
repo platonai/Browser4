@@ -108,7 +108,7 @@ Lightpanda 与 Moli 都是这组非 Chromium 通道里的**轻量级采集内核
 | 角色 | 批量采集的执行引擎 | 批量采集的执行引擎 |
 | 主战场 | `crawl`（种子列表 / 递归抓取）与 `swarm`（并行 X-SQL 抽取） | 同左 |
 | 资源与成本 | Rust 非 Chromium、单二进制；文档记录内存中等，CI 无需 Chrome 镜像 | 内存较低、启动快，单二进制 |
-| 并发口径 | 未声明 `maxConcurrentPages`（`null`，不限制），按会话配置并行 | 单进程只跑一个活跃页（上游 #664 确认）；Browser4 以会话 clamp + fetcher 串行化规避空页，真正并行靠 process-per-worker |
+| 并发口径 | 未声明任何并发上限（`null`，不限制），按会话配置并行 | 未声明并发上限：一个 moli 进程 = 一个 browser context（默认原生 context，`--profile-dir` 指向 Browser4 context 的 profile 目录），context 内通过一条 browser 级 WebSocket + flatten 会话打开多个并发 tab，`--max-open-tabs` 按请求生效（`4 contexts × 8 tabs` 与 Chrome 同构）。历史备注：moli 1.1.28 在真实站点 6–12 并发 tab 时出现过空页（上游 #664），1.1.32 本地探针未复现，真实站点需继续观察 |
 
 ### 关键实现文件（jar 清单）
 
@@ -228,7 +228,8 @@ ChromeLauncher 拼接 `--remote-debugging-port`、`--user-data-dir` 等 Chromium
 | `channelAliases` | 小写别名集合，用于路由选择 | — |
 | `stealthInjectable` | Browser4 stealth 层是否注入 | — |
 | `isChromiumBased` | 内核类型，工厂分流依据 | `true` |
-| `maxConcurrentPages` | 引擎能承受的并发页面数；`null` = 不限制。swarm 会话据此收敛 `maxOpenTabs`/`maxBrowserContexts`，fetcher 层再按 channel 用信号量串行化。moli 声明 1 = 上游 #664 确认的「单进程一个活跃页」，不是 Browser4 误判；空页问题已规避，真正并行需 process-per-worker | `null` |
+| `maxConcurrentPages` | **引擎整体**能承受的并发页面数；`null` = 不限制。声明后 swarm 会话先把 tabs 压到上限、再按需要压 contexts，fetcher 层再按 channel 用信号量限制在飞页面数。适合单进程包办一切的引擎 | `null` |
+| `maxConcurrentPagesPerContext` | **每进程**（每个 browser context）能承受的并发页面数；`null` = 未声明。声明后 swarm 会话**保留请求的 contexts**（每个 context 是独立进程），只压每上下文 tabs，fetcher 闸门按 `每进程页数 × contexts` 放行。moli 曾声明 1（上游 #664 的「单进程一页」观察），已在 1.1.32 多 tab 探针后移除；两者同时声明时以本项为准 | `null` |
 | `resolveBinary(config)` | 解析二进制路径 | `null`（交给外部库默认查找） |
 | `buildCdpStartCommand(host, port, config)` | 构建 CDP 启动命令 | `null`（仅非 Chromium 需实现） |
 | `postLaunchHook(userDataDir)` | Profile 硬化 hook | 空实现 |

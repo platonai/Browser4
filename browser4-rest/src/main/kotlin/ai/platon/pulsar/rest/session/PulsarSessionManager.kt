@@ -256,8 +256,14 @@ class PulsarSessionManager(
         val concurrencyChannel = requestedChannel ?: serverChannel
 
         // Clamp BEFORE parsing so the settings the swarm session is built with already carry the
-        // limit, instead of letting the pool thrash and return empty pages (#664 / I4).
-        clampSwarmConcurrency(normalizedCapabilities, engineMaxConcurrentPages(concurrencyChannel))?.let { note ->
+        // limit, instead of letting the pool thrash and return empty pages (#664 / I4). The
+        // per-process ceiling keeps the requested contexts (each context is its own browser
+        // process), so moli runs the same swarm shape as Chrome instead of a 1x1 pool.
+        clampSwarmConcurrency(
+            normalizedCapabilities,
+            engineMaxConcurrentPages(concurrencyChannel),
+            engineMaxConcurrentPagesPerContext(concurrencyChannel),
+        )?.let { note ->
             logger.warn("Swarm session {} on '{}': {}", sessionId, concurrencyChannel ?: "chrome", note)
         }
 
@@ -1942,13 +1948,26 @@ class PulsarSessionManager(
         }.getOrNull()
 
         /**
+         * The per-process page-load ceiling the pool engine declares
+         * ([BrowserBinaryResolver.maxConcurrentPagesPerContext]), or `null` when it declares none
+         * (or the channel cannot be resolved).
+         */
+        fun engineMaxConcurrentPagesPerContext(channel: String?): Int? = runCatching {
+            BrowserBinaryResolverRegistry.select(channel).maxConcurrentPagesPerContext
+        }.getOrNull()
+
+        /**
          * Clamp a swarm session's concurrency to the pool engine's page-load ceiling.
          *
-         * `maxOpenTabs × maxBrowserContexts` is the number of pages the pool would load at once.
-         * An engine that declares [maxConcurrentPages] gets `tabs ≤ cap` and
-         * `contexts ≤ max(1, cap / tabs)`, so the product never exceeds the ceiling: moli
-         * declaring 1 means one context with one tab, instead of the 6×2 that produced empty
-         * pages and a retry storm (issue #664 / I4).
+         * Two ceilings are understood, and an engine declares at most one:
+         *
+         * - [BrowserBinaryResolver.maxConcurrentPagesPerContext] — one browser **process**. Every
+         *   context is its own process, so only `maxOpenTabs` is clamped and the requested
+         *   contexts are kept: moli declaring 1 turns `4 contexts × 8 tabs` into
+         *   `4 contexts × 1 tab` (4 pages in flight), the same shape Chrome gets instead of the
+         *   former `1 × 1` that serialized the whole swarm.
+         * - [maxConcurrentPages] — the engine as a whole: `tabs ≤ cap` and
+         *   `contexts ≤ max(1, cap / tabs)`, so the product never exceeds the ceiling.
          *
          * Capabilities without either key are treated as the CLI's documented defaults
          * (8 tabs, 2 contexts), because that is what a bare `swarm create` ends up using.
@@ -1958,29 +1977,45 @@ class PulsarSessionManager(
          * reader sees the clamped value.
          *
          * @return the note to log when something was lowered, or `null` when nothing changed.
-         * Pure: [maxConcurrentPages] is already resolved by the caller, so no resolver or
-         * browser is needed to test the arithmetic.
+         * Pure: the ceilings are already resolved by the caller, so no resolver or browser is
+         * needed to test the arithmetic.
          */
         fun clampSwarmConcurrency(
             capabilities: MutableMap<String, String?>,
             maxConcurrentPages: Int?,
+            maxConcurrentPagesPerContext: Int? = null,
         ): String? {
-            val cap = maxConcurrentPages?.takeIf { it > 0 } ?: return null
+            val perContext = maxConcurrentPagesPerContext?.takeIf { it > 0 }
+            val cap = maxConcurrentPages?.takeIf { it > 0 }
+            if (perContext == null && cap == null) return null
+
             val requestedTabs = capabilities[MAX_OPEN_TABS_CAPABILITY]?.trim()?.toIntOrNull()?.takeIf { it > 0 }
             val requestedContexts = (capabilities[MAX_BROWSERS_CAPABILITY]
                 ?: capabilities[MAX_BROWSER_CONTEXTS_CAPABILITY])
                 ?.trim()?.toIntOrNull()?.takeIf { it > 0 }
 
-            val tabs = minOf(requestedTabs ?: DEFAULT_SWARM_MAX_OPEN_TABS, cap)
-            val contexts = minOf(requestedContexts ?: DEFAULT_SWARM_MAX_BROWSER_CONTEXTS, maxOf(1, cap / tabs))
+            val tabs = minOf(requestedTabs ?: DEFAULT_SWARM_MAX_OPEN_TABS, perContext ?: cap!!)
+            val contexts = if (perContext != null) {
+                // A context is a separate browser process, so the per-process ceiling does not
+                // limit how many of them a swarm session may run.
+                requestedContexts ?: DEFAULT_SWARM_MAX_BROWSER_CONTEXTS
+            } else {
+                minOf(requestedContexts ?: DEFAULT_SWARM_MAX_BROWSER_CONTEXTS, maxOf(1, cap!! / tabs))
+            }
             if (tabs == requestedTabs && contexts == requestedContexts) return null
 
             capabilities[MAX_OPEN_TABS_CAPABILITY] = tabs.toString()
             capabilities[MAX_BROWSERS_CAPABILITY] = contexts.toString()
             capabilities[MAX_BROWSER_CONTEXTS_CAPABILITY] = contexts.toString()
-            return "engine caps concurrent page loads at $cap: maxOpenTabs " +
-                "${requestedTabs ?: "(default)"} -> $tabs, maxBrowserContexts " +
-                "${requestedContexts ?: "(default)"} -> $contexts"
+            return if (perContext != null) {
+                "engine caps each browser process at $perContext concurrent page load(s): maxOpenTabs " +
+                    "${requestedTabs ?: "(default)"} -> $tabs; maxBrowserContexts kept at " +
+                    "${requestedContexts ?: "(default)"} ($contexts), each context is a separate process"
+            } else {
+                "engine caps concurrent page loads at $cap: maxOpenTabs " +
+                    "${requestedTabs ?: "(default)"} -> $tabs, maxBrowserContexts " +
+                    "${requestedContexts ?: "(default)"} -> $contexts"
+            }
         }
 
         /**

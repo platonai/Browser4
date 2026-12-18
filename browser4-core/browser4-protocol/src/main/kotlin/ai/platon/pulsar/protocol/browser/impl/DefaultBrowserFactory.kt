@@ -150,7 +150,7 @@ class DefaultBrowserFactory(
         val host = config.get("browser.cdp.host")?.trim()?.takeIf { it.isNotEmpty() } ?: "127.0.0.1"
 
         // 2. 让 resolver 构建启动命令
-        val command = resolver.buildCdpStartCommand(host, port, config)
+        val command = resolver.buildCdpStartCommand(host, port, config, browserId.userDataDir)
             ?: throw BrowserLaunchException(
                 "Resolver '${resolver.id}' 声明 isChromiumBased=false 但 buildCdpStartCommand 返回 null"
             )

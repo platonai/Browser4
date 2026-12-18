@@ -861,9 +861,15 @@ class MCPToolController(
             payload["reused"] = existingSwarmSession === session
             // The ceiling the engine actually declares, or null when it declares none (Chrome):
             // the CLI must not attribute a shape difference to an engine cap that does not
-            // exist.
+            // exist. A per-process ceiling (moli: 1 page per browser process) leaves the
+            // contexts intact and only lowers the tabs, so it is reported separately.
             payload["engineMaxConcurrentPages"] =
                 PulsarSessionManager.engineMaxConcurrentPages(session.capabilities?.get(CHANNEL_CAPABILITY))
+            val perContextCap = PulsarSessionManager
+                .engineMaxConcurrentPagesPerContext(session.capabilities?.get(CHANNEL_CAPABILITY))
+            if (perContextCap != null) {
+                payload["engineMaxConcurrentPagesPerContext"] = perContextCap
+            }
         }
         return ResponseEntity.ok(
             textResponse(pulsarObjectMapper().writeValueAsString(payload))

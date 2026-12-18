@@ -11,13 +11,18 @@
 .DESCRIPTION
     Implements docs-dev/copilot/swarm-throughput-comparison-plan-2026-12-17.md.
 
-    Topology:
-      chrome  swarm create --max-browser-contexts 4 --max-open-tabs 8 --channel chrome
-              5 waves x 32 seeds submitted per wave with `swarm submit --wait`
-      moli    32 concurrent `crawl` processes, 5 pages each
-              (swarm cannot express 32 moli processes: the swarm session is a single
-              global session and MoliBinaryResolver declares maxConcurrentPages = 1,
-              so any request is clamped to 1 x 1)
+    Topology (the product path, identical for both engines):
+      swarm create --channel <chrome|moli> --max-browser-contexts 4 --max-open-tabs 8
+      then one `swarm submit --seed-file <wave> --load-options ... --wait` per wave.
+      Both arms request the same shape and submit the same seeds through the same
+      commands; an engine that declares a lower page ceiling clamps the *effective*
+      shape (moli: one page per browser process, so the contexts are kept and only
+      the tabs are lowered), and the report records requested vs effective next to
+      the throughput so the two are never confused.
+
+      `-ChromeTopology cdp-tabs` / `-MoliTopology parallel-tabs|processes` are
+      diagnostic topologies that bypass the product path; they are kept for
+      isolating engine capacity from product behaviour.
 
     Every page is opened, scrolled once (-scrollCount 1) and its HTML is persisted
     by the default storeContent behaviour. Page counts are verified by measuring the
@@ -85,7 +90,8 @@ param(
     [int] $ChromeWarmupPages = 8,
     [string] $ChromePath = '',
     [ValidateSet('swarm', 'cdp-tabs')] [string] $ChromeTopology = 'swarm',
-    [ValidateSet('processes', 'parallel-tabs')] [string] $MoliTopology = 'processes',
+    [ValidateSet('swarm', 'processes', 'parallel-tabs')] [string] $MoliTopology = 'swarm',
+    [switch] $StrictShape,
     [int] $MoliBrowsers = 4,
     [int] $MoliTabsPerBrowser = 8,
     [string] $Seeds = '',
@@ -93,6 +99,7 @@ param(
     [string] $Out = '',
     [string] $DataDir = '',
     [string] $CliPath = '',
+    [string] $Server = '',
     [int] $WaitTimeoutSeconds = 1800,
     [int] $PageTimeoutSeconds = 120,
     [string] $LoadOptions = '-scrollCount 1 -waitAfterLoad 2s',
@@ -148,7 +155,8 @@ function Invoke-Cli {
         [string[]] $CliArgs,
         [int] $TimeoutSeconds = 600
     )
-    $output = & pwsh -NoProfile -File $script:CliPath @CliArgs 2>&1
+    $full = if ([string]::IsNullOrWhiteSpace($Server)) { $CliArgs } else { @('--server', $Server) + $CliArgs }
+    $output = & pwsh -NoProfile -File $script:CliPath @full 2>&1
     return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = ($output | Out-String) }
 }
 
@@ -270,8 +278,25 @@ Refusing to run the moli arm against a Chrome backend (that would measure Chrome
     }
 }
 
-function Invoke-ChromeArm([string[]] $WaveFiles, [string] $OutDir) {
-    Write-Banner "Chrome arm: swarm $ChromeContexts contexts x $ChromeTabs tabs"
+function Get-BatchCounts([string] $ListOutput) {
+    # `swarm list --batch` summarises as "Status: 32 total, 32 completed" for a clean batch and
+    # "Status: 32 total, 13 failed, 8 processing, 11 queued" while some tasks are still live.
+    if ($ListOutput -match 'Status:\s*(\d+)\s+total,\s*(.+)') {
+        $total = [int]$matches[1]
+        $rest = $matches[2]
+        $completed = if ($rest -match '(\d+)\s+completed') { [int]$matches[1] } else { 0 }
+        $failed = if ($rest -match '(\d+)\s+failed') { [int]$matches[1] } else { 0 }
+        $pending = 0
+        foreach ($m in [regex]::Matches($rest, '(\d+)\s+(?:processing|queued|pending)')) {
+            $pending += [int]$m.Groups[1].Value
+        }
+        return [pscustomobject]@{ Total = $total; Completed = $completed; Failed = $failed; Pending = $pending }
+    }
+    return [pscustomobject]@{ Total = $null; Completed = $null; Failed = $null; Pending = $null }
+}
+
+function Invoke-SwarmArm([string] $Channel, [string[]] $WaveFiles, [string] $OutDir) {
+    Write-Banner "$Channel arm: product swarm, requesting $ChromeContexts contexts x $ChromeTabs tabs"
     # ensureSwarmSession reuses an existing session, so a session left over from an earlier
     # run keeps its old contexts/tabs — and a session whose browsers were reaped stays wedged
     # with queued tasks. Close first, then create, so the requested shape is what we measure.
@@ -279,19 +304,34 @@ function Invoke-ChromeArm([string[]] $WaveFiles, [string] $OutDir) {
     if ($closed.ExitCode -eq 0) { Write-Host '  closed the previous swarm session' }
     $create = Invoke-Cli -CliArgs @(
         'swarm', 'create',
-        '--channel', 'chrome',
+        '--channel', $Channel,
         '--max-browser-contexts', "$ChromeContexts",
         '--max-open-tabs', "$ChromeTabs",
         '--clear-stale'
     )
-    if ($create.ExitCode -ne 0) { throw "swarm create failed (exit $($create.ExitCode)).`n$($create.Output)" }
+    if ($create.ExitCode -ne 0) { throw "swarm create ($Channel) failed (exit $($create.ExitCode)).`n$($create.Output)" }
     Write-Host $create.Output
+    $create.Output | Set-Content -Path (Join-Path $OutDir "$Channel-create.txt") -Encoding UTF8
+
+    $effectiveContexts = $ChromeContexts
+    $effectiveTabs = $ChromeTabs
+    $shapeReported = $false
     if ($create.Output -match 'contexts=(\d+),\s*max-tabs=(\d+)') {
         $effectiveContexts = [int]$matches[1]
         $effectiveTabs = [int]$matches[2]
-        if ($effectiveContexts -ne $ChromeContexts -or $effectiveTabs -ne $ChromeTabs) {
-            throw "swarm session came up as $effectiveContexts contexts x $effectiveTabs tabs, not the requested $ChromeContexts x $ChromeTabs. Refusing to measure a different topology."
+        $shapeReported = $true
+    }
+    $inFlight = $effectiveContexts * $effectiveTabs
+    if ($shapeReported -and ($effectiveContexts -ne $ChromeContexts -or $effectiveTabs -ne $ChromeTabs)) {
+        $note = "swarm session ($Channel) came up as $effectiveContexts contexts x $effectiveTabs tabs, not the requested $ChromeContexts x $ChromeTabs."
+        if ($StrictShape -or $Channel -eq 'chrome') {
+            throw "$note Refusing to measure a different topology."
         }
+        # The engine declares its own page ceiling (moli: 1 page per browser process) and the
+        # backend clamps to it. The request stays identical across arms; only the effective
+        # shape differs, and the report states both so the result is never read as a
+        # like-for-like pool.
+        Write-Host "  NOTE: $note The engine declares a lower ceiling; measuring the effective shape."
     }
 
     $waveResults = New-Object System.Collections.Generic.List[object]
@@ -301,12 +341,12 @@ function Invoke-ChromeArm([string[]] $WaveFiles, [string] $OutDir) {
         # discarded warm-up batch that cost lands in the first measured wave.
         $warmSeeds = @(Get-Content $WaveFiles[0] | Where-Object { $_ } | Select-Object -First $ChromeWarmupPages)
         if ($warmSeeds.Count -gt 0) {
-            $warmFile = Join-Path $OutDir 'chrome-warmup.txt'
+            $warmFile = Join-Path $OutDir "$Channel-warmup.txt"
             $warmSeeds | Set-Content -Path $warmFile -Encoding UTF8
-            Write-Banner "Chrome warm-up batch ($($warmSeeds.Count) pages, discarded)"
+            Write-Banner "$Channel warm-up batch ($($warmSeeds.Count) pages, discarded)"
             $warm = Invoke-Cli -CliArgs @(
                 'swarm', 'submit', '--seed-file', $warmFile, '--load-options', $LoadOptions,
-                '--batch-id', 'tf-chrome-warmup', '--refresh', '--wait', '--wait-timeout', "$WaitTimeoutSeconds"
+                '--batch-id', "tf-$Channel-warmup", '--refresh', '--wait', '--wait-timeout', "$WaitTimeoutSeconds"
             )
             Write-Host ("  warm-up exit {0}" -f $warm.ExitCode)
         }
@@ -314,8 +354,8 @@ function Invoke-ChromeArm([string[]] $WaveFiles, [string] $OutDir) {
     }
     foreach ($file in $WaveFiles) {
         $name = [System.IO.Path]::GetFileNameWithoutExtension($file)
-        $batchId = "tf-chrome-$name-" + (Get-Date -Format 'HHmmss')
-        Write-Banner "Chrome wave $name ($batchId)"
+        $batchId = "tf-$Channel-$name-" + (Get-Date -Format 'HHmmss')
+        Write-Banner "$Channel wave $name ($batchId)"
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
         $submit = Invoke-Cli -CliArgs @(
             'swarm', 'submit',
@@ -328,19 +368,39 @@ function Invoke-ChromeArm([string[]] $WaveFiles, [string] $OutDir) {
         )
         $sw.Stop()
         $list = Invoke-Cli -CliArgs @('swarm', 'list', '--batch', $batchId)
-        $listPath = Join-Path $OutDir ("chrome-$name-list.txt")
+        $listPath = Join-Path $OutDir ("$Channel-$name-list.txt")
         $list.Output | Set-Content -Path $listPath -Encoding UTF8
-        $submit.Output | Set-Content -Path (Join-Path $OutDir ("chrome-$name-submit.txt")) -Encoding UTF8
-        Write-Host ("  submit exit {0}, wall clock {1:N1} s" -f $submit.ExitCode, $sw.Elapsed.TotalSeconds)
+        $submit.Output | Set-Content -Path (Join-Path $OutDir ("$Channel-$name-submit.txt")) -Encoding UTF8
+        $counts = Get-BatchCounts -ListOutput $list.Output
+        $pages = @(Get-Content $file | Where-Object { $_ }).Count
+        Write-Host ("  submit exit {0}, wall clock {1:N1} s, completed {2} failed {3} pending {4}" -f `
+                $submit.ExitCode, $sw.Elapsed.TotalSeconds, $counts.Completed, $counts.Failed, $counts.Pending)
         $waveResults.Add([ordered]@{
-                arm = 'chrome'; wave = $name; batchId = $batchId
+                arm = $Channel; wave = $name; batchId = $batchId; pages = $pages
                 submitExitCode = $submit.ExitCode
+                completed = $counts.Completed; failed = $counts.Failed; pending = $counts.Pending
                 wallClockSeconds = [math]::Round($sw.Elapsed.TotalSeconds, 1)
                 listLog = $listPath
             })
     }
     $armWatch.Stop()
-    return [pscustomobject]@{ Waves = $waveResults.ToArray(); WallClockSeconds = [math]::Round($armWatch.Elapsed.TotalSeconds, 1) }
+
+    $completed = 0; $failed = 0; $pending = 0
+    foreach ($w in $waveResults) {
+        if ($null -ne $w.completed) { $completed += $w.completed }
+        if ($null -ne $w.failed) { $failed += $w.failed }
+        if ($null -ne $w.pending) { $pending += $w.pending }
+    }
+    return [pscustomobject]@{
+        Channel = $Channel
+        RequestedContexts = $ChromeContexts; RequestedTabs = $ChromeTabs
+        EffectiveContexts = $effectiveContexts; EffectiveTabs = $effectiveTabs
+        EffectiveInFlight = $inFlight
+        ShapesMatch = (-not $shapeReported) -or ($effectiveContexts -eq $ChromeContexts -and $effectiveTabs -eq $ChromeTabs)
+        Waves = $waveResults.ToArray()
+        Completed = $completed; Failed = $failed; Pending = $pending
+        WallClockSeconds = [math]::Round($armWatch.Elapsed.TotalSeconds, 1)
+    }
 }
 
 function Invoke-MoliArm([string[]] $Seeds, [string] $OutDir) {
@@ -358,17 +418,19 @@ function Invoke-MoliArm([string[]] $Seeds, [string] $OutDir) {
 
     $script:CliForWorkers = $script:CliPath
     $script:LoadOptionsForWorkers = $LoadOptions
+    $script:ServerForWorkers = $Server
     $armWatch = [System.Diagnostics.Stopwatch]::StartNew()
     $jobs = @()
     for ($worker = 0; $worker -lt $Concurrency; $worker++) {
         $urls = $chunks[$worker]
         $log = Join-Path $logDir ("worker-{0:D2}.log" -f $worker)
         $jobs += Start-Job -ScriptBlock {
-            param($Cli, $Urls, $LoadOptions, $Log)
+            param($Cli, $Urls, $LoadOptions, $Log, $Server)
+            $serverArgs = if ([string]::IsNullOrWhiteSpace($Server)) { @() } else { @('--server', $Server) }
             $results = @()
             foreach ($url in $Urls) {
                 $sw = [System.Diagnostics.Stopwatch]::StartNew()
-                $out = & pwsh -NoProfile -File $Cli crawl $url --args $LoadOptions 2>&1
+                $out = & pwsh -NoProfile -File $Cli @serverArgs crawl $url --args $LoadOptions 2>&1
                 $code = $LASTEXITCODE
                 $sw.Stop()
                 $line = "{0} exit={1} seconds={2:N1}" -f $url, $code, $sw.Elapsed.TotalSeconds
@@ -376,7 +438,7 @@ function Invoke-MoliArm([string[]] $Seeds, [string] $OutDir) {
                 $results += [pscustomobject]@{ url = $url; exitCode = $code; seconds = [math]::Round($sw.Elapsed.TotalSeconds, 1) }
             }
             return $results
-        } -ArgumentList $script:CliForWorkers, $urls, $script:LoadOptionsForWorkers, $log
+        } -ArgumentList $script:CliForWorkers, $urls, $script:LoadOptionsForWorkers, $log, $script:ServerForWorkers
     }
     $all = @()
     foreach ($job in $jobs) {
@@ -622,7 +684,7 @@ try {
     $freeMemMiB = if ($IsWindows -or $env:OS -eq 'Windows_NT') {
         [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1024)
     } else { $null }
-    $neededMiB = if ($MoliTopology -eq 'parallel-tabs') { 4096 } else { 10240 }
+    $neededMiB = if ($MoliTopology -eq 'processes') { 10240 } else { 4096 }
     if (-not $DryRun -and $null -ne $freeMemMiB -and $freeMemMiB -lt $neededMiB -and ($Arm -eq 'moli' -or $Arm -eq 'both')) {
         throw "Only $freeMemMiB MiB free; the moli '$MoliTopology' topology needs roughly $([math]::Round($neededMiB / 1024, 1)) GB. Free memory first."
     }
@@ -662,11 +724,15 @@ try {
         Write-Host "moli topology: $MoliTopology"
         if ($MoliTopology -eq 'parallel-tabs') {
             Write-Host "moli: $MoliBrowsers browsers x $MoliTabsPerBrowser parallel tabs = $($MoliBrowsers * $MoliTabsPerBrowser) in flight (HTML goes to $Out/html-moli)"
+        } elseif ($MoliTopology -eq 'swarm') {
+            Write-Host "moli: product swarm, same request as chrome ($ChromeContexts x $ChromeTabs); effective shape is whatever the engine declares"
+        } else {
+            Write-Host "moli: $Concurrency crawl processes"
         }
         if ($ChromeTopology -eq 'cdp-tabs') {
             Write-Host "chrome: $ChromeContexts browsers x $ChromeTabs parallel tabs = $($ChromeContexts * $ChromeTabs) in flight (HTML goes to $Out/html-chrome)"
         } else {
-            Write-Host "moli: $Concurrency crawl processes"
+            Write-Host "chrome: product swarm $ChromeContexts x $ChromeTabs"
         }
         Write-Host "warmup: $(if ($SkipWarmup) { 'skipped' } else { 'enabled' })"
         Write-Host 'No browser was started.'
@@ -701,12 +767,14 @@ try {
             $script:ChromeBinary = Resolve-ChromeBinary
             $report.chrome = Invoke-CdpTabsArm -Kind 'chrome' -Browsers $ChromeContexts -Tabs $ChromeTabs -WaveFiles $waveFiles -OutDir $Out
         } else {
-            $report.chrome = Invoke-ChromeArm -WaveFiles $waveFiles -OutDir $Out
+            $report.chrome = Invoke-SwarmArm -Channel 'chrome' -WaveFiles $waveFiles -OutDir $Out
         }
     }
     if ($Arm -eq 'moli' -or $Arm -eq 'both') {
         if ($MoliTopology -eq 'parallel-tabs') {
             $report.moli = Invoke-CdpTabsArm -Kind 'moli' -Browsers $MoliBrowsers -Tabs $MoliTabsPerBrowser -WaveFiles $waveFiles -OutDir $Out
+        } elseif ($MoliTopology -eq 'swarm') {
+            $report.moli = Invoke-SwarmArm -Channel 'moli' -WaveFiles $waveFiles -OutDir $Out
         } else {
             $report.moli = Invoke-MoliArm -Seeds $seedUrls -OutDir $Out
         }
@@ -732,26 +800,48 @@ try {
     $md.Add('')
     $md.Add("site: ``$Site`` | pages: $Pages | concurrency: $Concurrency | waves: $Waves")
     $md.Add('')
-    $md.Add('| Arm | Wall clock (s) | Pages | Pages/min |')
-    $md.Add('|---|---|---|---|')
+    $md.Add('| Arm | Effective shape | In flight | Wall clock (s) | Pages | Pages/min |')
+    $md.Add('|---|---|---|---|---|---|')
     if ($null -ne $report.chrome) {
         $secs = $report.chrome.WallClockSeconds
-        $md.Add("| chrome ($ChromeContexts x $ChromeTabs) | $secs | $Pages | $([math]::Round($Pages / ($secs / 60), 1)) |")
+        $shape = if ($ChromeTopology -eq 'cdp-tabs') { "$ChromeContexts browsers x $ChromeTabs tabs" } else { "$($report.chrome.EffectiveContexts) contexts x $($report.chrome.EffectiveTabs) tabs" }
+        $inFlight = if ($ChromeTopology -eq 'cdp-tabs') { $ChromeContexts * $ChromeTabs } else { $report.chrome.EffectiveInFlight }
+        $ok = if ($ChromeTopology -eq 'cdp-tabs') { $report.chrome.Success } else { $report.chrome.Completed }
+        $md.Add("| chrome (product swarm) | $shape | $inFlight | $secs | $ok / $Pages ok | $([math]::Round($ok / ($secs / 60), 1)) |")
     }
     if ($null -ne $report.moli) {
         $secs = $report.moli.WallClockSeconds
-        $topology = if ($MoliTopology -eq 'parallel-tabs') { "$MoliBrowsers x $MoliTabsPerBrowser tabs" } else { "$Concurrency procs" }
-        $md.Add("| moli ($topology) | $secs | $($report.moli.Success) ok / $($report.moli.Failed) failed | $([math]::Round($report.moli.Success / ($secs / 60), 1)) |")
+        if ($MoliTopology -eq 'swarm') {
+            $shape = "$($report.moli.EffectiveContexts) contexts x $($report.moli.EffectiveTabs) tabs (requested $ChromeContexts x $ChromeTabs)"
+            $inFlight = $report.moli.EffectiveInFlight
+            $ok = $report.moli.Completed
+            $md.Add("| moli (product swarm) | $shape | $inFlight | $secs | $ok / $Pages ok, $($report.moli.Failed) failed, $($report.moli.Pending) pending | $([math]::Round($ok / ($secs / 60), 1)) |")
+        } elseif ($MoliTopology -eq 'parallel-tabs') {
+            $shape = "$MoliBrowsers browsers x $MoliTabsPerBrowser tabs"
+            $md.Add("| moli (CDP tabs, not the product path) | $shape | $($MoliBrowsers * $MoliTabsPerBrowser) | $secs | $($report.moli.Success) / $Pages ok | $([math]::Round($report.moli.Success / ($secs / 60), 1)) |")
+        } else {
+            $shape = "$Concurrency crawl processes"
+            $md.Add("| moli (crawl processes) | $shape | $Concurrency | $secs | $($report.moli.Success) / $Pages ok | $([math]::Round($report.moli.Success / ($secs / 60), 1)) |")
+        }
+    }
+    foreach ($armName in @('chrome', 'moli')) {
+        # PowerShell variable names are case-insensitive, so this must NOT be `$arm`:
+        # that would rebind the `[ValidateSet]`-typed `$Arm` parameter and abort the report.
+        $armReport = $report[$armName]
+        if ($null -eq $armReport -or $null -eq $armReport.Waves) { continue }
+        $md.Add('')
+        $md.Add("$armName waves:")
+        $md.Add('')
+        $md.Add('| Wave | Pages | OK | Failed | Pending | Wall clock (s) |')
+        $md.Add('|---|---|---|---|---|---|')
+        foreach ($w in $armReport.Waves) {
+            $ok = if ($null -ne $w.completed) { $w.completed } else { $w.ok }
+            $bad = if ($null -ne $w.failed) { $w.failed } else { $w.failed }
+            $pend = if ($null -ne $w.pending) { $w.pending } else { '-' }
+            $md.Add("| $($w.wave) | $($w.pages) | $ok | $bad | $pend | $($w.wallClockSeconds) |")
+        }
     }
     if ($null -ne $report.moli -and $MoliTopology -eq 'parallel-tabs') {
-        $md.Add('')
-        $md.Add('moli waves:')
-        $md.Add('')
-        $md.Add('| Wave | Pages | OK | Failed | Wall clock (s) |')
-        $md.Add('|---|---|---|---|---|')
-        foreach ($w in $report.moli.Waves) {
-            $md.Add("| $($w.wave) | $($w.pages) | $($w.ok) | $($w.failed) | $($w.wallClockSeconds) |")
-        }
         $md.Add('')
         $md.Add("moli per-browser RSS (MiB): $($report.moli.RssMiB -join ', ')")
     }

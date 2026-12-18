@@ -3,9 +3,15 @@ package ai.platon.pulsar.protocol.browser.resolver
 import ai.platon.pulsar.api.Browser
 import ai.platon.pulsar.api.BrowserId
 import ai.platon.pulsar.api.model.BrowserSettings
+import ai.platon.pulsar.browser.compat.patch.moli.MoliCdpCommandPatch
+import ai.platon.pulsar.browser.compat.patch.moli.MoliCdpEventPatch
 import ai.platon.pulsar.browser.compat.patch.moli.MoliChromeService
+import ai.platon.pulsar.browser.compat.patch.moli.PayloadAdaptingTransport
 import ai.platon.pulsar.chrome.PulsarBrowser
 import ai.platon.pulsar.common.config.ImmutableConfig
+import ai.platon.pulsar.protocol.browser.attach.single.JdkWebSocketTransportFactory
+import ai.platon.pulsar.protocol.browser.attach.single.SingleSocketTransportFactory
+import ai.platon.pulsar.protocol.browser.attach.single.openSingleSocketChromeService
 import org.slf4j.LoggerFactory
 import java.nio.file.Files
 import java.nio.file.Path
@@ -60,21 +66,22 @@ class MoliBinaryResolver : BrowserBinaryResolver {
     override val isChromiumBased: Boolean = false
 
     /**
-     * Moli 的并发模型（上游 2026-12-08 在 issue #664 确认）：
-     * **一个 moli 进程只跑一个活跃页面**。1.1.28 实测中同一进程 6–12 个并发标签抓商品页
-     * 返回 `got 200 0`（空 body）并转入 `Retry(1601)` 风暴；单标签 37–40s 成功。
-     * Moli 团队确认该上限符合预期，需要并行时应给每个 worker 一个独立进程（process-per-worker），
-     * 而不是在同一个进程里多开标签——所以这不是 Browser4 的误判，也不是待修的产品缺陷。
+     * moli 的 browser context 模拟方式（moli 1.1.32 实测）：
      *
-     * Browser4 的两处规避：
-     * 1. `PulsarSessionManager.clampSwarmConcurrency` 在会话层收敛 `maxOpenTabs × maxBrowserContexts`；
-     * 2. `ChannelAwareBrowserFetcher` 按 channel 用 Semaphore 在 fetcher 层串行化，保证落到
-     *    单个 moli 进程的页面始终是一页一个（会话记账之外的共享任务循环也被覆盖）。
+     * moli 的一个 `moli serve` 进程自带一个默认 browser context（CDP `BID-default`），
+     * 用 `--profile-dir` 指定独立的存储分区；该 context 内可通过 `Target.createTarget`
+     * 打开多个 tab，tab 之间共享 cookie/localStorage、各自拥有独立的 sessionStorage 与
+     * JS 执行环境，并且可以并行加载（4 contexts × 8 tabs 在单进程中实测 32 个页面同时完成，
+     * 受 `--http-max-host-connections` 默认 6/主机 的正常连接池限制）。
      *
-     * 空页问题的另一个混淆变量是 CDP 事件缺字段（I2），已由 compat patch + base v4.11.36 修复；
-     * 但事件修复不等于并发上限解除，上游建议仍是单进程一页。
+     * 因此 Browser4 的每个 browser context（BrowserProfile）对应一个带独立 `--profile-dir`
+     * 的 moli 进程，context 内按 `--max-open-tabs` 打开多个 tab，与 Chrome 通道的
+     * “1 个 context = 1 个进程 + 多 tab”语义保持一致，不再声明每进程 1 页的引擎上限。
+     *
+     * 历史备注：moli 1.1.28 在真实网站并发 6–12 tab 时曾返回空页（issue #664），
+     * 该现象在 1.1.32 本地探针中未复现；真实站点仍需继续观察。
      */
-    override val maxConcurrentPages: Int? = 1
+    // 不再声明 maxConcurrentPagesPerContext：context 内允许按请求的 max-open-tabs 打开多个 tab。
 
     /**
      * 接管 CDP 连接：沿用标准 HTTP 发现链路（moli 提供 `json/list`、`json/version` 等端点），
@@ -88,10 +95,33 @@ class MoliBinaryResolver : BrowserBinaryResolver {
     override fun connectCdp(
         browserId: BrowserId, cdpHost: String, cdpPort: Int, settings: BrowserSettings
     ): Browser? {
-        // The standard service owns HTTP tab discovery; only the DevTools sessions need the
-        // engine-specific payload repair.
+        // The standard service owns HTTP discovery; the browser-level WebSocket is what moli
+        // expects clients to drive its multiple tabs from.
         val discovery = PulsarBrowser(cdpPort, settings)
         try {
+            val browserWebSocketUrl = discovery.chrome.version.webSocketDebuggerUrl?.takeIf { it.isNotBlank() }
+            if (browserWebSocketUrl != null) {
+                // moli 的正确多 tab 用法：一个进程（即一个 browser context）只建立一条 browser 级
+                // WebSocket，每个 tab 通过 Target.attachToTarget(flatten=true) 在同一个 socket 上
+                // 复用会话。这样 4 contexts × 8 tabs 只需 4 条 socket，而不是每 tab 两条连接。
+                val transportFactory = SingleSocketTransportFactory { uri ->
+                    PayloadAdaptingTransport(
+                        JdkWebSocketTransportFactory.create(uri),
+                        MoliCdpEventPatch::patch,
+                        MoliCdpCommandPatch::patch,
+                    )
+                }
+                val service = openSingleSocketChromeService(
+                    cdpHost, cdpPort, browserWebSocketUrl, transportFactory
+                )
+                logger.info(
+                    "Creating moli browser with single-socket flattened CDP and payload repair | {}:{}",
+                    cdpHost, cdpPort
+                )
+                return PulsarBrowser(browserId, service, settings, null)
+            }
+
+            // Fallback for endpoints without a browser-level socket: keep the legacy per-tab transport path.
             val service = MoliChromeService(discovery.chrome)
             logger.info("Creating moli browser with CDP event repair | {}:{}", cdpHost, cdpPort)
             return PulsarBrowser(browserId, service, settings, null)
@@ -121,19 +151,29 @@ class MoliBinaryResolver : BrowserBinaryResolver {
     /**
      * 构建 Moli CDP server 启动命令。
      *
-     * Moli serve 命令的常用参数（来自 Railway 部署模板和官方文档）：
+     * Moli serve 命令的常用参数（来自 moli serve --help）：
      * - `--layout`：启用真实 geometry、坐标输入和截图（默认建议开启）
      * - `--resource`：加载图片、字体、音视频、文本轨道资源（默认跳过，省带宽）
      * - `--block-private-networks`：阻止私有 IP 访问（生产环境建议开启）
      * - `--http-proxy`：HTTP 代理
      * - `--user-agent`：自定义 UA
-     * - `--host` / `--port`：CDP 监听地址（参数名待 moli serve --help 最终确认）
+     * - `--profile-dir`：把 browser context 的存储持久化到该目录（cookie/localStorage/IndexedDB 等）
+     * - `--host` / `--port`：CDP 监听地址
      *
      * 工厂会分配好 cdpHost/cdpPort 后调用本方法。如果参数名不对，用户可用配置
      * 驱动的 `engine.start-command` 完全覆盖。
      */
     override fun buildCdpStartCommand(
         cdpHost: String, cdpPort: Int, config: ImmutableConfig?
+    ): List<String> = buildCdpStartCommand(cdpHost, cdpPort, config, null)
+
+    /**
+     * 每个 Browser4 browser context 对应一个 moli serve 进程，进程的默认 browser context
+     * 通过 `--profile-dir` 绑定到该 context 的 profile 目录，实现与 Chrome 一致的隔离语义：
+     * 同一 context 内的多个 tab 共享存储，不同 context 的进程互相隔离。
+     */
+    override fun buildCdpStartCommand(
+        cdpHost: String, cdpPort: Int, config: ImmutableConfig?, profileDir: Path?
     ): List<String> {
         val binary = resolveBinary(config)
             ?: throw IllegalStateException(
@@ -151,6 +191,10 @@ class MoliBinaryResolver : BrowserBinaryResolver {
             // 默认开启 --layout，让 Browser4 的点击/截图/坐标输入能正常工作
             // （--layout 按需启用，不开的话只有 DOM 模式，截图空白）
             add("--layout")
+
+            profileDir?.let {
+                add("--profile-dir"); add(it.toAbsolutePath().toString())
+            }
 
             // 可选参数，均有合理默认值
             if (config?.getBoolean("moli.resource", false) == true) add("--resource")

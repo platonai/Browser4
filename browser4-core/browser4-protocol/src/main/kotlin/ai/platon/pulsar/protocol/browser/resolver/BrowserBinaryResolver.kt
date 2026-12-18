@@ -49,17 +49,33 @@ interface BrowserBinaryResolver {
     val isChromiumBased: Boolean get() = true
 
     /**
-     * How many page loads this engine can sustain **concurrently**, when the engine has a known
-     * ceiling; `null` means "no recommendation" and changes nothing.
+     * How many page loads this engine can sustain **concurrently in total**, when the ceiling is
+     * an engine-wide one; `null` means "no recommendation" and changes nothing.
      *
      * A swarm session that asks for more (`maxOpenTabs × maxBrowserContexts`) is clamped to this
-     * number instead of being allowed to thrash: moli 1.1.28 answers a heavy page with an empty
-     * 200 at 6–12 concurrent tabs and succeeds at 1 (see #664 / I4), so its resolver declares 1.
+     * number: tabs are lowered first, then contexts, so the product never exceeds the ceiling.
+     * Use it for engines whose single process owns everything; an engine that scales by process
+     * should declare [maxConcurrentPagesPerContext] instead, so its contexts are kept and only
+     * each process is throttled.
      *
      * Only engines with measured evidence should declare a value — a guessed cap silently
      * reduces throughput for everyone on that channel.
      */
     val maxConcurrentPages: Int? get() = null
+
+    /**
+     * How many page loads **one browser process** (one browser context) can sustain at once,
+     * when the limit is per process rather than per engine; `null` means "not declared".
+     *
+     * Every browser context is a separate browser process, so an engine that declares 1 here is
+     * not forced to a `1 × 1` swarm pool: the session keeps its contexts and only each context's
+     * tabs are clamped, e.g. `4 contexts × 8 tabs → 4 contexts × 1 tab = 4 pages in flight`.
+     * moli 1.1.28 is process-per-worker by design (one process serves one active page; same
+     * process with 6–12 concurrent tabs answers empty 200s — see #664 / I4), so it declares 1.
+     *
+     * Takes precedence over [maxConcurrentPages] when both are declared.
+     */
+    val maxConcurrentPagesPerContext: Int? get() = null
 
     /**
      * 解析可执行的浏览器二进制路径。
@@ -82,6 +98,23 @@ interface BrowserBinaryResolver {
     fun buildCdpStartCommand(
         cdpHost: String, cdpPort: Int, config: ImmutableConfig?
     ): List<String>? = null
+
+    /**
+     * 与 [buildCdpStartCommand] 相同，但额外提供 Browser4 为本次 browser context
+     * 分配的 profile 目录（`browserId.userDataDir`）。
+     *
+     * 支持“一个进程即一个 browser context，context 内多 tab”的引擎应覆盖本方法，
+     * 把 profile 目录传给引擎（例如 moli 的 `--profile-dir`），这样：
+     * - 每个 Browser4 browser context 都拥有独立的持久化存储分区（cookie/localStorage 等）；
+     * - context 内多个 tab 共享该分区，不同 context 相互隔离，与 Chrome 的 browser context 语义一致。
+     *
+     * 默认委托给三参数版本，现有 resolver 行为不变。
+     *
+     * @param profileDir 本 context 的 profile/user data 目录，可能为 null（未声明 profile 时）。
+     */
+    fun buildCdpStartCommand(
+        cdpHost: String, cdpPort: Int, config: ImmutableConfig?, profileDir: Path?
+    ): List<String>? = buildCdpStartCommand(cdpHost, cdpPort, config)
 
     /**
      * 连接到本 resolver 刚启动的 CDP server，返回驱动它的 [Browser]。

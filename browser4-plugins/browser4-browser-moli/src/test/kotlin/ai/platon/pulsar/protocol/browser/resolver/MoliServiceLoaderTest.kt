@@ -2,6 +2,7 @@ package ai.platon.pulsar.protocol.browser.resolver
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
@@ -29,5 +30,16 @@ class MoliServiceLoaderTest {
         val moli = BrowserBinaryResolverRegistry.all().firstOrNull { it.id == "moli" }
         assertNotNull(moli, "moli resolver should appear in Registry.all() via ServiceLoader")
         assertTrue(moli is MoliBinaryResolver, "Expected MoliBinaryResolver, got ${moli!!::class.qualifiedName}")
+    }
+
+    @Test
+    @DisplayName("Moli resolver allows multiple tabs per browser context like Chrome")
+    fun moliResolverAllowsMultipleTabsPerContext() {
+        val moli = ServiceLoader.load(BrowserBinaryResolver::class.java)
+            .first { it.id == "moli" }
+        assertNull(
+            moli.maxConcurrentPagesPerContext,
+            "moli emulates Chrome's browser context model: one context process hosts multiple concurrent tabs"
+        )
     }
 }

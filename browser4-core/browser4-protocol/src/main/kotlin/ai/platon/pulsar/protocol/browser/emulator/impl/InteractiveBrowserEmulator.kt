@@ -1200,6 +1200,7 @@ open class InteractiveBrowserEmulator(
 
         val pollMillis = NETWORK_IDLE_POLL_MS
         val maxRound = NETWORK_IDLE_TOTAL_MS / pollMillis
+        val startedAt = System.currentTimeMillis()
         var i = 0
         while (i++ < maxRound && isActive && !interactTask.navigateTask.fetchTask.isCanceled) {
             // On Browser4 sessions the base `driver.isNetworkIdle` is always true (the base
@@ -1214,6 +1215,13 @@ open class InteractiveBrowserEmulator(
             }
             delay(pollMillis.milliseconds)
         }
+        // How long the settle wait actually cost and whether it ran into the cap: an engine whose
+        // Network events never drain (`loadingFinished` missing) burns the whole budget on every
+        // page without failing, which shows up as a uniformly slow fetch rather than an error.
+        logger.debug(
+            "Network idle wait finished | rounds={}/{} | elapsed={}ms | {}",
+            i, maxRound, System.currentTimeMillis() - startedAt, interactTask.url
+        )
 
         if (!isActive || interactTask.navigateTask.fetchTask.isCanceled) {
             result.protocolStatus = ProtocolStatus.retry(RetryScope.PRIVACY, "Task canceled during network idle wait")

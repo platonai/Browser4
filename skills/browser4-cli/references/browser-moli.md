@@ -33,27 +33,48 @@ browser4-cli eval "() => document.title"
 ## When to Use
 
 Use moli when a probe passes: it is an AI-agent-oriented headless engine, so it
-fits selector-based extraction and single-page work. Keep crawl/swarm concurrency
-at 1 until the upstream concurrency model is known, and do not rely on any
-capability listed under Errors & Recovery until you have measured it.
+fits selector-based extraction and single-page work. A moli process is one
+browser context (its default native context, bound to `--profile-dir`); it can
+host **multiple tabs** that share cookies/storage like Chrome tabs in one
+browser context. Do not rely on any capability listed under Errors & Recovery
+until you have measured it.
 
 ## How It Works
 
 `--layout` is always added: without it moli exposes DOM only, and
 coordinates/screenshots do not work.
 
-### Measured concurrency limit
+### Browser context and multiple tabs
 
-The resolver records this measurement for **moli 1.1.28 on heavy pages**
-(Amazon product pages):
+moli 1.1.32 was probed directly against its CDP server:
 
-- 6–12 concurrent tabs → every page returns an empty body (`got 200 0`) and the
-  crawler enters a `Retry(1601)` storm;
-- a single tab on the same page succeeds in 37–40 s;
-- 2–5 concurrent tabs are **untested**.
+- `Target.createBrowserContext` creates additional **ephemeral** isolated
+  contexts inside one process (`persistentPartitionId` is rejected);
+- `Target.createTarget` with `browserContextId` opens tabs in a context; tabs in
+  the same context share `localStorage`/cookies, have isolated `sessionStorage`
+  and JS realms, and load concurrently (8 tabs in one context, or 4 contexts ×
+  8 tabs in one process, complete in parallel apart from the default 6 HTTP
+  connections per host);
+- `Target.disposeBrowserContext` tears down all tabs of a context without
+  affecting others;
+- persistence requires `moli serve --profile-dir <dir>` on the process; the
+  default context of that process is the persistent context.
 
-Therefore `maxConcurrentPages = 1`. For crawl/swarm on moli, keep concurrency at
-1 until the upstream concurrency model is known.
+Browser4 therefore maps **one Browser4 browser context to one `moli serve`
+process** with its own `--profile-dir` (the `BrowserProfiles` context directory
+for DEFAULT/SEQUENTIAL/TEMPORARY). Tabs inside that context are driven over a
+single browser-level WebSocket using flattened
+`Target.attachToTarget(flatten=true)` sessions (the same multi-tab model
+Playwright uses against moli). `--max-open-tabs` is honored as requested, e.g.
+`--channel moli --max-browser-contexts 4 --max-open-tabs 8 --profile-mode TEMPORARY`
+reports `contexts=4, max-tabs=8` like Chrome and opens up to 8 tabs per moli
+context.
+
+Historical note: moli 1.1.28 on real Amazon pages was observed returning empty
+bodies with 6–12 concurrent tabs per process (upstream #664), so it previously
+declared `maxConcurrentPagesPerContext = 1` and clamped `4×8 → 4×1`. That clamp
+has been removed after the 1.1.32 multi-tab probe; real-site runs should still be
+watched for the old empty-page symptom.
 
 ### Stealth
 
@@ -82,7 +103,7 @@ Resolver options (`moli.*`):
 |---|---|---|
 | `moli.path` | — | Explicit binary path (takes precedence over `PATH`). |
 | `moli.resource` | `false` | Load images/fonts/media (off saves bandwidth). |
-| `moli.block-private-networks` | `true` | Block private IPs; the resolver adds the flag unless disabled. |
+| `moli.block-private-networks` | `true` | Block private IPs; the resolver adds the flag unless disabled. Set it as a **server property** (`--moli.block-private-networks=false` or in `application-private.properties`) when a test target is on localhost — a `MOLI_BLOCK_PRIVATE_NETWORKS=false` environment variable does not reach the resolver, and every page then comes back as 0 bytes. |
 | `moli.http-proxy` | — | Proxy passed to `--http-proxy`. |
 | `moli.user-agent` | — | User-Agent override. |
 

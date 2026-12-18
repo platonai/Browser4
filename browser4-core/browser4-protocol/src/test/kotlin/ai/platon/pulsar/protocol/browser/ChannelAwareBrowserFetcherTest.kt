@@ -3,6 +3,9 @@ package ai.platon.pulsar.protocol.browser
 import ai.platon.browser4.common.B4Constants.BROWSER_CHANNEL
 import ai.platon.pulsar.api.BrowserManager
 import ai.platon.pulsar.browser.privacy.PrivacyManager
+import ai.platon.pulsar.common.config.CapabilityTypes.BROWSER_CONTEXT_NUMBER
+import ai.platon.pulsar.common.config.CapabilityTypes.BROWSER_MAX_OPEN_TABS
+import ai.platon.pulsar.common.config.CapabilityTypes.BROWSER_PROFILE_MODE
 import ai.platon.pulsar.common.config.MutableConfig
 import ai.platon.pulsar.persist.WebPage
 import ai.platon.pulsar.persist.model.GoraWebPage
@@ -72,9 +75,45 @@ class ChannelAwareBrowserFetcherTest {
     @Test
     fun `an engine without a declared ceiling is not gated`() {
         // Chrome declares no maxConcurrentPages, so the per-channel gate must never block a
-        // batch; only engines that publish a ceiling (moli: 1) are serialized.
+        // batch; only engines that publish a ceiling are serialized.
         assertEquals(Int.MAX_VALUE, fetcher().concurrencyLimit("chrome"))
         assertEquals(Int.MAX_VALUE, fetcher().concurrencyLimit("no-such-engine"))
+        assertEquals(Int.MAX_VALUE, fetcher().pageLoadLimit("chrome", realPage("chrome")))
+    }
+
+    @Test
+    fun `a per-process ceiling admits one page per browser context`() {
+        // moli declares maxConcurrentPagesPerContext = 1; each context is a separate browser
+        // process, so a 4-context session may run 4 pages at once instead of a 1x1 pool.
+        assertEquals(4, fetcher().pageLoadLimit(null, 1, 4))
+        assertEquals(1, fetcher().pageLoadLimit(null, 1, 1))
+    }
+
+    @Test
+    fun `an engine-wide ceiling is used as the total`() {
+        assertEquals(4, fetcher().pageLoadLimit(4, null, 8))
+        // A per-process declaration takes precedence when an engine declares both.
+        assertEquals(6, fetcher().pageLoadLimit(4, 2, 3))
+        assertEquals(Int.MAX_VALUE, fetcher().pageLoadLimit(null, null, 4))
+        assertEquals(Int.MAX_VALUE, fetcher().pageLoadLimit(0, 0, 4), "non-positive caps mean no cap")
+    }
+
+    @Test
+    fun `the channel conf carries the session pool keys`() {
+        // The task conf is a volatile layer over the session config; a plain copy dropped the
+        // session values and the pool fell back to the server defaults (one permanent context,
+        // eight tabs), so a four-context swarm ran in one browser process.
+        val sessionConf = MutableConfig()
+        sessionConf.set(BROWSER_PROFILE_MODE, "SEQUENTIAL")
+        sessionConf.set(BROWSER_CONTEXT_NUMBER, "4")
+        sessionConf.set(BROWSER_MAX_OPEN_TABS, "1")
+
+        val channelConf = fetcher().channelConfFor("moli", sessionConf.toVolatileConfig())
+
+        assertEquals("moli", channelConf.get(BROWSER_CHANNEL))
+        assertEquals("SEQUENTIAL", channelConf.get(BROWSER_PROFILE_MODE), "the profile mode decides multi-context")
+        assertEquals("4", channelConf.get(BROWSER_CONTEXT_NUMBER))
+        assertEquals("1", channelConf.get(BROWSER_MAX_OPEN_TABS))
     }
 
     @Test

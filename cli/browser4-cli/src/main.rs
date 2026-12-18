@@ -18752,8 +18752,11 @@ const SWARM_DEFAULT_MAX_BROWSER_CONTEXTS: &str = "2";
 /// (post-clamp), falling back to the requested ones — and explain a difference.
 ///
 /// The backend lowers `maxOpenTabs`/`maxBrowserContexts` to the engine's
-/// concurrent-page ceiling (moli loads one page at a time), and echoing the request
-/// made a 6×2 request look like a 6-way pool that actually runs serially (M-3).
+/// concurrent-page ceiling, and echoing the request made a 6×2 request look like a
+/// 6-way pool that actually runs serially (M-3). A per-process ceiling (moli: one
+/// page per browser process) lowers only the tabs and keeps the contexts, because
+/// every context is a separate browser process — that must not read as an
+/// engine-wide cap.
 ///
 /// A difference has two very different causes, and the note must name the right one
 /// (issue #678): a *reused* session keeps the shape it was created with (the request
@@ -18764,6 +18767,7 @@ fn swarm_effective_limits(
     requested_contexts: &str,
     reused: bool,
     engine_cap: Option<i64>,
+    engine_per_context_cap: Option<i64>,
     concurrency: Option<&Value>,
 ) -> (String, String, Option<String>) {
     let effective = |key: &str, requested: &str| -> String {
@@ -18786,6 +18790,13 @@ fn swarm_effective_limits(
         .map(|(tabs, contexts)| format!("{} page(s) at a time", tabs * contexts))
         .unwrap_or_else(|| format!("contexts={contexts}, max-tabs={tabs}"));
 
+    let engine = concurrency
+        .and_then(|c| c.get("channel"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|ch| format!("the '{ch}' engine"))
+        .unwrap_or_else(|| "the engine".to_string());
+
     let note = if reused {
         format!(
             "Session '{}' already existed with contexts={}, max-tabs={}, so the requested \
@@ -18793,13 +18804,14 @@ fn swarm_effective_limits(
              to apply a new shape.",
             SWARM_SESSION_ID, contexts, tabs, requested_contexts, requested_tabs
         )
+    } else if let Some(per_context) = engine_per_context_cap {
+        format!(
+            "Effective concurrency: {} — requested contexts={}, max-tabs={}; {} allows {} \
+             concurrent page load(s) per browser process, so the backend clamped max-tabs and \
+             kept the contexts (each context is a separate browser process).",
+            capacity, requested_contexts, requested_tabs, engine, per_context
+        )
     } else if let Some(cap) = engine_cap {
-        let engine = concurrency
-            .and_then(|c| c.get("channel"))
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .map(|ch| format!("the '{ch}' engine"))
-            .unwrap_or_else(|| "the engine".to_string());
         format!(
             "Effective concurrency: {} — requested contexts={}, max-tabs={}; {} caps concurrent \
              page loads at {}, so the backend clamped the session. Plan batch timeouts for that limit.",
@@ -19036,6 +19048,12 @@ async fn handle_swarm_create(
         .as_ref()
         .and_then(|v| v.get("engineMaxConcurrentPages"))
         .and_then(|v| v.as_i64());
+    // A per-process ceiling (moli: one page per browser process) explains a tabs-only clamp;
+    // it is reported apart from the engine-wide cap because the contexts stay intact.
+    let engine_per_context_cap = parsed_result
+        .as_ref()
+        .and_then(|v| v.get("engineMaxConcurrentPagesPerContext"))
+        .and_then(|v| v.as_i64());
     let effective_concurrency = parsed_result
         .as_ref()
         .and_then(|v| v.get("concurrency").cloned());
@@ -19046,6 +19064,7 @@ async fn handle_swarm_create(
         &requested_contexts,
         reused,
         engine_cap,
+        engine_per_context_cap,
         effective_concurrency.as_ref(),
     );
     cli_println!(
@@ -54110,23 +54129,46 @@ linkGroups:
     // -----------------------------------------------------------------------
 
     #[test]
-    fn swarm_effective_limits_echoes_the_backends_clamped_values() {
+    fn swarm_effective_limits_echoes_a_per_process_clamp() {
+        // moli declares one page per browser process, so the backend lowers only the tabs and
+        // keeps the four contexts: the note must not read as an engine-wide 1-page cap.
         let concurrency = json!({
             "channel": "moli",
             "maxOpenTabs": "1",
+            "maxBrowserContexts": "4",
+        });
+
+        let (tabs, contexts, note) =
+            swarm_effective_limits("8", "4", false, None, Some(1), Some(&concurrency));
+
+        assert_eq!(tabs, "1", "the echoed tab count must be the effective one");
+        assert_eq!(contexts, "4", "contexts are separate processes and must be kept");
+        let note = note.expect("a clamp must be explained");
+        assert!(note.contains("4 page(s) at a time"), "{note}");
+        assert!(note.contains("the 'moli' engine"), "{note}");
+        assert!(note.contains("per browser process"), "{note}");
+        assert!(note.contains("requested contexts=4, max-tabs=8"), "{note}");
+        assert!(
+            !note.contains("caps concurrent page loads at"),
+            "a per-process ceiling is not an engine-wide cap: {note}"
+        );
+    }
+
+    #[test]
+    fn swarm_effective_limits_names_an_engine_wide_cap() {
+        let concurrency = json!({
+            "channel": "some-engine",
+            "maxOpenTabs": "4",
             "maxBrowserContexts": "1",
         });
 
         let (tabs, contexts, note) =
-            swarm_effective_limits("6", "2", false, Some(1), Some(&concurrency));
+            swarm_effective_limits("8", "2", false, Some(4), None, Some(&concurrency));
 
-        assert_eq!(tabs, "1", "the echoed tab count must be the effective one");
-        assert_eq!(contexts, "1", "the echoed context count must be the effective one");
+        assert_eq!((tabs.as_str(), contexts.as_str()), ("4", "1"));
         let note = note.expect("a clamp must be explained");
-        assert!(note.contains("1 page(s) at a time"), "{note}");
-        assert!(note.contains("the 'moli' engine"), "{note}");
-        assert!(note.contains("at 1"), "{note}");
-        assert!(note.contains("requested contexts=2, max-tabs=6"), "{note}");
+        assert!(note.contains("the 'some-engine' engine caps concurrent page loads at 4"), "{note}");
+        assert!(!note.contains("per browser process"), "{note}");
     }
 
     #[test]
@@ -54138,7 +54180,7 @@ linkGroups:
         });
 
         let (tabs, contexts, note) =
-            swarm_effective_limits("6", "2", false, None, Some(&concurrency));
+            swarm_effective_limits("6", "2", false, None, None, Some(&concurrency));
 
         assert_eq!((tabs.as_str(), contexts.as_str()), ("6", "2"));
         assert!(note.is_none(), "an unclamped session needs no explanation: {note:?}");
@@ -54146,7 +54188,7 @@ linkGroups:
 
     #[test]
     fn swarm_effective_limits_falls_back_to_the_request_without_a_backend_report() {
-        let (tabs, contexts, note) = swarm_effective_limits("6", "2", false, None, None);
+        let (tabs, contexts, note) = swarm_effective_limits("6", "2", false, None, None, None);
 
         assert_eq!((tabs.as_str(), contexts.as_str()), ("6", "2"));
         assert!(note.is_none());
@@ -54163,7 +54205,7 @@ linkGroups:
         });
 
         let (tabs, contexts, note) =
-            swarm_effective_limits("8", "4", true, None, Some(&concurrency));
+            swarm_effective_limits("8", "4", true, None, None, Some(&concurrency));
 
         assert_eq!((tabs.as_str(), contexts.as_str()), ("4", "2"));
         let note = note.expect("a reused session with a different shape must be explained");
@@ -54186,7 +54228,7 @@ linkGroups:
             "maxBrowserContexts": "1",
         });
 
-        let (_, _, note) = swarm_effective_limits("8", "4", false, None, Some(&concurrency));
+        let (_, _, note) = swarm_effective_limits("8", "4", false, None, None, Some(&concurrency));
 
         let note = note.expect("a lowered request must be explained");
         assert!(!note.contains("caps concurrent page loads"), "{note}");
