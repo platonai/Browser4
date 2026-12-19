@@ -15,6 +15,7 @@
  */
 package ai.platon.pulsar.protocol.browser.emulator.impl
 
+import ai.platon.browser4.common.B4Diagnosis
 import ai.platon.pulsar.chrome.Browser4WebDriver
 import ai.platon.pulsar.chrome.PulsarWebDriver
 import ai.platon.pulsar.api.AbstractWebDriver
@@ -469,7 +470,9 @@ open class InteractiveBrowserEmulator(
         // a snapshot once kept navigating pages whose elements carry no `vi` features.  (The base
         // library's pulsar-protocol copy carries the same fix; this module is the one browser4 runs.)
         val previousIgnoreDOMFeatures = driver.ignoreDOMFeatures
-        if (capture) {
+        // Diagnosis (skipPostFetch): a fetch-only benchmark skips parsing/persistence, so it
+        // skips the DOM feature computation and the HTML integrity check that depend on it.
+        if (capture || B4Diagnosis.skipPostFetch()) {
             driver.ignoreDOMFeatures = true
         }
         try {

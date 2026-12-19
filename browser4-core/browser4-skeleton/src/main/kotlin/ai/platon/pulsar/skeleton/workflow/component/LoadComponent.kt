@@ -1,5 +1,6 @@
 package ai.platon.pulsar.skeleton.workflow.component
 
+import ai.platon.browser4.common.B4Diagnosis
 import ai.platon.pulsar.common.CheckState
 import ai.platon.pulsar.common.PulsarParams.VAR_FETCH_STATE
 import ai.platon.pulsar.common.PulsarParams.VAR_PREV_FETCH_TIME_BEFORE_UPDATE
@@ -334,7 +335,7 @@ class LoadComponent(
             // parser or an event handler throws made every retry start from a zero budget and
             // left the page store with the previous, stale state (issue #678).
             try {
-                if (normURL.options.persist && !page.isCanceled && !normURL.options.readonly) {
+                if (normURL.options.persist && !page.isCanceled && !normURL.options.readonly && !B4Diagnosis.skipPostFetch()) {
                     persist(page, normURL.options)
                 }
             } catch (e: Throwable) {
@@ -422,7 +423,7 @@ class LoadComponent(
             // get the metadata of the page from the database, this is very fast for a crawler
             // load page content and page model lazily, if we load page content and page model every time,
             // the underlying storage may crash due to the stress.
-            val loadedPage = webDb.getOrNull(normURL.urlString)
+            val loadedPage = if (B4Diagnosis.skipPostFetch()) null else webDb.getOrNull(normURL.urlString)
             dbGetCount.incrementAndGet()
             if (loadedPage != null) {
                 // override the old variables: args, href, etc
@@ -595,6 +596,8 @@ class LoadComponent(
     }
 
     private fun parse(page: WebPage, options: LoadOptions): ParseResult? {
+        // Diagnosis: skip parsing (and therefore the X-SQL extraction it feeds).
+        if (B4Diagnosis.skipPostFetch()) return null
         val parser = parseComponent.takeIf { options.parse } ?: return null
         val parseResult = parser.parse(page)
         return parseResult
