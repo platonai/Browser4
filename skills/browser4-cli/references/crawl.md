@@ -95,9 +95,9 @@ browser4-cli crawl --seed-file urls.txt -d 0 -a @loadopts.txt   # or: --args-std
 > **On lightpanda (verified), every page reports HTTP `200`** — a 404 or a DNS failure included,
 > because it emits no `Network.*` events. Do not use `statusCode` to count successful pages; require
 > the content that only a real page has, e.g. `-a "-requireNotBlank '.product-title'"`. Crawl also has
-> no ARIA refs on lightpanda, so `-ol` must be a CSS selector. **moli/obscura are not E2E verified**:
-> read [browser-moli.md](browser-moli.md) / [browser-obscura.md](browser-obscura.md) and probe the
-> status before applying this rule. Index: [non-standard-browsers.md](non-standard-browsers.md).
+> no ARIA refs on lightpanda, so `-ol` must be a CSS selector. **moli**: core crawl/X-SQL flows are E2E verified
+> on 1.1.32 but its HTTP-status reporting is still probe-gated; **obscura is not E2E verified** — read
+> [browser-moli.md](browser-moli.md) / [browser-obscura.md](browser-obscura.md). Index: [non-standard-browsers.md](non-standard-browsers.md).
 
 ### X-SQL from stdin or a file
 

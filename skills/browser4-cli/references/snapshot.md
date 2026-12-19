@@ -53,8 +53,9 @@ The snapshot file path is printed to stderr after capture. Snapshot files can be
 > **On lightpanda (verified), `snapshot` fails with `the browser returned no accessibility tree`**
 > and refs are unavailable; use CSS selectors with `htmlsnapshot`, `eval`, `click '#css'`, and
 > `wait '<css>'` instead. Its HTTP status is also always `200`, so gate on page content rather than
-> `statusCode`. **Do not assume moli/obscura behave the same** — they are not E2E verified; read
-> their engine doc ([moli](browser-moli.md), [obscura](browser-obscura.md)) and run
+> `statusCode`. **Do not assume moli/obscura behave the same.** moli's core workflows are E2E
+> verified, but its ARIA refs are still probe-gated; obscura is not E2E verified. Read
+> their engine docs ([moli](browser-moli.md), [obscura](browser-obscura.md)) and run
 > `snapshot --stdout` before using refs. Index: [non-standard-browsers.md](non-standard-browsers.md).
 
 ### Node line shape

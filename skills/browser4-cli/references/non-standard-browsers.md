@@ -50,7 +50,7 @@ confirms it.
 | Engine | Channel / attach id | Reference | Verification status |
 |---|---|---|---|
 | **lightpanda** | `browser.channel=lightpanda`; attach `--cdp-format browser` | [browser-lightpanda.md](browser-lightpanda.md) | **E2E verified** in Browser4 (2026-12-10). Its limits are measured, not assumed. |
-| **moli** | `browser.channel=moli` (`moli`, `moli-engine`, `lexmount`) | [browser-moli.md](browser-moli.md) | **Resolver integrated, not E2E verified** in Browser4. Capabilities must be probed. |
+| **moli** | `browser.channel=moli` (`moli`, `moli-engine`, `lexmount`, `moli browser`) | [browser-moli.md](browser-moli.md) | **Core E2E verified** (launch, crawl/X-SQL, HTML snapshot, interaction, 4×8 swarm, 3,680-page soak on 1.1.32); HTTP status / ARIA refs / downloads still probe-gated. |
 | **obscura** | `browser.channel=obscura` (`obscura-browser`, `obscura-headless`) | [browser-obscura.md](browser-obscura.md) | **Resolver integrated, not E2E verified** in Browser4. Capabilities must be probed. |
 
 ## Patterns
