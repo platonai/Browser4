@@ -1,5 +1,7 @@
 # moli × Chrome 公平性能对比测试计划
 
+> 方法部分已由 [Chrome × moli 测试方法论（统一版）](moli-vs-chrome-test-methodology-2026-12-19.md) 取代；本文保留为执行记录，其结果属于 L1a（用例级单页成本），不能外推吞吐。
+
 - 日期：2026-12-12 03:00（Asia/Shanghai）执行
 - 代码基线：`4.17.x`（`4.17.7-SNAPSHOT`）
 - 关联：[总对比计划](moli-vs-chrome-comparison-test-plan-2026-12-11.md)、[moli 适用性矩阵](moli-browser-test-matrix-2026-12-10.md)

@@ -1,8 +1,10 @@
 # Swarm 吞吐对比测试方案（Chrome vs moli）
 
+> 方法部分已由 [Chrome × moli 测试方法论（统一版）](moli/moli-vs-chrome-test-methodology-2026-12-19.md) 取代；本文保留为方案与脚本说明，实际结果以方法论文档 §7.6 的基线为准。
+
 - 日期：2026-12-17
 - 状态：方案 + 脚本，未执行
-- 关联：[moli 公平性能对比计划](moli-vs-chrome-fair-test-plan-2026-12-12.md)、[moli 适用性矩阵](moli-browser-test-matrix-2026-12-10.md)、issue #664 / #677
+- 关联：[moli 公平性能对比计划](moli/moli-vs-chrome-fair-test-plan-2026-12-12.md)、[moli 适用性矩阵](moli/moli-browser-test-matrix-2026-12-10.md)、issue #664 / #677
 - 脚本：[run-swarm-throughput.ps1](file:///D:/workspace/Browser4/Browser4-4.17/bin/tests/run-swarm-throughput.ps1)
 
 ## 1. 目标

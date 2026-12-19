@@ -1,5 +1,7 @@
 # B4 框架下 moli × Chrome 对照测试计划
 
+> 方法部分已由 [Chrome × moli 测试方法论（统一版）](moli-vs-chrome-test-methodology-2026-12-19.md) 取代；本文保留为执行记录。
+
 - 日期：2026-12-11
 - 代码基线：`4.17.x`（`4.17.7-SNAPSHOT`）
 - 被测引擎：moli 1.1.28（非 Chromium，原生 CDP） / Google Chrome（默认通道，Chromium）

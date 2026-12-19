@@ -1,0 +1,241 @@
+{
+  "schema": 1,
+  "recorded": "2026-12-19",
+  "description": "Consolidated baseline metrics for the moli multi-browser/multi-tab plan (docs-dev/copilot/moli/moli-multi-browser-tab-simulation-plan-2026-12-17.md §17.8). These are the durable copies; target/throughput and C:\\Users\\pereg\\.browser4\\swarm-rerun are working artifacts.",
+  "environment": {
+    "os": "Windows 11",
+    "moli": "1.1.32 (Chrome/156.0.8078.74)",
+    "jdk": "GraalVM JDK 25.0.3+9.1",
+    "topology": "4 contexts x 8 tabs (requested and effective where measured)",
+    "backendPort": 19282,
+    "mockSitePort": 18080
+  },
+  "baselines": {
+    "mock_4x8_160_pages_clean": {
+      "throughputJson": "target/throughput/swarm-4x8-fixed-2026-12-19c/throughput.json",
+      "site": "mock",
+      "pages": 160,
+      "concurrency": 32,
+      "waves": 5,
+      "loadOptions": "-scrollCount 1 -waitAfterLoad 2s",
+      "htmlFilesBefore": 0,
+      "htmlFilesAfter": 356,
+      "htmlFilesDelta": 356,
+      "chrome": {
+        "shape": "4x8",
+        "wallClockSeconds": 188.0,
+        "completed": 160,
+        "failed": 0,
+        "pending": 0,
+        "pagesPerMinute": 51.1,
+        "waveWallSeconds": [52.3, 28.1, 29.7, 32.2, 30.0],
+        "wavePeakInFlight": [31, 29, 27, 30, 31],
+        "peakInFlightPerWaveScope": 31,
+        "durationP50Ms": 18723,
+        "durationP90Ms": 29347,
+        "queuedP50Ms": 517,
+        "emptyZeroByteFailed": 0,
+        "noDriverAvailable": 0,
+        "zeroByteSuccess": 0,
+        "minSuccessBytes": 9421,
+        "rssPeakMiB": 15330.1,
+        "rssAvgMiB": 6112.9,
+        "processCountPeak": 226
+      },
+      "moli": {
+        "shape": "4x8",
+        "wallClockSeconds": 163.6,
+        "completed": 160,
+        "failed": 0,
+        "pending": 0,
+        "pagesPerMinute": 58.7,
+        "waveWallSeconds": [31.9, 27.7, 30.2, 28.0, 30.2],
+        "wavePeakInFlight": [29, 28, 28, 29, 31],
+        "peakInFlightPerWaveScope": 31,
+        "durationP50Ms": 17869,
+        "durationP90Ms": 22282,
+        "queuedP50Ms": 522,
+        "emptyZeroByteFailed": 0,
+        "noDriverAvailable": 0,
+        "zeroByteSuccess": 0,
+        "minSuccessBytes": 9418,
+        "rssPeakMiB": 697.4,
+        "rssAvgMiB": 216.5,
+        "processCountPeak": 4,
+        "logSignalsZero": [
+          "Illegal web driver",
+          "Send pending",
+          "is unhealthy",
+          "Critical memory",
+          "No driver available",
+          "empty page content",
+          "hung swarm task"
+        ]
+      },
+      "notes": "Clean rerun after SingleSocketCdpTransport sendText serialization (§17.8.6), harness arm isolation and swarm close pool release (§17.8.7). Peak in-flight is the maximum of per-wave maxima; the old cross-wave aggregate (46/40) was an overlap artifact."
+    },
+    "real_sites_timeout_gate5": {
+      "probeJson": "target/probe/moli-timeout/2026-12-19/create-target-probe.json",
+      "directProbe": [
+        {
+          "name": "about-blank",
+          "createTargetMs": 151.9,
+          "attachMs": 12.8,
+          "secondsToSelector": 0.05,
+          "selectorMatches": 1
+        },
+        {
+          "name": "scrapeme-product",
+          "url": "https://scrapeme.live/shop/Bulbasaur/",
+          "createTargetMs": 9.7,
+          "attachMs": 3.4,
+          "secondsToSelector": 4.39,
+          "selector": ".product_title",
+          "selectorMatches": 1
+        },
+        {
+          "name": "quotes-js-delayed",
+          "url": "https://quotes.toscrape.com/js-delayed/",
+          "createTargetMs": 10.2,
+          "attachMs": 5.5,
+          "secondsToSelector": 11.96,
+          "selector": ".quote",
+          "selectorMatches": 10
+        },
+        {
+          "name": "scrapeme-product-2",
+          "url": "https://scrapeme.live/shop/Charmander/",
+          "createTargetMs": 9.4,
+          "attachMs": 2.5,
+          "secondsToSelector": 3.19,
+          "selector": ".product_title",
+          "selectorMatches": 1
+        }
+      ],
+      "productRun": {
+        "seeds": "target/probe/moli-timeout/2026-12-19/seeds.txt",
+        "throughputJson": "target/throughput/moli-timeout-gate5-2026-12-19/throughput.json",
+        "pages": 12,
+        "concurrency": 12,
+        "waves": 1,
+        "sites": [
+          "https://scrapeme.live/shop/Bulbasaur/ (x4)",
+          "https://scrapeme.live/shop/Charmander/ (x4)",
+          "https://quotes.toscrape.com/js-delayed/ (x4)"
+        ],
+        "wallClockSeconds": 47.7,
+        "completed": 12,
+        "failed": 0,
+        "pending": 0,
+        "durationSecondsRange": [23.7, 40.8],
+        "pageContentBytesRange": [8159, 72291],
+        "zeroByteTasks": 0,
+        "timeoutAndRetrySignalsZero": true,
+        "shape": "4 sequential contexts allowed=4; 2 moli processes lazily launched (~6 tabs each, single socket)"
+      }
+    },
+    "real_sites_stability_5_rounds": {
+      "throughputDirs": [
+        "target/throughput/moli-stability-2026-12-19/round-01",
+        "target/throughput/moli-stability-2026-12-19/round-02",
+        "target/throughput/moli-stability-2026-12-19/round-03",
+        "target/throughput/moli-stability-2026-12-19/round-04",
+        "target/throughput/moli-stability-2026-12-19/round-05"
+      ],
+      "pagesPerRound": 32,
+      "pagesTotal": 160,
+      "concurrency": 32,
+      "shape": "4x8 (4 sequential contexts per round, 4 moli processes per round)",
+      "sitesPerWave": {
+        "quotes_toscrape_static": 8,
+        "quotes_toscrape_js": 8,
+        "books_toscrape": 8,
+        "scrapeme_live_product": 8
+      },
+      "rounds": [
+        {"round": 1, "sessionWallSeconds": 61.2, "waveWallSeconds": 48.7, "pagesPerMinute": 39.4, "durationP50Seconds": 26.8, "durationP90Seconds": 31.2, "durationMaxSeconds": 45.4, "queuedP50Ms": 484, "rssPeakMiB": 963},
+        {"round": 2, "sessionWallSeconds": 51.5, "waveWallSeconds": 38.6, "pagesPerMinute": 49.7, "durationP50Seconds": 22.6, "durationP90Seconds": 29.4, "durationMaxSeconds": 34.8, "queuedP50Ms": 356, "rssPeakMiB": 976},
+        {"round": 3, "sessionWallSeconds": 51.8, "waveWallSeconds": 38.5, "pagesPerMinute": 49.9, "durationP50Seconds": 20.6, "durationP90Seconds": 31.4, "durationMaxSeconds": 35.5, "queuedP50Ms": 832, "rssPeakMiB": 962},
+        {"round": 4, "sessionWallSeconds": 52.4, "waveWallSeconds": 38.6, "pagesPerMinute": 49.7, "durationP50Seconds": 22.3, "durationP90Seconds": 31.4, "durationMaxSeconds": 34.2, "queuedP50Ms": 503, "rssPeakMiB": 962},
+        {"round": 5, "sessionWallSeconds": 54.6, "waveWallSeconds": 40.5, "pagesPerMinute": 47.4, "durationP50Seconds": 20.6, "durationP90Seconds": 29.3, "durationMaxSeconds": 36.4, "queuedP50Ms": 675, "rssPeakMiB": 960}
+      ],
+      "totals": {
+        "completed": 160,
+        "failed": 0,
+        "pending": 0,
+        "taskMessages": 0,
+        "zeroByteTasks": 0,
+        "pageContentBytesRange": [11927, 72333],
+        "htmlFiles": 160,
+        "htmlSelectorCounts": {"quote": 80, "product_pod": 40, "product_title": 40},
+        "htmlMissingSelector": 0,
+        "htmlBytesRange": [11972, 72391],
+        "channelScopedPoolsCreated": 5,
+        "channelScopedPoolsClosed": 5,
+        "sequentialContexts": 20,
+        "moliLaunches": 20,
+        "uniqueProfileDirs": 10,
+        "leftoverProcessesAfterEachRound": 0,
+        "leftoverCleanupLines": 0,
+        "rssPeakMiB": 975.7,
+        "rssAvgDuringActiveMiB": 646,
+        "moliProcessPeak": 4,
+        "chromeProcessPeak": 0,
+        "errorAndTimeoutSignalsZero": true
+      },
+      "notes": "Each round is a fresh swarm session; 5 rounds total ~3 minutes, not an hour-scale soak. Profile directories are distinct within a round (4 per round) and reused across rounds (10 unique paths)."
+    },
+    "mock_4x8_hour_soak": {
+      "throughputDirs": "target/throughput/moli-soak-2026-12-19/cycle-01..23",
+      "site": "mock (local MockSite, 127.0.0.1:18080)",
+      "cycles": 23,
+      "pagesPerCycle": 160,
+      "concurrency": 32,
+      "wavesPerCycle": 5,
+      "pagesTotal": 3680,
+      "elapsedMinutes": 62.3,
+      "started": "2026-12-19T13:33:48+08:00",
+      "ended": "2026-12-19T14:36:07+08:00",
+      "allCyclesExitZero": true,
+      "allCyclesCompleted160Failed0Pending0": true,
+      "cycleWallSeconds": {"min": 151.1, "max": 166.1, "avg": 157.1},
+      "armWallSeconds": {"min": 137.9, "max": 152.4, "avg": 143.4},
+      "shapeEveryCycle": "4x8 (EffectiveInFlight=32)",
+      "cyclesWithWrongShape": 0,
+      "sequentialContextsTotal": 92,
+      "moliLaunchesTotal": 92,
+      "channelScopedPoolsCreated": 23,
+      "channelScopedPoolsClosed": 23,
+      "leftoverProcessesAfterEachCycle": 0,
+      "leftoverCleanupLines": 0,
+      "persistedTaskFinals": 3680,
+      "persistedStatus200": 3680,
+      "persistedNon200": 0,
+      "persistedMessages": 0,
+      "persistedZeroBytes": 0,
+      "pageContentBytesRange": [9418, 15508],
+      "htmlFilesAtEnd": 160,
+      "htmlNote": "MockSite reuses the same 160 URLs each cycle, so storage overwrites the same 160 non-empty HTML files",
+      "rss": {"samples": 1221, "activeSamples": 1013, "moliProcessPeak": 4, "moliRssPeakMiB": 729.2, "activeRssAvgMiB": 607.8, "chromeProcessPeak": 0, "tenMinuteActivePeaksMiB": [729, 716, 718, 714, 718, 721, 716]},
+      "freeMemoryMiB": {"min": 7157, "max": 9877},
+      "logSignalsZero": true,
+      "notes": "Hour-scale soak on local MockSite; real-site coverage remains 5 rounds / 160 pages (~3 min) in real_sites_stability_5_rounds."
+    },
+    "moli_real_sites_smoke_after_fixes": {
+      "gate5": "12/12 status 200, 47.7 s",
+      "stability": "160/160 status 200 across 5 rounds",
+      "moli_4x8_1_process_8_tabs_note": "warmup/steady single-process multi-tab regression is covered by bin/tests/probe-moli-tabs.ps1 and run-moli-regression.ps1, results recorded in §17.7"
+    }
+  },
+  "fixes_included": [
+    "ChannelAwareBrowserFetcher: per-session channel-scoped pool + closeScope pool release (§17.8.2, §17.8.7)",
+    "PulsarSettings.overrideConfiguration: maxBrowserContexts writes to session conf (§17.8.2)",
+    "SingleSocketCdpTransport/JdkWebSocketTransport: serialized sendText (§17.8.6)",
+    "SingleSocketChromeService: per-tab locks + read/write state lock (§17.8.10)",
+    "SingleSocketChromeService: 3-attempt single-socket connect retry (§17.8.12)",
+    "ChannelAwareBrowserFetcher.isSessionPoolHealthy + swarmSessionRebuildReason: rebuild dead swarm pool (§17.8.11)",
+    "MultiPrivacyContextManager: browser.task.wait.max pool-wait with FetchWaitListener heartbeats; default follows non-SPA fetch.task.timeout (10m), SPA falls back to 10m (§17.8.15, §17.8.16)",
+    "run-swarm-throughput.ps1: arm isolation and cleanup (§17.8.6)",
+    "summarize.ps1: maxInFlight is peak of per-wave maxima; monitor-rss.ps1 counts only automation Chrome"
+  ]
+}

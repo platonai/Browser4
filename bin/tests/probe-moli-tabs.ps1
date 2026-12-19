@@ -5,7 +5,7 @@
     Probe how many concurrent tabs one moli process can actually load.
 
 .DESCRIPTION
-    Step P0 of docs-dev/copilot/moli-multi-browser-tab-simulation-plan-2026-12-17.md.
+    Step P0 of docs-dev/copilot/moli/moli-multi-browser-tab-simulation-plan-2026-12-17.md.
 
     Starts a single `moli serve` process, then for N = 1, 2, 4, 8:
       - creates N CDP targets in that process,

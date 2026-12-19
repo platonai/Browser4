@@ -140,7 +140,7 @@ moli 兼容层（`ai.platon.pulsar.browser.compat.patch.moli.MoliCdpCommandPatch
 （`this.ownerDocument.defaultView.HTMLElement`），与 Chrome 的 per-realm 编译语义一致；
 其他命令与函数内容原样透传。核心与 CDP driver 不含任何引擎分支。
 
-已验证可用（moli 1.1.28，详见 `docs-dev/copilot/moli-browser-test-matrix-2026-12-10.md` §6.3）：
+已验证可用（moli 1.1.28，详见 `docs-dev/copilot/moli/moli-browser-test-matrix-2026-12-10.md` §6.3）：
 `Page.getFrameTree` / `captureScreenshot` / `printToPDF`、`Console.messageAdded`、对话框事件与
 处理、`Network.setExtraHTTPHeaders` / `emulateNetworkConditions`、`Emulation` 的
 geo / media / device / timezone、`Browser.setDownloadBehavior`、`Target.createTarget` /

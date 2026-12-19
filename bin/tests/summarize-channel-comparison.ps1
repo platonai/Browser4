@@ -27,7 +27,7 @@
       UNKNOWN          anything else
 
     CANDIDATE-FAIL / BOTH-FAIL are inputs to the human attribution step in
-    docs-dev/copilot/moli-vs-chrome-comparison-test-plan-2026-12-11.md
+    docs-dev/copilot/moli/moli-vs-chrome-comparison-test-plan-2026-12-11.md
     (DIFF-EXPECTED / ENGINE-GAP / PRODUCT-BUG), not final conclusions. The
     markdown report keeps an empty "Attribution" column for that step.
 

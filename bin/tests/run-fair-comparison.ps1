@@ -11,7 +11,7 @@
     repeated rounds, and single-page cases only.
 
 .DESCRIPTION
-    Implements docs-dev/copilot/moli-vs-chrome-fair-test-plan-2026-12-12.md.
+    Implements docs-dev/copilot/moli/moli-vs-chrome-fair-test-plan-2026-12-12.md.
 
     What makes it fair compared with the first-pass harness:
 

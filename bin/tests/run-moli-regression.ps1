@@ -11,7 +11,7 @@
 
 .DESCRIPTION
     Runs the four tests selected in
-    docs-dev/copilot/moli-browser-test-matrix-2026-12-10.md §5:
+    docs-dev/copilot/moli/moli-browser-test-matrix-2026-12-10.md §5:
 
       1. NonChromiumBrowserSmokeTest  (browser4-browser-moli) — launch + close
       2. CrawlXSqlE2ETest             (browser4-rest-tests) — crawl + X-SQL

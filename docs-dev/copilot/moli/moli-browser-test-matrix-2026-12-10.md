@@ -3,8 +3,8 @@
 - 日期：2026-12-10
 - 代码：`4.17.x`（`4.17.6-SNAPSHOT`）
 - 通道：moli 1.1.28（非 Chromium 内核，CDP 接入）
-- 关联材料：`docs-dev/copilot/moli-crawl-swarm-test-report-2026-12-10.md`（moli 实测报告）
-- 未验证项的补充计划：`docs-dev/copilot/moli-supplementary-test-plan-2026-12-11.md`
+- 关联材料：`docs-dev/copilot/moli/moli-crawl-swarm-test-report-2026-12-10.md`（moli 实测报告）
+- 未验证项的补充计划：`docs-dev/copilot/moli/moli-supplementary-test-plan-2026-12-11.md`
 
 > 目的：盘点系统中现有的浏览器测试资产，判断哪些可以用 moli 作为后端浏览器执行，给出分档清单、运行前提和推荐回归集。2026-12-10 已按 §5 接入最小回归集并回填实测结果（§6）。
 
