@@ -2,7 +2,7 @@
 title: "SKILL Document Methodology"
 description: "Use when creating, editing, or reviewing any document under skills/: read this first to learn the governing principles, document tiers and templates, frontmatter schema, and conformance rules."
 tier: decision
-version: 2.6
+version: 2.7
 x-exempt: P4
 ---
 
@@ -14,7 +14,7 @@ x-exempt: P4
 - This file is a **governance document**: it is exempt from the section templates in Principle 4 (it defines them), but it must obey its own frontmatter schema, style conventions, and conformance checklist.
 - This file is the sole authority for its rules. A document that conflicts with it is non-conformant; a document that extends it must say so explicitly (see [Exemptions](#exemptions)).
 
-## Six Principles
+## Principles
 
 Every principle ends with a **test**. A rule without a test is a suggestion; tests are what make conformance checkable.
 
@@ -257,6 +257,18 @@ If no path satisfies the earlier rules and all requirements, the agent must esca
 
 **Test P7 (human review, H6 — automation deferred):** in every SKILL.md that provides disturbance-capable resources, all five mandatory implementation items above are present. Detect by grepping for the required keywords in the required sections (section heading anchors are machine-checkable); failure on any item is non-conformant. The authorization-dimension check (item 3 + item 5 second row) is the key differentiator from a one-tier model. The linter does not implement this check yet; it is listed under Human review (H6) instead of claiming a machine check that does not exist.
 
+### Principle 8: SKILL.md Describes the Installed Product, Not Development Mode
+
+SKILL.md is loaded by agents operating the **installed** `browser4-cli`. It must document that product only; repository / development-mode workflow is not part of the product surface.
+
+- **Forbidden in SKILL.md:** source-checkout and development-mode topics — wrapper scripts (`./b4w.sh`, `./b4w.ps1`), checkout detection (`ROOT.md`, `pom.xml`), development ports (`8282+`), per-checkout state namespaces, stale-bundle rebuild hints, `AGENTS.md` links, and links to a development-mode reference.
+- **Commands use the installed binary name** (`browser4-cli …`), never a source-tree wrapper. Cross-shell guidance (Git Bash / PowerShell quoting, `MSYS2_ARG_CONV_EXCL`) is still product usage and stays, expressed for a normal invocation of `browser4-cli`.
+- **Where developer material lives:** repository docs outside the skill tree (`docs/`, `AGENTS.md`). A reference document devoted to development mode must not sit under `skills/*/references/`; when the last SKILL.md link to it is removed, move it out of the skill (or delete it) instead of leaving an unlinked reference.
+- **Distilled copies** (`x-role: distilled`, e.g. `quickstart.md`) follow the same rule — they ship inside prompts.
+- **Why:** installed users cannot run checkout wrappers; development content consumes manifest context on every activation and invites agents to execute scripts that do not exist.
+
+**Test P8 (machine, M11):** a SKILL.md or distilled copy contains no `b4w.sh`, `b4w.ps1`, `development-mode`, `8282` or `source checkout` wording, and its examples invoke `browser4-cli`. Broader development-mode phrasing (`ROOT.md`/`pom.xml` detection, checkout setup) is covered by human review (H7), since developer-oriented skills legitimately mention repository files.
+
 ## Document Frontmatter
 
 Every file must have YAML frontmatter. `title`, `description`, and `tier` are required in all documents; other fields depend on the document's role.
@@ -331,6 +343,7 @@ An exemption must name the rule it breaks, and is itself reviewed under Conforma
 - M7. All relative links resolve, **including their `#anchor`** (the heading must exist in the target `.md`); no dead links; no index links in SKILL.md; every `references/*.md` is directly linked from its SKILL.md (advisory when reachable only through another reference) (Style, P6)
 - M8. Callout lines contain no emoji; warning text unique outside SKILL.md §5 (P5)
 - M10. Duplicated prose wording across documents (P2, advisory only) — an identical prose line ≥ 60 chars (outside code, tables, callouts, headings, link-only list items, frontmatter, and `x-role: distilled`/`index` docs) flags a possible P2 violation for review. Paraphrased duplication still requires human review (H2).
+- M11. SKILL.md and distilled copies contain no development-mode content (P8): no `b4w.sh`/`b4w.ps1` wrappers, `development-mode` reference, dev port `8282`, or `source checkout` wording
 
 ### Human review (part of every document review)
 
@@ -340,6 +353,7 @@ An exemption must name the rule it breaks, and is itself reviewed under Conforma
 - H4. Exemptions (if any) are declared with justification; distilled copies are current with their source
 - H5. No dead content: every referenced command, flag, and behavior exists in the current CLI
 - H6. P7 (minimize user disturbance) — in every disturbance-capable SKILL.md: §1 Core Loop opens with disturbance as the top rule, DISCOVER carries the disturbance PURPOSE comment, the connection/source decision table covers both resource creation and authorization risk, the decision tree differentiates the user's daily browser from a dedicated automation resource, and §5 Critical Warnings carries both the "launching when something exists" row and the "hijacking user's daily browser" row. Maintained as a human check until a machine implementation lands.
+- H7. P8 (installed product only) — SKILL.md reads as an installed-CLI guide: no source-checkout setup, development ports/state namespaces, stale-bundle rebuild hints, or developer-doc links; developer workflow lives in repository docs (`docs/`, `AGENTS.md`), and no development-mode document remains under `skills/*/references/`.
 
 ### Revision procedure
 

@@ -403,7 +403,7 @@ class SystemToolExecutor(
             "attach.md", "attach-errors.md", "auth-check.md", "browser-lightpanda.md",
             "browser-modes.md", "browser-moli.md", "browser-obscura.md", "browser-state-import.md",
             "bulk-collection.md", "config.md", "crawl-tasks.md", "crawl.md", "css-selector-bridge.md",
-            "decision-trees.md", "development-mode.md", "discover.md", "emulation.md", "eval.md",
+            "decision-trees.md", "discover.md", "emulation.md", "eval.md",
             "external-agent-browser-selection.md", "frames.md",
             "htmlsnapshot.md", "htmlsnapshot-tools.md", "htmlsnapshot-scenarios.md",
             "htmlsnapshot-scenarios-advanced.md",

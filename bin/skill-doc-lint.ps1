@@ -1,7 +1,7 @@
 #!/usr/bin/env pwsh
 <#
 .SYNOPSIS
-    Skill document conformance linter for skills/browser4-cli/methodology.md (checks M1-M10).
+    Skill document conformance linter for skills/browser4-cli/methodology.md (checks M1-M11).
 
 .DESCRIPTION
     Checks every .md file under skills/ against the machine-checkable rules of
@@ -25,6 +25,9 @@
           (otherwise it is hidden from the runtime reference index)
       M8  No emoji in callout lines; broad warnings unique outside SKILL.md section 5
       M10 Duplicated prose wording across documents (P2, advisory only)
+      M11 SKILL.md and distilled copies contain no development-mode content (P8):
+          no b4w wrappers, development-mode reference, dev port 8282, or
+          source-checkout wording
 
     Exemptions honored from frontmatter:
       x-exempt: P4            skip a check (e.g. governance docs)
@@ -496,6 +499,20 @@ foreach ($f in $files) {
                 if ($norm.Length -ge 25) {
                     for ($i = 0; $i -le $norm.Length - 25; $i++) { [void]$warningWindows.Add($norm.Substring($i, 25)) }
                 }
+            }
+        }
+    }
+
+    # M11: SKILL.md and distilled copies describe the installed product only (P8).
+    # Development-mode material (checkout wrappers, dev ports, dev-mode reference)
+    # belongs in repository docs, not in the agent-facing skill.
+    if ($isManifest -or $role -eq 'distilled') {
+        $devModeRe = '(?i)(\bb4w\.(?:sh|ps1)\b|development-mode(?:\.md)?|\b8282\b|\bsource[- ]checkout\b)'
+        foreach ($line in $lines) {
+            if ($line -match $devModeRe) {
+                Add-Issue $rel 'M11' ("development-mode content ('$($Matches[0])') — SKILL.md and distilled " +
+                    "copies describe the installed product only (P8); move developer workflow to docs/")
+                break
             }
         }
     }

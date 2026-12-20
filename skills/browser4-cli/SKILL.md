@@ -17,15 +17,12 @@ tier: decision
 Browser automation CLI for AI agents — Chrome/Chromium via CDP with accessibility-tree snapshots.
 Non-standard engines (lightpanda, moli, obscura) have engine-specific limits: **read the engine's reference before use** (§2). **Decision layer only** — every topic links a deep dive; load only what the task needs ([§7](#7-reference-map)).
 
-> From a Browser4 checkout use `./b4w.sh` (Bash/Linux/macOS) or `./b4w.ps1` (PowerShell) instead of an installed binary — they build the runtime bundle and start the backend from the checkout. Details: [development-mode.md](references/development-mode.md), [AGENTS.md](../../AGENTS.md).
-
 ## 1. Core Loop
 
 > **Keep these in mind — ordered by priority:**
 > - **🔝 Minimize user disturbance (top rule)** — before launching anything new **always check what already exists** (`discover`, or `attach --list`, `list`, `status`). If a browser with the right login state is running, **attach to it**; if a named session already drove the site, `goto` on it instead of `close` + `open`. A new browser is a new window or background process — both are disturbance. Details: [§2](#browser-source--connection), [browser-modes.md](references/browser-modes.md).
 > - **Headless default for AI agents** — `--headed` only when the user asks for a visible window, a human must act, or for anti-bot escalation (retry **once**). Details: [browser-modes.md](references/browser-modes.md).
 > - **Backend is long-lived** — never stop it between commands; on-demand startup covers only the first command and a genuine death. A per-command restart is a fault — diagnose with `browser4-cli status`.
-> - **Dev mode** — a checkout (`ROOT.md` + `pom.xml`) pins one backend port; a stale bundle names its reason and rebuild hint. See [development-mode.md](references/development-mode.md).
 
 ```
 0. DISCOVER    browser4-cli discover                 # inventory: CDP browsers + family state + managed sessions + recommended channel
@@ -256,7 +253,7 @@ A trap index — broad warnings that apply across the whole skill; file-local wa
 | **Brittle CSS selectors** | A selector tied to today's markup breaks when the site changes | Discover with `htmlsnapshot inspect` / `summary`; scenario docs are patterns, not recipes |
 | **`wait` semantics** | `wait <sel>` / `--text` / `--url` / `--fn` exit non-zero on timeout, but `wait --load networkidle` only proves the network went quiet — a JS-rendered result page can still be empty | Poll the element carrying the result (`wait "<result-selector>"`); treat `--load networkidle` as a network check, not a ready-page check |
 | **Page still empty right after `goto`** | The post-navigation wait only covers the DOM going quiet, capped by `browser.navigation.settle.ms` (default `1000`, env `BROWSER4_NAVIGATION_SETTLE_MS`, `0` disables) — a lazy-loading SPA can render after it | Follow with `wait "<css>"` / `eval --wait-selector` for the result element |
-| **Shell quoting and paths** | Quoted JS/SQL breaks on PowerShell/bash; on Git Bash/MSYS an argument starting with `/` becomes a Windows path before PowerShell starts, so `./b4w.ps1` refuses it | Pass `--file`, `@file`, `--stdin` or `--base64`; in PowerShell quote `"@query.sql"` (`@` splats); use `./b4w.sh`, prefix `MSYS2_ARG_CONV_EXCL='*' ./b4w.ps1`, or a slash-free spelling |
+| **Shell quoting and paths** | Quoted JS/SQL breaks on PowerShell/bash; on Git Bash/MSYS an argument starting with `/` is rewritten into a Windows path | Pass `--file`, `@file`, `--stdin` or `--base64`; in PowerShell quote `"@query.sql"` (`@` splats); on Git Bash prefix `MSYS2_ARG_CONV_EXCL='*'` or use a slash-free spelling ([shell-quoting.md](references/shell-quoting.md)) |
 | **Concurrent runs without `-s`** | Parallel agents share the DEFAULT session (last writer wins) and navigate each other's pages | Give each run its own `-s job-42` |
 | **Pagination floods** | `snapshot --stdout` / `snapshot get html` / `snapshot grep` can dump 63KB+ trees and 256KB+ files | Bound the capture (`-v 0`, `--depth`, `--selector`) or use `snapshot grep` |
 | **Sandboxed host with unwritable log dir** | `open` / `goto` hang until startup timeout with `Access denied` | Point `BROWSER4_RUNTIME_DIR`, `BROWSER4_SERVER_LOG_DIR`, `BROWSER4_CLI_STATE_DIR` at writable directories; `doctor log` reads startup logs |
@@ -293,7 +290,7 @@ Organized by task — follow the link that matches what you're trying to do.
 
 **Resilient selectors:** [power-dom.md](references/power-dom.md) — PowerCSS `:expr()` selectors; [css-selector-bridge.md](references/css-selector-bridge.md) — refs → CSS selectors.
 
-**Troubleshoot:** [shell-quoting.md](references/shell-quoting.md) — JS/X-SQL quoting on Windows / Git Bash; [development-mode.md](references/development-mode.md) — one backend per checkout, dev ports 8282+, per-checkout state namespace.
+**Troubleshoot:** [shell-quoting.md](references/shell-quoting.md) — JS/X-SQL quoting on Windows / Git Bash.
 
 ## 8. Installation
 

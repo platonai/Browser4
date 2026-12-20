@@ -5971,7 +5971,6 @@ const COMMAND_REFERENCES: &[(&str, &[&str])] = &[
     ("select", &["quick-patterns.md", "css-selector-bridge.md"]),
     ("hover", &["quick-patterns.md"]),
     ("drag", &["quick-patterns.md"]),
-    ("doctor", &["development-mode.md"]),
 ];
 
 /// Reference documents for a command, or an empty slice when none apply.

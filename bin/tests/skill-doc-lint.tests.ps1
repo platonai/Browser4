@@ -507,3 +507,53 @@ Describe 'skill-doc-lint link, discovery and wording checks (M7/M10)' {
         Remove-Item -Path $root -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
+
+Describe 'skill-doc-lint development-mode content rule (M11)' {
+
+    It 'accepts a SKILL.md that only documents the installed product' {
+        $root = New-Fixture
+        New-Doc -Root $root -RelativePath 'demo/SKILL.md' -Tier 'decision' -Lines 24 | Out-Null
+
+        $result = Invoke-Lint -Root $root
+
+        $result.Output | Should -Not -Match '\[M11\]'
+        $result.ExitCode | Should -Be 0
+        Remove-Item -Path $root -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    It 'flags development-mode content in SKILL.md (M11)' {
+        $root = New-Fixture
+        $path = New-Doc -Root $root -RelativePath 'demo/SKILL.md' -Tier 'decision' -Lines 24
+        Add-Content -Path $path -Value 'From a checkout run ./b4w.ps1 instead of the installed binary.'
+
+        $result = Invoke-Lint -Root $root
+
+        $result.Output | Should -Match '\[M11\] development-mode content'
+        $result.ExitCode | Should -Be 1
+        Remove-Item -Path $root -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    It 'flags development-mode content in a distilled copy (M11)' {
+        $root = New-Fixture
+        Write-Raw -Root $root -RelativePath 'd/canon.md' -Body (New-CatalogDoc 'canon' '')
+        Write-Raw -Root $root -RelativePath 'd/distilled.md' -Body @(
+            '---'
+            'title: "distilled"'
+            'description: "fixture distilled copy"'
+            'tier: catalog'
+            'x-role: distilled'
+            'source: canon.md'
+            '---'
+            ''
+            '# distilled'
+            ''
+            'Commands run from a source checkout with dev ports 8282 and up.'
+        )
+
+        $result = Invoke-Lint -Root $root
+
+        $result.Output | Should -Match '\[M11\] development-mode content'
+        $result.ExitCode | Should -Be 1
+        Remove-Item -Path $root -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
