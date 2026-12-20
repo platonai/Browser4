@@ -299,12 +299,6 @@ browser4-cli pdf --filename page.pdf
 export DEEPSEEK_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
 ```
 
-> 只配置**一个**提供商。当存在多个提供商 key 时，按 Browser4 自己的提供商顺序先命中的那个生效——
-> 该顺序声明在 `browser4-core/browser4-resources/src/main/resources/config/llm/providers.json`，
-> 因此残留的 `DEEPSEEK_API_KEY` 会静默压过 `OPENAI_*`，而 `OPENAI_API_KEY` 会压过 `GROQ_API_KEY`。
-> `browser4-cli doctor` 会显示最终生效的 key（`Selected key`）和后端实际请求的模型
-> （`Active model`）。详见 [LLM 配置](docs/config.md#which-provider-is-used)。
-
 ### 常用命令速查
 
 任意单条命令都可用 `browser4-cli --help <command>` 查看参数；**[完整 CLI 命令参考](docs/cli-reference.zh.md)** 才是覆盖全部命令、选项与平台差异的权威清单。下表是日常高频子集。

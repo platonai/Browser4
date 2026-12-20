@@ -2,10 +2,6 @@
 
 Browser4 supports multiple LLM providers. Configure **one** provider with its API key, and optionally the model name and base URL.
 
-> ⚠️ Configure **exactly one** provider. When several provider keys are present, only one of
-> them is used — see [Which provider is used?](#which-provider-is-used) — and the others are
-> silently ignored, which is the most common cause of "my new key has no effect".
-
 ## Configuration methods
 
 Properties can be set in two ways (in order of precedence):
@@ -47,33 +43,24 @@ perplexity → fireworks → baichuan → yi → stepfun → (alias keys, e.g. K
 > The file is a full provider catalog, not just an order: a provider added to the base
 > library must be added here too, and a unit test fails when the two catalogs diverge.
 
-Consequences worth knowing:
+When more than one key is configured, select a provider explicitly:
 
-- `openai` sits at position 10: a leftover `OPENAI_API_KEY` **wins over** the keys of
-  Groq, Together, Mistral, xAI, Perplexity, Fireworks, Baichuan, Yi and StepFun, while a
-  leftover `deepseek.api.key` (still uncommented in the same
-  `application-private.properties`, or exported in the backend's environment) **wins over**
-  `openai.api.key`, so `openai.base.url` / `openai.model.name` appear to be ignored.
-- A key that is set but **empty** (`deepseek.api.key=`) has no value and must never win.
-  `browser4-base` 4.11.20+ ignores it; in older Browser4 releases remove or comment the line.
-- Two ways to force the provider:
-  - `llm.provider.deny.list=deepseek` — the denied provider is skipped during detection
-    (works on every version).
-  - `llm.provider=openai` — explicit selection, wins over the order above. Available since
-    `browser4-base` 4.11.20 (Browser4 4.13.x pins it); in older Browser4 releases it is only
-    consulted when no provider key is configured at all.
+- `llm.provider.deny.list=deepseek` — the denied provider is skipped during detection
+  (works on every version).
+- `llm.provider=openai` — explicit selection, wins over the order above. Available since
+  `browser4-base` 4.11.20 (Browser4 4.13.x pins it); in older Browser4 releases it is only
+  consulted when no provider key is configured at all.
 
 `browser4-cli doctor` reports what the backend will actually do:
 
 ```
 -- LLM Status --
   ✓ LLM is configured.
-  Configured keys: DEEPSEEK_API_KEY (configuration file), OPENAI_API_KEY (environment variable)
+  Configured keys: OPENROUTER_API_KEY (environment variable)
   Config file: ~/.browser4/config/conf-enabled/application-private.properties
-  Selected key: DEEPSEEK_API_KEY (first in the priority list)
-  Active model: deepseek-v4-flash (OpenAiChatModel)
-  Source: configuration file
-  ⚠  Several LLM providers are configured: ...
+  Selected key: OPENROUTER_API_KEY (first in the priority list)
+  Active model: bytedance-seed/seed-1.6 (OpenAiChatModel)
+  Source: environment variables
 ```
 
 When nothing is configured yet, the same line names the file to create and how:
@@ -145,8 +132,8 @@ openai.base.url=https://dashscope.aliyuncs.com/compatible-mode/v1
 ```
 
 > 💡 `openai.*` is the generic "any OpenAI-compatible endpoint" slot (DeepInfra, vLLM,
-> LM Studio, DashScope, ...). Because it sits near the end of the detection order, remove or
-> deny every other provider key — see [Which provider is used?](#which-provider-is-used).
+> LM Studio, DashScope, ...). When other provider keys are configured, select this slot
+> explicitly with `llm.provider=openai` — see [Which provider is used?](#which-provider-is-used).
 
 ### Volcengine (ByteDance)
 
@@ -1149,34 +1136,14 @@ enough for the download phase (for example `--timeout 300`), or lower
 
 ## 🔎 Troubleshooting
 
-### "I configured `OPENAI_*` (or DeepInfra / vLLM / DashScope) but requests still go to DeepSeek"
+### Check which provider is active
 
-The routing follows the detection order, not the key you added last. Work through this list:
-
-1. **Look at what won:** `browser4-cli doctor` now prints `Selected key`, `Active model` and a
-   warning when several providers compete. `Selected key: DEEPSEEK_API_KEY` while
-   `OPENAI_API_KEY` is also listed means a DeepSeek key is still configured somewhere.
-2. **Find the other key.** The backend reads, in this order:
-   `-D` system properties, environment variables of the **backend process**, and every
-   `application.properties` / `application-private.properties` in the working directory,
-   `./config/`, the project root, and `~/.browser4/config/conf-enabled/`.
-   The shipped `application-private.properties` lists *all* providers — an uncommented
-   `deepseek.*` block left over from an earlier setup wins over `openai.*`.
-3. **Remove it** (comment the unused block out) and restart the backend: the configuration
-   is read once at startup, so editing the file alone changes nothing.
-4. **Or force the choice** without editing keys:
-   ```properties
-   # Every version: skip the provider you do not want
-   llm.provider.deny.list=deepseek
-   # browser4-base 4.11.20+: select explicitly
-   llm.provider=openai
-   ```
-5. **Check for an empty key.** A line like `deepseek.api.key=` counts as *present* on
-   `browser4-base` < 4.11.20 and can hijack the selection; `doctor` reports such keys under
-   `emptyKeys` with a warning. Comment the line out.
-6. **Let the tooling create the file.** `browser4-cli doctor --fix` writes a commented
-   template to `~/.browser4/config/conf-enabled/application-private.properties` (it never
-   overwrites an existing file) and prints the path, so the location never has to be guessed.
+`browser4-cli doctor` prints `Selected key`, `Active model` and the configuration source. If
+you want a specific provider, set `llm.provider=<provider>` (or
+`llm.provider.deny.list=<provider>` to skip one); configuration is read at startup, so restart
+the backend after editing. `browser4-cli doctor --fix` writes a commented template to
+`~/.browser4/config/conf-enabled/application-private.properties` (it never overwrites an
+existing file) and prints the path.
 
 ### "✓ LLM is configured" but every LLM command fails
 
