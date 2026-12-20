@@ -399,18 +399,22 @@ class SystemToolExecutor(
         /** Curated list of bundled `skills/browser4-cli` documents. */
         private val AVAILABLE_DOCS = listOf(
             "SKILL.md", "quickstart.md", "agent.md", "agent-access.md", "agent-workspace.md",
-            "attach.md", "browser-modes.md", "browser-state-import.md", "bulk-collection.md",
-            "config.md", "crawl.md", "css-selector-bridge.md", "decision-trees.md",
-            "development-mode.md", "emulation.md", "eval.md", "frames.md",
-            "htmlsnapshot.md", "htmlsnapshot-scenarios.md", "htmlsnapshot-scenarios-advanced.md",
+            "agent-progress.md", "agent-interactive.md",
+            "attach.md", "attach-errors.md", "auth-check.md", "browser-lightpanda.md",
+            "browser-modes.md", "browser-moli.md", "browser-obscura.md", "browser-state-import.md",
+            "bulk-collection.md", "config.md", "crawl-tasks.md", "crawl.md", "css-selector-bridge.md",
+            "decision-trees.md", "development-mode.md", "discover.md", "emulation.md", "eval.md",
+            "external-agent-browser-selection.md", "frames.md",
+            "htmlsnapshot.md", "htmlsnapshot-tools.md", "htmlsnapshot-scenarios.md",
+            "htmlsnapshot-scenarios-advanced.md",
             "htmlsnapshot-scenarios-amazon.md", "htmlsnapshot-scenarios-audit.md",
             "htmlsnapshot-scenarios-extraction.md", "load-options-decision.md",
-            "load-options-guide.md", "loop.md", "network.md", "plugins.md", "power-dom.md",
-            "quick-patterns.md", "scrape-formats.md", "shell-quoting.md", "skills.md",
-            "snapshot.md", "storage-state.md", "swarm.md", "tab-management.md", "tabs.md",
-            "upload.md", "webdb.md", "x-sql.md", "x-sql-array-functions.md",
-            "x-sql-dom-functions.md", "x-sql-dom-load-select.md", "x-sql-dom-select-functions.md",
-            "x-sql-string-functions.md",
+            "load-options-guide.md", "loop.md", "network.md", "non-standard-browsers.md",
+            "plugins.md", "power-dom.md", "quick-patterns.md", "scrape-formats.md",
+            "shell-quoting.md", "skills.md", "snapshot.md", "storage-state.md", "swarm.md",
+            "tab-management.md", "tabs.md", "upload.md", "webdb.md", "x-sql.md",
+            "x-sql-array-functions.md", "x-sql-dom-functions.md", "x-sql-dom-load-select.md",
+            "x-sql-dom-select-functions.md", "x-sql-string-functions.md",
         )
     }
 }

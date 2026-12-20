@@ -1,7 +1,7 @@
 #!/usr/bin/env pwsh
 <#
 .SYNOPSIS
-    Skill document conformance linter for skills/browser4-cli/methodology.md (checks M1-M8).
+    Skill document conformance linter for skills/browser4-cli/methodology.md (checks M1-M10).
 
 .DESCRIPTION
     Checks every .md file under skills/ against the machine-checkable rules of
@@ -10,15 +10,21 @@
       M1  Frontmatter exists; title/description/tier present and valid
       M2  title equals the # heading
       M3  name in SKILL.md manifests matches the directory name
-      M4  Required template sections present in order (per tier / SKILL.md variant)
+      M4  Required template sections present in order (per tier / SKILL.md variant);
+          a short catalog (<= 80 lines) may omit Quick Index
       M5  Tier-content rules (flag tables, decision trees, function catalogs)
-      M6  Line-count budget: the manifest (SKILL.md) is a hard gate at 500 lines —
-          it loads in full on every activation.  decision/procedure references are
-          read on demand, so the methodology's 500-line *target* is advisory there:
-          501-700 lines report an advisory, past 700 they are a hard failure
-          (that is a split candidate, not a style nit).  catalogs are unbounded.
-      M7  All relative links resolve; no index links in SKILL.md
+      M6  Size budgets:
+          - lines: the manifest (SKILL.md) is a hard gate at 500 lines; decision/
+            procedure references are advisory 501-700 and hard past 700; catalogs
+            have no line limit.
+          - context cost (estimated tokens = CJK chars x 0.9 + other chars / 4):
+            SKILL.md and references have a target and a hard ceiling per tier (see
+            the budget block below); distilled copies have a hard 20,000-char cap.
+      M7  All relative links resolve AND their #anchors exist; no index links in
+          SKILL.md; every references/*.md is directly linked from its SKILL.md
+          (otherwise it is hidden from the runtime reference index)
       M8  No emoji in callout lines; broad warnings unique outside SKILL.md section 5
+      M10 Duplicated prose wording across documents (P2, advisory only)
 
     Exemptions honored from frontmatter:
       x-exempt: P4            skip a check (e.g. governance docs)
@@ -63,6 +69,27 @@ $PathIsFile = (Test-Path -LiteralPath $Path -PathType Leaf)
 $script:ManifestCap      = 500   # SKILL.md: loads in full on activation
 $script:ReferenceTarget  = 500   # decision/procedure reference: advisory above this
 $script:ReferenceCeiling = 700   # ... and a hard failure above this (split candidate)
+
+# M6 context-cost budgets, in *estimated tokens* (see Get-EstimatedTokens).  Lines
+# are a poor proxy for context cost (a 316-line decision doc can still be ~10k
+# tokens), so each tier also has a token target and hard ceiling.  Catalogs have no
+# line limit but are no longer unbounded in context cost (closing the loophole of
+# labelling an oversized doc catalog).  Thresholds sit just above the current tree
+# so the gate starts clean and trips on new growth.
+$script:SkillTokenTarget    = 12000
+$script:SkillTokenCeiling   = 16000
+$script:RefTokenTarget      = 12000   # decision/procedure reference
+$script:RefTokenCeiling     = 18000
+$script:CatalogTokenTarget  = 10000
+$script:CatalogTokenCeiling = 16000
+$script:DistilledCharCap    = 20000   # distilled copy: hard character ceiling
+
+# M4: a small catalog may omit Quick Index (saves boilerplate on split-outs).
+$script:SmallCatalogLines   = 80
+
+# M7/M10: anchors live outside code fences; M10 skips non-prose roles.
+$script:AnchorCache = @{}
+$script:Manifests   = @{}
 
 $issues = [System.Collections.Generic.List[string]]::new()
 $counts = @{}
@@ -147,6 +174,56 @@ function Get-Callouts([string[]]$lines) {
 }
 
 $EmojiRe = '[\uD83C-\uDBFF][\uDC00-\uDFFF]|[\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u00A9\u00AE\u2122]'
+
+# Estimated token count for a mixed English/CJK document: CJK chars ~0.9 token
+# each, everything else ~4 chars per token.  Deterministic and dependency-free;
+# methodology.md documents the same formula so authors can predict the gate.
+function Get-EstimatedTokens([string]$Text) {
+    if (-not $Text) { return 0 }
+    $cjk = ([regex]::Matches($Text, '[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]')).Count
+    return [int][math]::Round($cjk * 0.9 + ($Text.Length - $cjk) / 4.0)
+}
+
+# GitHub-flavoured heading slug: lowercase, drop punctuation/emoji (keep unicode
+# letters/digits, spaces, hyphens, underscores), spaces -> hyphens.
+function Get-HeadingSlug([string]$Heading) {
+    $t = $Heading.Trim() -replace '`', ''
+    $t = [regex]::Replace($t, '\[([^\]]*)\]\([^)]*\)', '$1')
+    $t = $t.ToLowerInvariant()
+    $sb = [System.Text.StringBuilder]::new()
+    foreach ($ch in $t.ToCharArray()) {
+        if ([char]::IsLetterOrDigit($ch) -or $ch -eq '-' -or $ch -eq '_' -or $ch -eq ' ') {
+            [void]$sb.Append($ch)
+        }
+    }
+    return ($sb.ToString().Trim() -replace ' ', '-')
+}
+
+# Set (lower-cased) of every anchor a document defines: its headings, with the
+# GitHub duplicate suffix (-1, -2, ...) for repeated headings.
+function Get-AnchorsForFile([string]$FullPath) {
+    if ($script:AnchorCache.ContainsKey($FullPath)) { return $script:AnchorCache[$FullPath] }
+    $set = [System.Collections.Generic.HashSet[string]]::new()
+    $seen = @{}
+    $inCode = $false
+    $lines = Get-Content -LiteralPath $FullPath -ErrorAction SilentlyContinue
+    if ($lines) {
+        foreach ($line in $lines) {
+            if ($line -match '^```') { $inCode = -not $inCode; continue }
+            if ($inCode) { continue }
+            if ($line -match '^#{1,6}\s+(.+)$') {
+                $slug = Get-HeadingSlug $Matches[1]
+                if (-not $slug) { continue }
+                $n = if ($seen.ContainsKey($slug)) { $seen[$slug] } else { 0 }
+                $seen[$slug] = $n + 1
+                $anchor = if ($n -eq 0) { $slug } else { "$slug-$n" }
+                [void]$set.Add($anchor.ToLowerInvariant())
+            }
+        }
+    }
+    $script:AnchorCache[$FullPath] = $set
+    return $set
+}
 
 # warning text fingerprints (normalized 25-char windows) for M8 uniqueness
 $warningWindows = [System.Collections.Generic.HashSet[string]]::new()
@@ -279,7 +356,11 @@ foreach ($f in $files) {
             switch ($fm['tier']) {
                 'decision'  { $tpl = $TemplateDecision }
                 'procedure' { $tpl = $TemplateProcedure }
-                'catalog'   { $tpl = $TemplateCatalog }
+                'catalog'   {
+                    # A short catalog (<= SmallCatalogLines) may omit Quick Index;
+                    # Overview still required (methodology P4 catalog note).
+                    $tpl = if ($lines.Count -le $script:SmallCatalogLines) { @('Overview') } else { $TemplateCatalog }
+                }
             }
         }
         if ($tpl) {
@@ -296,7 +377,12 @@ foreach ($f in $files) {
             }
         }
         if ($fm['tier'] -eq 'catalog') {
-            if ($headings -contains 'Decision Tree') { Add-Issue $rel 'M5' 'catalog contains a ## Decision Tree section' }
+            foreach ($h in $headings) {
+                if ($h -match '(?i)\bdecision\s*tree\b|决策树') {
+                    Add-Issue $rel 'M5' "catalog contains a decision-tree section: '$h'"
+                    break
+                }
+            }
         }
         if ($fm['tier'] -eq 'procedure') {
             if ($headings -contains 'Quick Index' -or $headings -contains 'Reference') { Add-Issue $rel 'M5' 'procedure contains a catalog-style section (Quick Index/Reference)' }
@@ -331,16 +417,57 @@ foreach ($f in $files) {
                     "-Strict makes this a failure")
             }
         }
+
+        # Context-cost budget (estimated tokens), per tier.
+        if ($isManifest) {
+            $tokTarget = $script:SkillTokenTarget; $tokCeiling = $script:SkillTokenCeiling
+            $label = 'SKILL.md'
+        }
+        elseif ($fm['tier'] -eq 'catalog') {
+            $tokTarget = $script:CatalogTokenTarget; $tokCeiling = $script:CatalogTokenCeiling
+            $label = 'catalog doc'
+        }
+        else {
+            $tokTarget = $script:RefTokenTarget; $tokCeiling = $script:RefTokenCeiling
+            $label = "$($fm['tier']) doc"
+        }
+        $est = Get-EstimatedTokens $text
+        if ($est -gt $tokCeiling) {
+            Add-Issue $rel 'M6' ("$label is ~$est tokens (hard ceiling $tokCeiling, target $tokTarget) — " +
+                "split it into focused documents or move lists into a catalog")
+        }
+        elseif ($est -gt $tokTarget) {
+            Add-Advisory $rel 'M6' ("$label is ~$est tokens (target $tokTarget, +$($est - $tokTarget)) — " +
+                "trim or split when you next touch it; -Strict makes this a failure")
+        }
+    }
+
+    # M6: distilled copies have a hard character ceiling (they are embedded in
+    # prompts).  Declared via x-role: distilled + source.
+    if ($role -eq 'distilled' -and $text.Length -gt $script:DistilledCharCap) {
+        Add-Issue $rel 'M6' ("distilled copy is $($text.Length) chars (hard ceiling $($script:DistilledCharCap)) — " +
+            "compress it; it ships inside a model prompt")
     }
 
     # M7: links -------------------------------------------------------------
     if ($fm -and $role -ne 'distilled') {
+        if ($isManifest -and -not $PathIsFile) { $script:Manifests[$f.DirectoryName] = $text }
         foreach ($link in @(Get-Links $lines)) {
             if ($link -match '^(https?://|mailto:|#|data:)') { continue }
             $target = ($link -split '#')[0]
             if (-not $target) { continue }
             $resolved = [System.IO.Path]::GetFullPath((Join-Path $f.DirectoryName $target))
-            if (-not (Test-Path $resolved)) { Add-Issue $rel 'M7' "broken link: $link" }
+            if (-not (Test-Path $resolved)) { Add-Issue $rel 'M7' "broken link: $link"; continue }
+            if ($resolved -match '\.md$' -and $link -match '#(.+)$') {
+                $rawAnchor = $Matches[1]
+                $candidate = $rawAnchor
+                try { $candidate = [System.Uri]::UnescapeDataString($rawAnchor) } catch { }
+                $anchors = Get-AnchorsForFile $resolved
+                if (-not $anchors.Contains($candidate.ToLowerInvariant()) -and
+                    -not $anchors.Contains($rawAnchor.ToLowerInvariant())) {
+                    Add-Issue $rel 'M7' "broken anchor: $link (no heading '#$rawAnchor' in $target)"
+                }
+            }
         }
         if ($isManifest) {
             foreach ($link in @(Get-Links $lines)) {
@@ -371,6 +498,62 @@ foreach ($f in $files) {
                 }
             }
         }
+    }
+}
+
+# M7 discovery pass: every references/*.md must be linked directly from its skill's
+# SKILL.md; a doc reachable only through another reference is invisible to the
+# runtime reference index (which parses SKILL.md links only).
+foreach ($skillDir in $script:Manifests.Keys) {
+    $refDir = Join-Path $skillDir 'references'
+    if (-not (Test-Path -LiteralPath $refDir -PathType Container)) { continue }
+    $manifestText = $script:Manifests[$skillDir]
+    foreach ($rf in @(Get-ChildItem -LiteralPath $refDir -Filter *.md | Sort-Object Name)) {
+        if (-not $manifestText.Contains($rf.Name)) {
+            $relRef = $rf.FullName.Substring($rootForRel.Length)
+            Add-Advisory $relRef 'M7' ("reference doc not linked from SKILL.md — hidden from the runtime " +
+                "reference index (SKILL.md links only); link it from the Reference Map")
+        }
+    }
+}
+
+# M10 (P2, advisory): identical prose lines (>= 60 chars) across documents.
+# Skips code, tables, callouts, headings, link-only list items, frontmatter and
+# x-role: distilled/index documents (sanctioned copies/indexes).  Advisory only —
+# paraphrased duplication still needs human review (H2).
+$proseMap = @{}
+foreach ($f in $files) {
+    $rel = if ($PathIsFile) { [System.IO.Path]::GetFileName($f.FullName) } else { $f.FullName.Substring($rootForRel.Length) }
+    $rawText = [System.IO.File]::ReadAllText($f.FullName)
+    $rfm = Get-Frontmatter $rawText
+    if ($rfm -and $rfm['x-role'] -in @('distilled', 'index')) { continue }
+    $inCode = $false; $inFm = $false; $lineNo = 0
+    foreach ($line in (Get-Content -LiteralPath $f.FullName)) {
+        $lineNo++
+        if ($lineNo -eq 1 -and $line -match '^---\s*$') { $inFm = $true; continue }
+        if ($inFm) { if ($line -match '^---\s*$') { $inFm = $false }; continue }
+        if ($line -match '^```') { $inCode = -not $inCode; continue }
+        if ($inCode) { continue }
+        $s = ($line.Trim() -replace '\s+', ' ')
+        if ($s.Length -lt 60) { continue }
+        if ($s -match '^[|>]') { continue }
+        if ($s -match '^[-*]\s*\[') { continue }
+        if ($s -match '^#{1,6}\s') { continue }
+        $k = $s.ToLowerInvariant()
+        if (-not $proseMap.ContainsKey($k)) { $proseMap[$k] = [System.Collections.Generic.List[object]]::new() }
+        $proseMap[$k].Add([pscustomobject]@{ Rel = $rel; Line = $lineNo; Text = $s })
+    }
+}
+foreach ($k in $proseMap.Keys) {
+    $entries = $proseMap[$k]
+    $filesHit = @($entries | ForEach-Object { $_.Rel } | Select-Object -Unique)
+    if ($filesHit.Count -gt 1) {
+        $first = $entries[0]
+        $others = (@($filesHit | Where-Object { $_ -ne $first.Rel } | Select-Object -First 3)) -join ', '
+        $snippet = $first.Text
+        if ($snippet.Length -gt 90) { $snippet = $snippet.Substring(0, 90) + '...' }
+        Add-Advisory $first.Rel 'M10' ("duplicated prose wording (also in $others): `"$snippet`" — " +
+            "keep the fact in one canonical file (P2)")
     }
 }
 

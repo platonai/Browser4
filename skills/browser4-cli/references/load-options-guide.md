@@ -8,7 +8,7 @@ tier: catalog
 
 ## Overview
 
-`LoadOptions` controls web page fetching, processing, and storage in Browser4. Options are passed as command-line-style strings (e.g., `-expires 1d -parse -storeContent`).
+`LoadOptions` controls web page fetching, processing, and storage in Browser4. Options are passed as command-line-style strings (e.g., `-expires 1d -parse -storeContent`). To choose options for a task (rather than look up a flag), start with [load-options-decision.md](load-options-decision.md).
 
 ## Quick Reference
 
@@ -34,42 +34,11 @@ tier: catalog
 
 ### Time Formats
 
-```
-Hadoop:   1s, 10m, 1h, 1d, 7d
-ISO-8601: PT1H30M, P1D, PT10S
-```
+Durations accept Hadoop shorthand (`1s`, `10m`, `1h`, `1d`, `7d`) or ISO-8601 (`PT10S`, `PT30S`, `PT1H`, `PT1H30M`, `P1D`). Instants are ISO-8601 timestamps, UTC (`2024-01-05T18:00:00Z`) or with an offset (`2024-01-05T18:00:00+08:00`).
 
 ### Common Patterns (Copy-Paste Ready)
 
-**Simple Fetch:**
-```
--expires 1d
--refresh
--expires 1d -requireSize 300000 -requireImages 5
-```
-
-**Portal Crawl:**
-```
--expires 1d -outLink a.product -topLinks 20 -itemExpires 7d
--expires 1d -outLink a.product -topLinks 20 -itemExpires 7d -itemRequireImages 5 -itemRequireSize 500000
-```
-
-**Parse & Store:**
-```
--parse -storeContent
--parse -dropContent
-```
-
-**Interaction:**
-```
--scrollCount 10 -scrollInterval 2s -pageLoadTimeout 120s
--interactLevel BEST_DATA
-```
-
-**Retry Control:**
-```
--ignoreFailure -nMaxRetry 5 -nJitRetry 2
-```
+See [Usage Patterns](#usage-patterns) below for the same option sets with explanations.
 
 ---
 
@@ -275,101 +244,17 @@ Scrolls 10 times with 2s pauses, uses maximum interaction level, waits up to 120
 
 ---
 
-## Common Pitfalls & Solutions
-
-### Pages not refreshing
-Use `-refresh` or `-expires 0s -ignoreFailure`.
-
-### Missing lazy-loaded content
-Increase scroll count and interval:
-```
--scrollCount 10 -scrollInterval 2s
-```
-
-### Timeouts on slow pages
-Increase timeouts:
-```
--pageLoadTimeout 180s -scriptTimeout 60s
-```
-
-### Incomplete pages (too small / missing content)
-Set quality requirements and allow more retries:
-```
--requireSize 300000 -requireImages 5 -nMaxRetry 5
-```
-
-### Too many outlinks extracted
-Limit count and filter with regex:
-```
--topLinks 20 -outLinkPattern .*/product/.*
-```
-
-### Storage growing too fast
-Don't store raw HTML for analysis-only tasks:
-```
--dropContent
-```
-
-### Task running past deadline
-Set an explicit deadline:
-```
--deadline 2024-01-05T18:00:00Z
-```
-
----
-
-
-## Choosing Load Options
-
-Need to pick which LoadOptions to use? Start from [Quick Reference](#quick-reference) above
-for the option index, then check [Parameter Relationships](#parameter-relationships) for the
-options that interact, and [Common Pitfalls & Solutions](#common-pitfalls--solutions) for the
-failure modes that call for a quality gate.
-
-
-## Portal vs Item Pattern
-
-Portal options apply to the list/index page. Item options (prefixed with `item`) apply to detail pages linked from the portal:
-
-```
--expires 1d               # Portal: cache 1 day
--requireSize 200000        # Portal: min 200KB
--scrollCount 3             # Portal: scroll 3 times
--outLink a.product         # Portal: extract product links
--topLinks 20               # Portal: max 20 links
-
--itemExpires 7d            # Items: cache 7 days
--itemRequireSize 500000    # Items: min 500KB
--itemRequireImages 5       # Items: at least 5 images
--itemScrollCount 10        # Items: scroll 10 times
-```
-
-## Equivalent Options
-
-```
--refresh  ==  -ignoreFailure -expires 0s  (plus resets retry counters)
--dropContent  overrides  -storeContent true
-```
-
-## Priority Values (Lower = Higher Priority)
-
-```
-High priority:  -2000, -1000
-Normal:         0 (default)
-Low priority:   1000, 2000
-```
-
 ## Troubleshooting Quick Fixes
 
 | Problem | Solution |
 |---------|----------|
-| Not refreshing | `-refresh` |
-| Missing lazy content | `-scrollCount 10 -scrollInterval 2s` |
-| Timeout | `-pageLoadTimeout 180s -scriptTimeout 60s` |
-| Page too small | `-requireSize 300000 -nMaxRetry 5` |
-| Too many links | `-topLinks 20 -outLinkPattern REGEX` |
-| Storage growth | `-dropContent` |
-| Past deadline | `-deadline ISO_TIMESTAMP` |
+| Pages not refreshing | `-refresh` (or `-expires 0s -ignoreFailure`) |
+| Missing lazy-loaded content | `-scrollCount 10 -scrollInterval 2s` |
+| Timeouts on slow pages | `-pageLoadTimeout 180s -scriptTimeout 60s` |
+| Incomplete pages (too small / missing content) | `-requireSize 300000 -requireImages 5 -nMaxRetry 5` |
+| Too many outlinks extracted | `-topLinks 20 -outLinkPattern .*/product/.*` |
+| Storage growing too fast | `-dropContent` |
+| Task running past deadline | `-deadline 2024-01-05T18:00:00Z` |
 
 ## Boolean Parameters
 
@@ -378,23 +263,3 @@ Low priority:   1000, 2000
 
 ### Require true/false
 `-persist`, `-storeContent`
-
-## Time Duration Examples
-
-```
-10s      = 10 seconds
-5m       = 5 minutes
-2h       = 2 hours
-1d       = 1 day
-7d       = 7 days
-PT30S    = 30 seconds (ISO-8601)
-PT1H     = 1 hour (ISO-8601)
-P1D      = 1 day (ISO-8601)
-```
-
-## Instant (Timestamp) Examples
-
-```
-2024-01-05T18:00:00Z           # UTC
-2024-01-05T18:00:00+08:00      # With timezone
-```

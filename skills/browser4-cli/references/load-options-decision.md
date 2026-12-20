@@ -13,7 +13,7 @@ tier: decision
 | Cache freshness | `-expires`, `-refresh`, `-ignoreFailure` | [load-options-guide.md](load-options-guide.md#parameter-categories) |
 | Page quality | `-requireSize`, `-requireImages`, `-requireAnchors` | [load-options-guide.md](load-options-guide.md#parameter-categories) |
 | Dynamic content | `-scrollCount`, `-scrollInterval`, `-interactLevel` | [load-options-guide.md](load-options-guide.md#parameter-categories) |
-| Portal + items crawl | `-outLink`, `-topLinks`, `-item*` options | [Portal vs Item Pattern](load-options-guide.md#portal-vs-item-pattern) |
+| Portal + items crawl | `-outLink`, `-topLinks`, `-item*` options | [Portal + Items Crawling](load-options-guide.md#pattern-2-portal--items-crawling) |
 | Storage | `-parse`, `-storeContent`, `-dropContent` | [load-options-guide.md](load-options-guide.md#parameter-categories) |
 
 ## Decision Tree

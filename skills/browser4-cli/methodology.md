@@ -2,7 +2,7 @@
 title: "SKILL Document Methodology"
 description: "Use when creating, editing, or reviewing any document under skills/: read this first to learn the governing principles, document tiers and templates, frontmatter schema, and conformance rules."
 tier: decision
-version: 2.5
+version: 2.6
 x-exempt: P4
 ---
 
@@ -30,6 +30,17 @@ SKILL.md teaches the agent **how to choose** between approaches. It does not exh
 
 **Overflow procedure:** move the offending content to a `references/` file, add a one-line summary plus link in SKILL.md, and re-run the test. If the core loop itself cannot fit in 250 lines, the skill boundary is too large — split the skill rather than stretching the cap.
 
+**Context-cost budgets (v2.6):** lines are a poor proxy for context cost — a 316-line decision doc can still be ~10k tokens. Every tier is therefore also bounded in **estimated tokens**, measured as `CJK chars × 0.9 + other chars ÷ 4` (deterministic, documented in the linter so authors can predict it):
+
+| Document | Advisory over | Hard ceiling |
+|---|---:|---:|
+| SKILL.md | 12,000 tokens | 16,000 tokens |
+| decision / procedure reference | 12,000 tokens | 18,000 tokens |
+| catalog | 10,000 tokens | 16,000 tokens |
+| distilled copy (`x-role: distilled`) | — | 20,000 characters |
+
+Catalogs have no line limit (they may be long by nature) but they are **not** unbounded in context cost: the token ceiling applies to them too, so labelling an oversized document `catalog` does not dodge the size gate. Over target is advisory; over the hard ceiling is an issue and a split candidate.
+
 ### Principle 2: One Fact, One Place
 
 Every fact lives in exactly one file. SKILL.md may **reference** a fact via a link but never **duplicate** it. The canonical copy lives in the most specific file that needs it; all other occurrences are links.
@@ -52,7 +63,7 @@ Every document is classified into exactly one tier, signaled by `tier:` in its f
 |------|---------|---------------|---------|
 | **decision** | Comparison tables, decision trees, trade-off analysis. Answers "which approach should I use?" | target ≤ 500, no minimum (SKILL.md is a hard 500; a reference is advisory to 700) | SKILL.md, scenario comparison docs |
 | **procedure** | End-to-end workflows. Answers "I want to do X, show me the steps." | target ≤ 500, no minimum (advisory to 700) | Operation walkthroughs, how-to guides |
-| **catalog** | Exhaustive reference listings. Answers "what are all the options for Y?" Only consulted on demand. | Any length | API references, flag listings, function catalogs |
+| **catalog** | Exhaustive reference listings. Answers "what are all the options for Y?" Only consulted on demand. | No line limit; context-cost ceiling (see P1) | API references, flag listings, function catalogs |
 
 **Critical rule:** a decision document never contains a complete flag listing; a procedure document never contains an exhaustive function catalog; a catalog never contains a decision tree.
 
@@ -118,6 +129,8 @@ This variant *is* the decision template adapted for SKILL.md: sections 4-7 map t
 
 The index section may use an equivalent heading that serves the same role — `Quick Reference`, `Table of Contents`, `Commands`, or `Function Index` are all accepted; the table must still map name → type → one-line description. The reference section's heading name is free (e.g. `2.1 Page Loading`); what matters is that the body is grouped by category with a signature, description, and example per entry.
 
+**Short-catalog exception (v2.6):** a small catalog (≤ 80 physical lines) may omit `## Quick Index`; `## Overview` is still required. This avoids adding an index table purely to satisfy the template when a short split-out document has only a few entries.
+
 **Procedure section-name aliases:** `Quick start` (case-insensitive), `Flags / Options`, and `Error handling` are accepted equivalents of `Quick Start`, `Flags`, and `Errors & Recovery` respectively.
 
 **Test P4 (machine):** required sections present, in template order, for the file's tier.
@@ -152,6 +165,7 @@ An agent should answer **80% of questions** using SKILL.md plus **at most one re
 2. **Every SKILL.md link target is self-contained** — its topic's common uses are completable from that file alone (snippets allowed per P2). (Test: human spot-check, one target per review.)
 3. **The Reference Map is task-organized** — entries read "I want to do X" → file, never a bare document name. (Test: machine-checkable entry format.)
 4. **Index documents never sit on the critical path.** An index (a file whose job is to list other files, e.g. a master function index) must be `tier: catalog` with `x-role: index`, and SKILL.md must not link to it — SKILL.md links its leaf documents directly, so the path SKILL.md → index → leaf never occurs. (Test: machine check, no index links in SKILL.md.)
+5. **Every reference document is linked directly from its SKILL.md.** The runtime reference index is built from SKILL.md links only; a reference reachable only through another reference is invisible to the index and to an agent that follows it. (Test: machine check, every `references/*.md` filename appears in SKILL.md; advisory M7.)
 
 **Test P6:** all four checks above pass.
 
@@ -241,7 +255,7 @@ If no path satisfies the earlier rules and all requirements, the agent must esca
 - Launching `--headed` when `--headless` works (visible window = resource 🔴 when 🟡 is achievable)
 - Treating attach and goto as "equivalent to 🟢" without checking whether the target is dedicated for automation
 
-**Test P7 (machine):** in every SKILL.md that provides disturbance-capable resources, all five mandatory implementation items above are present. Detect by grepping for the required keywords in the required sections (section heading anchors are machine-checkable); failure on any item is non-conformant. The authorization-dimension check (item 3 + item 5 second row) is the key differentiator from a one-tier model.
+**Test P7 (human review, H6 — automation deferred):** in every SKILL.md that provides disturbance-capable resources, all five mandatory implementation items above are present. Detect by grepping for the required keywords in the required sections (section heading anchors are machine-checkable); failure on any item is non-conformant. The authorization-dimension check (item 3 + item 5 second row) is the key differentiator from a one-tier model. The linter does not implement this check yet; it is listed under Human review (H6) instead of claiming a machine check that does not exist.
 
 ## Document Frontmatter
 
@@ -309,12 +323,14 @@ An exemption must name the rule it breaks, and is itself reviewed under Conforma
 - M1. Frontmatter exists; `title`, `description`, `tier` present and valid (P3, Frontmatter)
 - M2. `title` equals the `#` heading (Frontmatter)
 - M3. `name` in SKILL.md manifests matches the directory name (Frontmatter)
-- M4. Required template sections present in order (P4)
-- M5. Tier-content rules: no 20+ row flag tables in decision files, no `## Decision Tree` in catalogs, no function catalogs in procedures (P3)
-- M6. Line budget — SKILL.md is a **hard gate** at ≤ 500 lines (it loads in full on every activation; P1). A `decision`/`procedure` *reference* is read on demand, so its 500-line target is **advisory** to 700 lines and a **hard failure** past 700 — that is a split candidate, not a style nit. No minimum; `catalog` documents are unbounded (P1, P3)
-- M7. All relative links resolve; no dead links; no index links in SKILL.md (Style, P6)
+- M4. Required template sections present in order (P4). A short catalog (≤ 80 lines) may omit `Quick Index`; `Overview` is still required (P4 short-catalog exception)
+- M5. Tier-content rules: no 20+ row flag tables in decision files, no decision-tree section in catalogs (any heading matching `decision tree` / `决策树`, not just the literal `## Decision Tree`), no function catalogs in procedures (P3)
+- M6. Size budgets (P1):
+  - lines — SKILL.md is a **hard gate** at ≤ 500 lines (it loads in full on every activation). A `decision`/`procedure` *reference* is read on demand, so its 500-line target is **advisory** to 700 lines and a **hard failure** past 700 — that is a split candidate, not a style nit. No minimum; `catalog` documents have no line limit.
+  - context cost — estimated tokens (`CJK chars × 0.9 + other chars ÷ 4`): SKILL.md target 12,000 / hard 16,000; decision & procedure references target 12,000 / hard 18,000; catalogs target 10,000 / hard 16,000; distilled copies hard 20,000 characters.
+- M7. All relative links resolve, **including their `#anchor`** (the heading must exist in the target `.md`); no dead links; no index links in SKILL.md; every `references/*.md` is directly linked from its SKILL.md (advisory when reachable only through another reference) (Style, P6)
 - M8. Callout lines contain no emoji; warning text unique outside SKILL.md §5 (P5)
-- M9. In disturbance-capable SKILL.md (browser, process, UI resource skills), all five P7 mandatory implementation items present: §1 Core Loop opens with disturbance-as-top-rule, DISCOVER carries disturbance PURPOSE comment, connection/source decision table covers both resource creation AND authorization risk, decision tree explicitly differentiates user's daily vs dedicated automation resources, §5 Critical Warnings has both a "launching when something exists" row (resource dim) AND a "hijacking user's daily browser" row (authorization dim) (P7)
+- M10. Duplicated prose wording across documents (P2, advisory only) — an identical prose line ≥ 60 chars (outside code, tables, callouts, headings, link-only list items, frontmatter, and `x-role: distilled`/`index` docs) flags a possible P2 violation for review. Paraphrased duplication still requires human review (H2).
 
 ### Human review (part of every document review)
 
@@ -323,9 +339,10 @@ An exemption must name the rule it breaks, and is itself reviewed under Conforma
 - H3. Description is agent-oriented and begins with "Use when" / "Read this when"
 - H4. Exemptions (if any) are declared with justification; distilled copies are current with their source
 - H5. No dead content: every referenced command, flag, and behavior exists in the current CLI
+- H6. P7 (minimize user disturbance) — in every disturbance-capable SKILL.md: §1 Core Loop opens with disturbance as the top rule, DISCOVER carries the disturbance PURPOSE comment, the connection/source decision table covers both resource creation and authorization risk, the decision tree differentiates the user's daily browser from a dedicated automation resource, and §5 Critical Warnings carries both the "launching when something exists" row and the "hijacking user's daily browser" row. Maintained as a human check until a machine implementation lands.
 
 ### Revision procedure
 
 - This document is versioned (`version` in frontmatter). Any change to a rule bumps the version.
 - A rule change requires: updating this file, updating the corresponding test, and fixing all non-conformant documents found by re-running the checklist — in the same change.
-- When the checklist or templates change, update this file's own frontmatter and re-run M1-M8 against it (this file must pass everything except P4, from which it is exempt by [Scope and Authority](#scope-and-authority)).
+- When the checklist or templates change, update this file's own frontmatter and re-run M1-M10 against it (this file must pass everything except P4, from which it is exempt by [Scope and Authority](#scope-and-authority)).

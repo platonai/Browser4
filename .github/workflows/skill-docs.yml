@@ -1,6 +1,6 @@
 name: Skill Documents
 
-# The skills/**/*.md conformance lint (methodology M1-M8) — its own workflow and
+# The skills/**/*.md conformance lint (methodology M1-M10) — its own workflow and
 # its own status check, because it is not a PowerShell test.
 #
 # It used to be the last step of the PowerShell Tests job (and, redundantly, the
@@ -62,7 +62,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Lint skills/ documents (methodology M1-M8)
+      - name: Lint skills/ documents (methodology M1-M10)
         shell: pwsh
         run: |
           # Run the linter as a child process: it ends with `exit`, which would
@@ -89,12 +89,12 @@ jobs:
           $code = if ($env:SKILL_DOC_LINT_EXIT) { $env:SKILL_DOC_LINT_EXIT } else { 'not run' }
           $verdict = if ($code -eq '0') { 'pass' } else { 'fail' }
           Add-Content -Path $summaryPath -Value @(
-              '## Skill document conformance (M1-M8)'
+              '## Skill document conformance (M1-M10)'
               ''
               "Verdict: **$verdict** (exit $code)"
               ''
-              '- Hard failures: M1-M5, M7, M8, SKILL.md over the 500-line cap, and any reference past 700 lines.'
-              '- Advisories (do not fail): a decision/procedure reference over its 500-line target. `-Strict` promotes them.'
+              '- Hard failures: M1-M6, M7, M8, SKILL.md over its line/token caps, any reference past 700 lines or its token ceiling, and the distilled 20k-char cap.'
+              '- Advisories (do not fail): a decision/procedure reference over its 500-line or token target, a catalog over its token target, a reference not directly linked from SKILL.md, and duplicated prose wording (M10). `-Strict` promotes them.'
               ''
               'Reproduce locally: `pwsh bin/skill-doc-lint.ps1`'
               ''

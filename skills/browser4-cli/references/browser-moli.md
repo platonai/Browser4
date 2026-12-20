@@ -25,8 +25,7 @@ a single binary, and runs on Windows/macOS/Linux.
   `lexmount`, `moli browser`). The resolver starts
   `moli serve --host … --port … --layout`.
 - Binary lookup: `moli.path` first, then `PATH`, then common install locations.
-- An already-running CDP server can be attached with
-  `attach --cdp '<ws-url>' --cdp-format browser --create-tab`.
+- Attach path: standard `--cdp` attach — see [non-standard-browsers.md](non-standard-browsers.md).
 
 ```bash
 browser4-cli goto "https://example.com"
@@ -115,11 +114,11 @@ Resolver options (`moli.*`):
 
 ## Errors & Recovery
 
-Engine edges — probe before use:
+Engine edges — probe before use (procedure: [non-standard-browsers.md](non-standard-browsers.md#how-to-probe-a-new-engine-before-relying-on-it)):
 
-- HTTP status: moli may or may not emit `Network.*` events; do not assume `200`
-  is accurate, and do not assume it is wrong either. Probe a 404 and a bad host.
-- Accessibility tree: `snapshot` / refs may work; run `snapshot --stdout` first.
-  Until verified, use CSS selectors and content assertions.
+- HTTP status: moli may or may not emit `Network.*` events — probe a 404 and a bad host
+  instead of assuming `200` is accurate or wrong.
+- ARIA tree / `snapshot` refs: probe `snapshot --stdout` before relying on refs; use CSS
+  selectors and content assertions until it is verified.
 - Downloads and `networkidle` remain unverified. Screenshots, dialogs, mouse and
   visual coordinates are covered by the interaction stage (18/18 on 1.1.32).

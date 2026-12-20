@@ -18,7 +18,7 @@ tier: catalog
 
 > **`MAKE_ARRAY` is not an `ARRAY_*` function:** it is the constructor that every
 > fallback-chain example below depends on (`ARRAY_FIRST_NOT_BLANK(MAKE_ARRAY(...))`).
-> It is documented in [x-sql.md → Array Constructors](#array-constructors-make_array);
+> It is documented in the [MAKE_ARRAY section](#make_array) below;
 > without it there is no way to build the candidate list those functions consume.
 
 ## Quick Index
@@ -57,7 +57,7 @@ SELECT ARRAY_FIRST_NOT_BLANK(
 FROM DOM_LOAD_AND_SELECT('https://example.com', 'body');
 ```
 
-Full signature and notes: [x-sql.md → Array Constructors (MAKE_ARRAY)](x-sql.md#array-constructors-make_array).
+Summary row in the full index: [x-sql.md → Function Index](x-sql.md#function-index-by-sql-alias).
 
 ---
 

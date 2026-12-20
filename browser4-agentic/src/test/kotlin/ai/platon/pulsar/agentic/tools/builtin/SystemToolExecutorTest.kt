@@ -87,6 +87,25 @@ class SystemToolExecutorTest {
     }
 
     @Test
+    @DisplayName("the skillDoc error list covers every bundled reference document")
+    fun skillDocErrorListCoversEveryReferenceDoc() {
+        val message = executor.skillDoc("definitely-not-a-bundled-doc.md")
+        val dirUrl = javaClass.getResource("/skills/browser4-cli/references")
+        assertNotNull(dirUrl, "bundled references directory must be on the classpath")
+        if (dirUrl!!.protocol == "file") {
+            val docs = java.io.File(dirUrl.toURI()).listFiles { f -> f.name.endsWith(".md") }
+                ?.map { it.name }?.sorted().orEmpty()
+            assertTrue(docs.isNotEmpty(), "bundled references directory must not be empty")
+            docs.forEach { doc ->
+                assertTrue(
+                    message.lines().any { it.trim() == doc },
+                    "$doc must appear in AVAILABLE_DOCS (the skillDoc not-found list), got: $message"
+                )
+            }
+        }
+    }
+
+    @Test
     @DisplayName("skillDoc pages by code-point offset without overlap")
     fun skillDocPagesWithoutOverlap() {
         val first = executor.skillDoc("SKILL.md", offset = 0)

@@ -5933,8 +5933,8 @@ fn add_note_line(lines: &mut Vec<String>, note: &str) {
 /// help page; the page's job is to say where it lives.
 const COMMAND_REFERENCES: &[(&str, &[&str])] = &[
     ("htmlsnapshot-query", &["htmlsnapshot.md", "x-sql.md", "x-sql-dom-load-select.md"]),
-    ("htmlsnapshot-inspect", &["htmlsnapshot.md", "htmlsnapshot-scenarios-extraction.md"]),
-    ("htmlsnapshot-grep", &["htmlsnapshot.md", "x-sql.md"]),
+    ("htmlsnapshot-inspect", &["htmlsnapshot-tools.md", "htmlsnapshot.md", "htmlsnapshot-scenarios-extraction.md"]),
+    ("htmlsnapshot-grep", &["htmlsnapshot-tools.md", "htmlsnapshot.md", "x-sql.md"]),
     ("htmlsnapshot", &["htmlsnapshot.md"]),
     ("scrape", &["scrape-formats.md"]),
     ("snapshot", &["snapshot.md", "quick-patterns.md"]),

@@ -39,7 +39,7 @@ Audit scenarios combine four capabilities: `grep` searches snapshot HTML with re
 
 ## Flags
 
-The scenarios use `htmlsnapshot` flags and load options — see [htmlsnapshot.md](htmlsnapshot.md) for the full flag reference.
+The scenarios use `htmlsnapshot` flags and load options — see [htmlsnapshot.md](htmlsnapshot.md) for the core command reference and [htmlsnapshot-tools.md](htmlsnapshot-tools.md) for grep/export/inspect flags.
 
 ## Errors & Recovery
 
@@ -470,9 +470,5 @@ browser4-cli htmlsnapshot grep --selector main '<a[^>]*href="http[^"]*"[^>]*>' |
 
 ## See Also
 
-- [htmlsnapshot-scenarios.md](htmlsnapshot-scenarios.md) — full scenario index, patterns & tips
-- [htmlsnapshot-scenarios-extraction.md](htmlsnapshot-scenarios-extraction.md) — e-commerce, news, jobs, academic, real estate extraction
-- [htmlsnapshot-scenarios-amazon.md](htmlsnapshot-scenarios-amazon.md) — Amazon discovery-to-extraction workflows
-- [htmlsnapshot-scenarios-advanced.md](htmlsnapshot-scenarios-advanced.md) — summary, inspect, and agent form discovery
-- [htmlsnapshot.md](htmlsnapshot.md) — full command reference (grep flags, load options, pagination)
-- [SKILL.md](../SKILL.md) — Browser4 CLI automation skill overview
+- [htmlsnapshot-scenarios.md](htmlsnapshot-scenarios.md) — scenario index: sibling scenario docs and cross-cutting tips
+- [htmlsnapshot.md](htmlsnapshot.md) · [htmlsnapshot-tools.md](htmlsnapshot-tools.md) — core commands and grep/export/inspect flags

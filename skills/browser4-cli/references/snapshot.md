@@ -232,7 +232,7 @@ grep -c '^+ ' diff.txt                       # how many entries were added
 
 > **The short flags are grep's, not `snapshot`'s:** here `-i` is case-insensitive (not `--interactive`), `-v` selects non-matching lines (not a viewport index) and `-c` counts matches (not `--compact`). Long forms (`--ignore-case`, `--invert-match`, `--count`) are unambiguous.
 
-Patterns are **Rust regex** (same dialect as `htmlsnapshot grep`): `|` is alternation (an escaped `\|` is also accepted and converted), `^`/`$` anchor the start/end of a line, so write a literal `$` as `[$]` (e.g. `'[$][0-9.]+'` for prices) — it survives every shell layer (`\$` also compiles as an escaped dollar, but is easy to lose between shell layers). Use `-F` to match plain text. See the [htmlsnapshot grep dialect notes](htmlsnapshot.md#regex-dialect) for details.
+Patterns are **Rust regex** (same dialect as `htmlsnapshot grep`): `|` is alternation (an escaped `\|` is also accepted and converted), `^`/`$` anchor the start/end of a line, so write a literal `$` as `[$]` (e.g. `'[$][0-9.]+'` for prices) — it survives every shell layer (`\$` also compiles as an escaped dollar, but is easy to lose between shell layers). Use `-F` to match plain text. See the [htmlsnapshot grep dialect notes](htmlsnapshot-tools.md#regex-dialect) for details.
 
 ## Ref Lifecycle
 

@@ -381,7 +381,7 @@ The payload is the agent's **completion report**, not just a summary:
            "problems":[],"workspace":"…/agent/2026/10/15/<uuid>/workspace"}}
 ```
 
-`result.summary` is what the agent reported; `keyFindings` and `filesChanged` carry the deliverable itself, and `workspace` is the directory its tools wrote into. Human output renders all three as sections (see [Result rendering](agent-progress-sessions.md#result-rendering)) — a task whose answer is a file is usable without filesystem archaeology; `--json` keeps the envelope above for machines.
+`result.summary` is what the agent reported; `keyFindings` and `filesChanged` carry the deliverable itself, and `workspace` is the directory its tools wrote into. Human output renders all three as sections (see [Result rendering](agent-progress.md#result-rendering)) — a task whose answer is a file is usable without filesystem archaeology; `--json` keeps the envelope above for machines.
 
 ### 5. Composing with Standard Commands
 
@@ -424,15 +424,15 @@ The new run **reuses the interrupted task's workspace** (so the rows/files it wr
 `agent run` (the task id, poll later), `--wait` (a progress line, then the result),
 `--follow` (every step as it happens) and `agent run -i` (an interactive session) all submit
 the same async task. The step and `--ndjson` shapes, result rendering, the completion line,
-the session's context, steering and slash commands (including `/stats`), backend
-requirements and step-stream failure handling are in
-[agent-progress-sessions.md](agent-progress-sessions.md).
+backend requirements and step-stream failure handling are in [agent-progress.md](agent-progress.md);
+the interactive session's context, steering and slash commands (including `/stats`) are in
+[agent-interactive.md](agent-interactive.md).
 
 ## The goal and the plan (`/goal`)
 
 Every task runs under a **goal** with an optional plan, rendered into every model request and
 replaceable only by the operator. The `/goal` command, the REST/MCP surfaces and the
-configuration keys are in [agent-progress-sessions.md](agent-progress-sessions.md#the-goal-and-the-plan-goal).
+configuration keys are in [agent-interactive.md](agent-interactive.md#the-goal-and-the-plan-goal).
 
 ## Flags
 
@@ -442,7 +442,7 @@ configuration keys are in [agent-progress-sessions.md](agent-progress-sessions.m
 | `--wait-timeout <secs>` | `agent run` | Wait window in seconds (default 600 for `--wait`; no cap for `--follow`) or a cap for `--follow` |
 | `--follow` | `agent run` | Stream the task's steps while waiting, then print the result. Ctrl+C cancels the task |
 | `--ndjson` | `agent run --follow` | Emit one JSON object per line (submission, every step, the final result) instead of human lines |
-| `-i`, `--interactive` | `agent run` | Open an interactive session ([details](agent-progress-sessions.md)); an optional task runs immediately |
+| `-i`, `--interactive` | `agent run` | Open an interactive session ([details](agent-interactive.md)); an optional task runs immediately |
 | `--continue` | `agent run -i` | Resume the session the last interactive run recorded, so its conversation continues (the backend keeps it for `browser4.agent.session.contextTtlMinutes`, 12 h by default). Cannot be combined with `-s`; the banner prints the id to pass as `-s` instead |
 | `--coding` | `agent run` | Explicitly mark the task as a coding task (plain file/build work; no browser page). Omitted (the default) the task is a browser task — task type is never auto-detected |
 | `--access <preset>` | `agent run` | Access preset for this task's coding tools: `full` (default), `write`, `read-build`, `read`. Omitted, the backend's `browser4.agent.access` applies. Scoped to the task and reset when it ends — see [Permissions](#permissions---access) |
