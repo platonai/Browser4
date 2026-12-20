@@ -141,6 +141,22 @@ class LoadingWebDriverPoolTest {
     }
 
     @Test
+    @DisplayName("close retires and closes its drivers instead of only dropping queue references")
+    fun testCloseClosesDrivers() {
+        AppSystemInfo.CRITICAL_MEMORY_THRESHOLD_MIB = 1.0
+
+        val first = pool.poll(0, VolatileConfig.UNSAFE, 5, TimeUnit.SECONDS)
+        assertSame(driver, first, "the first poll should create the driver")
+
+        pool.close()
+
+        verify(driver, times(1)).cancel()
+        verify(driver, times(1)).retire()
+        verify(browserManager, times(1)).closeDriver(first)
+        assertEquals(0, pool.numActive, "no driver should remain active after close")
+    }
+
+    @Test
     @DisplayName("poll fails fast when the pool is retired")
     fun testPollFailsFastWhenThePoolIsRetired() {
         pool.retire()

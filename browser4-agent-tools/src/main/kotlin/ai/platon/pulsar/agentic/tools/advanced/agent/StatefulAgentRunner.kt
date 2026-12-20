@@ -348,6 +348,57 @@ open class StatefulAgentRunner(
     }
 
     /**
+     * Age out per-task workspaces
+     * (`<data>/agent/<yyyy>/<MM>/<dd>/<uuid>/workspace.<taskId>`) of day
+     * directories older than `browser4.agent.workspace.retentionDays` (default
+     * [AgentPaths.DEFAULT_TASK_WORKSPACE_RETENTION_DAYS], `0` keeps everything).
+     *
+     * The workspaces hold each task's deliverables and had no retention at all
+     * (observed: 6.8 GB in four sessions). The sweep skips task ids a live runner
+     * still owns, keeps `workspace` / `workspace.archive`, and tolerates a
+     * missing or unreadable agent root.
+     */
+    private fun pruneTaskWorkspaces() {
+        val days = runCatching {
+            session.sessionConfig.getInt(
+                "browser4.agent.workspace.retentionDays",
+                AgentPaths.DEFAULT_TASK_WORKSPACE_RETENTION_DAYS,
+            )
+        }.getOrDefault(AgentPaths.DEFAULT_TASK_WORKSPACE_RETENTION_DAYS)
+        if (days <= 0) return
+        // The sweep walks candidate trees; run it at most once an hour per
+        // process instead of in every runner's 5-minute compaction pass.
+        val nowMillis = System.currentTimeMillis()
+        val last = lastWorkspacePruneAt.get()
+        if (nowMillis - last < WORKSPACE_PRUNE_INTERVAL_MS) return
+        if (!lastWorkspacePruneAt.compareAndSet(last, nowMillis)) return
+        // A task id is the workspace suffix, but a `--resume` task (new id) keeps
+        // the interrupted task's `workspace.<oldId>`: protect the workspace name
+        // a live task points at as well, not only its own id.
+        val activeTaskIds = buildSet {
+            for (runner in liveInstances) {
+                for (status in runner.statusCache.asMap().values) {
+                    if (status.isDone) continue
+                    add(status.id)
+                    val workspaceName = status.workspace?.let { ws ->
+                        runCatching { Path.of(ws).fileName?.toString() }.getOrNull()
+                    }
+                    if (workspaceName != null && workspaceName.startsWith("workspace.")) {
+                        add(workspaceName.removePrefix("workspace."))
+                    }
+                }
+            }
+        }
+        runCatching {
+            AgentPaths.pruneTaskWorkspaces(
+                AgentPaths.AGENT_BASE_DIR,
+                Instant.now().minus(Duration.ofDays(days.toLong())),
+                activeTaskIds,
+            )
+        }.onFailure { logger.debug("pruning agent task workspaces failed: {}", it.message) }
+    }
+
+    /**
      * Compact the JSONL persistence file.
      *
      * Two triggers: terminal entries past the TTL, and a file larger than
@@ -369,6 +420,7 @@ open class StatefulAgentRunner(
         // and nothing used to remove it (issue #652, gap 5). This is independent of the
         // status compaction below, so it runs before the early return.
         pruneTraceRuns()
+        pruneTaskWorkspaces()
 
         val stale = statusCache.asMap().entries.filter {
             it.value.processState == terminalState && it.value.lastActivity().isBefore(ttlCutoff)
@@ -2595,6 +2647,12 @@ open class StatefulAgentRunner(
          * instead of clobbering the other runners' rows.
          */
         private val liveInstances = CopyOnWriteArrayList<StatefulAgentRunner>()
+
+        /** Min spacing of the task-workspace retention sweep (see `pruneTaskWorkspaces`). */
+        const val WORKSPACE_PRUNE_INTERVAL_MS = 60 * 60 * 1000L
+
+        /** Wall-clock time of the last task-workspace sweep in this process. */
+        private val lastWorkspacePruneAt = java.util.concurrent.atomic.AtomicLong(0)
 
         private val sharedPersistences = ConcurrentHashMap<Path, JsonlPersistence<AgentTaskStatus>>()
 

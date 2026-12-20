@@ -1,6 +1,5 @@
 package ai.platon.pulsar.browser.privacy
 
-import ai.platon.pulsar.api.model.BrowserSettings
 import ai.platon.pulsar.common.browser.BrowserProfileMode
 import ai.platon.pulsar.common.config.CapabilityTypes
 import ai.platon.pulsar.common.config.ImmutableConfig
@@ -43,8 +42,11 @@ class BrowserProfileGeneratorFactory(val conf: ImmutableConfig) {
 
     val generator: BrowserProfileGenerator
         get() {
-            BrowserSettings.overrideBrowserContextMode(conf)
-
+            // Read the mode from this factory's own config; do not route it through
+            // `BrowserSettings.overrideBrowserContextMode(conf)`, whose default target config is
+            // the JVM-wide System properties. That call rewrote `browser.profile.mode`,
+            // `browser.context.number=1`, `privacy.context.number=1` and
+            // `browser.max.open.tabs=50` for every session whenever any pool built a generator.
             val profileMode = BrowserProfileMode.fromString(conf[CapabilityTypes.BROWSER_PROFILE_MODE])
             val name = getBrowserProfileKClass(profileMode).java.name
             return generators.computeIfAbsent(name) { getBrowserProfile(profileMode, conf) }

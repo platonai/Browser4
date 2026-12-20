@@ -73,10 +73,14 @@ class MCPToolControllerOpenSessionTest {
 
             Mockito.`when`(managedSession.sessionId).thenReturn("swarm-id")
             Mockito.`when`(managedSession.kind).thenReturn(SessionKind.SWARM)
-            // The manager clamps the swarm pool to the engine's concurrency, and the session
-            // record carries the clamped map — which is what the response must report.
+            // The response must report what the manager actually recorded, not what the caller
+            // asked for, so the two maps are deliberately different (6x2 requested, 4x1 recorded).
+            // A recorded shape differing from the request is what a clamp looks like; it is not a
+            // claim that moli still clamps — moli 1.1.32 declares no page ceiling and passes the
+            // requested shape through (plan doc §16/§17). The manager is mocked here, so no
+            // resolver is consulted and the channel string carries no behaviour.
             Mockito.`when`(managedSession.capabilities).thenReturn(
-                mapOf("channel" to "moli", "maxOpenTabs" to "1", "maxBrowserContexts" to "1")
+                mapOf("channel" to "moli", "maxOpenTabs" to "4", "maxBrowserContexts" to "1")
             )
             Mockito.`when`(sessionManager.getOrCreateSession(Mockito.anyMap()))
                 .thenReturn(managedSession)
@@ -88,7 +92,7 @@ class MCPToolControllerOpenSessionTest {
             assertEquals("swarm-id", payload.path("sessionId").asText())
             val concurrency = payload.path("concurrency")
             assertEquals("moli", concurrency.path("channel").asText())
-            assertEquals("1", concurrency.path("maxOpenTabs").asText())
+            assertEquals("4", concurrency.path("maxOpenTabs").asText())
             assertEquals("1", concurrency.path("maxBrowserContexts").asText())
             assertFalse(
                 payload.path("reused").asBoolean(true),

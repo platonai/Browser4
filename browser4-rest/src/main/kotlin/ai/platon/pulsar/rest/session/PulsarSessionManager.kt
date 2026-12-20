@@ -41,6 +41,7 @@ import ai.platon.pulsar.common.browser.BrowserType
 import ai.platon.pulsar.common.config.CapabilityTypes.BROWSER_CONTEXT_MODE
 import ai.platon.pulsar.common.serialize.json.pulsarObjectMapper
 import ai.platon.pulsar.core.api.PulsarSettings
+import ai.platon.pulsar.protocol.browser.ChannelAwareBrowserFetcher
 import ai.platon.pulsar.protocol.browser.attach.CdpBrowserConnectorRegistry
 import ai.platon.pulsar.protocol.browser.resolver.BrowserBinaryResolverRegistry
 import ai.platon.pulsar.skeleton.session.choosePageTab
@@ -247,8 +248,8 @@ class PulsarSessionManager(
 
         // A session-level channel is honoured end to end now (ChannelAwareBrowserFetcher builds
         // channel-scoped browser components), so the concurrency ceiling must come from the
-        // engine the session asked for — moli allows one page in flight even on a Chrome-default
-        // backend (issue #664 / I1, I4).
+        // engine the session asked for (issue #664 / I1, I4). Since moli 1.1.32 the resolver
+        // declares no ceiling (see the moli multi-tab plan §16), so this is a no-op there.
         val requestedChannel = normalizedCapabilities[CHANNEL_CAPABILITY]?.trim()?.takeIf { it.isNotEmpty() }
         val serverChannel = runCatching {
             (agenticContext as? AbstractAgenticContext)?.configuration?.get(BROWSER_CHANNEL)
@@ -258,7 +259,7 @@ class PulsarSessionManager(
         // Clamp BEFORE parsing so the settings the swarm session is built with already carry the
         // limit, instead of letting the pool thrash and return empty pages (#664 / I4). The
         // per-process ceiling keeps the requested contexts (each context is its own browser
-        // process), so moli runs the same swarm shape as Chrome instead of a 1x1 pool.
+        // process), so a declaring engine runs the same swarm shape as Chrome instead of a 1x1 pool.
         clampSwarmConcurrency(
             normalizedCapabilities,
             engineMaxConcurrentPages(concurrencyChannel),
@@ -339,6 +340,20 @@ class PulsarSessionManager(
         }
         if (changed.isNotEmpty()) {
             return "the requested shape differs from the live session (" + changed.joinToString(", ") + ")"
+        }
+
+        // A swarm session drives tasks through the channel-scoped privacy-context pool and has
+        // no boundBrowser/driver on the agentic session, so the bound-browser check below can
+        // never see that its Chrome/moli processes were killed externally. Probe the scoped
+        // pool and rebuild the session (closeSession releases the dead pool) instead of handing
+        // back a session that answers every fetch with empty page content.
+        if (session.kind == SessionKind.SWARM) {
+            val poolHealthy = browserFetcherOrNull()?.let { fetcher ->
+                runCatching { fetcher.isSessionPoolHealthy(session.agenticSession.sessionConfig) }.getOrNull()
+            }
+            if (poolHealthy == false) {
+                return "its browser pool is no longer healthy (swarm browsers are dead)"
+            }
         }
 
         // No browser bound yet = a lazily created session, not a wedged one.
@@ -1963,9 +1978,10 @@ class PulsarSessionManager(
          *
          * - [BrowserBinaryResolver.maxConcurrentPagesPerContext] — one browser **process**. Every
          *   context is its own process, so only `maxOpenTabs` is clamped and the requested
-         *   contexts are kept: moli declaring 1 turns `4 contexts × 8 tabs` into
+         *   contexts are kept: an engine declaring 1 turns `4 contexts × 8 tabs` into
          *   `4 contexts × 1 tab` (4 pages in flight), the same shape Chrome gets instead of the
-         *   former `1 × 1` that serialized the whole swarm.
+         *   former `1 × 1` that serialized the whole swarm. (moli declared 1 in 1.1.28; 1.1.32
+         *   declares no ceiling — see the moli multi-tab plan §16.)
          * - [maxConcurrentPages] — the engine as a whole: `tabs ≤ cap` and
          *   `contexts ≤ max(1, cap / tabs)`, so the product never exceeds the ceiling.
          *
@@ -1980,6 +1996,18 @@ class PulsarSessionManager(
          * Pure: the ceilings are already resolved by the caller, so no resolver or browser is
          * needed to test the arithmetic.
          */
+        /**
+         * Normalizes the two spellings of the browser-context count and mirrors each to the other:
+         * `maxBrowsers` (what [PulsarSettings.parse] reads) and `maxBrowserContexts` (what the CLI
+         * sends and the session report shows). A blank or missing pair is left untouched.
+         */
+        fun canonicalizeMaxBrowserContexts(capabilities: MutableMap<String, String?>) {
+            val raw = (capabilities[MAX_BROWSER_CONTEXTS_CAPABILITY] ?: capabilities[MAX_BROWSERS_CAPABILITY])
+                ?.trim()?.takeIf { it.isNotEmpty() } ?: return
+            capabilities[MAX_BROWSERS_CAPABILITY] = raw
+            capabilities[MAX_BROWSER_CONTEXTS_CAPABILITY] = raw
+        }
+
         fun clampSwarmConcurrency(
             capabilities: MutableMap<String, String?>,
             maxConcurrentPages: Int?,
@@ -2576,6 +2604,7 @@ class PulsarSessionManager(
         capabilities: Map<String, String?>?,
     ): Map<String, String?> {
         val normalizedCapabilities = LinkedHashMap(capabilities.orEmpty())
+        canonicalizeMaxBrowserContexts(normalizedCapabilities)
         val hasExplicitSessionId = !explicitSessionId.isNullOrBlank()
         val requestedSessionId = normalizedCapabilities[SESSION_ID_CAPABILITY]?.trim()
         val sessionId = when {
@@ -2967,6 +2996,8 @@ class PulsarSessionManager(
             }
         }
 
+        releaseChannelScopedPool(session, resolvedId)
+
         // Clean up extension-related resources for this session
         extensionBrowsers.remove(resolvedId)?.close()
         pendingExtensionConnections.remove(resolvedId)
@@ -3075,6 +3106,41 @@ class PulsarSessionManager(
      * else null — a CDP/extension-attached browser belongs to the user and must
      * never be killed or have its profile deleted by a close.
      */
+    /**
+     * Closes the channel-scoped browser pool the closing session was using when no other live
+     * session maps to the same scope.
+     *
+     * The app-level `browserFetcher` bean keeps its channel/shape-scoped pools for the process
+     * lifetime so they can be reused, so `swarm close` (and closing a moli/4x8 session) used to
+     * leave the whole browser tree resident. Sessions on the shared pool (scope key null) never
+     * touch it. Failures are logged, never fail the close.
+     */
+    private fun browserFetcherOrNull(): ChannelAwareBrowserFetcher? =
+        runCatching {
+            (agenticContext as? AbstractAgenticContext)?.applicationContext?.getBean("browserFetcher")
+        }.getOrNull() as? ChannelAwareBrowserFetcher
+
+    private fun releaseChannelScopedPool(session: ManagedSession, sessionId: String) {
+        if (!session.kind.ownsBrowser) {
+            return
+        }
+        val fetcher = browserFetcherOrNull() ?: return
+        val scope = runCatching { fetcher.scopeKeyFor(session.agenticSession.sessionConfig) }
+            .getOrNull() ?: return
+        val sharedByOther = sessions.values.any { other ->
+            runCatching { fetcher.scopeKeyFor(other.agenticSession.sessionConfig) == scope }
+                .getOrDefault(false)
+        }
+        if (sharedByOther) {
+            logger.info("Keeping channel-scoped browser pool for session {} | another session still uses {}", sessionId, scope)
+            return
+        }
+        val closed = runCatching { fetcher.closeScope(scope) }.getOrDefault(false)
+        if (closed) {
+            logger.info("Closed channel-scoped browser pool for session {} | scope={}", sessionId, scope)
+        }
+    }
+
     private fun ownsBrowser(session: ManagedSession, browser: ai.platon.pulsar.api.Browser?): ai.platon.pulsar.api.Browser? =
         browser?.takeIf { session.kind.ownsBrowser }
 

@@ -78,6 +78,7 @@ open class WebDriverPoolManager constructor(
     val closedDriverPools get() = driverPoolPool.closedDriverPools
 
     val startTime = Instant.now()
+    @Volatile
     var lastActiveTime = startTime
     val idleTime get() = Duration.between(lastActiveTime, Instant.now())
     val isIdle get() = idleTime > idleTimeout

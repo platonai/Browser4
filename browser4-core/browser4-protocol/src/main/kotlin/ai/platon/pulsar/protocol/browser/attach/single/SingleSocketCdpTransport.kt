@@ -2,6 +2,8 @@ package ai.platon.pulsar.protocol.browser.attach.single
 
 import ai.platon.pulsar.chrome.Transport
 import ai.platon.pulsar.chrome.util.ChromeIOException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.slf4j.LoggerFactory
 import java.net.URI
 import java.net.http.HttpClient
@@ -53,9 +55,25 @@ internal class JdkWebSocketTransport(
         val logger = LoggerFactory.getLogger(JdkWebSocketTransport::class.java)
     }
 
+    /** Test seam: drive an already-connected socket without a handshake. */
+    internal constructor(uri: URI, socket: WebSocket, sendTimeoutMillis: Long = 20_000) : this(
+        uri, 20_000, sendTimeoutMillis
+    ) {
+        this.socket = socket
+    }
+
     private val client: HttpClient = HttpClient.newBuilder().build()
     private val consumers = CopyOnWriteArrayList<Consumer<String>>()
     private val closed = AtomicBoolean()
+
+    /**
+     * The JDK WebSocket allows only one outstanding send: a concurrent `sendText` throws
+     * `IllegalStateException: Send pending`. Every tab of a single-socket browser shares this
+     * socket, so under concurrent page loads (e.g. 8 tabs per moli process) a raw `sendText`
+     * randomly fails, and the failed health check then retires healthy drivers. Serialize the
+     * sends; the wire protocol is already one request stream.
+     */
+    private val sendLock = Mutex()
 
     @Volatile
     private var socket: WebSocket? = null
@@ -94,7 +112,9 @@ internal class JdkWebSocketTransport(
             "CDP WebSocket is not open | $uri", null, false
         )
         try {
-            target.sendText(message, true).get(sendTimeoutMillis, TimeUnit.MILLISECONDS)
+            sendLock.withLock {
+                target.sendText(message, true).get(sendTimeoutMillis, TimeUnit.MILLISECONDS)
+            }
         } catch (e: Exception) {
             throw ChromeIOException(
                 "Failed to send a CDP message | $uri | ${e.message ?: e.javaClass.simpleName}",

@@ -111,30 +111,59 @@ data class PulsarSettings(
             DisplayMode.SUPERVISED -> supervised(conf)
             else -> {}
         }
-        maxBrowsers?.let { maxBrowserContexts(maxBrowsers) }
+        maxBrowsers?.let { maxBrowserContexts(maxBrowsers, conf) }
         maxOpenTabs?.let { maxOpenTabs(maxOpenTabs, conf) }
-        spa?.takeIf { it }?.let { withSPA(conf) }
+        spa?.let { applySPA(it, conf) }
         interactSettings?.let { withInteractSettings(interactSettings, conf) }
+    }
+
+    private fun applySPA(enabled: Boolean, conf: MutableConfig?) {
+        if (conf != null) {
+            if (enabled) {
+                BrowserSettings.withSPA(conf)
+            } else {
+                conf[BROWSER_SPA_MODE] = "false"
+                conf.unset(FETCH_TASK_TIMEOUT)
+                conf.unset(PRIVACY_CONTEXT_IDLE_TIMEOUT)
+            }
+        } else if (enabled) {
+            BrowserSettings.withSPA(null)
+        } else {
+            System.setProperty(BROWSER_SPA_MODE, "false")
+            System.clearProperty(FETCH_TASK_TIMEOUT)
+            System.clearProperty(PRIVACY_CONTEXT_IDLE_TIMEOUT)
+        }
     }
 
     companion object {
 
+        /** Modes whose base [BrowserSettings] implementation forces 50 open tabs. */
+        private val DEFAULT_CONTEXT_MAX_TABS_50_MODES = setOf(
+            BrowserProfileMode.DEFAULT,
+            BrowserProfileMode.SYSTEM_DEFAULT,
+            BrowserProfileMode.PROTOTYPE,
+        )
+
         fun parse(capabilities: Map<String, Any?>? = null): PulsarSettings {
-            val spa: Boolean? = capabilities?.get("spa")?.toString()?.toBooleanStrictOrNull()
+            val spa: Boolean? = capabilities?.get("spa")?.toString()?.trim()?.toBooleanStrictOrNull()
             val displayMode: DisplayMode? = parseDisplayMode(capabilities)
             // `maxBrowserContexts` is the swarm CLI's spelling of the same knob
             // (`swarm create --max-browser-contexts N`). Accepting it as a fallback is what
             // makes that flag work at all — before, the capability was normalized, stored and
             // reported, but never read, so the flag silently did nothing (issue #664).
             val maxBrowsers: Int? = (capabilities?.get("maxBrowsers") ?: capabilities?.get("maxBrowserContexts"))
-                ?.toString()?.toIntOrNull()
-            val maxOpenTabs: Int? = capabilities?.get("maxOpenTabs")?.toString()?.toIntOrNull()
-            val interactSettings: InteractSettings? = capabilities?.get("interactSettings")?.toString()?.let { InteractSettings.fromJsonOrNull(it) }
+                ?.toString()?.trim()?.toIntOrNull()
+            val maxOpenTabs: Int? = capabilities?.get("maxOpenTabs")?.toString()?.trim()?.toIntOrNull()
+            val interactSettings: InteractSettings? = capabilities?.get("interactSettings")?.toString()?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { InteractSettings.fromJsonOrNull(it) }
             val interactLevel = parseInteractLevel(capabilities)
-            val profileMode = capabilities?.get("profileMode")?.toString()?.let { BrowserProfileMode.fromString(it) }
-            val profilePath = capabilities?.get("profilePath")?.toString()?.takeIf { it.isNotBlank() }
-            val contextDir = capabilities?.get("contextDir")?.toString()?.takeIf { it.isNotBlank() }
-            val attached = capabilities?.get(ATTACHED_CAPABILITY)?.toString()?.toBooleanStrictOrNull()
+            val profileMode = capabilities?.get("profileMode")?.toString()?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { BrowserProfileMode.fromString(it) }
+            val profilePath = capabilities?.get("profilePath")?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+            val contextDir = capabilities?.get("contextDir")?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+            val attached = capabilities?.get(ATTACHED_CAPABILITY)?.toString()?.trim()?.toBooleanStrictOrNull()
             val channel = capabilities?.get(CHANNEL_CAPABILITY)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
 
             return PulsarSettings(
@@ -145,7 +174,10 @@ data class PulsarSettings(
                 profileMode = profileMode,
                 profilePath = profilePath,
                 contextDir = contextDir,
-                interactSettings = interactSettings ?: InteractSettings.create(interactLevel ?: InteractLevel.DEFAULT),
+                // Only override interaction settings when the session actually asked for them:
+                // a default InteractSettings would otherwise overwrite `browser.interact.settings`
+                // and the fetch timeouts configured server-wide.
+                interactSettings = interactSettings ?: interactLevel?.let { InteractSettings.create(it) },
                 attached = attached,
                 channel = channel,
             )
@@ -160,17 +192,19 @@ data class PulsarSettings(
          * 3. Neither set → null (let [BrowserSettings] apply its default).
          */
         private fun parseDisplayMode(capabilities: Map<String, Any?>?): DisplayMode? {
-            // 1. Explicit displayMode string takes priority.
-            val displayMode = capabilities?.get("displayMode")?.toString()
+            // 1. Explicit displayMode string takes priority. `DisplayMode.fromString` maps any
+            // unknown value to GUI, which would pop a visible window for a typo; parse strictly
+            // here and let an invalid value fall through to the next source instead.
+            val displayMode = capabilities?.get("displayMode")?.toString()?.trim()
                 ?.takeIf { it.isNotEmpty() }
-                ?.let { DisplayMode.fromString(it) }
+                ?.let { raw -> DisplayMode.values().firstOrNull { it.name.equals(raw, ignoreCase = true) } }
             if (displayMode != null) return displayMode
 
             // 2. Fall back to the headed boolean flag.
             if (capabilities?.containsKey("headed") == true) {
                 val headed = when (val v = capabilities["headed"]) {
                     is Boolean -> v
-                    else -> v?.toString()?.toBooleanStrictOrNull() ?: return null
+                    else -> v?.toString()?.trim()?.toBooleanStrictOrNull() ?: return null
                 }
                 return if (headed) DisplayMode.GUI else DisplayMode.HEADLESS
             }
@@ -207,7 +241,25 @@ data class PulsarSettings(
         @JvmStatic
         @JvmOverloads
         fun withBrowserContextMode(browserProfileMode: BrowserProfileMode, browserType: BrowserType, conf: MutableConfig? = null): Companion {
-            BrowserSettings.withBrowserContextMode(browserProfileMode, browserType, conf)
+            if (conf == null) {
+                BrowserSettings.withBrowserContextMode(browserProfileMode, browserType, null)
+                return PulsarSettings
+            }
+            // `BrowserSettings.withBrowserContextMode` ends in `maxOpenTabs(50)`, whose overload
+            // has no conf parameter and always writes the JVM-wide `browser.max.open.tabs` system
+            // property. Guard it and keep the value in this session's own config instead.
+            val previousMaxTabs = System.getProperty(BROWSER_MAX_OPEN_TABS)
+            try {
+                BrowserSettings.withBrowserContextMode(browserProfileMode, browserType, conf)
+            } finally {
+                if (previousMaxTabs == null) System.clearProperty(BROWSER_MAX_OPEN_TABS)
+                else System.setProperty(BROWSER_MAX_OPEN_TABS, previousMaxTabs)
+            }
+            if (browserProfileMode in DEFAULT_CONTEXT_MAX_TABS_50_MODES &&
+                conf.unbox().getVolatile(BROWSER_MAX_OPEN_TABS) == null
+            ) {
+                conf[BROWSER_MAX_OPEN_TABS] = "50"
+            }
             return PulsarSettings
         }
 
@@ -394,7 +446,10 @@ data class PulsarSettings(
         @JvmStatic
         @JvmOverloads
         fun maxOpenTabs(n: Int, conf: MutableConfig? = null): Companion {
-            // BrowserSettings.maxOpenTabs does not currently accept conf; we fallback to system property for conf=null
+            require(n > 0) { "The number of open tabs has to be > 0" }
+            require(n <= 50) { "The number of open tabs has to be <= 50" }
+            // BrowserSettings.maxOpenTabs does not accept conf; write to the target config
+            // ourselves when one was given so the value stays session scoped.
             if (conf == null) {
                 BrowserSettings.maxOpenTabs(n)
             } else {

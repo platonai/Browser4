@@ -114,6 +114,10 @@ class MoliBinaryResolver : BrowserBinaryResolver {
                 val service = openSingleSocketChromeService(
                     cdpHost, cdpPort, browserWebSocketUrl, transportFactory
                 )
+                // The discovery browser only served `/json/version`; its HTTP service is not
+                // handed to the new browser, so release it instead of leaking it per context.
+                runCatching { discovery.close() }
+                    .onFailure { logger.debug("Failed to close the moli discovery service | {}", it.message) }
                 logger.info(
                     "Creating moli browser with single-socket flattened CDP and payload repair | {}:{}",
                     cdpHost, cdpPort

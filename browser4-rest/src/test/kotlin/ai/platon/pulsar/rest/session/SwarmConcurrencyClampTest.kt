@@ -10,13 +10,16 @@ import kotlin.test.assertNull
 /**
  * `swarm` must not ask a pool engine for more concurrent page loads than it can sustain.
  *
- * moli 1.1.28 answers heavy pages with an empty 200 when one process is asked for several
- * concurrent tabs, while one page per process succeeds (issue #664 / I4). Its resolver therefore
- * declares `maxConcurrentPagesPerContext = 1`: the ceiling belongs to a **process**, and each
- * browser context is its own process, so a swarm session keeps its contexts and only the tabs are
- * lowered (`4 × 8 → 4 × 1`). These tests pin the arithmetic, not the plumbing:
- * [clampSwarmConcurrency] takes the ceilings as parameters, so no resolver, backend or browser is
- * involved.
+ * The rule comes from issue #664 / I4: a single engine process can choke when it is asked for
+ * several concurrent tabs (moli 1.1.28 answered heavy pages with an empty 200), while one page per
+ * process succeeds. An engine in that situation declares `maxConcurrentPagesPerContext = 1`: the
+ * ceiling belongs to a **process**, and each browser context is its own process, so a swarm session
+ * keeps its contexts and only the tabs are lowered (`4 × 8 → 4 × 1`).
+ *
+ * moli 1.1.32 no longer declares it (see the plan doc §16), but the arithmetic must stay correct
+ * for any engine that does, and for the engine-wide `maxConcurrentPages` fallback. These tests pin
+ * that arithmetic, not the plumbing: [clampSwarmConcurrency] takes the ceilings as parameters, so
+ * no resolver, backend or browser is involved.
  */
 @DisplayName("swarm concurrency vs the pool engine's ceiling")
 class SwarmConcurrencyClampTest {

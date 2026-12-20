@@ -41,5 +41,9 @@ class MoliServiceLoaderTest {
             moli.maxConcurrentPagesPerContext,
             "moli emulates Chrome's browser context model: one context process hosts multiple concurrent tabs"
         )
+        assertNull(
+            moli.maxConcurrentPages,
+            "moli declares no engine-wide cap either: 4 contexts x 8 tabs must reach the pool unchanged"
+        )
     }
 }

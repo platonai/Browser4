@@ -13,13 +13,17 @@ import java.util.concurrent.ConcurrentSkipListSet
  * A concurrent pool of loading driver pools whose states are tracked.
  * */
 class ConcurrentStatefulDriverPoolPool {
+    companion object {
+        private const val MAX_CLOSE_HISTORY = 1024
+    }
+
     private val logger = getLogger(this)
     private val throttlingLogger = ThrottlingLogger(logger, ttl = Duration.ofMinutes(5))
 
     private val _workingDriverPools = ConcurrentSkipListMap<BrowserId, LoadingWebDriverPool>()
     private val _retiredDriverPools = ConcurrentSkipListMap<BrowserId, LoadingWebDriverPool>()
     private val _closedDriverPools = ConcurrentSkipListSet<BrowserId>()
-    private val _closeHistory = mutableListOf<BrowserId>()
+    private val _closeHistory = ArrayDeque<BrowserId>()
 
     /**
      * Working driver pools
@@ -152,47 +156,56 @@ class ConcurrentStatefulDriverPoolPool {
         browserId: BrowserId,
         mappingFunction: (BrowserId) -> LoadingWebDriverPool
     ): LoadingWebDriverPool {
+        reassessClosedBrowserId(browserId)
         return _workingDriverPools.computeIfAbsent(browserId, mappingFunction)
     }
 
-    @Synchronized
     fun retire(driverPool: LoadingWebDriverPool) {
         val browserId = driverPool.browserId
-        _workingDriverPools.remove(browserId)
-
-        if (browserId in _closedDriverPools) {
-            // the user can call browser.close() now, so the inconsistent is possible
-            // logger.warn("Inconsistent driver pool state: retire pool who is already closed | {}", browserId)
+        synchronized(this) {
+            _workingDriverPools.remove(browserId)
+            if (browserId in _closedDriverPools) {
+                // the user can call browser.close() now, so the inconsistent is possible
+                // logger.warn("Inconsistent driver pool state: retire pool who is already closed | {}", browserId)
+            }
+            _retiredDriverPools[browserId] = driverPool
         }
 
+        // Retire the pool outside the pool-pool lock: driver.stop() can block on CDP.
         driverPool.retire()
-        _retiredDriverPools[browserId] = driverPool
     }
 
-    @Synchronized
     fun retire(browserId: BrowserId): LoadingWebDriverPool? {
-        val retiredDriverPool = _workingDriverPools.remove(browserId)
-        if (retiredDriverPool != null) {
-            retire(retiredDriverPool)
-        }
+        val retiredDriverPool = synchronized(this) {
+            _workingDriverPools.remove(browserId)?.also { _retiredDriverPools[browserId] = it }
+        } ?: return null
+
+        // Retire the pool outside the pool-pool lock: driver.stop() can block on CDP.
+        retiredDriverPool.retire()
         return retiredDriverPool
     }
 
-    @Synchronized
     fun close(driverPool: LoadingWebDriverPool) {
         val browserId = driverPool.browserId
 
-        _workingDriverPools.remove(browserId)
-        _retiredDriverPools.remove(browserId)
-        _closedDriverPools.add(browserId)
-        _closeHistory.add(browserId)
+        synchronized(this) {
+            _workingDriverPools.remove(browserId, driverPool)
+            _retiredDriverPools.remove(browserId, driverPool)
+            _closedDriverPools.add(browserId)
+            _closeHistory.addLast(browserId)
+            while (_closeHistory.size > MAX_CLOSE_HISTORY) {
+                _closeHistory.removeFirst()
+            }
+        }
 
+        // Closing drivers can block on the CDP transport; do it outside the state lock.
         kotlin.runCatching { driverPool.close() }.onFailure { warnForClose(this, it) }
     }
 
-    @Synchronized
     fun close() {
-        val pools = workingDriverPools.values + retiredDriverPools.values
+        val pools = synchronized(this) {
+            workingDriverPools.values.toList() + retiredDriverPools.values.toList()
+        }
         pools.forEach { close(it) }
     }
 

@@ -30,7 +30,8 @@ param(
     [int[]] $Targets = @(),
     [int] $TimeoutSeconds = 45,
     [string] $Out = '',
-    [string] $MoliPath = ''
+    [string] $MoliPath = '',
+    [string] $ContentSelector = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -112,15 +113,17 @@ function Open-TargetSocket([string] $WebSocketUrl) {
     return $socket
 }
 
-function Get-BodyLength([System.Net.WebSockets.ClientWebSocket] $Socket) {
+function Get-PageInfo([System.Net.WebSockets.ClientWebSocket] $Socket, [string] $Selector) {
+    $selJson = if ([string]::IsNullOrWhiteSpace($Selector)) { 'null' } else { $Selector | ConvertTo-Json }
+    $expr = "JSON.stringify({title: document.title || '', length: document.body ? document.body.innerText.length : -1, url: location.href, matches: ($selJson ? document.querySelectorAll($selJson).length : -1)})"
     $resp = Invoke-Cdp -Socket $Socket -Method 'Runtime.evaluate' -Params @{
-        expression = 'document.body ? document.body.innerText.length : -1'
+        expression = $expr
         returnByValue = $true
     } -ResponseTimeoutMs 5000
     if ($resp.result -and $resp.result.result -and $null -ne $resp.result.result.value) {
-        return [int]$resp.result.result.value
+        try { return ($resp.result.result.value | ConvertFrom-Json) } catch { }
     }
-    return -1
+    return [pscustomobject]@{ title = ''; length = -1; url = ''; matches = -1 }
 }
 
 function Get-TreeRssMiB([int] $RootPid) {
@@ -174,9 +177,15 @@ function Measure-TabBatch([int] $Port, [int] $Count, [string] $TargetUrl) {
     while ($pending.Count -gt 0 -and (Get-Date) -lt $deadline) {
         foreach ($i in @($pending)) {
             try {
-                $len = Get-BodyLength -Socket $sockets[$i]
-                if ($len -gt 0) {
-                    $done[$i] = [math]::Round($startWatch.Elapsed.TotalSeconds, 2)
+                $info = Get-PageInfo -Socket $sockets[$i] -Selector $ContentSelector
+                $hasContent = if ($ContentSelector) { $info.matches -gt 0 } else { $info.length -gt 0 }
+                if ($hasContent) {
+                    $done[$i] = [pscustomobject]@{
+                        seconds    = [math]::Round($startWatch.Elapsed.TotalSeconds, 2)
+                        title      = [string]$info.title
+                        bodyLength = [int]$info.length
+                        matches    = [int]$info.matches
+                    }
                     [void]$pending.Remove($i)
                 }
             } catch { }
@@ -188,9 +197,12 @@ function Measure-TabBatch([int] $Port, [int] $Count, [string] $TargetUrl) {
     $results = @()
     foreach ($i in 0..($Count - 1)) {
         $results += [pscustomobject]@{
-            target   = $i
-            content  = $done.ContainsKey($i)
-            seconds  = if ($done.ContainsKey($i)) { $done[$i] } else { $null }
+            target     = $i
+            content    = $done.ContainsKey($i)
+            seconds    = if ($done.ContainsKey($i)) { $done[$i].seconds } else { $null }
+            bodyLength = if ($done.ContainsKey($i)) { $done[$i].bodyLength } else { $null }
+            matches    = if ($done.ContainsKey($i)) { $done[$i].matches } else { $null }
+            title      = if ($done.ContainsKey($i)) { $done[$i].title } else { $null }
         }
     }
 
@@ -205,14 +217,14 @@ function Measure-TabBatch([int] $Port, [int] $Count, [string] $TargetUrl) {
     $p90 = if ($seconds.Count -gt 0) { $seconds[[math]::Min($p90index, $seconds.Count - 1)] } else { $null }
 
     $summary = [ordered]@{
-        n          = $Count
+        n           = $Count
         withContent = @($results | Where-Object { $_.content }).Count
-        empty      = @($results | Where-Object { -not $_.content }).Count
-        p50Seconds = $p50
-        p90Seconds = $p90
-        maxSeconds = if ($seconds.Count -gt 0) { $seconds[-1] } else { $null }
-        rssMiB     = Get-TreeRssMiB -RootPid $script:MoliPid
-        targets    = $results
+        empty       = @($results | Where-Object { -not $_.content }).Count
+        p50Seconds  = $p50
+        p90Seconds  = $p90
+        maxSeconds  = if ($seconds.Count -gt 0) { $seconds[-1] } else { $null }
+        rssMiB      = Get-TreeRssMiB -RootPid $script:MoliPid
+        targets     = $results
     }
     Write-Host ("  content {0}/{1}, empty {2}, p50 {3}s, p90 {4}s, max {5}s, RSS {6} MiB" -f `
             $summary.withContent, $Count, $summary.empty, $summary.p50Seconds, $summary.p90Seconds, $summary.maxSeconds, $summary.rssMiB)
@@ -274,6 +286,7 @@ try {
         port       = $port
         pageUrl    = $urlSource
         timeout    = $TimeoutSeconds
+        selector   = $ContentSelector
         batches    = $summaries
     }
     $jsonPath = Join-Path $Out 'tabs.json'
@@ -284,7 +297,7 @@ try {
     $md = New-Object System.Collections.Generic.List[string]
     $md.Add('# moli concurrent tab probe')
     $md.Add('')
-    $md.Add("page: ``$urlSource`` | timeout: $TimeoutSeconds s")
+    $md.Add("page: ``$urlSource`` | timeout: $TimeoutSeconds s | selector: ``$ContentSelector``")
     $md.Add('')
     $md.Add('| N tabs | with content | empty | p50 (s) | p90 (s) | max (s) | RSS (MiB) |')
     $md.Add('|---|---|---|---|---|---|---|')

@@ -6,6 +6,7 @@ import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 
 /**
@@ -89,6 +90,34 @@ class WorkspaceMirrorTest {
             "the manifest must grant exactly the linked modules",
         )
         assertEquals(repo.toRealPath(), MirrorRoots.sourceRoot(ws))
+    }
+
+    @Test
+    @DisplayName("non-Maven source dirs such as cli are linked; build output and hidden dirs are not")
+    fun mirrorsNonReactorSourceDirs() {
+        val repo = repoFixture()
+        Files.createDirectories(repo.resolve("cli/browser4-cli/src"))
+        Files.writeString(repo.resolve("cli/browser4-cli/Cargo.toml"), "[package]\nname = \"x\"\n")
+        Files.createDirectories(repo.resolve("cdp-protocol"))
+        Files.writeString(repo.resolve("cdp-protocol/README.md"), "cdp")
+        Files.createDirectories(repo.resolve("target"))
+        Files.writeString(repo.resolve("target/stale.bin"), "x")
+        Files.createDirectories(repo.resolve(".github/workflows"))
+        val ws = workspace()
+
+        val report = WorkspaceMirror.ensure(ws, repo)
+
+        assertTrue(report.linked.contains("cli"), "linked: ${report.linked}")
+        assertTrue(report.linked.contains("cdp-protocol"), "linked: ${report.linked}")
+        assertTrue(Files.isSameFile(ws.resolve("cli"), repo.resolve("cli")))
+        assertTrue(Files.isSameFile(ws.resolve("cdp-protocol"), repo.resolve("cdp-protocol")))
+        assertFalse(Files.exists(ws.resolve("target"), LinkOption.NOFOLLOW_LINKS), "build output must not be mirrored")
+        assertFalse(Files.exists(ws.resolve(".github"), LinkOption.NOFOLLOW_LINKS), "hidden dirs are not mirrored")
+        assertTrue(report.errors.isEmpty(), "errors: ${report.errors}")
+        assertTrue(
+            MirrorRoots.derive(ws).contains(repo.resolve("cli").toRealPath()),
+            "a linked non-Maven dir must be granted through the manifest",
+        )
     }
 
     @Test

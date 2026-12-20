@@ -13,6 +13,9 @@ import org.slf4j.LoggerFactory
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantLock
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.withLock
 
 /**
  * A [ChromeService] that drives a **browser-level CDP WebSocket** end to end over one socket.
@@ -47,6 +50,8 @@ internal class SingleSocketChromeService(
 
     private companion object {
         const val ABOUT_BLANK = "about:blank"
+        const val CONNECT_ATTEMPTS = 3
+        const val CONNECT_BACKOFF_MILLIS = 250L
         val json: ObjectMapper = ObjectMapper()
     }
 
@@ -56,8 +61,17 @@ internal class SingleSocketChromeService(
     private val sessionIdsByTab = ConcurrentHashMap<String, String>()
     private val versionInfo: ChromeVersion by lazy { loadVersion() }
 
-    /** Serializes attach/detach so two tabs (or two callers) cannot interleave a session map. */
-    private val devToolsLock = Any()
+    /**
+     * Guards the devtools maps and service lifetime: tab operations share the read side so one
+     * tab's slow attach/detach RPC (10 s timeout) never blocks another tab; [close] takes the
+     * write side and waits for in-flight operations before tearing the maps down.
+     */
+    private val stateLock = ReentrantReadWriteLock()
+
+    /** Serializes operations on the same target without serializing different tabs. */
+    private val tabLocks = ConcurrentHashMap<String, ReentrantLock>()
+
+    private fun tabLock(tabId: String): ReentrantLock = tabLocks.computeIfAbsent(tabId) { ReentrantLock() }
 
     /** One lock for [mux] and [control]: they must always describe the same socket. */
     private val connectionLock = Any()
@@ -123,38 +137,48 @@ internal class SingleSocketChromeService(
         }
         // Detach the flattened session first: it lives on the shared socket and would otherwise
         // leak until the target disappears. Closing the client also drops its channels.
-        synchronized(devToolsLock) {
-            val sessionId = sessionIdsByTab.remove(tab.id)
-            if (sessionId != null) {
-                runCatching { browserCommand("Target.detachFromTarget", mapOf("sessionId" to sessionId)) }
-                    .onFailure {
-                        logger.debug("Failed to detach the flattened session | {} | {}", sessionId, it.message)
-                    }
+        stateLock.readLock().withLock {
+            if (closed.get()) {
+                return
             }
-            remoteDevTools.remove(tab.id)?.let { client -> runCatching { client.close() } }
+            tabLock(tab.id).withLock {
+                val sessionId = sessionIdsByTab.remove(tab.id)
+                if (sessionId != null) {
+                    runCatching { browserCommand("Target.detachFromTarget", mapOf("sessionId" to sessionId)) }
+                        .onFailure {
+                            logger.debug("Failed to detach the flattened session | {} | {}", sessionId, it.message)
+                        }
+                }
+                remoteDevTools.remove(tab.id)?.let { client -> runCatching { client.close() } }
+            }
         }
         runCatching { browserCommand("Target.closeTarget", mapOf("targetId" to tab.id)) }
             .onFailure { logger.debug("Failed to close tab over the browser web socket | {} | {}", tab.id, it.message) }
     }
 
     override fun createDevTools(tab: BrowserTab, config: DevToolsConfig): ChromeDevToolsService {
-        synchronized(devToolsLock) {
-            val existing = remoteDevTools[tab.id]
-            if (existing != null) {
-                if (existing.isOpen) {
-                    return existing
-                }
-                // A closed client leaves its flattened session attached on the browser side.
-                remoteDevTools.remove(tab.id, existing)
-                sessionIdsByTab.remove(tab.id)?.let { sessionId ->
-                    runCatching { browserCommand("Target.detachFromTarget", mapOf("sessionId" to sessionId)) }
-                }
-                runCatching { existing.close() }
+        stateLock.readLock().withLock {
+            if (closed.get()) {
+                throw ChromeIOException("Chrome service is closed | $browserWebSocketUrl")
             }
+            return tabLock(tab.id).withLock {
+                val existing = remoteDevTools[tab.id]
+                if (existing != null) {
+                    if (existing.isOpen) {
+                        return@withLock existing
+                    }
+                    // A closed client leaves its flattened session attached on the browser side.
+                    remoteDevTools.remove(tab.id, existing)
+                    sessionIdsByTab.remove(tab.id)?.let { sessionId ->
+                        runCatching { browserCommand("Target.detachFromTarget", mapOf("sessionId" to sessionId)) }
+                    }
+                    runCatching { existing.close() }
+                }
 
-            val created = createDevTools0(tab, config)
-            remoteDevTools[tab.id] = created
-            return created
+                val created = createDevTools0(tab, config)
+                remoteDevTools[tab.id] = created
+                created
+            }
         }
     }
 
@@ -162,12 +186,14 @@ internal class SingleSocketChromeService(
         if (!closed.compareAndSet(false, true)) {
             return
         }
-        // Same lock as createDevTools/closeTab, so a client created concurrently is either in
-        // the map (and closed here) or observes closed=true and fails before attaching.
-        synchronized(devToolsLock) {
+        // The write side waits for in-flight createDevTools/closeTab (read side) before the
+        // maps are torn down, so a client created concurrently is either in the map (and closed
+        // here) or observes closed=true and fails before attaching.
+        stateLock.writeLock().withLock {
             remoteDevTools.values.forEach { runCatching { it.close() } }
             remoteDevTools.clear()
             sessionIdsByTab.clear()
+            tabLocks.clear()
         }
         synchronized(connectionLock) {
             control?.runCatching { close() }
@@ -237,20 +263,40 @@ internal class SingleSocketChromeService(
         control = null
 
         val uri = URI.create(browserWebSocketUrl)
-        val transport = transportFactory.create(uri)
-        try {
-            transport.connect(uri)
-        } catch (e: Exception) {
-            // The transport may already own an HttpClient/selector thread; do not leak it.
-            runCatching { transport.close() }
-            throw ChromeServiceException(
-                "CDP endpoint $browserWebSocketUrl could not be attached over its browser-level WebSocket: " +
-                    "${e.message ?: e.javaClass.simpleName}", e
-            )
+        var lastFailure: Exception? = null
+        for (attempt in 1..CONNECT_ATTEMPTS) {
+            val transport = transportFactory.create(uri)
+            try {
+                transport.connect(uri)
+                return SingleSocketCdpMux(transport, ownsTransport = true, name = "single-ws").also {
+                    mux = it
+                }
+            } catch (e: Exception) {
+                // The transport may already own an HttpClient/selector thread; do not leak it.
+                runCatching { transport.close() }
+                lastFailure = e
+                if (attempt < CONNECT_ATTEMPTS) {
+                    logger.warn(
+                        "CDP single-socket connect attempt {}/{} failed, retrying | {} | {}",
+                        attempt, CONNECT_ATTEMPTS, browserWebSocketUrl, e.message ?: e.javaClass.simpleName
+                    )
+                    try {
+                        Thread.sleep(CONNECT_BACKOFF_MILLIS * attempt)
+                    } catch (ie: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        lastFailure = e
+                        break
+                    }
+                }
+            }
         }
-        return SingleSocketCdpMux(transport, ownsTransport = true, name = "single-ws").also {
-            mux = it
-        }
+        val failure = lastFailure
+            ?: IllegalStateException("No connect attempt was made for $browserWebSocketUrl")
+        throw ChromeServiceException(
+            "CDP endpoint $browserWebSocketUrl could not be attached over its browser-level WebSocket: " +
+                "${failure.message ?: failure.javaClass.simpleName}",
+            failure
+        )
     }
 
     private fun controlRpc(): SingleSocketCdpChannelRpc = synchronized(connectionLock) {

@@ -8,14 +8,27 @@ import ai.platon.pulsar.api.WebDriver
 import kotlinx.coroutines.runBlocking
 import java.util.*
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 class ConcurrentStatefulDriverPool(
     private val browserManager: BrowserManager,
     private val capacity: Int
 ) {
     private val logger = getLogger(this)
+
+    private val lock = ReentrantLock()
+    private val standbyAvailable = lock.newCondition()
+
+    /**
+     * The pool no longer accepts work after it is retired or closed. Every queue and driver
+     * transition checks this flag under [lock], so a late `put` can not resurrect a driver that
+     * has already been drained by [retire] or [closeAll].
+     */
+    private var retired = false
 
     /**
      * Keep standby drivers
@@ -35,7 +48,7 @@ class ConcurrentStatefulDriverPool(
     /**
      * Keep closed drivers
      * */
-    private val _closedDrivers = ConcurrentLinkedQueue<WebDriver>()
+    private val _closedDrivers = ConcurrentHashMap.newKeySet<WebDriver>()
 
     /**
      * Keep standby drivers
@@ -55,84 +68,211 @@ class ConcurrentStatefulDriverPool(
     /**
      * Keep closed drivers
      * */
-    val closedDrivers: Queue<WebDriver> get() = _closedDrivers
+    val closedDrivers: Set<WebDriver> get() = _closedDrivers
 
-    @get:Synchronized
-    val activeDriverCount get() = workingDrivers.size + standbyDrivers.size
+    val activeDriverCount
+        get() = lock.withLock { workingDrivers.size + standbyDrivers.size }
 
     @Throws(InterruptedException::class)
-    @Synchronized
     fun poll(timeout: Long, unit: TimeUnit): WebDriver? {
-        val driver = _standbyDrivers.poll(timeout, unit)
-        if (driver is AbstractWebDriver) {
-            driver.startWork()
-            _workingDrivers.add(driver)
+        val timeoutNanos = unit.toNanos(timeout).coerceAtLeast(0L)
+        val deadline = System.nanoTime() + timeoutNanos
+        val toClose = mutableListOf<AbstractWebDriver>()
+        var result: WebDriver? = null
+
+        try {
+            lock.lockInterruptibly()
+            try {
+                while (true) {
+                    if (retired) {
+                        break
+                    }
+
+                    val driver = _standbyDrivers.poll()
+                    if (driver != null) {
+                        if (driver !is AbstractWebDriver) {
+                            continue
+                        }
+                        if (driver.isRetired || driver.isQuit || driver.isCrashed) {
+                            // Never hand out a terminal driver: move it to the closed state.
+                            moveToClosedLocked(driver)
+                            toClose.add(driver)
+                            continue
+                        }
+                        driver.startWork()
+                        _workingDrivers.add(driver)
+                        result = driver
+                        break
+                    }
+
+                    if (timeoutNanos <= 0L) {
+                        break
+                    }
+                    val remaining = deadline - System.nanoTime()
+                    if (remaining <= 0L) {
+                        break
+                    }
+                    standbyAvailable.awaitNanos(remaining)
+                }
+            } finally {
+                lock.unlock()
+            }
+        } finally {
+            toClose.forEach { closeDriverOutsideLock(it) }
         }
-        return driver
+
+        return result
     }
 
-    @Synchronized
+    /**
+     * Move a driver back to standby, or close it when it is not in a recyclable state or the
+     * pool has already retired/closed.
+     *
+     * The state checks and the transition happen under the same lock as [retire] and [closeAll]:
+     * a driver that was retired to RETIRED can no longer be flipped back to READY and offered
+     * to standby.
+     */
     fun offer(driver: WebDriver) {
         require(driver is AbstractWebDriver)
+        var closeNeeded: AbstractWebDriver? = null
 
-        if (!driver.isRecyclable) {
-            // this driver is not recyclable, it should keep open
-            return
+        lock.withLock {
+            val recyclable = !retired && driver.isRecyclable &&
+                !driver.isRetired && !driver.isQuit && !driver.isCrashed
+            if (!recyclable) {
+                moveToClosedLocked(driver)
+                if (!driver.isRetired && !driver.isQuit) {
+                    driver.retire()
+                }
+                closeNeeded = driver
+                return@withLock
+            }
+
+            driver.free()
+            _workingDrivers.remove(driver)
+            if (!_standbyDrivers.offer(driver)) {
+                // Standby queue is bounded; never drop a driver silently.
+                driver.retire()
+                moveToClosedLocked(driver)
+                closeNeeded = driver
+            } else {
+                standbyAvailable.signalAll()
+            }
         }
 
-        driver.free()
-        _workingDrivers.remove(driver)
-        _standbyDrivers.offer(driver)
+        closeNeeded?.let { closeDriverOutsideLock(it) }
     }
 
-    @Synchronized
     fun close(driver: WebDriver) {
         require(driver is AbstractWebDriver)
-
-        // Make sure the status of the driver is correct
-
-        _standbyDrivers.remove(driver)
-        _workingDrivers.remove(driver)
-        _retiredDrivers.remove(driver)
-        _closedDrivers.add(driver)
-
-        if (!driver.isRetired && !driver.isQuit) {
-            driver.retire()
+        lock.withLock {
+            moveToClosedLocked(driver)
+            if (!driver.isRetired && !driver.isQuit) {
+                driver.retire()
+            }
         }
-
-        runCatching { browserManager.closeDriver(driver) }.onFailure { warnInterruptible(this, it) }
-
-        // require(driver.isQuit)
+        closeDriverOutsideLock(driver)
     }
 
-    @Synchronized
     fun retire() {
-        val drivers = _standbyDrivers + _workingDrivers
-        _standbyDrivers.clear()
-        _workingDrivers.clear()
-        _retiredDrivers.addAll(drivers)
+        val drivers: List<AbstractWebDriver> = lock.withLock {
+            if (retired) {
+                emptyList()
+            } else {
+                retired = true
+                val all = _standbyDrivers + _workingDrivers
+                val typed = all.map { driver ->
+                    require(driver is AbstractWebDriver) {
+                        "Only AbstractWebDriver is supported, but got ${driver.javaClass.name}"
+                    }
+                    driver
+                }
+                _standbyDrivers.clear()
+                _workingDrivers.clear()
+                _retiredDrivers.addAll(typed)
 
+                // State transition and queue move are atomic; cancel/retire the drivers before
+                // releasing the lock so a late offer() observes the RETIRED state.
+                typed.forEach { driver ->
+                    // cancel the driver so the fetch task return immediately
+                    driver.cancel()
+                    // retire the driver, so it should not be used to fetch pages anymore
+                    driver.retire()
+                }
+                standbyAvailable.signalAll()
+                typed
+            }
+        }
+
+        // driver.stop() performs a CDP round trip; never hold the pool lock while waiting.
         drivers.forEach { driver ->
-            require(driver is AbstractWebDriver)
-            // cancel the driver so the fetch task return immediately
-            driver.cancel()
-            // retire the driver, so it should not be used to fetch pages anymore
-            driver.retire()
-            // stop the driver so no more resource it uses
             kotlin.runCatching { runBlocking { driver.stop() } }.onFailure { warnInterruptible(this, it) }
         }
     }
 
-    @Synchronized
     fun cancelAll() {
-        _workingDrivers.forEach { (it as? AbstractWebDriver)?.cancel() }
+        lock.withLock {
+            _workingDrivers.forEach { (it as? AbstractWebDriver)?.cancel() }
+        }
     }
 
-    @Synchronized
+    /**
+     * Transition every driver in this pool to closed and close it. Used by
+     * [LoadingWebDriverPool.close] instead of dropping queue references.
+     */
+    fun closeAll() {
+        val drivers: List<AbstractWebDriver>
+        lock.withLock {
+            retired = true
+            val all = _standbyDrivers + _workingDrivers + _retiredDrivers
+            drivers = all.distinct().map { driver ->
+                require(driver is AbstractWebDriver) {
+                    "Only AbstractWebDriver is supported, but got ${driver.javaClass.name}"
+                }
+                driver
+            }
+            _standbyDrivers.clear()
+            _workingDrivers.clear()
+            _retiredDrivers.clear()
+            drivers.forEach { driver ->
+                if (!driver.isRetired && !driver.isQuit) {
+                    driver.cancel()
+                    driver.retire()
+                }
+                _closedDrivers.add(driver)
+            }
+            standbyAvailable.signalAll()
+        }
+
+        drivers.forEach { driver ->
+            closeDriverOutsideLock(driver)
+        }
+    }
+
     fun clear() {
-        standbyDrivers.clear()
-        workingDrivers.clear()
-        retiredDrivers.clear()
-        closedDrivers.clear()
+        lock.withLock {
+            standbyDrivers.clear()
+            workingDrivers.clear()
+            retiredDrivers.clear()
+            _closedDrivers.clear()
+            standbyAvailable.signalAll()
+        }
+    }
+
+    private fun moveToClosedLocked(driver: WebDriver) {
+        _standbyDrivers.remove(driver)
+        _workingDrivers.remove(driver)
+        _retiredDrivers.remove(driver)
+        _closedDrivers.add(driver)
+        standbyAvailable.signalAll()
+    }
+
+    private fun closeDriverOutsideLock(driver: WebDriver) {
+        if (driver !is AbstractWebDriver) {
+            return
+        }
+        // Close the connection/tab outside the pool lock: a close can block on the CDP transport.
+        // runCatching is intentional - a broken driver must not break the pool transition.
+        runCatching { browserManager.closeDriver(driver) }.onFailure { warnInterruptible(this, it) }
     }
 }

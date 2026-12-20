@@ -7,10 +7,15 @@ import ai.platon.pulsar.common.DateTimes
 import ai.platon.pulsar.common.RequiredDirectory
 import ai.platon.pulsar.common.createRequiredResources
 import ai.platon.pulsar.common.getLogger
+import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
 import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -36,6 +41,25 @@ object AgentPaths {
     /** Durable home of agent trace/run logs (cli-prompt, tool trace, events...). */
     @RequiredDirectory
     val AGENT_TRACE_DIR: Path = AppContext.APP_DATA_DIR.resolve("logs").resolve("agent")
+
+    /**
+     * Default retention for per-task workspaces
+     * (`<data>/agent/<yyyy>/<MM>/<dd>/<uuid>/workspace.<taskId>`) in days.
+     *
+     * `0` keeps everything. Unlike trace dirs, a task workspace holds the
+     * deliverables a user asked for, so the default is deliberately longer than
+     * the 7-day trace retention (`browser4.agent.trace.retentionDays`).
+     */
+    const val DEFAULT_TASK_WORKSPACE_RETENTION_DAYS = 14
+
+    /** Directory names of task workspaces under one agent directory. */
+    private const val WORKSPACE_NAME = "workspace"
+    private const val WORKSPACE_PREFIX = "workspace."
+    private const val WORKSPACE_ARCHIVE_NAME = "workspace.archive"
+
+    private val YEAR_DIR = Regex("\\d{4}")
+    private val MONTH_OR_DAY_DIR = Regex("\\d{1,2}")
+    private val TASK_ID_DIR = Regex("[A-Za-z0-9_-]{1,64}")
 
     private val logger = getLogger(AgentPaths::class)
 
@@ -151,6 +175,155 @@ object AgentPaths {
         }
         !Files.exists(dir)
     }.getOrDefault(false)
+
+    /**
+     * Delete per-task workspaces under [agentBaseDir]
+     * (`<yyyy>/<MM>/<dd>/<uuid>/workspace.<taskId>`) whose day directory is
+     * older than [olderThan].
+     *
+     * A task workspace holds the files the task produced; it used to stay on
+     * disk forever (observed: 6.8 GB in four sessions). The sweep is
+     * conservative and junction-safe:
+     *
+     * - only `workspace.<taskId>` directories are candidates — the legacy shared
+     *   `workspace` and `workspace.archive` (aborted tasks' deliverables) are
+     *   never touched;
+     * - a task id in [activeTaskIds] (a live runner still owns it, including a
+     *   `--resume` target) is skipped;
+     * - the dated directory is only a *coarse* prefilter: one agent directory is
+     *   created per session (`BasicBrowserAgent`), and a long-lived agent keeps
+     *   creating tasks inside an old `<yyyy>/<MM>/<dd>` directory. A workspace
+     *   is therefore deleted only when its whole tree's newest modification
+     *   time is also older than [olderThan];
+     * - `walkFileTree` without `FOLLOW_LINKS` deletes a link/junction entry
+     *   itself and never descends into the checkout it points at.
+     *
+     * @param agentBaseDir the agent tree (`<data>/agent`)
+     * @param olderThan cutoff: both the day directory and every entry in the workspace tree must be older
+     * @param activeTaskIds task ids that must be kept (running/queued/resumed tasks)
+     * @return how many task workspace directories were removed
+     */
+    fun pruneTaskWorkspaces(
+        agentBaseDir: Path,
+        olderThan: Instant,
+        activeTaskIds: Set<String> = emptySet(),
+    ): Int {
+        if (!Files.isDirectory(agentBaseDir)) return 0
+        val cutoffDate = olderThan.atZone(ZoneId.systemDefault()).toLocalDate()
+        val cutoffMillis = olderThan.toEpochMilli()
+        var removed = 0
+        runCatching {
+            for (yearDir in listDirectories(agentBaseDir).filter { YEAR_DIR.matches(it.fileName.toString()) }) {
+                for (monthDir in listDirectories(yearDir).filter { MONTH_OR_DAY_DIR.matches(it.fileName.toString()) }) {
+                    for (dayDir in listDirectories(monthDir).filter { MONTH_OR_DAY_DIR.matches(it.fileName.toString()) }) {
+                        val day = parseDay(yearDir, monthDir, dayDir) ?: continue
+                        if (!day.isBefore(cutoffDate)) continue
+                        for (agentDir in listDirectories(dayDir)) {
+                            val expired = listDirectories(agentDir).filter { isPrunableWorkspace(it, activeTaskIds) }
+                            for (workspace in expired) {
+                                if (!isTreeOlderThan(workspace, cutoffMillis)) continue
+                                if (deleteEntryTree(workspace)) removed++
+                            }
+                            deleteDirectoryIfEmpty(agentDir)
+                        }
+                        deleteDirectoryIfEmpty(dayDir)
+                    }
+                    deleteDirectoryIfEmpty(monthDir)
+                }
+                deleteDirectoryIfEmpty(yearDir)
+            }
+        }.onFailure { logger.debug("could not sweep task workspaces under {}: {}", agentBaseDir, it.message) }
+        if (removed > 0) {
+            logger.info("removed {} expired agent task workspace(s) under {}", removed, agentBaseDir)
+        }
+        return removed
+    }
+
+    /**
+     * Whether every directory and file under [dir] was last modified before [cutoffMillis].
+     *
+     * Stops at the first fresh entry. An unreadable entry counts as "not old"
+     * (conservative: keep a tree we cannot inspect). Links are judged by the
+     * link entry itself, never by their target.
+     */
+    private fun isTreeOlderThan(dir: Path, cutoffMillis: Long): Boolean = runCatching {
+        var fresh = false
+        Files.walkFileTree(dir, object : SimpleFileVisitor<Path>() {
+            override fun preVisitDirectory(d: Path, attrs: BasicFileAttributes): FileVisitResult {
+                if (attrs.lastModifiedTime().toMillis() >= cutoffMillis) {
+                    fresh = true
+                    return FileVisitResult.TERMINATE
+                }
+                return FileVisitResult.CONTINUE
+            }
+
+            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                if (attrs.lastModifiedTime().toMillis() >= cutoffMillis) {
+                    fresh = true
+                    return FileVisitResult.TERMINATE
+                }
+                return FileVisitResult.CONTINUE
+            }
+
+            override fun visitFileFailed(file: Path, exc: java.io.IOException): FileVisitResult {
+                fresh = true
+                return FileVisitResult.TERMINATE
+            }
+        })
+        !fresh
+    }.getOrDefault(false)
+
+    private fun isPrunableWorkspace(dir: Path, activeTaskIds: Set<String>): Boolean {
+        val name = dir.fileName?.toString() ?: return false
+        if (name == WORKSPACE_NAME || name == WORKSPACE_ARCHIVE_NAME) return false
+        if (!name.startsWith(WORKSPACE_PREFIX)) return false
+        val taskId = name.removePrefix(WORKSPACE_PREFIX)
+        if (!TASK_ID_DIR.matches(taskId)) return false
+        return taskId !in activeTaskIds
+    }
+
+    private fun parseDay(yearDir: Path, monthDir: Path, dayDir: Path): LocalDate? = runCatching {
+        LocalDate.of(
+            yearDir.fileName.toString().toInt(),
+            monthDir.fileName.toString().toInt(),
+            dayDir.fileName.toString().toInt(),
+        )
+    }.getOrNull()
+
+    private fun listDirectories(dir: Path): List<Path> = runCatching {
+        Files.newDirectoryStream(dir).use { stream -> stream.filter { Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) }.toList() }
+    }.getOrElse { e ->
+        logger.debug("could not list {}: {}", dir, e.message)
+        emptyList()
+    }
+
+    /** Junction-safe delete: a link is removed as an entry, never followed. */
+    private fun deleteEntryTree(root: Path): Boolean = runCatching {
+        Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
+            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                Files.deleteIfExists(file)
+                return FileVisitResult.CONTINUE
+            }
+
+            override fun postVisitDirectory(dir: Path, exc: java.io.IOException?): FileVisitResult {
+                if (exc != null) throw exc
+                Files.deleteIfExists(dir)
+                return FileVisitResult.CONTINUE
+            }
+        })
+        !Files.exists(root, LinkOption.NOFOLLOW_LINKS)
+    }.getOrElse { e ->
+        logger.debug("could not remove expired task workspace {}: {}", root, e.message)
+        false
+    }
+
+    private fun deleteDirectoryIfEmpty(dir: Path) {
+        runCatching {
+            if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) return
+            val empty = Files.list(dir).use { !it.findAny().isPresent }
+            if (empty) Files.deleteIfExists(dir)
+        }.onFailure { logger.debug("could not remove empty directory {}: {}", dir, it.message) }
+    }
 
     /**
      * Pure link creation, separated for testing: creates

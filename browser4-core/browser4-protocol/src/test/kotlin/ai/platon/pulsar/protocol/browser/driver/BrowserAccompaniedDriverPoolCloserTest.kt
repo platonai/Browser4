@@ -1,6 +1,7 @@
 package ai.platon.pulsar.protocol.browser.driver
 
 import ai.platon.pulsar.api.AbstractBrowser
+import ai.platon.pulsar.api.Browser
 import ai.platon.pulsar.api.BrowserId
 import ai.platon.pulsar.api.BrowserManager
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -88,6 +89,26 @@ class BrowserAccompaniedDriverPoolCloserTest {
         assertTrue(poolPool.closedDriverPools.contains(browserId), "the pool should be in the closed list")
         assertFalse(poolPool.workingDriverPools.containsKey(browserId), "the pool should not stay working")
         assertFalse(poolPool.retiredDriverPools.containsKey(browserId), "the pool should not stay retired")
+    }
+
+    @Test
+    @DisplayName("closes a non-Chromium wrapper browser that is not an AbstractBrowser")
+    fun closesNonChromiumWrapperBrowser() {
+        // moli is wrapped in NonChromiumBrowser (Browser by delegate) so the wrapper owns the OS
+        // process. Requiring AbstractBrowser in the closer made every moli teardown throw
+        // IllegalArgumentException and leak the engine process.
+        val browserId = BrowserId.createRandomTemp()
+        val pool = mockPool(browserId)
+        registerWorkingPool(pool, browserId)
+        val browser = mock<Browser>(defaultAnswer = Answers.RETURNS_DEEP_STUBS)
+        whenever(browser.id).thenReturn(browserId)
+        whenever(browserManager.findBrowserOrNull(browserId)).thenReturn(browser)
+
+        closer.closeGracefully(browserId)
+
+        verify(pool).close()
+        verify(browserManager).closeBrowser(browser)
+        assertTrue(poolPool.closedDriverPools.contains(browserId))
     }
 
     @Test

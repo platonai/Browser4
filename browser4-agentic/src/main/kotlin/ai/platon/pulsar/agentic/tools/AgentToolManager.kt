@@ -450,6 +450,26 @@ class AgentToolManager constructor(
         // task, bounds it to the task's own lifetime (2026-11-20 review, issue S2).
         runCatching { ExecutionSandboxes.releaseTask(root) }
             .onFailure { logger.warn("endTask sandbox release failed: {}", it.message) }
+
+        // A successful task no longer needs its `.b4scratch` working state (agents copied whole
+        // browser profiles into it: 1.4 GB across three workspaces). Only per-task directories are
+        // swept — a caller-named `--workspace` tree (also when reached through `--resume`), the
+        // shared workspace and a worktree are not; failed/cancelled runs keep scratch so `--resume`
+        // can continue from it. Ownership is checked against the agent tree, not just the name.
+        val agentRoot = runCatching {
+            ai.platon.pulsar.agentic.common.AgentPaths.AGENT_BASE_DIR.toAbsolutePath().normalize()
+        }.getOrNull()
+        val ownedPerTaskWorkspace = agentRoot != null &&
+            root.startsWith(agentRoot) &&
+            root.parent != agentRoot &&
+            root.fileName?.toString()?.startsWith("workspace.") == true
+        if (status == ai.platon.pulsar.coding.TaskStatus.COMPLETE &&
+            !workspaceExplicit &&
+            ownedPerTaskWorkspace
+        ) {
+            runCatching { ai.platon.pulsar.coding.WorkspaceTaskLifecycle.cleanupScratch(root) }
+                .onFailure { logger.debug("task scratch cleanup failed: {}", it.message) }
+        }
     }
 
     /** Git status baseline captured at task start; cleared on task end. */

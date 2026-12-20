@@ -1,8 +1,12 @@
 package ai.platon.pulsar.protocol.browser.attach.single
 
 import ai.platon.pulsar.api.model.DevToolsConfig
+import ai.platon.pulsar.chrome.ChromeDevToolsService
+import ai.platon.pulsar.chrome.Transport
 import ai.platon.pulsar.chrome.invoke
 import ai.platon.pulsar.chrome.util.ChromeIOException
+import ai.platon.pulsar.chrome.util.ChromeServiceException
+import java.net.URI
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
@@ -15,6 +19,9 @@ import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * The single-socket service must keep discovery, attach and page commands on **one** socket:
@@ -60,6 +67,14 @@ class SingleSocketChromeServiceTest {
             set<JsonNode>("result", result)
         }
         return listOf(mapper.writeValueAsString(response))
+    }
+
+    private fun responseNode(id: Long, configure: (ObjectNode) -> Unit): String {
+        val root = mapper.createObjectNode().apply {
+            put("id", id)
+            configure(putObject("result"))
+        }
+        return mapper.writeValueAsString(root)
     }
 
     private fun service(transport: FakeCdpTransport) = SingleSocketChromeService(
@@ -205,6 +220,199 @@ class SingleSocketChromeServiceTest {
             val first = service.createDevTools(tab, DevToolsConfig())
             val second = service.createDevTools(tab, DevToolsConfig())
             assertTrue(first === second, "one tab must have exactly one devtools client")
+        } finally {
+            service.close()
+        }
+    }
+
+    @Test
+    @DisplayName("a transient connect failure is retried with a fresh transport")
+    fun transientConnectFailureIsRetried() {
+        val backing = FakeCdpTransport(::providerResponder)
+        var attempts = 0
+        val service = SingleSocketChromeService(
+            host = "provider.example.com",
+            port = 443,
+            browserWebSocketUrl = "wss://provider.example.com/browser-run?token=test",
+            transportFactory = SingleSocketTransportFactory {
+                attempts++
+                if (attempts < 3) {
+                    object : Transport by backing {
+                        override fun connect(uri: URI) {
+                            throw ChromeIOException("transient handshake failure", null, true)
+                        }
+                    }
+                } else {
+                    backing
+                }
+            },
+        )
+        try {
+            assertEquals(1, service.listTabs().size, "the third connect attempt must be used")
+            assertEquals(3, attempts, "two failed attempts must be retried on fresh transports")
+        } finally {
+            service.close()
+        }
+    }
+
+    @Test
+    @DisplayName("connect failures exhaust the retry budget and report the endpoint")
+    fun connectFailureExhaustsAttemptsAndReportsEndpoint() {
+        val backing = FakeCdpTransport(::providerResponder)
+        var attempts = 0
+        val url = "wss://provider.example.com/browser-run?token=test"
+        val service = SingleSocketChromeService(
+            host = "provider.example.com",
+            port = 443,
+            browserWebSocketUrl = url,
+            transportFactory = SingleSocketTransportFactory {
+                attempts++
+                object : Transport by backing {
+                    override fun connect(uri: URI) {
+                        throw ChromeIOException("handshake still failing", null, true)
+                    }
+                }
+            },
+        )
+        try {
+            val failure = assertThrows(ChromeServiceException::class.java) { service.listTabs() }
+            assertEquals(3, attempts, "three attempts must be made before failing")
+            assertTrue(
+                failure.message.orEmpty().contains(url),
+                "the failure must name the endpoint: ${failure.message}",
+            )
+        } finally {
+            service.close()
+        }
+    }
+
+    @Test
+    @DisplayName("a slow attach response on one tab does not block another tab's attach")
+    fun slowAttachOnOneTabDoesNotBlockAnother() {
+        val attachAStarted = CountDownLatch(1)
+        lateinit var transport: FakeCdpTransport
+        transport = FakeCdpTransport { message ->
+            val node = runCatching { mapper.readTree(message) }.getOrNull() ?: return@FakeCdpTransport emptyList()
+            val id = node.get("id")?.asLong() ?: return@FakeCdpTransport emptyList()
+            when (node.get("method")?.asText()) {
+                "Browser.getVersion" -> listOf(responseNode(id) { it.put("product", "Chrome/158.0") })
+                "Target.getTargets" -> listOf(responseNode(id) { result ->
+                    result.putArray("targetInfos").apply {
+                        addObject().put("targetId", "T-A").put("type", "page").put("url", "about:blank")
+                        addObject().put("targetId", "T-B").put("type", "page").put("url", "about:blank")
+                    }
+                })
+                "Target.attachToTarget" -> {
+                    val targetId = node.path("params").path("targetId").asText()
+                    if (targetId == "T-A") {
+                        attachAStarted.countDown()
+                        Thread {
+                            Thread.sleep(1_500)
+                            transport.push(responseNode(id) { it.put("sessionId", "S-A") })
+                        }.apply { isDaemon = true }.start()
+                        emptyList()
+                    } else {
+                        listOf(responseNode(id) { it.put("sessionId", "S-B") })
+                    }
+                }
+                else -> emptyList()
+            }
+        }
+        val service = service(transport)
+        try {
+            val tabs = service.listTabs().associateBy { it.id }
+            val aResult = AtomicReference<ChromeDevToolsService?>()
+            val aFailure = AtomicReference<Throwable?>()
+            val aThread = Thread {
+                try {
+                    aResult.set(service.createDevTools(tabs.getValue("T-A"), DevToolsConfig()))
+                } catch (t: Throwable) {
+                    aFailure.set(t)
+                }
+            }
+            aThread.isDaemon = true
+            aThread.start()
+            assertTrue(attachAStarted.await(2, TimeUnit.SECONDS), "T-A attach must be in flight")
+
+            val started = System.nanoTime()
+            val b = service.createDevTools(tabs.getValue("T-B"), DevToolsConfig())
+            val elapsedMs = (System.nanoTime() - started) / 1_000_000
+            assertNotNull(b)
+            assertTrue(elapsedMs < 800, "T-B attach waited behind T-A's slow attach: ${elapsedMs}ms")
+
+            aThread.join(5_000)
+            assertNull(aFailure.get(), "T-A attach failed: ${aFailure.get()}")
+            assertNotNull(aResult.get())
+        } finally {
+            service.close()
+        }
+    }
+
+    @Test
+    @DisplayName("a slow detach response on one tab does not block closing another tab")
+    fun slowDetachOnOneTabDoesNotBlockAnotherClose() {
+        val detachAStarted = CountDownLatch(1)
+        lateinit var transport: FakeCdpTransport
+        transport = FakeCdpTransport { message ->
+            val node = runCatching { mapper.readTree(message) }.getOrNull() ?: return@FakeCdpTransport emptyList()
+            val id = node.get("id")?.asLong() ?: return@FakeCdpTransport emptyList()
+            when (node.get("method")?.asText()) {
+                "Browser.getVersion" -> listOf(responseNode(id) { it.put("product", "Chrome/158.0") })
+                "Target.getTargets" -> listOf(responseNode(id) { result ->
+                    result.putArray("targetInfos").apply {
+                        addObject().put("targetId", "T-A").put("type", "page").put("url", "about:blank")
+                        addObject().put("targetId", "T-B").put("type", "page").put("url", "about:blank")
+                    }
+                })
+                "Target.attachToTarget" -> {
+                    val targetId = node.path("params").path("targetId").asText()
+                    val sessionId = if (targetId == "T-A") "S-A" else "S-B"
+                    listOf(responseNode(id) { it.put("sessionId", sessionId) })
+                }
+                "Target.detachFromTarget" -> {
+                    val sessionId = node.path("params").path("sessionId").asText()
+                    if (sessionId == "S-A") {
+                        detachAStarted.countDown()
+                        Thread {
+                            Thread.sleep(1_500)
+                            transport.push(responseNode(id) { })
+                        }.apply { isDaemon = true }.start()
+                        emptyList()
+                    } else {
+                        listOf(responseNode(id) { })
+                    }
+                }
+                else -> listOf(responseNode(id) { })
+            }
+        }
+        val service = service(transport)
+        try {
+            val tabs = service.listTabs().associateBy { it.id }
+            val aFailure = AtomicReference<Throwable?>()
+            service.createDevTools(tabs.getValue("T-A"), DevToolsConfig())
+            service.createDevTools(tabs.getValue("T-B"), DevToolsConfig())
+            val aThread = Thread {
+                try {
+                    service.closeTab(tabs.getValue("T-A"))
+                } catch (t: Throwable) {
+                    aFailure.set(t)
+                }
+            }
+            aThread.isDaemon = true
+            aThread.start()
+            assertTrue(detachAStarted.await(2, TimeUnit.SECONDS), "T-A detach must be in flight")
+
+            val started = System.nanoTime()
+            service.closeTab(tabs.getValue("T-B"))
+            val elapsedMs = (System.nanoTime() - started) / 1_000_000
+            assertTrue(elapsedMs < 800, "closing T-B waited behind T-A's slow detach: ${elapsedMs}ms")
+
+            aThread.join(5_000)
+            assertNull(aFailure.get(), "T-A close failed: ${aFailure.get()}")
+            assertTrue(
+                transport.sent.any { methodOf(it) == "Target.closeTarget" && paramsOf(it)?.path("targetId")?.asText() == "T-A" },
+                "T-A's target must still be closed after its slow detach",
+            )
         } finally {
             service.close()
         }

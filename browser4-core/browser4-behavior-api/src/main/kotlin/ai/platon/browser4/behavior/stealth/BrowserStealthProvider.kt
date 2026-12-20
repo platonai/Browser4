@@ -4,6 +4,9 @@ import ai.platon.browser4.behavior.BrowserBehaviorEdition
 import ai.platon.pulsar.api.ChromeOptions
 import ai.platon.pulsar.api.WebDriver
 import ai.platon.pulsar.api.model.BrowserSettings
+import ai.platon.pulsar.api.model.DisplayMode
+import ai.platon.pulsar.common.Runtimes
+import ai.platon.pulsar.common.config.CapabilityTypes.BROWSER_DISPLAY_MODE
 
 /**
  * The replaceable browser-stealth contract.
@@ -209,10 +212,19 @@ data class StealthSessionContext(
     val settings: BrowserSettings,
 ) {
     /** The display mode (GUI / HEADLESS / SUPERVISED) the session was launched with. */
-    val displayMode get() = settings.displayMode
+    val displayMode: DisplayMode
+        get() {
+            // Read the configured mode directly instead of `BrowserSettings.displayMode`: the
+            // base getter writes the JVM-wide `browser.display.mode` system property in
+            // headless-only environments.
+            if (Runtimes.hasOnlyHeadlessBrowser()) return DisplayMode.HEADLESS
+            val raw = settings.config[BROWSER_DISPLAY_MODE]?.trim()
+            return DisplayMode.values().firstOrNull { it.name.equals(raw, ignoreCase = true) }
+                ?: DisplayMode.GUI
+        }
 
     /** Whether the browser is running headless. */
-    val headless get() = settings.isHeadless
+    val headless get() = displayMode == DisplayMode.HEADLESS
 }
 
 /**

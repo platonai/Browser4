@@ -120,6 +120,7 @@ class LoadingWebDriverPool constructor(
     /**
      * Retired but not closed yet.
      * */
+    @Volatile
     private var isRetired = false
     private val closed = AtomicBoolean()
     val isClosed get() = closed.get()
@@ -185,6 +186,7 @@ class LoadingWebDriverPool constructor(
     /**
      * The last active time of the pool.
      * */
+    @Volatile
     var lastActiveTime: Instant = Instant.now()
         private set
 
@@ -334,7 +336,7 @@ class LoadingWebDriverPool constructor(
 
     private fun offerOrDismiss(driver: WebDriver) {
         require(driver is AbstractWebDriver)
-        if (driver.isWorking) {
+        if (isActive && driver.isWorking && !driver.isRetired && !driver.isQuit) {
             statefulDriverPool.offer(driver)
             meterOffer.mark()
         } else {
@@ -367,7 +369,9 @@ class LoadingWebDriverPool constructor(
 
     override fun close() {
         if (closed.compareAndSet(false, true)) {
-            statefulDriverPool.clear()
+            // Closing a pool is a state transition for its drivers as well: retire and close
+            // every driver instead of only dropping the queue references.
+            statefulDriverPool.closeAll()
         }
     }
 
@@ -557,10 +561,23 @@ class LoadingWebDriverPool constructor(
         var driver: WebDriver? = null
 
         while (driver == null) {
+            // The pool can not serve tasks anymore, e.g. it is retired or closed, do not wait for it
+            if (!isActive) {
+                break
+            }
+
             // A standby driver costs nothing to reuse, so it is taken before anything is created.
             driver = statefulDriverPool.poll(0, TimeUnit.MILLISECONDS)
             if (driver != null) {
-                break
+                val terminal = driver is AbstractWebDriver &&
+                    (driver.isRetired || driver.isQuit || driver.isCrashed)
+                if (!terminal) {
+                    break
+                }
+                // Never hand out a retired/closed driver, even if a race left it in standby.
+                statefulDriverPool.close(driver)
+                driver = null
+                continue
             }
 
             resourceSafeCreateDriverIfNecessary(priority, conf)

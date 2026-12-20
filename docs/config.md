@@ -459,6 +459,21 @@ docker run -d -p 18182:18182 `
 
   > For `DEFAULT`, `SYSTEM_DEFAULT`, and `PROTOTYPE` browser contexts, there is **no limit**.
 
+* **`browser.task.wait.max`** *(default: derived from `fetch.task.timeout`; non-SPA default `10m`)*
+  Maximum time a fetch waits for a promised web driver when the privacy-context pool is full or
+  its drivers are still starting, before falling back to a crawl retry (`No driver available`).
+  When unset, the budget follows the non-SPA per-page timeout `fetch.task.timeout` (default
+  `10m`): a busy driver is held for at most that timeout and is returned to the pool when the page
+  times out, so waiting one page-timeout covers the longest legitimate occupancy. SPA mode sets
+  `fetch.task.timeout` to 1000 days ("no timeout"), so it falls back to the `10m` crawl default
+  instead of waiting 1000 days; a non-positive or invalid `fetch.task.timeout` also falls back to
+  `10m`. Waiting reports heartbeats through `FetchWaitListener` so long waits are not reaped as
+  stalled tasks, and does not consume the crawl retry budget while waiting. Accepts explicit
+  durations such as `3s` or `1500ms` (invalid values fall back to the derived budget); `0`
+  disables the wait and restores the immediate crawl retry. When the budget expires the fetch
+  falls back to the crawl retry; a canceled task returns canceled and an idle/closed context
+  retries with the context error.
+
 * **`browser.navigation.settle.ms`** *(default: `1000`; env var `BROWSER4_NAVIGATION_SETTLE_MS`)*
   Ceiling on the post-navigation wait applied after `goto`, `open <url>`, `reload`, history
   moves and interactions that navigate (a click that loads a new page).
@@ -1015,6 +1030,15 @@ browser.channel.ego-lite.post-launch.webrtc.policy=disable_non_proxied_udp
   reachable by the id a caller knows: `GET /api/commands/{id}/trace` lists the artifacts and
   `GET /api/commands/{id}/trace/{file}?offset=&limit=` pages one (every line is redacted again
   on the way out, which also covers a trace an older build wrote).
+
+* **`browser4.agent.workspace.retentionDays`** *(default: `14`)*
+  Each task runs in its own workspace (`<data>/agent/<yyyy>/<MM>/<dd>/<uuid>/workspace.<task-id>`),
+  which holds the files the task produced and used to stay on disk forever. The periodic
+  compaction deletes per-task workspaces whose day directory is older than this and removes
+  the date directories left empty. Running/queued tasks are skipped, and the legacy shared
+  `workspace` and `workspace.archive` (aborted-task deliverables) are never touched. `0`
+  keeps everything. Task workspaces named with `agent run --workspace <dir>` are not owned
+  by Browser4 and are not swept.
 
 * **`browser4.agent.goal.mode`** *(default: `pinned`)*,
   **`browser4.agent.goal.maxChars`** *(default: `800`)*,

@@ -8448,8 +8448,11 @@ pub(crate) fn ensure_aot_cache_trained(runtime: &InstalledBrowser4Runtime) {
 ///
 /// Only subdirectories are touched, never files at the root: a cache trained
 /// by a CLI that predates per-key directories lives at the root and may still
-/// be in use by that (older) CLI.  A directory holding a training marker or
-/// PID file is skipped — a run may still be in flight in it.
+/// be in use by that (older) CLI.  A directory whose training wrapper is still
+/// alive is skipped ([`aot_training_run_is_live`]); a *stale* `training.lock` /
+/// `training.pid` left behind by a finished or crashed run is not evidence of
+/// activity — treating the marker file itself as "in flight" used to pin every
+/// old key directory forever (observed: 72 trained keys ≈ 6.2 GB).
 fn prune_stale_aot_cache_dirs(current_key: &str) {
     let root = aot_cache_root();
     let Ok(entries) = fs::read_dir(&root) else {
@@ -8474,9 +8477,10 @@ fn prune_stale_aot_cache_dirs(current_key: &str) {
     }
     dirs.sort_by(|a, b| b.0.cmp(&a.0));
     for (_, path) in dirs.into_iter().skip(AOT_CACHE_KEEP_DIRS) {
-        if path.join(AOT_TRAINING_MARKER_FILE_NAME).is_file()
-            || path.join(AOT_TRAINING_PID_FILE_NAME).is_file()
-        {
+        let Some(key) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if aot_training_run_is_live(key) {
             continue;
         }
         let _ = fs::remove_dir_all(&path);
@@ -13711,6 +13715,68 @@ mod tests {
         release_aot_training_marker(KEY_A);
         release_aot_training_marker(KEY_B);
 
+        drop(env_guard);
+    }
+
+    #[test]
+    fn test_prune_stale_aot_cache_dirs_reclaims_stale_markers_but_keeps_live_runs() {
+        // Regression: old key dirs that still carry `training.lock` /
+        // `training.pid` from their (completed) training run were skipped by the
+        // pruner forever, so every build key piled up (~85 MB each).
+        let _guard = lock_env_mutex();
+        let tmp = test_temp_dir();
+        let env_guard = TestEnvGuard::lock(tmp.path());
+
+        let current = "current-key";
+        // Oldest first: directory mtimes order the keys. Marker files are
+        // written as part of each key's creation, so they do not bump the
+        // directory mtime after younger keys exist.
+        let stale = aot_cache_dir("stale-marker-key");
+        fs::create_dir_all(&stale).unwrap();
+        fs::write(stale.join(AOT_CACHE_FILE_NAME), b"aot").unwrap();
+        fs::write(stale.join(AOT_TRAINING_MARKER_FILE_NAME), b"dead\n").unwrap();
+        let dead_pid = if cfg!(windows) { u32::MAX } else { 4_000_000_000 - 1 };
+        write_aot_training_pid("stale-marker-key", dead_pid);
+        std::thread::sleep(Duration::from_millis(30));
+        // Second oldest (also a prune candidate): a live training run — must be
+        // kept. PID-only file (no start time) makes the Windows start-time guard
+        // fall back to the PID check, as `start_time_matches(None, _)` documents.
+        let live = aot_cache_dir("live-run-key");
+        fs::create_dir_all(&live).unwrap();
+        fs::write(live.join(AOT_CACHE_FILE_NAME), b"aot").unwrap();
+        fs::write(
+            aot_training_pid_file("live-run-key"),
+            format!("{}\n", std::process::id()),
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+        for key in ["keep-3", "keep-4", "keep-5"] {
+            let dir = aot_cache_dir(key);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(AOT_CACHE_FILE_NAME), b"aot").unwrap();
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        fs::create_dir_all(aot_cache_dir(current)).unwrap();
+
+        prune_stale_aot_cache_dirs(current);
+
+        assert!(
+            !stale.exists(),
+            "a stale marker must not pin an old key directory forever"
+        );
+        assert!(
+            aot_cache_dir("live-run-key").exists(),
+            "a key whose training run is still alive must be kept"
+        );
+        for key in ["keep-3", "keep-4", "keep-5"] {
+            assert!(
+                aot_cache_dir(key).exists(),
+                "{key} should stay within AOT_CACHE_KEEP_DIRS"
+            );
+        }
+        assert!(aot_cache_dir(current).exists(), "the current key is never a candidate");
+
+        release_aot_training_marker("live-run-key");
         drop(env_guard);
     }
 

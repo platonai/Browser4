@@ -89,6 +89,21 @@ the files it wrote (from its mutation log), never older ones. The workspace live
 machine that runs the backend — when the backend is remote, copy the artifacts from
 there (or have the agent return the data inline).
 
+**A task's `.b4scratch` is removed when the task succeeds.** Scratch is working state
+(helper scripts, screenshots, browser profiles copied in for a login test) and is excluded
+from `filesChanged` and from `workspace.archive`; keeping it after a completed run only
+bloated workspaces (observed: 1.4 GB of copied Edge/Chrome/Brave profiles). Failed,
+cancelled and `--resume` runs keep it. A caller-named `--workspace <dir>`, the shared
+workspace and a worktree are never touched by this cleanup.
+
+**The coding workspace mirror links non-Maven source directories too.** Besides the
+reactor modules from `pom.xml`, `cli/`, `cdp-protocol/`, `chrome-extension/`, `skills/`,
+`docs/`, `bin/` and other top-level source directories of the checkout are linked into the
+mirror; build output (`target/`, `build/`, `out/`, `dist/`, `node_modules/`), `logs/`,
+`deliverables/` and hidden directories are not. Without `cli/` in the mirror an agent
+editing the Rust CLI had to copy the crate into its workspace, leaving the multi-GB
+`cli/browser4-cli/target` behind there.
+
 ### The directory you name (`--workspace`)
 
 ```bash
@@ -248,6 +263,12 @@ What is in scope is derived from the layout, never from the name alone:
 - `<agent data>/agent/<yyyy>/<MM>/<dd>/<agent-uuid>/workspace.<task-id>` — a per-task workspace;
 - the newest `browser4.agent.taskWorkspaceWriteDays` day directories (default `7`), at most 64 roots
   (`TaskWorkspaces.MAX_ROOTS`), so a run start never walks months of history.
+
+The second kind is also swept by retention: `browser4.agent.workspace.retentionDays`
+(default `14`, `0` keeps everything) deletes `workspace.<task-id>` directories whose day
+directory is older than the cutoff, skipping running/queued tasks. Running tasks and
+`--workspace <dir>` directories are never swept; `workspace` and `workspace.archive` are
+never candidates.
 
 What stays out of scope, deliberately:
 

@@ -6,7 +6,11 @@ import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.attribute.FileTime
+import java.time.Duration
 import java.time.Instant
+import java.time.ZoneId
+import java.util.Comparator
 import java.util.UUID
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -113,5 +117,81 @@ class AgentPathsTest {
         // creation helper covers the actual link logic.
         assertNotNull(AgentPaths.AGENT_TRACE_DIR)
         assertTrue(Files.isDirectory(AgentPaths.AGENT_TRACE_DIR, LinkOption.NOFOLLOW_LINKS))
+    }
+
+    @Test
+    @DisplayName("pruneTaskWorkspaces removes expired workspaces and keeps active, archived and recent ones")
+    fun pruneTaskWorkspacesRemovesOnlyExpiredTaskWorkspaces() {
+        val now = Instant.now()
+        val zone = ZoneId.systemDefault()
+        val oldDate = now.minus(Duration.ofDays(20)).atZone(zone).toLocalDate()
+        val currentDate = now.atZone(zone).toLocalDate()
+        val agentRoot = tempDir.resolve("agent")
+        val oldDay = agentRoot.resolve("${oldDate.year}")
+            .resolve(oldDate.monthValue.toString().padStart(2, '0'))
+            .resolve(oldDate.dayOfMonth.toString().padStart(2, '0'))
+        val recentDay = agentRoot.resolve("${currentDate.year}")
+            .resolve(currentDate.monthValue.toString().padStart(2, '0'))
+            .resolve(currentDate.dayOfMonth.toString().padStart(2, '0'))
+        val oldAgent = oldDay.resolve("agent-1")
+        val expired = oldAgent.resolve("workspace.task-old")
+        val active = oldAgent.resolve("workspace.task-live")
+        val archived = oldAgent.resolve("workspace.archive").resolve("task-aborted")
+        val shared = oldAgent.resolve("workspace")
+        // A long-lived agent can create a fresh task inside an old day directory:
+        // the workspace tree's own mtime, not the directory name, decides.
+        val freshInOldDay = oldAgent.resolve("workspace.task-fresh")
+        val recent = recentDay.resolve("agent-2").resolve("workspace.task-new")
+        listOf(expired, active, archived, shared, freshInOldDay, recent).forEach { Files.createDirectories(it) }
+        Files.writeString(expired.resolve("out.txt"), "old")
+        Files.writeString(active.resolve("out.txt"), "live")
+        Files.writeString(archived.resolve("deliverable.txt"), "keep")
+        Files.writeString(freshInOldDay.resolve("out.txt"), "fresh")
+        Files.writeString(recent.resolve("out.txt"), "new")
+        ageTree(expired, now.minus(Duration.ofDays(20)))
+        ageTree(active, now.minus(Duration.ofDays(20)))
+        ageTree(archived, now.minus(Duration.ofDays(20)))
+        ageTree(shared, now.minus(Duration.ofDays(20)))
+
+        val removed = AgentPaths.pruneTaskWorkspaces(
+            agentRoot,
+            now.minus(Duration.ofDays(14)),
+            activeTaskIds = setOf("task-live"),
+        )
+
+        assertEquals(1, removed)
+        assertFalse(Files.exists(expired), "an expired task workspace must be deleted")
+        assertTrue(Files.isDirectory(active), "a running task's workspace must be kept")
+        assertTrue(Files.isDirectory(archived), "workspace.archive must never be swept")
+        assertTrue(Files.isDirectory(shared), "the legacy shared workspace must never be swept")
+        assertTrue(Files.isDirectory(freshInOldDay), "a fresh task in an old day directory must be kept")
+        assertTrue(Files.isDirectory(recent), "a day directory newer than the cutoff must be kept")
+        assertTrue(Files.isDirectory(oldDay), "the day directory still holds kept workspaces")
+    }
+
+    @Test
+    @DisplayName("pruneTaskWorkspaces removes empty date directories once their workspaces are gone")
+    fun pruneTaskWorkspacesRemovesEmptyDateDirectories() {
+        val agentRoot = tempDir.resolve("agent")
+        val workspace = agentRoot.resolve("2026").resolve("10").resolve("01").resolve("agent-9").resolve("workspace.task-1")
+        Files.createDirectories(workspace)
+        Files.writeString(workspace.resolve("a.txt"), "x")
+        ageTree(workspace, Instant.parse("2026-10-01T00:00:00Z"))
+
+        val removed = AgentPaths.pruneTaskWorkspaces(agentRoot, Instant.parse("2026-11-01T00:00:00Z"))
+
+        assertEquals(1, removed)
+        assertFalse(Files.exists(agentRoot.resolve("2026")), "empty year/month/day/agent dirs are removed")
+        assertTrue(Files.isDirectory(agentRoot))
+        assertEquals(0, AgentPaths.pruneTaskWorkspaces(tempDir.resolve("missing"), Instant.now()))
+    }
+
+    /** Set every entry (deepest first) under [root] to [time]. */
+    private fun ageTree(root: Path, time: Instant) {
+        Files.walk(root).use { stream ->
+            stream.sorted(Comparator.reverseOrder()).forEach {
+                Files.setLastModifiedTime(it, FileTime.from(time))
+            }
+        }
     }
 }

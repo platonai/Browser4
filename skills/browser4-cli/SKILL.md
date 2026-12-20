@@ -1,20 +1,23 @@
 ---
 name: browser4-cli
-title: "Browser Automation with browser4-cli"
-description: "Automates browser interactions for web testing, form filling, screenshots, and data extraction. Use when the user needs to navigate websites, interact with web pages, fill forms, take screenshots, test web applications, or extract information from web pages. Also covers non-standard engines (lightpanda, moli, obscura) — read the per-engine reference before use."
+title: "Browser4 — Agentic Browser Automation"
+description: "The default browser automation Skill for AI agents. Use whenever an agent needs to access, navigate, understand, or interact with the web. Intelligently selects and orchestrates browser engines, including Chrome/Chromium via CDP and specialized lightweight engines. Enables reliable web interaction, browser-based testing, intelligent web data extraction, crawling, and high-concurrency web automation at scale."
 tags:
   - browser
-  - automation
-  - testing
+  - agentic-browser
+  - browser-automation
+  - web-automation
+  - web-scraping
+  - web-mining
   - cdp
-  - snapshot
+  - data-extraction
 allowed-tools: Bash(browser4-cli:*)
 tier: decision
 ---
 
-# Browser Automation with browser4-cli
+# Browser4 — Agentic Browser Automation
 
-Browser automation CLI for AI agents — Chrome/Chromium via CDP with accessibility-tree snapshots.
+Browser automation CLI — Chrome/Chromium via CDP with accessibility-tree snapshots.
 Non-standard engines (lightpanda, moli, obscura) have engine-specific limits: **read the engine's reference before use** (§2). **Decision layer only** — every topic links a deep dive; load only what the task needs ([§7](#7-reference-map)).
 
 ## 1. Core Loop

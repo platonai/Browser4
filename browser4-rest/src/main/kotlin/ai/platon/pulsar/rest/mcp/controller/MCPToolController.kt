@@ -850,19 +850,20 @@ class MCPToolController(
 
         logger.info("MCP open_session: created session {}", session.sessionId)
         // Report the *effective* concurrency, not the requested one: a swarm session on an
-        // engine that serves one page at a time (e.g. moli) is clamped by
-        // `PulsarSessionManager`, and a client that echoed its own request would plan a
-        // parallel batch that actually runs serially.
+        // engine that declares a page ceiling is clamped by `PulsarSessionManager`, and a
+        // client that echoed its own request would plan a parallel batch that actually runs
+        // narrower (moli 1.1.32 declares none, but the report stays engine-agnostic).
         val payload = linkedMapOf<String, Any?>("sessionId" to session.sessionId)
         if (session.kind == SessionKind.SWARM) {
             effectiveSwarmLimits(session.capabilities)?.let { payload["concurrency"] = it }
             // Instance identity, not the agentic session: a rebuild may hand back the same
             // agentic session object while the managed session (and therefore the pool) is new.
             payload["reused"] = existingSwarmSession === session
-            // The ceiling the engine actually declares, or null when it declares none (Chrome):
-            // the CLI must not attribute a shape difference to an engine cap that does not
-            // exist. A per-process ceiling (moli: 1 page per browser process) leaves the
-            // contexts intact and only lowers the tabs, so it is reported separately.
+            // The ceiling the engine actually declares, or null when it declares none (Chrome,
+            // moli 1.1.32): the CLI must not attribute a shape difference to an engine cap that
+            // does not exist. A per-process ceiling (historically moli 1.1.28: 1 page per browser
+            // process) leaves the contexts intact and only lowers the tabs, so it is reported
+            // separately.
             payload["engineMaxConcurrentPages"] =
                 PulsarSessionManager.engineMaxConcurrentPages(session.capabilities?.get(CHANNEL_CAPABILITY))
             val perContextCap = PulsarSessionManager

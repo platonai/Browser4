@@ -70,8 +70,10 @@ interface BrowserBinaryResolver {
      * Every browser context is a separate browser process, so an engine that declares 1 here is
      * not forced to a `1 × 1` swarm pool: the session keeps its contexts and only each context's
      * tabs are clamped, e.g. `4 contexts × 8 tabs → 4 contexts × 1 tab = 4 pages in flight`.
-     * moli 1.1.28 is process-per-worker by design (one process serves one active page; same
-     * process with 6–12 concurrent tabs answers empty 200s — see #664 / I4), so it declares 1.
+     * Historically moli 1.1.28 was process-per-worker by design (one process serves one active
+     * page; same process with 6–12 concurrent tabs answers empty 200s — see #664 / I4) and
+     * declared 1; 1.1.32 serves the requested tabs per context again and declares no ceiling
+     * (see the moli multi-tab plan §16).
      *
      * Takes precedence over [maxConcurrentPages] when both are declared.
      */

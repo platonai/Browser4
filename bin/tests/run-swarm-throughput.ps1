@@ -168,11 +168,20 @@ function Get-HtmlFileCount([string] $Root) {
 function Stop-StaleBrowsers {
     if ($KeepStaleBrowsers) { return }
     if (-not ($IsWindows -or $env:OS -eq 'Windows_NT')) { return }
+    # Channel-scoped browser pools survive `swarm close` (they are owned by the app-level
+    # fetcher), so the Chrome arm's contexts would otherwise stay resident — and half the
+    # host RAM — while the moli arm runs, tripping the driver pool's critical-memory gate.
     $stale = @(Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" -ErrorAction SilentlyContinue |
         Where-Object { $_.CommandLine -match '\.browser4|PULSAR' })
     if ($stale.Count -gt 0) {
         Write-Host "Stopping $($stale.Count) leftover automation Chrome process(es)."
         foreach ($p in $stale) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+        Start-Sleep -Milliseconds 500
+        # A browser process killed first can leave renderer children whose command line still
+        # carries the profile path; sweep once more.
+        $rest = @(Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.CommandLine -match '\.browser4|PULSAR' })
+        foreach ($p in $rest) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
     }
     $moli = @(Get-Process moli -ErrorAction SilentlyContinue)
     if ($moli.Count -gt 0) {
@@ -770,6 +779,12 @@ try {
             $report.chrome = Invoke-SwarmArm -Channel 'chrome' -WaveFiles $waveFiles -OutDir $Out
         }
     }
+    if ($Arm -eq 'both' -and -not $KeepStaleBrowsers) {
+        Write-Banner 'Reset between arms'
+        $closedBetween = Invoke-Cli -CliArgs @('swarm', 'close')
+        Write-Host "  swarm close exit $($closedBetween.ExitCode)"
+        Stop-StaleBrowsers
+    }
     if ($Arm -eq 'moli' -or $Arm -eq 'both') {
         if ($MoliTopology -eq 'parallel-tabs') {
             $report.moli = Invoke-CdpTabsArm -Kind 'moli' -Browsers $MoliBrowsers -Tabs $MoliTabsPerBrowser -WaveFiles $waveFiles -OutDir $Out
@@ -853,6 +868,12 @@ try {
 
     Write-Host "Wrote $jsonPath"
     Write-Host "Wrote $mdPath"
+
+    if (-not $KeepStaleBrowsers) {
+        $closedAtEnd = Invoke-Cli -CliArgs @('swarm', 'close')
+        if ($closedAtEnd.ExitCode -eq 0) { Write-Host '  closed the swarm session' }
+        Stop-StaleBrowsers
+    }
 } finally {
     Pop-Location
 }

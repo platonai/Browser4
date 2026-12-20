@@ -1,8 +1,12 @@
 package ai.platon.pulsar.coding
 
 import org.slf4j.LoggerFactory
+import java.nio.file.FileVisitResult
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
 import java.time.Instant
 import kotlin.io.path.exists
 
@@ -163,8 +167,87 @@ class WorkspaceTaskLifecycle(
     }
 
     companion object {
+        /** Working-state directory of a task; never a deliverable. */
+        const val SCRATCH_DIR = ".b4scratch"
+
         fun archiveDir(workspaceRoot: Path): Path =
             workspaceRoot.parent.resolve("workspace.archive")
+
+        /**
+         * Delete the per-task [SCRATCH_DIR] once the task has **succeeded**.
+         *
+         * Scratch is working state that the agent fills with helper scripts,
+         * screenshots and (observed in real runs) whole browser profiles copied in
+         * for a login/proxy test: 771 MB of Edge profile, 503 MB of Chrome and
+         * 127 MB of Brave sat in three workspaces that were otherwise a few MB.
+         * It is excluded from deliverables/archive, so nothing downstream needs it
+         * after a completed run; failed, cancelled and `--resume` runs keep it so
+         * the continuation can pick up its scratch files.
+         *
+         * Junction-safe: `walkFileTree` without `FOLLOW_LINKS` deletes a link entry
+         * itself and never descends into a checkout it points at.
+         *
+         * @return true when a scratch tree existed and is gone afterwards
+         */
+        fun cleanupScratch(workspaceRoot: Path): Boolean {
+            val scratch = workspaceRoot.resolve(SCRATCH_DIR)
+            if (!Files.exists(scratch, LinkOption.NOFOLLOW_LINKS)) return false
+            return runCatching {
+                // A `.b4scratch` that is itself a junction/symlink is unlinked, never descended.
+                if (isLinkEntry(scratch)) {
+                    Files.deleteIfExists(scratch)
+                    return@runCatching !Files.exists(scratch, LinkOption.NOFOLLOW_LINKS)
+                }
+                Files.walkFileTree(scratch, object : SimpleFileVisitor<Path>() {
+                    override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                        // `Files.isSymbolicLink` reports false for a Windows junction, and
+                        // `walkFileTree` then treats the junction as a plain directory and deletes
+                        // the files it points at (verified by WorkspaceScratchCleanupTest). Detect
+                        // the link by comparing the resolved path with the parent-resolved entry and
+                        // unlink it instead of descending.
+                        if (isLinkEntry(dir)) {
+                            Files.deleteIfExists(dir)
+                            return FileVisitResult.SKIP_SUBTREE
+                        }
+                        return FileVisitResult.CONTINUE
+                    }
+
+                    override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                        Files.deleteIfExists(file)
+                        return FileVisitResult.CONTINUE
+                    }
+
+                    override fun postVisitDirectory(dir: Path, exc: java.io.IOException?): FileVisitResult {
+                        if (exc != null) throw exc
+                        Files.deleteIfExists(dir)
+                        return FileVisitResult.CONTINUE
+                    }
+                })
+                !Files.exists(scratch, LinkOption.NOFOLLOW_LINKS)
+            }.getOrElse { e ->
+                LoggerFactory.getLogger(WorkspaceTaskLifecycle::class.java)
+                    .warn("could not remove task scratch {}: {}", scratch, e.message)
+                false
+            }
+        }
+
+        /**
+         * Whether [p] is a symlink or a Windows junction (a name surrogate).
+         *
+         * `Files.isSymbolicLink` misses junctions, and comparing `absolute != toRealPath`
+         * misclassifies every entry when an *ancestor* is a symlink (macOS temp dirs).
+         * Resolving the parent first gives an expectation that is only violated by the
+         * entry itself being a link. A dangling link counts as a link so it can be removed.
+         */
+        private fun isLinkEntry(p: Path): Boolean {
+            if (Files.isSymbolicLink(p)) return true
+            return runCatching {
+                val parent = p.parent ?: return@runCatching false
+                p.toRealPath() != parent.toRealPath().resolve(p.fileName)
+            }.getOrElse {
+                Files.exists(p, LinkOption.NOFOLLOW_LINKS) && !Files.exists(p)
+            }
+        }
     }
 }
 

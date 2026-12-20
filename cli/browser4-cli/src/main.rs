@@ -1587,13 +1587,13 @@ fn build_open_session_capabilities_with_test_mode(
         caps["maxOpenTabs"] = max_open_tabs.clone();
     }
 
+    // `persistent` is a CLI-side hint only (it suppresses the test-mode TEMPORARY
+    // profile below). The capability is not consumed by the backend, so do not
+    // forward it and pretend it reaches the server.
     let persistent = tool_params
         .get("persistent")
         .and_then(|value| value.as_bool())
         .unwrap_or(false);
-    if let Some(p) = tool_params.get("persistent") {
-        caps["persistent"] = p.clone();
-    }
 
     let has_profile_path = tool_params
         .get("profilePath")
@@ -42697,7 +42697,10 @@ mod tests {
             true,
         );
 
-        assert_eq!(caps["persistent"], json!(true));
+        assert!(
+            caps.get("persistent").is_none(),
+            "persistent is a CLI-side hint and must not be sent as an unconsumed capability"
+        );
         assert!(caps.get("profileMode").is_none());
     }
 

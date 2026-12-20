@@ -6,6 +6,7 @@ import ai.platon.pulsar.api.BrowserId
 import ai.platon.pulsar.api.BrowserProfile
 import ai.platon.pulsar.api.model.BrowserSettings
 import ai.platon.pulsar.api.model.BrowserTab
+import ai.platon.pulsar.api.model.DisplayMode
 import ai.platon.pulsar.chrome.Browser4WebDriver
 import ai.platon.pulsar.chrome.PulsarBrowser
 import ai.platon.pulsar.chrome.PulsarWebDriver
@@ -21,6 +22,7 @@ import ai.platon.pulsar.common.browser.BrowserType
 import ai.platon.pulsar.common.browser.fingerprint.Fingerprint
 import ai.platon.pulsar.common.config.CapabilityTypes.BROWSER_CONTEXT_MODE
 import ai.platon.pulsar.common.config.CapabilityTypes.BROWSER_DISPLAY_MODE
+import ai.platon.pulsar.common.config.ImmutableConfig
 import ai.platon.pulsar.common.config.VolatileConfig
 import ai.platon.pulsar.common.urls.PlainUrl
 import ai.platon.pulsar.common.urls.URLUtils
@@ -337,12 +339,14 @@ abstract class AbstractPulsarSession(
                 // active tab after attach --cdp) instead of creating a
                 // new about:blank tab. Falls back to newDriver() when
                 // no existing page tab is available.
-                val driver = (existingBrowser as? PulsarBrowser)
-                    ?.let { pb ->
-                        val tabs = runCatching { pb.listTabs() }.getOrNull()?.toList().orEmpty()
-                        choosePageTab(tabs)?.let { pb.newDriverForTab(it) }
-                    }
-                    ?: existingBrowser.newDriver()
+                val driver = preserveSystemDisplayMode {
+                    (existingBrowser as? PulsarBrowser)
+                        ?.let { pb ->
+                            val tabs = runCatching { pb.listTabs() }.getOrNull()?.toList().orEmpty()
+                            choosePageTab(tabs)?.let { pb.newDriverForTab(it) }
+                        }
+                        ?: existingBrowser.newDriver()
+                }
                 val pulsarDriver = driver as PulsarWebDriver
                 val b4Driver = Browser4WebDriver.from(pulsarDriver)
                 bindDriver(b4Driver)
@@ -365,45 +369,52 @@ abstract class AbstractPulsarSession(
             // is what makes `--profile` (and `profile-import`'s "mount the
             // snapshot" step) actually take effect instead of being silently
             // ignored.
-            val browser = when (resolveLaunchProfileSource(contextDir, profilePath)) {
-                LaunchProfileSource.PROFILE_PATH -> {
-                    // `open --profile <path>`: launch Chrome with the given
-                    // directory as the user data dir. The path is used as-is,
-                    // so it must point at a full Chrome user data directory
-                    // (e.g. a copied system profile), not a Browser4-managed
-                    // context dir.
-                    val profile = BrowserProfile(Path.of(profilePath!!), Fingerprint.DEFAULT)
-                    context.browserManager.launch(BrowserId(profile), BrowserSettings(sessionConfig))
+            // A session config may fall back to the server config, which could carry a
+            // supervisor process. `BrowserSettings.headless/GUI(conf)` uses `conf.unset(...)`, but
+            // `unset` has no tombstone and cannot hide a value from the fallback config. Mask the
+            // supervisor keys for the launch view unless the session really asks for SUPERVISED.
+            val launchConfig = SessionBrowserSettingsConfig(sessionConfig)
+            val driver = preserveSystemDisplayMode {
+                val browser = when (resolveLaunchProfileSource(contextDir, profilePath)) {
+                    LaunchProfileSource.PROFILE_PATH -> {
+                        // `open --profile <path>`: launch Chrome with the given
+                        // directory as the user data dir. The path is used as-is,
+                        // so it must point at a full Chrome user data directory
+                        // (e.g. a copied system profile), not a Browser4-managed
+                        // context dir.
+                        val profile = BrowserProfile(Path.of(profilePath!!), Fingerprint.DEFAULT)
+                        context.browserManager.launch(BrowserId(profile), BrowserSettings(launchConfig))
+                    }
+                    LaunchProfileSource.CONTEXT_DIR -> {
+                        // Named session (e.g. `open --name <n>`): the backend
+                        // computed a dedicated context dir from the stable session
+                        // id. Bind the same chrome user data dir on every launch
+                        // instead of rotating through the SEQUENTIAL pool, so the
+                        // session's cookies / login state survive across restarts.
+                        val contextDirPath = Path.of(contextDir!!)
+                        Files.createDirectories(contextDirPath)
+                        val profile = BrowserProfile.create(BrowserType.PULSAR_CHROME, contextDirPath)
+                        context.browserManager.launch(BrowserId(profile), BrowserSettings(launchConfig))
+                    }
+                    LaunchProfileSource.NONE -> if (sessionConfig[BROWSER_DISPLAY_MODE] != null || sessionConfig[BROWSER_CHANNEL] != null) {
+                        // The session explicitly requested a display mode (e.g.
+                        // `headed=true` from `open --headed`) or a browser channel
+                        // (`open --channel ego-lite`). The context-level browser
+                        // manager launches with the server-wide configuration, which
+                        // defaults to HEADLESS (see browser4-resources
+                        // config/application.properties) and would silently ignore the
+                        // session's choice. Launch with the session's own settings so
+                        // the requested display mode / channel actually reaches the
+                        // launched browser.
+                        context.browserManager.launch(browserIdFor(mode), BrowserSettings(launchConfig))
+                    } else {
+                        // No explicit display mode on the session — keep the legacy
+                        // launch path so server-level defaults apply unchanged.
+                        context.browserManager.launch(mode)
+                    }
                 }
-                LaunchProfileSource.CONTEXT_DIR -> {
-                    // Named session (e.g. `open --name <n>`): the backend
-                    // computed a dedicated context dir from the stable session
-                    // id. Bind the same chrome user data dir on every launch
-                    // instead of rotating through the SEQUENTIAL pool, so the
-                    // session's cookies / login state survive across restarts.
-                    val contextDirPath = Path.of(contextDir!!)
-                    Files.createDirectories(contextDirPath)
-                    val profile = BrowserProfile.create(BrowserType.PULSAR_CHROME, contextDirPath)
-                    context.browserManager.launch(BrowserId(profile), BrowserSettings(sessionConfig))
-                }
-                LaunchProfileSource.NONE -> if (sessionConfig[BROWSER_DISPLAY_MODE] != null || sessionConfig[BROWSER_CHANNEL] != null) {
-                    // The session explicitly requested a display mode (e.g.
-                    // `headed=true` from `open --headed`) or a browser channel
-                    // (`open --channel ego-lite`). The context-level browser
-                    // manager launches with the server-wide configuration, which
-                    // defaults to HEADLESS (see browser4-resources
-                    // config/application.properties) and would silently ignore the
-                    // session's choice. Launch with the session's own settings so
-                    // the requested display mode / channel actually reaches the
-                    // launched browser.
-                    context.browserManager.launch(browserIdFor(mode), BrowserSettings(sessionConfig))
-                } else {
-                    // No explicit display mode on the session — keep the legacy
-                    // launch path so server-level defaults apply unchanged.
-                    context.browserManager.launch(mode)
-                }
+                browser.newDriver() as PulsarWebDriver
             }
-            val driver = browser.newDriver() as PulsarWebDriver
             // Swap in Browser4WebDriver so every session uses the extension
             // point — enables typeSafe(), pressSafe(), fillSafe(), and
             // click(button) regardless of session type.
@@ -975,4 +986,46 @@ abstract class AbstractPulsarSession(
         if (isActive) action() else throw IllegalApplicationStateException("Pulsar session is not alive")
 
     private fun <T> ensureActive(defaultValue: T, action: () -> T): T = defaultValue.takeIf { !isActive } ?: action()
+
+    /**
+     * `BrowserSettings.displayMode` in the base library calls `headless()` without a config when
+     * only headless browsers are installed, which writes the JVM-wide `browser.display.mode`
+     * system property. Snapshot and restore that property around browser creation so a launch
+     * does not leak the effective mode to other sessions.
+     */
+    private fun <T> preserveSystemDisplayMode(action: () -> T): T {
+        val previous = System.getProperty(BROWSER_DISPLAY_MODE)
+        try {
+            return action()
+        } finally {
+            if (previous == null) System.clearProperty(BROWSER_DISPLAY_MODE)
+            else System.setProperty(BROWSER_DISPLAY_MODE, previous)
+        }
+    }
+}
+
+/**
+ * Config view handed to [BrowserSettings] when launching a session's own browser.
+ *
+ * `VolatileConfig.unset(key)` only removes the key from this layer; it does not hide the same
+ * key from `fallbackConfig`. So after `BrowserSettings.headless(conf)` / `withGUI(conf)` clears
+ * the supervisor properties, the server fallback could still expose
+ * `browser.launch.supervisor.process*`. This view masks those keys whenever the session asks for
+ * HEADLESS or GUI and delegates everything else to the session config.
+ */
+internal class SessionBrowserSettingsConfig(
+    private val delegate: ImmutableConfig,
+) : ImmutableConfig() {
+
+    private val displayMode: DisplayMode? = delegate[BROWSER_DISPLAY_MODE]?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?.let { raw -> DisplayMode.values().firstOrNull { it.name.equals(raw, ignoreCase = true) } }
+
+    override fun get(name: String): String? {
+        if (displayMode == DisplayMode.HEADLESS || displayMode == DisplayMode.GUI) {
+            val normalized = name.trim().lowercase().replace('-', '.').replace('_', '.')
+            if (normalized.contains("supervisor")) return null
+        }
+        return delegate[name]
+    }
 }
