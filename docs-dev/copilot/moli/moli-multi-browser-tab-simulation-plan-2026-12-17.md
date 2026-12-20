@@ -123,7 +123,7 @@ P0 探针: N=8 并行 tab 是否全部非空?
 
 | 步骤 | 落点 | 说明 |
 |---|---|---|
-| P0 探针 | 新增 `bin/tests/probe-moli-tabs.ps1` | 纯 CDP + 产品层交叉验证，不改产品代码 |
+| P0 探针 | 新增 `bin/tests/moli/probe-moli-tabs.ps1` | 纯 CDP + 产品层交叉验证，不改产品代码 |
 | T1 驱动 | 扩 `run-swarm-throughput.ps1`：`-MoliTopology parallel-tabs` | 进程内多 target 的加载用 CDP 直连，HTML 通过 `DOM.getOuterHTML` 落盘 |
 | T2 驱动 | 同上：`-MoliTopology serial-tabs` | 全部走现有 CLI，`tab new/close` 循环 |
 | T3 驱动 | 同脚本：`-MoliTopology processes` | 已实现 |
@@ -150,7 +150,7 @@ P0 探针: N=8 并行 tab 是否全部非空?
 
 > 说明：§10–§15 是按时间记录的调研/修复日志，部分结论已被后续章节推翻：§10–§12 为 CDP 直连对照；§13–§15 的「每进程 1 页」约束已在 §16 移除；§15.2 的因果链已被 §15.4 撤回。
 
-脚本：[probe-moli-tabs.ps1](file:///D:/workspace/Browser4/Browser4-4.17/bin/tests/probe-moli-tabs.ps1)
+脚本：[probe-moli-tabs.ps1](file:///D:/workspace/Browser4/Browser4-4.17/bin/tests/moli/probe-moli-tabs.ps1)
 产物：`target/probe/moli-tabs/mocksite/tabs.json`、`target/probe/moli-tabs/mocksite/tabs.md`（`target/` 为构建产物目录，可能已被清理，可按脚本重跑重建）。
 
 环境：moli 1.1.32（UA `Chrome/156.0.8078.74`，`Moli-Version: 1.1.32`），Windows 11，单个 `moli serve` 进程，页面为 MockSite 商品详情页 `http://localhost:18080/ec/dp/B0A000001`。
@@ -177,9 +177,9 @@ P0 探针: N=8 并行 tab 是否全部非空?
 
 ## 11. T1 落地与首次整轮执行（2026-12-17）
 
-T1 已实现在 [run-swarm-throughput.ps1](file:///D:/workspace/Browser4/Browser4-4.17/bin/tests/run-swarm-throughput.ps1)：
+T1 已实现在 [run-swarm-throughput.ps1](file:///D:/workspace/Browser4/Browser4-4.17/bin/tests/moli/run-swarm-throughput.ps1)：
 `-MoliTopology parallel-tabs -MoliBrowsers 4 -MoliTabsPerBrowser 8`，CDP 辅助函数抽到
-[lib/moli-cdp.ps1](file:///D:/workspace/Browser4/Browser4-4.17/bin/tests/lib/moli-cdp.ps1)。
+[moli-cdp.ps1](file:///D:/workspace/Browser4/Browser4-4.17/bin/tests/moli/moli-cdp.ps1)。
 
 ### moli 腿：通过
 
@@ -340,7 +340,7 @@ swarm submit --seed-file wave-NN.txt --load-options "-scrollCount 1 -waitAfterLo
 
 ### 13.6 harness 变更
 
-`bin/tests/run-swarm-throughput.ps1`：
+`bin/tests/moli/run-swarm-throughput.ps1`：
 
 - `-MoliTopology` 新增 `swarm`（默认），moli 与 Chrome 走同一条 `swarm create/submit` 命令；
   旧的 `processes` / `parallel-tabs` 保留为诊断拓扑。
@@ -721,7 +721,7 @@ moli 现在**不声明**上限 → `pageLoadLimit` 返回 `Int.MAX_VALUE`，fetc
 - §13.4-2：杀掉存活 Chrome 后重建会话会复用死浏览器 → 已于 §17.8.11 修复（检测到通道作用域池浏览器死亡后重建会话并释放死池）。
 - §15.3：池满等待语义 → 已于 §17.8.15 实现（`browser.task.wait.max`，默认 120 s，FetchWaitListener 心跳，超时回落 crawl retry）；32 并发统计仍应将 `No driver available` / `0 bytes` 分开归因。
 - 验证目前主要靠单测 + 手动脚本，PR/CI 门禁不含 moli 二进制回归；「1 进程 × 8 tab 并行且全部非空」已有
-  可重复脚本 `bin/tests/probe-moli-tabs.ps1` / `run-moli-regression.ps1`（§17.7），关键基线已归档到
+  可重复脚本 `bin/tests/moli/probe-moli-tabs.ps1` / `run-moli-regression.ps1`（§17.7），关键基线已归档到
   `docs-dev/copilot/moli/moli-multi-browser-tab-baselines-2026-12-19.json`（§17.8.13）；PR/CI 门禁接入 moli 回归仍未做。
 - 已知实现风险（已修复，2026-12-19，见 §17.8.10）：`SingleSocketChromeService.createDevTools`/`closeTab`
   原先在全局 `devToolsLock` 内做同步 CDP RPC（10 s 超时），同进程一个 tab 卡住会阻塞其余 tab 的
@@ -730,7 +730,7 @@ moli 现在**不声明**上限 → `pageLoadLimit` 返回 `Int.MAX_VALUE`，fetc
 ### 17.7 真实站点空页回归执行记录（2026-12-18）
 
 环境：moli 1.1.32（`Chrome/156.0.8078.74`），Windows 11，单个 `moli serve --profile-dir <tmp>` 进程；
-探针 `bin/tests/probe-moli-tabs.ps1` 每档新建 N 个 target、并发 `Page.navigate`，档间用唯一
+探针 `bin/tests/moli/probe-moli-tabs.ps1` 每档新建 N 个 target、并发 `Page.navigate`，档间用唯一
 `?b4probe=<stamp>` 避免跨档 HTTP 缓存。探针已增强：记录每个 target 的 `title`、`bodyLength`、
 内容选择器命中数 `matches`，并支持 `-ContentSelector`（命中数 > 0 才算有内容；body 非空不再足够）。
 
@@ -870,7 +870,7 @@ moli 现在**不声明**上限 → `pageLoadLimit` 返回 `Int.MAX_VALUE`，fetc
 **修复**：
 
 1. `browser4-core/browser4-protocol/.../SingleSocketCdpTransport.kt`：`JdkWebSocketTransport.send()` 用 `kotlinx.coroutines.sync.Mutex` 串行化 `sendText(...).get(...)`，保证同一 socket 只有一个未完成发送（协议本身已是单请求流）。新增测试 `JdkWebSocketTransportTest`（16 个并发发送在严格模拟 JDK `Send pending` 的假 socket 上全部成功，峰值并发发送 = 1）；`JdkWebSocketTransportTest`、`SingleSocketChromeServiceTest`、`SingleSocketCdpMuxTest`、`SingleSocketCdpConnectorTest` 共 23 个测试全部通过。
-2. `bin/tests/run-swarm-throughput.ps1`：在两组之间和收尾执行 `swarm close` + `Stop-StaleBrowsers`（进程按 PULSAR/`.browser4` 命令行匹配，`Stop-Process` 两轮清扫，不再逐个 `taskkill` 以免 200+ 进程时卡住），消除 Chrome 臂 16 GiB 残余对 moli 臂的内存污染；另起干净后端数据目录 `app-data-full3` 与 RSS 监控复跑。
+2. `bin/tests/moli/run-swarm-throughput.ps1`：在两组之间和收尾执行 `swarm close` + `Stop-StaleBrowsers`（进程按 PULSAR/`.browser4` 命令行匹配，`Stop-Process` 两轮清扫，不再逐个 `taskkill` 以免 200+ 进程时卡住），消除 Chrome 臂 16 GiB 残余对 moli 臂的内存污染；另起干净后端数据目录 `app-data-full3` 与 RSS 监控复跑。
 
 **修复后干净复跑**（`-Arm both -Site mock -Pages 160 -Concurrency 32 -Waves 5`，每臂 8 页预热）：
 
@@ -1043,7 +1043,7 @@ moli 现在**不声明**上限 → `pageLoadLimit` 返回 `Int.MAX_VALUE`，fetc
   - `fixes_included`（本轮已合入的形状、池释放、发送串行化、锁粒度、连接重试、死池重建）
 - **in-flight 口径修正**（`summarize.ps1`）：臂级 `maxInFlight` 改为「各 wave 峰值中的最大值」，不再对跨 wave 全部任务做全局区间重叠。旧口径会把上一 wave 的尾任务与下一 wave 叠加，32 并发 160 页曾报出 Chrome 46 / moli 40 的伪影；修正后为 Chrome 31 / moli 31（与逐波 27–31、28–31 一致）。
 - **RSS 口径修正**（`monitor-rss.ps1`）：Chrome 仅统计自动化进程（`Win32_Process` 命令行匹配 `\.browser4|PULSAR`，与 harness 的 `Stop-StaleBrowsers` 同规则）并按 `WorkingSetSize` 求和，避免宿主机个人 Chrome 污染基线；moli 仍统计 `moli.exe`。两个脚本语法校验通过。
-- **验证脚本现状**：「1 进程 × 8 tab 并行且全部非空」已有 `bin/tests/probe-moli-tabs.ps1` 与 `bin/tests/run-moli-regression.ps1`；PR/CI 门禁仍未接入 moli 二进制回归（仍为手动/发布前验证）。
+- **验证脚本现状**：「1 进程 × 8 tab 并行且全部非空」已有 `bin/tests/moli/probe-moli-tabs.ps1` 与 `bin/tests/moli/run-moli-regression.ps1`；PR/CI 门禁仍未接入 moli 二进制回归（仍为手动/发布前验证）。
 
 #### 17.8.14 小时级长时间稳定性（MockSite 4×8，2026-12-19）
 

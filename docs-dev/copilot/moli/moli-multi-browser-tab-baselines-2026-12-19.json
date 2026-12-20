@@ -224,7 +224,7 @@
     "moli_real_sites_smoke_after_fixes": {
       "gate5": "12/12 status 200, 47.7 s",
       "stability": "160/160 status 200 across 5 rounds",
-      "moli_4x8_1_process_8_tabs_note": "warmup/steady single-process multi-tab regression is covered by bin/tests/probe-moli-tabs.ps1 and run-moli-regression.ps1, results recorded in §17.7"
+      "moli_4x8_1_process_8_tabs_note": "warmup/steady single-process multi-tab regression is covered by bin/tests/moli/probe-moli-tabs.ps1 and run-moli-regression.ps1, results recorded in §17.7"
     }
   },
   "fixes_included": [

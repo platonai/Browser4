@@ -76,7 +76,7 @@
     Print the plan without touching a browser.
 
 .EXAMPLE
-    pwsh bin/tests/run-swarm-throughput.ps1 -Arm both -Site mock -Pages 160 -Concurrency 32 -Waves 5
+    pwsh bin/tests/moli/run-swarm-throughput.ps1 -Arm both -Site mock -Pages 160 -Concurrency 32 -Waves 5
 #>
 [CmdletBinding()]
 param(
@@ -111,7 +111,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $RepoRoot = git rev-parse --show-toplevel
 Push-Location $RepoRoot
-. (Join-Path $PSScriptRoot 'lib/moli-cdp.ps1')
+. (Join-Path $PSScriptRoot 'moli-cdp.ps1')
 
 function Write-Banner([string] $Text) {
     Write-Host ''
@@ -665,7 +665,7 @@ function Invoke-CdpTabsArm([string] $Kind, [int] $Browsers, [int] $Tabs, [string
 
 try {
     $script:CliPath = Resolve-Cli
-    $script:MoliCdpLib = Join-Path $PSScriptRoot 'lib/moli-cdp.ps1'
+    $script:MoliCdpLib = Join-Path $PSScriptRoot 'moli-cdp.ps1'
     if ($Concurrency -lt 1) { throw '-Concurrency must be >= 1' }
     if ($Waves -lt 1) { throw '-Waves must be >= 1' }
     if (($Concurrency * $Waves) -lt $Pages) { throw "-Concurrency * -Waves ($($Concurrency * $Waves)) must cover -Pages ($Pages)" }

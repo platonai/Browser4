@@ -161,7 +161,7 @@ REST / JUnit 测试的 server 与测试同 JVM，用 surefire 的 `-Dmoli.block-
 
 ## 5. 已接入的最小 moli 回归集
 
-已固化为 `bin/tests/run-moli-regression.ps1`：脚本检查 moli 可执行文件、提示残留自动化 Chrome 进程，然后自动带上 `-Dbrowser.channel=moli` 与 `-Dmoli.block-private-networks=false` 跑两段：
+已固化为 `bin/tests/moli/run-moli-regression.ps1`：脚本检查 moli 可执行文件、提示残留自动化 Chrome 进程，然后自动带上 `-Dbrowser.channel=moli` 与 `-Dmoli.block-private-networks=false` 跑两段：
 
 1. `NonChromiumBrowserSmokeTest`（moli 插件模块；三个非 Chromium 引擎的启动/关闭/进程回收）
 2. `CrawlXSqlE2ETest`（✅ crawl + X-SQL）
@@ -178,7 +178,7 @@ real-world 侧可加：`crawl-link-options`、`crawl-sql-formats`、`x-sql-extra
 
 ## 6. 验证结果（2026-12-10 回填）
 
-运行方式：`bin/tests/run-moli-regression.ps1`（或等价的 `mvnw -DrunRestTests=true -pl browser4-tests/browser4-rest-tests -am test -Dtest=... -Dbrowser.channel=moli -Dmoli.block-private-networks=false`）。moli 1.1.28，本地 Windows，MockSite 为测试内嵌实例。
+运行方式：`bin/tests/moli/run-moli-regression.ps1`（或等价的 `mvnw -DrunRestTests=true -pl browser4-tests/browser4-rest-tests -am test -Dtest=... -Dbrowser.channel=moli -Dmoli.block-private-networks=false`）。moli 1.1.28，本地 Windows，MockSite 为测试内嵌实例。
 
 | 优先级 | 实验 | 结果 | 说明 |
 |---|---|---|---|
@@ -275,4 +275,4 @@ real-world 侧可加：`crawl-link-options`、`crawl-sql-formats`、`x-sql-extra
 1. moli 可直接承接**采集类核心路径**：页面加载、JS 执行、X-SQL 提取、crawl 深度 0–2、后台任务；截图、cookie path、HTML snapshot、upload、多 tab 创建/切换也已实测通过。
 2. **真正的硬边界**是：并行（恒为 1）、headed（无窗口）、Chromium 扩展、未捕获页面异常事件（`Runtime.exceptionThrown`/`Log.entryAdded` 均缺失）。**已解除**：raw CDP 的常用域（`Runtime`/`Page`/`Network`/`Console`/`Target`）、Emulation 的 geo/offline/headers/media/device/timezone、`Page.printToPDF`、下载目录配置、图片资源（需 `--resource`）。剩余缺口见 §6.3。
 3. swarm 的**页加载路径**（原始 URL 提交）在 moli 和默认 Chrome 通道都返回过 417，属**与浏览器无关的空提取判定缺陷**，已修复并有单测与 REST 用例覆盖；tab `close` 已通过 CDP `Target.closeTarget` 在 moli compat 层修复；frame 内 `click` 已通过出站 `Runtime.callFunctionOn` 的 realm 自适应改写修复，`testFrameSwitchTools` 在 moli 与 Chrome 均通过。
-4. 建议以最小回归集接入（`bin/tests/run-moli-regression.ps1`），而不是全量参数化；moli 的串行成本决定了它适合作为 nightly/定点验证通道，不适合作为主 CI 门禁。
+4. 建议以最小回归集接入（`bin/tests/moli/run-moli-regression.ps1`），而不是全量参数化；moli 的串行成本决定了它适合作为 nightly/定点验证通道，不适合作为主 CI 门禁。

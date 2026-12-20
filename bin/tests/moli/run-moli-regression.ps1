@@ -19,15 +19,18 @@
       4. CrawlLinkDiscoveryTest       (browser4-rest-tests) — depth discovery
 
     SwarmCrawlFixtureTest is not in the default set because the swarm stage adds
-    minutes to a serial-engine run. Its raw-url submit path (which wraps the url
+    minutes to the run. Its raw-url submit path (which wraps the url
     as `select dom_base_uri(dom) ... from load_and_select(...)`) used to end with
     status 417 / an empty row; that was the url-only bug in
     ScrapeAPIUtils.hasExtractedData, fixed on 2026-12-10 and covered by
     SwarmCrawlFixtureTest (3/3) and SwarmControllerE2ETest (5/5) on Chrome. Run
     it explicitly with `-Only SwarmCrawlFixtureTest`.
 
-    moli is a serial engine (maxConcurrentPages = 1) and always headless, so the
-    REST stage is slow: budget minutes, not seconds.
+    moli 1.1.32 declares no concurrency ceiling: one `moli serve` process is one
+    browser context and hosts multiple tabs (4 contexts x 8 tabs is verified in
+    docs-dev/copilot/moli/moli-multi-browser-tab-simulation-plan-2026-12-17.md,
+    sections 16-17.8). It is always headless, so the REST stage still takes
+    minutes: every Maven round pays its own server and browser lifecycle.
 
     The channel is passed as `-Dbrowser.channel=moli`, and MockSite is served on
     127.0.0.1 — moli blocks private networks by default, so the run also passes

@@ -1,13 +1,13 @@
 # Chrome × moli 测试方法论（统一版）
 
-- 日期：2026-12-19
-- 状态：方法论基线 v1。此前三份文档的「方法」部分由本文取代，其执行记录仍以原文为准：
+- 日期：2026-12-19（2026-12-20 一致性校正）
+- 状态：方法论基线 v1.1（2026-12-20 一致性校正；同日补齐 `-ExtraMavenArgs` 与 moli 回归脚本注释）。此前三份文档的「方法」部分由本文取代，其执行记录仍以原文为准：
   - [B4 框架下 moli × Chrome 对照测试计划](moli-vs-chrome-comparison-test-plan-2026-12-11.md)
   - [moli × Chrome 公平性能对比测试计划](moli-vs-chrome-fair-test-plan-2026-12-12.md)
   - [Swarm 吞吐对比测试方案](../swarm-throughput-comparison-plan-2026-12-17.md)
 - 能力边界与用例池：[moli 测试适用性矩阵](moli-browser-test-matrix-2026-12-10.md)、[moli 未验证项补充计划](moli-supplementary-test-plan-2026-12-11.md)
 - 多 tab / 4×8 形态：[moli 多套浏览器 × 多标签模拟方案](moli-multi-browser-tab-simulation-plan-2026-12-17.md)（§16–§17.8 为当前实现与验证记录）
-- 执行资产：`bin/tests/` 下的 6 个脚本与 1 个阶段清单（见 §13）
+- 执行资产：`bin/tests/moli/` 下的 6 个脚本、1 个阶段清单与 1 个 CDP 库（`moli-cdp.ps1`，见 §13）
 
 ---
 
@@ -17,8 +17,8 @@
 
 | 来源 | 表面数字 | 实际测量对象 | 不能用来回答 |
 |---|---|---|---|
-| 2026-12-11 功能对照 | 70/70 `SAME-PASS` | 同一断言、同一 fixture 下两引擎是否等价 | 任何性能问题 |
-| 2026-12-12 / 12-16 公平档 | `moli/Chrome = 0.389`（63 个单页用例） | 测试框架内「一个用例从启动到断言完成」的成本，含每个用例的驱动/浏览器生命周期与产品默认等待 | 抓取吞吐、单页真实耗时、引擎页面速度 |
+| 2026-12-11 功能对照 | 70/70 `SAME-PASS`（core 50 + interaction/boundary 20） | 同一断言、同一 fixture 下两引擎是否等价 | 任何性能问题 |
+| 2026-12-16 公平档 | `moli/Chrome = 0.389`（63 个单页用例；2026-12-12 同日方向为 53%） | 测试框架内「一个用例从启动到断言完成」的成本，含每个用例的驱动/浏览器生命周期与产品默认等待 | 抓取吞吐、单页真实耗时、引擎页面速度 |
 | 2026-12-19 4×8 吞吐 | Chrome 51.1 页/min，moli 58.7 页/min | 同形状下整条产品链路的端到端产量（含调度、取前等待、解析、持久化） | 引擎本身快慢、单页时延 |
 
 这些数字并不冲突，它们位于不同测量层。旧方法的问题不是算错了，而是**没有把层写进结论**，于是任何一层的结果都可能被当成另一层的答案。本文的重构目标只有一条：
@@ -32,7 +32,7 @@
 | # | 规则 | 反面案例 |
 |---|---|---|
 | R1 | 一个结论只在其测量层成立；跨层外推一律作废 | 用 `0.389` 推断「moli 抓取吞吐是 Chrome 的 39%」 |
-| R2 | 形状必须报三份：**请求形状 / 生效形状 / 实测 in-flight**，缺一不可 | 2026-12-18 首轮请求 `4×8`、实际 `1×8`，仍被当成 4×8 数据 |
+| R2 | 形状必须报三份：**请求形状 / 生效形状 / 实测 in-flight**，缺一不可；生效形状同时注明 profile mode（`swarm create` 默认 SEQUENTIAL，也接受 TEMPORARY） | 2026-12-18 首轮请求 `4×8`、实际 `1×8`，仍被当成 4×8 数据 |
 | R3 | 归因到引擎之前，必须剥离产品侧固定成本（RPA 取前等待、`-waitAfterLoad`、自动滚动、后处理） | 用含 4.5–5.0 s 自动等待的端到端耗时比较引擎 |
 | R4 | 保留产品默认等待的对比 = 「产品默认行为」对比，必须单独成表，不得与引擎结论混写 | 把 `-scrollCount 1 -waitAfterLoad 2s` 的结果当成引擎单页成本 |
 | R5 | 只有**同一次运行内**的比值可比较；跨日、跨版本只比方向，不比绝对秒数 | 12-12 的 53% 与 12-16 的 38.9% 被直接对比 |
@@ -49,11 +49,11 @@
 | 层 | 回答的问题 | 驱动方式 | 最小样本 | 主指标 | 判定 | 不得外推到 |
 |---|---|---|---|---|---|---|
 | **L0 功能等价** | 同一断言下两引擎是否等价？不等价归谁？ | Maven / JUnit（`run-channel-comparison.ps1`） | 每 stage 1 轮 | 通过/失败 + 四分类 | `SAME-PASS` / `DIFF-EXPECTED` / `ENGINE-GAP` / `PRODUCT-BUG` | 任何性能结论 |
-| **L1 引擎层单页** | 只留页面路径时，两引擎的页面耗时差多少？ | 专用微基准（当前缺口，见 §13.2） | 预热 1 + 5 轮交替 | 单页 P50/P90 比值 | 0.9/1.1 阈值 + ≥4/5 轮同侧 | 吞吐、产品默认体验 |
+| **L1 引擎层单页** | 只留页面路径时，两引擎的页面耗时差多少？ | L1a 用例级：`run-fair-comparison.ps1`；L1b 纯引擎：专用微基准（缺口，见 §13.2） | 预热 1 + 5 轮交替 | 单页 P50/P90 比值 | 0.9/1.1 阈值 + ≥4/5 轮同侧 | 吞吐、产品默认体验 |
 | **L2 时延分解** | 一页的 N 秒花在哪几段？引擎占多少？ | 单波 32 页 × 3 轮 + 诊断开关 A/B | 每臂每配置 ≥3 轮 | 各阶段占比 | 引擎可归因份额 ≥50% 才下引擎结论 | 不同站点、不同 LoadOptions |
-| **L3 端到端吞吐** | 同形状下整站产量差多少？ | `swarm create/submit`（`run-swarm-throughput.ps1`） | 160 页 × 5 波，交替 ≥1 轮/臂 | 页/min、成功率、空页、P50/P90、RSS | 同形状且守恒才可直比；持平带 ±10% | 引擎单页速度 |
+| **L3 端到端吞吐** | 同形状下整站产量差多少？ | `swarm create/submit`（`run-swarm-throughput.ps1`） | 160 页 × 5 波；每臂 ≥1 轮，臂间清理或独立后端 | 页/min、成功率、空页、P50/P90、RSS | 同形状且守恒才可直比；持平带 ±10% | 引擎单页速度 |
 | **L4 稳定性长跑** | 小时级是否泄漏、退化、残留？ | 同 L3 连续轮次 | ≥20 轮 × 160 页 | 失败/空页/重试、RSS 平台期、进程归零 | 全零失败 + RSS 无增长 + 进程归零 | 吞吐排名 |
-| **L5 真实站点** | 真站上能否稳定拿到内容？ | `probe-moli-tabs.ps1` + 产品链路 | 4 站 × N=1/2/4/8 | 内容选择器命中率、空页、超时 | 命中 = N、空页/超时 = 0 | 不用来给性能排名 |
+| **L5 真实站点** | 真站上能否稳定拿到内容？ | `probe-moli-tabs.ps1` + 产品链路 | 已验证站 2–4 个 × N=1/2/4/8（探针）+ 4 站 × 32 并发（产品链路） | 内容选择器命中率、空页、超时 | 命中 = N、空页/超时 = 0 | 不用来给性能排名 |
 
 执行顺序固定：**先 L0 证明能用，再 L2 解释时间，再 L1/L3 比较，最后 L4/L5 证稳定**。跳过 L2 直接比 L3，是过去几轮误判的共同原因。
 
@@ -68,13 +68,13 @@
 ### 4.2 执行
 
 ```powershell
-pwsh bin/tests/run-channel-comparison.ps1 `
+pwsh bin/tests/moli/run-channel-comparison.ps1 `
   -Baseline chrome -Candidate moli `
   -Stage smoke,core,interaction,boundary `
   -Repeat 1 -Out target/comparison/<timestamp>
 ```
 
-- 阶段定义在 [channel-comparison-stages.psd1](file:///D:/workspace/Browser4/Browser4-4.17/bin/tests/channel-comparison-stages.psd1)：`smoke` / `core` / `interaction` / `swarm` / `boundary` / `fair` / `throughput`。
+- 阶段定义在 [channel-comparison-stages.psd1](file:///D:/workspace/Browser4/Browser4-4.17/bin/tests/moli/channel-comparison-stages.psd1)：`smoke` / `core` / `interaction` / `swarm` / `boundary` / `fair` / `throughput`。
 - 每次 Maven 前清空 `target/surefire-reports`；判定读 XML 的 `failures/errors`，无报告即失败。
 - 基线失败立即中止并保留现场；候选失败只记录，不中止。
 - 默认排除 `ManualOnly,RequiresAI`；默认 `-Dcritical.memory.threshold.MiB=600`，避免 15 模块 reactor 把测试 JVM 推到驱动池拒绝服务的门槛。
@@ -110,9 +110,11 @@ pwsh bin/tests/run-channel-comparison.ps1 `
 
 ### 5.1 目的
 
-把「浏览器页面路径」从产品流水线中剥离，只比较：打开同一页面 → 导航完成 → 内容可见/提取完成。
+L1b（纯引擎层）把「浏览器页面路径」从产品流水线中剥离，只比较：打开同一页面 → 导航完成 → 内容可见/提取完成。L1a（用例级）做不到这一点，它保留每个用例的驱动/浏览器生命周期与产品默认等待，只能回答「测试框架内的单页用例成本」。
 
 ### 5.2 控制变量
+
+下表是 L1b 的控制变量；L1a 只做预热、交替与多轮，不关闭任何产品默认行为。
 
 | 变量 | 处理 |
 |---|---|
@@ -122,8 +124,16 @@ pwsh bin/tests/run-channel-comparison.ps1 `
 | fixture | 同一 MockSite 页面、同一 URL、同一内容选择器 |
 | 显示模式 | 两臂统一 headless；headed 只进 L5 反检测旁证 |
 | 并发 | 单页或单会话；moli 与 Chrome 都按 1 页在飞 |
+| profile mode | 两臂与各轮统一并记录（`swarm create` 仅接受 SEQUENTIAL/TEMPORARY，默认 SEQUENTIAL）；不同 profile mode 的轮次不混比 |
 
 诊断开关由 [B4Diagnosis.kt](file:///D:/workspace/Browser4/Browser4-4.17/browser4-core/browser4-common/src/main/kotlin/ai/platon/browser4/common/B4Diagnosis.kt) 统一定义，必须主开关 + 子开关同时为 `true` 才生效，单独设置任一子开关不影响生产行为。
+
+L1b 通过 `-ExtraMavenArgs` 把诊断属性透传给 `run-fair-comparison.ps1`（数组或逗号分隔均可）：
+
+```powershell
+pwsh bin/tests/moli/run-fair-comparison.ps1 -Stage fair -Rounds 5 `
+  -ExtraMavenArgs '-Dbrowser4.diagnosis=true,-Dbrowser4.diag.skipRpaWait=true'
+```
 
 ### 5.3 采样
 
@@ -140,12 +150,12 @@ pwsh bin/tests/run-channel-comparison.ps1 `
 | 项 | 状态 |
 |---|---|
 | 「用例级单页成本」 | 已有 `run-fair-comparison.ps1`（`fair` stage，63 用例，2026-12-16 结果 0.389）。它包含每个用例的驱动/浏览器生命周期与产品默认等待，**属于 L1a，不是纯引擎层** |
-| 纯引擎层（L1b） | **缺口**：现有脚本不能注入 `-Dbrowser4.*` 诊断属性，也没有 Chrome 侧的裸 CDP 同构探针。补齐方式见 §13.2 |
+| 纯引擎层（L1b） | **缺口**：缺 Chrome 侧的裸 CDP 同构探针；`run-fair-comparison.ps1` 已支持 `-ExtraMavenArgs` 注入 `-Dbrowser4.*` 诊断属性（2026-12-20）。补齐方式见 §13.2 |
 | 可用的方向性证据 | 2026-12-19 反证实验：关闭自动等待后，moli/Chrome 单页 fetch P50 比值从 0.925 变为 0.765；这只说明「引擎差异被等待掩盖」，不构成产品结论 |
 
 ### 5.6 结论边界
 
-L1 的数字只能写成「在关闭产品默认等待的单页路径上」。不得写成「moli 快 X%」或换算成吞吐。
+L1a 的数字只能写成「测试框架内单页用例成本（含产品默认等待）」；L1b 的数字只能写成「在关闭产品默认等待的单页路径上」。两者都不得写成「moli 快 X%」或换算成吞吐。
 
 ---
 
@@ -209,11 +219,13 @@ T_total = T_queue + T_preFetch + T_poolWait + T_targetCreate
 两臂必须**同形状**才允许直接比较：
 
 ```
-swarm create --channel <chrome|moli> --max-browser-contexts 4 --max-open-tabs 8
+swarm create --channel <chrome|moli> --max-browser-contexts 4 --max-open-tabs 8 --profile-mode SEQUENTIAL
 每波 swarm submit --seed-file <32 条不同 URL> --load-options '-scrollCount 1 -waitAfterLoad 2s' --wait
 ```
 
-moli 自 §16 起不再声明并发上限，产品层不再钳制到 1 页；但**旧数据（2026-12-17 之前）是 1×1**，不得与 4×8 数据并列。
+moli 自 [多套浏览器 × 多标签模拟方案](moli-multi-browser-tab-simulation-plan-2026-12-17.md) §16 起不再声明任何并发上限（`maxConcurrentPages` 与 `maxConcurrentPagesPerContext` 均为 `null`），产品层不再钳制到 1 页；但**旧数据（2026-12-18 及以前）是 1×1 或 1×8**，不得与 4×8 数据并列。
+
+`swarm create` 的 profile mode 默认 SEQUENTIAL（也接受 TEMPORARY）；§7.6 基线用的是 SEQUENTIAL，报告必须注明，不同 profile mode 的数字不并列。
 
 ### 7.2 形状三件套（必须全部记录）
 
@@ -221,9 +233,9 @@ moli 自 §16 起不再声明并发上限，产品层不再钳制到 1 页；但
 |---|---|---|
 | 请求形状 | `contexts=4, max-tabs=8` | `swarm create` 回显 |
 | 生效形状 | 无 clamp / 无 `Effective concurrency` 说明 | `swarm create` 回显 + 会话上报字段 |
-| 实测 in-flight | 每波峰值 26–32（不是提交数） | 任务起止区间回放，或每 2 s 采样各进程 page target 数，二选一并写进报告 |
+| 实测 in-flight | 每波峰值 27–31（不是提交数；历史轮次曾见 26） | 任务起止区间回放，或每 2 s 采样各进程 page target 数，二选一并写进报告 |
 
-同时核对：moli 进程数与独立 `--profile-dir`（4 个进程、目录互不相同）、后端日志 `allowed: 4`、`swarm close` 后进程归零。
+同时核对：作用域日志 `browser.profile.mode=SEQUENTIAL`（或 TEMPORARY，两臂一致）、moli 进程数与独立 `--profile-dir`（4 个进程、目录互不相同）、后端日志 `allowed: 4`、`swarm close` 后进程归零。
 
 ### 7.3 预热与种子
 
@@ -241,7 +253,7 @@ moli 自 §16 起不再声明并发上限，产品层不再钳制到 1 页；但
 | 单页耗时 | 任务 `duration` 的 P50/P90（不含排队时间）；`queuedP50` 单列 |
 | 空页 | `pageContentBytes = 0`，与「内容为 interstitial」分开 |
 | 池耗尽 | `No driver available` 计数，单独列，不与空页合并 |
-| 资源 | 每臂 RSS 峰值/均值、进程数峰值；moli 还要记录 context 数与 launch 次数 |
+| 资源 | 每臂 RSS 峰值/均值、进程数峰值；Chrome 只统计自动化进程（命令行匹配 `.browser4|PULSAR`），moli 统计 `moli.exe`；moli 还要记录 context 数与 launch 次数 |
 
 ### 7.5 判定
 
@@ -266,7 +278,7 @@ moli 自 §16 起不再声明并发上限，产品层不再钳制到 1 页；但
 | RSS 峰值 | 15330 MiB | 697 MiB |
 | 进程数峰值 | 226 | 4 |
 
-引用时必须同时写：**同一运行、4×8、MockSite、160 页、含首波**。稳态波次两臂都在 28–32 s，单看总墙钟的 24 s 差异主要来自 Chrome 首波冷启动。
+引用时必须同时写：**同一运行、4×8、MockSite、160 页、含首波**。稳态波次两臂都在 28–32 s，单看总墙钟的 24 s 差异主要来自 Chrome 首波冷启动。RSS 口径：Chrome 仅统计自动化进程（不含宿主个人 Chrome），moli 为 4 个 `moli.exe` 之和。
 
 ### 7.7 已知假象
 
@@ -318,7 +330,7 @@ moli 自 §16 起不再声明并发上限，产品层不再钳制到 1 页；但
 ### 9.2 探针设计
 
 ```powershell
-pwsh bin/tests/probe-moli-tabs.ps1 `
+pwsh bin/tests/moli/probe-moli-tabs.ps1 `
   -Url '<站点 URL>' -Targets 1,2,4,8 -ContentSelector '<内容选择器>' `
   -Out target/probe/moli-tabs/<site>-<date>
 ```
@@ -333,7 +345,7 @@ Amazon 反爬 interstitial（`document.title=Amazon.com`、正文约 142 字符�
 
 ### 9.4 通过标准
 
-1→2→4→8 每档内容选择器命中 = N，空页率 0、超时率 0；或给出事先约定的可接受阈值并留档。采集类重负载任务固定 TEMPORARY profile、headless，不使用持有账号登录态的浏览器实例。
+1→2→4→8 每档内容选择器命中 = N，空页率 0、超时率 0；或给出事先约定的可接受阈值并留档。采集类重负载任务固定 headless，并使用一次性 profile（`swarm create` 仅接受 SEQUENTIAL/TEMPORARY；基线用 SEQUENTIAL，须在报告中注明），不使用持有账号登录态的浏览器实例。
 
 ---
 
@@ -345,19 +357,19 @@ Amazon 反爬 interstitial（`document.title=Amazon.com`、正文约 142 字符�
 |---|---|
 | 代码与产物 | 同一 commit、同一 runtime bundle、同一 JDK、同一 Chrome/moli 版本 |
 | 残留进程 | 清理命令行含 `.browser4|PULSAR` 的 Chrome 与残留 moli；运行前记录数量，结束后核对归零 |
-| 后端 | 使用隔离端口与隔离数据目录，不占用开发后端 18182；记录端口与数据目录 |
-| moli 私网 | 后端 `-Dmoli.block-private-networks=false` 且进程环境 `MOLI_BLOCK_PRIVATE_NETWORKS=false`；启动后确认命令行不含 `--block-private-networks` |
+| 后端 | 使用隔离端口与隔离数据目录，不占用开发后端 18182；记录端口与数据目录。避开 Windows 保留段 8265–8364（曾覆盖 dev 后端默认 8282–8313），推荐 18282/19282；绑定失败时用 `netsh interface ipv4 show excludedportrange protocol=tcp` 复核 |
+| moli 私网 | 以服务端 `-Dmoli.block-private-networks=false` 为准（配置链已在[方案 §16.4](moli-multi-browser-tab-simulation-plan-2026-12-17.md) 修复），进程环境 `MOLI_BLOCK_PRIVATE_NETWORKS=false` 作双保险；启动后确认命令行不含 `--block-private-networks` |
 | 内存门槛 | Maven 测试默认 `-Dcritical.memory.threshold.MiB=600` |
 | 电源/负载 | 接通电源、固定电源计划、同一时段不跑其他构建/浏览器任务 |
 | MockSite | 固定端口（默认 18080），端口探测用 127.0.0.1 |
 
 ### 10.2 记录字段
 
-CPU 型号/逻辑核数、总内存/空闲内存、电源计划、OS 版本、Chrome 版本、moli 版本、JDK 版本、commit、bundle 构建时间、后端端口、数据目录、MockSite 端口、两臂并发形状、开始/结束时间。
+CPU 型号/逻辑核数、总内存/空闲内存、电源计划、OS 版本、Chrome 版本、moli 版本、JDK 版本、commit、bundle 构建时间、后端端口、数据目录、MockSite 端口、两臂并发形状与 profile mode、开始/结束时间。
 
 ### 10.3 清理
 
-每臂结束后 `swarm close`，核对浏览器进程与 profile 锁释放；测试结束停止后端。外部杀掉浏览器后必须重建会话，禁止复用已死浏览器继续跑（会得到 `JavaScript is not injected` 一类假失败）。
+每臂结束后 `swarm close`，核对浏览器进程与 profile 锁释放；测试结束停止后端。外部杀掉浏览器后，同参数重建会话会检测死池并释放重建（[方案 §17.8.11](moli-multi-browser-tab-simulation-plan-2026-12-17.md)）；若仍出现 `JavaScript is not injected` 一类假失败，说明重建未生效，应重启后端而不是继续跑。
 
 ---
 
@@ -401,7 +413,7 @@ CPU 型号/逻辑核数、总内存/空闲内存、电源计划、OS 版本、Ch
 schema, recorded, environment{os, moli, chrome, jdk, backendPort, mockSitePort, topology}
 <case>{
   site, pages, concurrency, waves, loadOptions,
-  shape{requested, effective, measuredInFlightPeak},
+  shape{requested, effective, profileMode, measuredInFlightPeak},
   <arm>{wallClockSeconds, completed, failed, pending, pagesPerMinute,
         waveWallSeconds[], wavePeakInFlight[],
         durationP50Ms, durationP90Ms, queuedP50Ms,
@@ -416,7 +428,7 @@ schema, recorded, environment{os, moli, chrome, jdk, backendPort, mockSitePort, 
 ```text
 Run: <id>   Layer: <L0/L1/L2/L3/L4/L5>
 Environment: <CPU>, <RAM>, <power plan>, Chrome <ver>, moli <ver>, commit <sha>
-Shape: requested <4x8> | effective <4x8> | measured peak in-flight <31>
+Shape: requested <4x8> | effective <4x8> | profile <SEQUENTIAL> | measured peak in-flight <31>
 Site: <MockSite 18080 | real sites>
 Sample: <pages/waves/rounds>   LoadOptions: <...>
 
@@ -434,7 +446,7 @@ Evidence: <XML / throughput.json / 日志路径>
 
 允许：
 
-- 「L1：在关闭产品默认等待的单页路径上，moli 的 P50 是 Chrome 的 0.77 倍（2026-12-19，同一运行，5 轮中位数）。」
+- 「L1b（诊断实验，尚非可复跑脚本）：在关闭产品默认等待的单页路径上，moli 的 P50 是 Chrome 的 0.77 倍（2026-12-19，同一运行）。」
 - 「L2：单页 14–17 s 中 11–13 s 为取前等待，页面内路径 2.6–3.5 s；本层差异主要由产品等待构成，不归因引擎。」
 - 「L3：4×8 同形状、MockSite、160 页下，两臂均 160/160、0 空页；moli 58.7 页/min、Chrome 51.1 页/min（同一运行，含首波）。」
 
@@ -454,21 +466,22 @@ Evidence: <XML / throughput.json / 日志路径>
 
 | 资产 | 层 | 说明 |
 |---|---|---|
-| [run-channel-comparison.ps1](file:///D:/workspace/Browser4/Browser4-4.17/bin/tests/run-channel-comparison.ps1) + [stages.psd1](file:///D:/workspace/Browser4/Browser4-4.17/bin/tests/channel-comparison-stages.psd1) | L0 | 双通道跑同一 Maven 阶段，输出 `comparison.json/md` |
-| [summarize-channel-comparison.ps1](file:///D:/workspace/Browser4/Browser4-4.17/bin/tests/summarize-channel-comparison.ps1) | L0 | 按 `classname#name` 对齐两侧 XML，生成差异表 |
-| [run-fair-comparison.ps1](file:///D:/workspace/Browser4/Browser4-4.17/bin/tests/run-fair-comparison.ps1) | L1a（用例级） | 预热 + 交替 + 5 轮 + 中位数/P90；含产品默认等待与用例生命周期 |
-| [run-swarm-throughput.ps1](file:///D:/workspace/Browser4/Browser4-4.17/bin/tests/run-swarm-throughput.ps1) | L3（及 L2 的采样载体） | 双通道同形状 `swarm create/submit`，输出 `throughput.json/md`、每波种子、worker 日志 |
-| [probe-moli-tabs.ps1](file:///D:/workspace/Browser4/Browser4-4.17/bin/tests/probe-moli-tabs.ps1) | L5（及 L1b 的 moli 腿） | 裸 CDP 并发 N 个 target，支持 `-ContentSelector` |
-| [run-moli-regression.ps1](file:///D:/workspace/Browser4/Browser4-4.17/bin/tests/run-moli-regression.ps1) | L0 最小回归 | 4 个测试类；**注释仍写着「moli 串行 maxConcurrentPages = 1」，已过时，需同步修正** |
+| [run-channel-comparison.ps1](file:///D:/workspace/Browser4/Browser4-4.17/bin/tests/moli/run-channel-comparison.ps1) + [stages.psd1](file:///D:/workspace/Browser4/Browser4-4.17/bin/tests/moli/channel-comparison-stages.psd1) | L0 | 双通道跑同一 Maven 阶段，输出 `comparison.json/md` |
+| [summarize-channel-comparison.ps1](file:///D:/workspace/Browser4/Browser4-4.17/bin/tests/moli/summarize-channel-comparison.ps1) | L0 | 按 `classname#name` 对齐两侧 XML，生成差异表 |
+| [run-fair-comparison.ps1](file:///D:/workspace/Browser4/Browser4-4.17/bin/tests/moli/run-fair-comparison.ps1) | L1a（用例级） | 预热 + 交替 + 5 轮 + 中位数/P90；含产品默认等待与用例生命周期 |
+| [run-swarm-throughput.ps1](file:///D:/workspace/Browser4/Browser4-4.17/bin/tests/moli/run-swarm-throughput.ps1) | L3（单波 32 页也作 L2/L4 的采样载体） | 双通道同形状 `swarm create/submit`，输出 `throughput.json/md`、每波种子、worker 日志 |
+| [probe-moli-tabs.ps1](file:///D:/workspace/Browser4/Browser4-4.17/bin/tests/moli/probe-moli-tabs.ps1) | L5（及 L1b 的 moli 腿） | 裸 CDP 并发 N 个 target，支持 `-ContentSelector` |
+| [moli-cdp.ps1](file:///D:/workspace/Browser4/Browser4-4.17/bin/tests/moli/moli-cdp.ps1) | L3/L5 辅助 | 裸 CDP 辅助库（空闲端口、就绪等待、`Invoke-Cdp`、socket 打开、进程树 RSS），被 `run-swarm-throughput.ps1` dot-source |
+| [run-moli-regression.ps1](file:///D:/workspace/Browser4/Browser4-4.17/bin/tests/moli/run-moli-regression.ps1) | L0 最小回归 | 4 个测试类；注释已同步为「moli 1.1.32 不声明并发上限、4×8 已验证」（2026-12-20） |
 
 ### 13.2 缺口
 
 | # | 缺口 | 影响 | 建议 |
 |---|---|---|---|
-| 1 | `run-fair-comparison.ps1` 不能注入额外 `-D` 属性 | 无法跑纯引擎层（skipRpaWait / skipPostFetch） | 增加 `-ExtraMavenArgs` 透传 |
+| 1 | **已解决（2026-12-20）**：`run-fair-comparison.ps1` 支持 `-ExtraMavenArgs` 透传 | 可跑纯引擎层（skipRpaWait / skipPostFetch） | — |
 | 2 | 没有 Chrome 腿的裸 CDP 同构探针 | L1b 只能单看 moli | 复用 `probe-moli-tabs.ps1` 的 CDP 逻辑，把端点换成 Chrome，输出同一 schema |
 | 3 | L2 阶段时间未结构化输出 | 分解依赖临时打点，不可复跑 | 在任务事件中加入 `preFetchMs` / `poolWaitMs` / `targetCreateMs` / `navigateMs` / `contentReadyMs` / `postProcessMs`，或固定日志格式 |
-| 4 | `run-moli-regression.ps1` 注释过时 | 误导读者以为 moli 仍是单页引擎 | 更新为当前 4×8 语义 |
+| 4 | **已解决（2026-12-20）**：`run-moli-regression.ps1` 注释已更新 | 不再误导读者为单页引擎 | — |
 | 5 | 基线 JSON 无阶段分解字段 | L2 结果无法归档 | 在 schema 增加 `phaseBreakdown` |
 
 ---
@@ -478,7 +491,7 @@ Evidence: <XML / throughput.json / 日志路径>
 | 变更 | 必跑层 | 频率 |
 |---|---|---|
 | `browser4-core` / `browser4-protocol` / 并发或池逻辑 | L0 全 stage + L2 + L3（160×5）+ 如发布则 L4 | 每次合并 |
-| moli 插件 / `compat.patch` / resolver / 单 socket 传输 | L0 `smoke,core,interaction` + L1b + L5（1→2→4→8）+ L3 单波冒烟 | 每次改动 |
+| moli 插件 / `compat.patch` / resolver / 单 socket 传输 | L0 `smoke,core,interaction` + L5（1→2→4→8）+ L3 单波冒烟；L1b 缺口补齐前用 §6.2 诊断实验代替 | 每次改动 |
 | 版本升级（Chrome / moli / JDK） | L2 + L3 + L5，重采样基线 | 每次升级 |
 | 测试脚本或阶段清单 | `-DryRun` + 两臂各 1 波 | 每次改动 |
 | 发布前 | L0 + L3（160×5）+ L4（小时级）+ L5 | 每个版本 |
@@ -492,7 +505,7 @@ L0 不进 PR 门禁的既有结论不变：`E2ETest` / `RequiresBrowser` 默认�
 
 | 旧结论 | 所属层 | 正确引用方式 | 禁止引用方式 |
 |---|---|---|---|
-| 70/70 `SAME-PASS`（2026-12-11） | L0 | 「功能断言等价，未覆盖性能」 | 「moli 和 Chrome 一样快」 |
+| 70/70 `SAME-PASS`（2026-12-11，core 50 + interaction/boundary 20；另 smoke 5） | L0 | 「功能断言等价，未覆盖性能」 | 「moli 和 Chrome 一样快」 |
 | `moli/Chrome = 0.389`（2026-12-16） | L1a 用例级 | 「测试框架内单页用例耗时的中位数比值」 | 「抓取吞吐是 39%」「引擎快 2.6 倍」 |
 | `moli/Chrome = 53%`（2026-12-12） | L1a 用例级 | 只作同日方向参考 | 与 12-16 的 38.9% 直接比较 |
 | 12-19 4×8：Chrome 51.1 / moli 58.7 页/min | L3 | 必须带 MockSite、160 页、含首波、同一次运行 | 「moli 吞吐高 15%」（未给形状/样本） |
@@ -508,7 +521,7 @@ L0 不进 PR 门禁的既有结论不变：`E2ETest` / `RequiresBrowser` 默认�
 - [ ] L0 每条用例有四分类之一，无 `SILENT-NOOP`。
 - [ ] L1 有预热丢弃、交替、≥5 轮、中位数/P90、≥4/5 同侧判据；注明是否关闭产品等待。
 - [ ] L2 有阶段占比表，引擎归因份额不足 50% 时未下引擎结论。
-- [ ] L3 有请求/生效/实测 in-flight 三件套；首波单列；守恒成立；空页与池耗尽分开。
+- [ ] L3 有请求/生效/实测 in-flight 三件套（含 profile mode）；首波单列；守恒成立；空页与池耗尽分开。
 - [ ] L4 达到失败/空页/重试全零、RSS 平台期、进程归零。
 - [ ] L5 用内容选择器判据，反爬页面单独归类。
 - [ ] 环境字段完整，残留进程与后端已清理。

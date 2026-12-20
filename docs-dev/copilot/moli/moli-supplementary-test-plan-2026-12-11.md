@@ -278,7 +278,7 @@ ID: G3-5
 "-Dmoli.resource=true"
 
 # 既有回归入口（可扩展 Stage 2 用例清单）
-pwsh bin/tests/run-moli-regression.ps1
+pwsh bin/tests/moli/run-moli-regression.ps1
 ```
 
 - moli 不在 PATH 时设置 `-Dmoli.path=<abs>`。
@@ -292,7 +292,7 @@ pwsh bin/tests/run-moli-regression.ps1
 1. 矩阵中 U1–U8 每一项都有 `PASS` / `ENGINE-GAP` / `PRODUCT-BUG` 结论与证据链接。
 2. 所有 `ENGINE-GAP` 在 CLI 或工具层**显式失败**（非零退出 + 可操作消息），帮助/技能文档写明限制；无 `SILENT-NOOP`。
 3. `PRODUCT-BUG` 已修复且带单测；Chrome 对照通过。
-4. 新增测试带正确标签、可在 CI/nightly 运行；`bin/tests/run-moli-regression.ps1` 覆盖 P0 项。
+4. 新增测试带正确标签、可在 CI/nightly 运行；`bin/tests/moli/run-moli-regression.ps1` 覆盖 P0 项。
 5. moli 1.1.28 的兼容层无新增核心分支；`MoliCdpEventPatch` / `MoliCdpCommandPatch` 之外的修复均有对应单测。
 6. 矩阵文档与 `docs/browser-kernel-support.md` 同步更新。
 

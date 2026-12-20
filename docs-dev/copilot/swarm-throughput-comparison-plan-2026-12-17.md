@@ -5,7 +5,7 @@
 - 日期：2026-12-17
 - 状态：方案 + 脚本，未执行
 - 关联：[moli 公平性能对比计划](moli/moli-vs-chrome-fair-test-plan-2026-12-12.md)、[moli 适用性矩阵](moli/moli-browser-test-matrix-2026-12-10.md)、issue #664 / #677
-- 脚本：[run-swarm-throughput.ps1](file:///D:/workspace/Browser4/Browser4-4.17/bin/tests/run-swarm-throughput.ps1)
+- 脚本：[run-swarm-throughput.ps1](file:///D:/workspace/Browser4/Browser4-4.17/bin/tests/moli/run-swarm-throughput.ps1)
 
 ## 1. 目标
 
@@ -94,17 +94,17 @@
 
 ```powershell
 # 本地 MockSite，两腿都跑
-pwsh bin/tests/run-swarm-throughput.ps1 -Arm both -Site mock -Pages 160 -Concurrency 32 -Waves 5
+pwsh bin/tests/moli/run-swarm-throughput.ps1 -Arm both -Site mock -Pages 160 -Concurrency 32 -Waves 5
 
 # 真实 Amazon，需要先准备 160 条 ASIN 种子
-pwsh bin/tests/run-swarm-throughput.ps1 -Arm both -Site amazon -Seeds .\target\amazon-seeds.txt
+pwsh bin/tests/moli/run-swarm-throughput.ps1 -Arm both -Site amazon -Seeds .\target\amazon-seeds.txt
 
 # 只跑一侧
-pwsh bin/tests/run-swarm-throughput.ps1 -Arm chrome -Site mock
-pwsh bin/tests/run-swarm-throughput.ps1 -Arm moli -Site mock
+pwsh bin/tests/moli/run-swarm-throughput.ps1 -Arm chrome -Site mock
+pwsh bin/tests/moli/run-swarm-throughput.ps1 -Arm moli -Site mock
 
 # 不实际执行，只打印计划
-pwsh bin/tests/run-swarm-throughput.ps1 -Arm both -Site mock -DryRun
+pwsh bin/tests/moli/run-swarm-throughput.ps1 -Arm both -Site mock -DryRun
 ```
 
 产物：`target/throughput/<timestamp>/` 下的 `throughput.json`、`throughput.md`、`waves/*.txt`（每波种子）、`worker-logs/`（moli 腿 32 份日志）。

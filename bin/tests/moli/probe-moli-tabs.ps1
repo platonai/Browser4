@@ -21,8 +21,8 @@
     Point -Url at a MockSite product page to probe real rendering instead.
 
 .EXAMPLE
-    pwsh bin/tests/probe-moli-tabs.ps1
-    pwsh bin/tests/probe-moli-tabs.ps1 -Url http://localhost:18080/ec/dp/B0E000001
+    pwsh bin/tests/moli/probe-moli-tabs.ps1
+    pwsh bin/tests/moli/probe-moli-tabs.ps1 -Url http://localhost:18080/ec/dp/B0E000001
 #>
 [CmdletBinding()]
 param(

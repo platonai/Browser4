@@ -237,10 +237,10 @@ moli 的 `maxConcurrentPages = 1`，Chrome 默认 8/2。直接对比吞吐会把
 
 ### 5.1 双跑脚本
 
-已落地 `bin/tests/run-channel-comparison.ps1`（与 `run-moli-regression.ps1` 同目录、同风格），stage 清单在同目录的 `channel-comparison-stages.psd1`（当前有 `smoke`、`core`、`interaction`、`swarm`、`boundary`；`diagnostics` 等新增测试类落地后再加）：
+已落地 `bin/tests/moli/run-channel-comparison.ps1`（与 `run-moli-regression.ps1` 同目录、同风格），stage 清单在同目录的 `channel-comparison-stages.psd1`（当前有 `smoke`、`core`、`interaction`、`swarm`、`boundary`；`diagnostics` 等新增测试类落地后再加）：
 
 ```powershell
-pwsh bin/tests/run-channel-comparison.ps1 `
+pwsh bin/tests/moli/run-channel-comparison.ps1 `
   -Baseline chrome `
   -Candidate moli `
   -Stage core,interaction `
@@ -263,7 +263,7 @@ Stage 定义集中在一个数据文件，避免与 `run-moli-regression.ps1` �
 
 ### 5.2 聚合脚本
 
-新增 `bin/tests/summarize-channel-comparison.ps1`：
+新增 `bin/tests/moli/summarize-channel-comparison.ps1`：
 
 - 解析两侧 surefire XML：`testcase` 的 `name`、`classname`、`time`、`failure/error/skipped`。
 - 按 `classname#name` 对齐，输出：`both-pass`、`only-chrome`、`only-moli`、`both-fail`。
@@ -398,8 +398,8 @@ moli:   PASS (7 页 / 42 行 / P50 19.4s)
 |---|---|---|
 | [moli 测试适用性矩阵](moli-browser-test-matrix-2026-12-10.md) | 单引擎能力边界与 A/B/C/D 分档 | 提供用例池与 moli 先验归类 |
 | [moli 未验证项补充测试计划](moli-supplementary-test-plan-2026-12-11.md) | U1–U8 的闭环设计、G0 探针 | B0 直接复用 G0；U1–U8 作为单侧用例，本计划增加双引擎对照 |
-| `bin/tests/run-moli-regression.ps1` | moli 最小回归 | 保持原有最小集不变；双跑脚本使用独立的 `channel-comparison-stages.psd1`，避免改动已验证的回归入口 |
-| `bin/tests/test.ps1` | 分档测试入口（fast/it/e2e/rest/…） | 双跑脚本内部调用同款 Maven 参数 |
+| `bin/tests/moli/run-moli-regression.ps1` | moli 最小回归 | 保持原有最小集不变；双跑脚本使用独立的 `channel-comparison-stages.psd1`，避免改动已验证的回归入口 |
+| `bin/test.ps1` | 分档测试入口（fast/it/e2e/rest/…） | 双跑脚本内部调用同款 Maven 参数 |
 | `NonChromiumBrowserSmokeTest` | 启动/关闭/进程回收 | D8 T2 直接用 |
 | `bot-stealth-probes/` | 反检测归因探针 | D9 A5/A7 直接用 |
 | `api/system/status`、`api/system/browsers` | 运行时 heap/driver 报告 | D8 RSS/会话采集（CLI 独立后端） |
@@ -410,8 +410,8 @@ moli:   PASS (7 页 / 42 行 / P50 19.4s)
 
 已完成（2026-12-11）：
 
-1. 落地 `bin/tests/channel-comparison-stages.psd1`（`smoke` / `core` / `interaction` / `swarm`）。
-2. 落地 `bin/tests/run-channel-comparison.ps1` 与 `bin/tests/summarize-channel-comparison.ps1`。
+1. 落地 `bin/tests/moli/channel-comparison-stages.psd1`（`smoke` / `core` / `interaction` / `swarm`）。
+2. 落地 `bin/tests/moli/run-channel-comparison.ps1` 与 `bin/tests/moli/summarize-channel-comparison.ps1`。
 3. 执行 B0（smoke）与 B1（core），结果见附录 A；两侧均全绿，无差异。
 
 待办：
@@ -438,7 +438,7 @@ moli:   PASS (7 页 / 42 行 / P50 19.4s)
 
 ### A.2 B0 smoke
 
-命令：`pwsh bin/tests/run-channel-comparison.ps1 -Stage smoke -Out target/comparison/20261211-b0-smoke`
+命令：`pwsh bin/tests/moli/run-channel-comparison.ps1 -Stage smoke -Out target/comparison/20261211-b0-smoke`
 
 | 用例 | Chrome | moli | 判定 |
 |---|---|---|---|
@@ -448,7 +448,7 @@ moli:   PASS (7 页 / 42 行 / P50 19.4s)
 
 ### A.3 B1 core
 
-命令：`pwsh bin/tests/run-channel-comparison.ps1 -Stage core -Out target/comparison/20261211-b1-core`
+命令：`pwsh bin/tests/moli/run-channel-comparison.ps1 -Stage core -Out target/comparison/20261211-b1-core`
 
 | 测试类 | Chrome | moli | 判定 |
 |---|---|---|---|
@@ -476,7 +476,7 @@ Maven 墙钟：Chrome 495.5 s，moli 295.0 s（构建占大头；两侧都是单
 
 ### A.5 B2 interaction + B3 boundary（2026-12-11）
 
-命令：`pwsh bin/tests/run-channel-comparison.ps1 -Stage interaction,boundary -Out target/comparison/20261211-b2-b3`
+命令：`pwsh bin/tests/moli/run-channel-comparison.ps1 -Stage interaction,boundary -Out target/comparison/20261211-b2-b3`
 
 | 用例 | Chrome | moli | 判定 |
 |---|---|---|---|
@@ -497,6 +497,6 @@ Maven 墙钟：interaction Chrome 225.8 s / moli 157.3 s；boundary Chrome 120.1
 ### A.6 复现
 
 ```powershell
-pwsh bin/tests/run-channel-comparison.ps1 -Stage smoke,core,interaction,boundary -Repeat 1
+pwsh bin/tests/moli/run-channel-comparison.ps1 -Stage smoke,core,interaction,boundary -Repeat 1
 # 产物：target/comparison/<timestamp>/comparison.{json,md}
 ```

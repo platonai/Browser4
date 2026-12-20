@@ -43,6 +43,13 @@
     Stage name from channel-comparison-stages.psd1. Default: fair. Use
     `throughput` to measure multi-page crawl separately (report only).
 
+.PARAMETER ExtraMavenArgs
+    Extra arguments appended to every Maven invocation. Pass them as an array
+    from a direct call, or comma-separated when using `pwsh -File`, e.g.
+    -ExtraMavenArgs '-Dbrowser4.diagnosis=true,-Dbrowser4.diag.skipRpaWait=true'
+    to run the L1b pure-engine layer described in
+    docs-dev/copilot/moli/moli-vs-chrome-test-methodology-2026-12-19.md.
+
 .PARAMETER KeepBackend
     Do not stop the Browser4 backend listening on 18182. By default it is
     stopped so its JVM and browser do not compete with the measured JVMs.
@@ -54,7 +61,7 @@
     Print the execution plan without running Maven.
 
 .EXAMPLE
-    pwsh bin/tests/run-fair-comparison.ps1 -Rounds 5 -Warmup 1
+    pwsh bin/tests/moli/run-fair-comparison.ps1 -Rounds 5 -Warmup 1
 #>
 [CmdletBinding()]
 param(
@@ -64,6 +71,7 @@ param(
     [string] $Out = '',
     [int] $CriticalMemoryThresholdMiB = 600,
     [string] $ExcludedGroups = 'ManualOnly,RequiresAI',
+    [string[]] $ExtraMavenArgs = @(),
     [switch] $KeepBackend,
     [switch] $KeepStaleChrome,
     [switch] $DryRun
@@ -226,6 +234,18 @@ try {
     }
     $after = if ($DryRun) { $null } else { Get-EnvironmentSnapshot }
 
+    # `pwsh -File` merges comma-separated arguments into one string, so flatten
+    # both forms: an array (direct call) and a comma-separated single string.
+    # NOTE: the flattened variable must not be called $ExtraMavenArgs - PowerShell
+    # variable names are case-insensitive and that would clear the parameter.
+    $extraMvnArgs = @()
+    foreach ($item in $ExtraMavenArgs) {
+        if ([string]::IsNullOrWhiteSpace($item)) { continue }
+        foreach ($part in ($item -split ',')) {
+            if (-not [string]::IsNullOrWhiteSpace($part)) { $extraMvnArgs += $part.Trim() }
+        }
+    }
+
     $roundPlan = New-Object System.Collections.Generic.List[object]
     for ($warm = 1; $warm -le $Warmup; $warm++) {
         foreach ($channel in $Channels) {
@@ -263,6 +283,7 @@ try {
             $mvnArgs += "-Dcritical.memory.threshold.MiB=$CriticalMemoryThresholdMiB"
         }
         if ($channel -eq 'moli') { $mvnArgs += '-Dmoli.block-private-networks=false' }
+        if ($extraMvnArgs.Count -gt 0) { $mvnArgs += $extraMvnArgs }
 
         Write-Banner "[$channel] $label (stage=$Stage)"
         Write-Host ($mvnCmd + ' ' + ($mvnArgs -join ' '))

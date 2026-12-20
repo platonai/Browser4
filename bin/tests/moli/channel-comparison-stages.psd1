@@ -1,4 +1,4 @@
-# Stage catalogue for bin/tests/run-channel-comparison.ps1.
+# Stage catalogue for bin/tests/moli/run-channel-comparison.ps1.
 #
 # Each stage names one or more Maven suites. A suite is identified by its module
 # path and the Surefire class patterns to run in it. `RestTests = $true` adds
