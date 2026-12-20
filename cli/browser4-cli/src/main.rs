@@ -483,6 +483,8 @@ fn no_snapshot_commands() -> HashSet<&'static str> {
         "doctor-log",
         "doctor-metrics",
         "doctor-status",
+        "llm-status",
+        "llm-use",
         "help",
         "eval",
         "cdp",
@@ -28763,6 +28765,8 @@ fn is_update_check_suppressed_command(command: &str) -> bool {
             | "doctor-log"
             | "doctor-metrics"
             | "doctor-status"
+            | "llm-status"
+            | "llm-use"
             | "stop"
             | "status"
             | "kill-all"
@@ -29437,16 +29441,22 @@ fn parse_major_minor(v: &str) -> Option<(u64, u64)> {
 /// Render the `-- LLM Status --` body from the backend's
 /// `GET /api/doctor/llm-status` payload.
 ///
-/// "✓ LLM is configured" alone cannot be trusted: any configured provider key
-/// wins over the one the user just added when it sits higher in the built-in
-/// priority list, so a leftover `DEEPSEEK_API_KEY` in the same properties file
-/// keeps the routing on DeepSeek while `OPENAI_*` looks configured.  The lines
-/// below therefore name the configured keys *with their source*, the key that won
-/// the selection, and the model the backend will actually request.
+/// The lines name the configured keys with their source, the active provider/key,
+/// the model the backend will request, and any diagnostic warning.
 ///
 /// Kept pure (no I/O) so it can be unit tested.
 fn render_llm_status_lines(llm_info: &Value) -> Vec<String> {
     let mut lines = Vec::new();
+    let warning_text = llm_info
+        .get("warning")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            llm_info
+                .get("configurationError")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+        });
 
     let configured = llm_info
         .get("configured")
@@ -29471,10 +29481,8 @@ fn render_llm_status_lines(llm_info: &Value) -> Vec<String> {
             lines.push(line);
         }
         lines.extend(llm_status_configured_key_lines(llm_info));
-        if let Some(warning) = llm_info.get("warning").and_then(|v| v.as_str()) {
-            if !warning.is_empty() {
-                lines.push(format!("  ⚠  {}", warning));
-            }
+        if let Some(warning) = warning_text {
+            lines.push(format!("  ⚠  {}", warning));
         }
         return lines;
     }
@@ -29482,6 +29490,14 @@ fn render_llm_status_lines(llm_info: &Value) -> Vec<String> {
     lines.push("  ✓ LLM is configured.".to_string());
 
     lines.extend(llm_status_configured_key_lines(llm_info));
+
+    if let Some(provider) = llm_info
+        .get("selectedProvider")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    {
+        lines.push(format!("  Selected provider: {}", provider));
+    }
 
     for line in llm_status_config_file_lines(llm_info) {
         lines.push(line);
@@ -29494,10 +29510,17 @@ fn render_llm_status_lines(llm_info: &Value) -> Vec<String> {
             "  Selected key: {} (first in the priority list)",
             key
         )),
-        (None, Some(by)) if by.starts_with("llm.provider=") => {
+        (None, Some(by)) if by.starts_with("llm.provider") => {
             lines.push(format!("  Selected by: {}", by))
         }
         _ => {}
+    }
+
+    if let Some(ignored) = llm_info.get("ignoredApiKeys").and_then(|v| v.as_array()) {
+        let names: Vec<&str> = ignored.iter().filter_map(|v| v.as_str()).collect();
+        if !names.is_empty() {
+            lines.push(format!("  Ignored keys: {}", names.join(", ")));
+        }
     }
 
     if let Some(active) = llm_info.get("activeModel") {
@@ -29511,10 +29534,8 @@ fn render_llm_status_lines(llm_info: &Value) -> Vec<String> {
         }
     }
 
-    if let Some(warning) = llm_info.get("warning").and_then(|v| v.as_str()) {
-        if !warning.is_empty() {
-            lines.push(format!("  ⚠  {}", warning));
-        }
+    if let Some(warning) = warning_text {
+        lines.push(format!("  ⚠  {}", warning));
     }
 
     match llm_info.get("detectedVia").and_then(|v| v.as_str()) {
@@ -29612,6 +29633,112 @@ fn describe_llm_key_source(source: &str) -> &str {
         "system_property" => "JVM system property",
         "configuration" => "configuration file",
         other => other,
+    }
+}
+
+/// Whether the command can invoke an LLM and should surface LLM routing diagnostics.
+fn is_llm_command(command: &str) -> bool {
+    matches!(command, "extract" | "summarize" | "chat" | "agent-run")
+}
+
+/// Surface the backend's LLM diagnostic warning once before the first LLM command.
+async fn maybe_warn_llm_selection(client: &Client, base_url: &str) {
+    if quiet_active() || json_active() {
+        return;
+    }
+    let url = format!("{base_url}/api/doctor/llm-status");
+    if let Ok(info) = get_json(client, &url).await {
+        if let Some(warning) = info
+            .get("warning")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                info.get("configurationError")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+            })
+        {
+            eprintln!("⚠  {}", warning);
+        }
+    }
+}
+
+/// `browser4-cli llm status`: show the active LLM provider configuration.
+async fn handle_llm_status(client: &Client, base_url: &str) -> Result<(), String> {
+    let url = format!("{base_url}/api/doctor/llm-status");
+    match get_json(client, &url).await {
+        Ok(info) => {
+            for line in render_llm_status_lines(&info) {
+                cli_println!("{}", line);
+            }
+            json_field("llm_status", info);
+            Ok(())
+        }
+        Err(e) => {
+            json_field("llm_status", json!(null));
+            Err(format!("Failed to query LLM status: {e}"))
+        }
+    }
+}
+
+/// `browser4-cli llm use <provider|auto>`: set the explicit provider and restart
+/// the local backend so the configuration takes effect.
+async fn handle_llm_use(
+    client: &Client,
+    base_url: &str,
+    args: &HashMap<String, Value>,
+) -> Result<(), String> {
+    let provider = args
+        .get("provider")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Missing required argument: <provider>".to_string())?;
+
+    let url = format!(
+        "{base_url}/api/doctor/llm-config/provider?provider={}",
+        urlencoding::encode(provider)
+    );
+    let result = post_json(client, &url).await;
+    match &result {
+        Ok(info) => {
+            if let Some(display) = info.get("enabledPathDisplay").and_then(|v| v.as_str()) {
+                cli_println!("  LLM config file: {}", display);
+                if !is_local_backend(base_url) {
+                    cli_println!(
+                        "  ℹ  That path is on the backend host ({}), which is not this machine.",
+                        base_url
+                    );
+                }
+            }
+            if let Some(message) = info.get("message").and_then(|v| v.as_str()) {
+                cli_println!("  ℹ  {}", message);
+            }
+            json_field("llm_provider", info.clone());
+
+            let no_restart = args
+                .get("no_restart")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if !no_restart {
+                if is_local_backend(base_url) {
+                    handle_stop(base_url).await?;
+                    cli_println!(
+                        "  ℹ  Local backend stopped; the next command starts it with the new configuration."
+                    );
+                } else {
+                    cli_println!(
+                        "  ℹ  Restart the remote backend at {} to apply the change.",
+                        base_url.trim_end_matches('/')
+                    );
+                }
+            }
+            Ok(())
+        }
+        Err(e) => {
+            json_field("llm_provider", json!({"error": e}));
+            Err(format!("Failed to set LLM provider: {e}"))
+        }
     }
 }
 
@@ -31787,6 +31914,7 @@ const SPACED_PREFIXES: &[(&str, &[&str])] = &[
     ("generate", &["locator"]),
     ("go", &["back", "forward"]),
     ("kill", &["all"]),
+    ("llm", &["status", "use"]),
     ("localstorage", &["clear", "delete", "get", "list", "set"]),
     ("page", &["info"]),
     ("session", &["default"]),
@@ -32085,6 +32213,8 @@ fn preferred_spaced_command_form(command: &str) -> Option<&'static str> {
         "doctor-log" => Some("doctor log"),
         "doctor-metrics" => Some("doctor metrics"),
         "doctor-status" => Some("doctor status"),
+        "llm-status" => Some("llm status"),
+        "llm-use" => Some("llm use"),
         "experience-save" => Some("experience save"),
         "experience-query" => Some("experience query"),
         "experience-list" => Some("experience list"),
@@ -34272,6 +34402,10 @@ async fn run(
 
     let client = make_client();
 
+    if is_llm_command(&command) {
+        maybe_warn_llm_selection(&client, &base_url).await;
+    }
+
     // Dispatch the command
     match command {
         "open" => {
@@ -34410,6 +34544,12 @@ async fn run(
         }
         "doctor" => {
             handle_doctor(&client, &base_url, &parsed).await?;
+        }
+        "llm-status" => {
+            handle_llm_status(&client, &base_url).await?;
+        }
+        "llm-use" => {
+            handle_llm_use(&client, &base_url, &parsed).await?;
         }
         "doctor-log" => {
             handle_doctor_log(&client, &base_url, &parsed).await?;
@@ -40053,6 +40193,22 @@ mod tests {
     }
 
     #[test]
+    fn rewrite_prefixed_command_supports_llm_subcommands() {
+        let rewritten = rewrite_prefixed_command(&[
+            "llm".to_string(),
+            "use".to_string(),
+            "openai".to_string(),
+        ])
+        .unwrap();
+        assert_eq!(rewritten, vec!["llm-use", "openai"]);
+
+        let rewritten = rewrite_prefixed_command(&["llm".to_string(), "status".to_string()]).unwrap();
+        assert_eq!(rewritten, vec!["llm-status"]);
+
+        assert!(rewrite_prefixed_command(&["llm".to_string(), "unknown".to_string()]).is_none());
+    }
+
+    #[test]
     fn rewrite_prefixed_command_supports_config_subcommands() {
         let rewritten = rewrite_prefixed_command(&[
             "config".to_string(),
@@ -43190,6 +43346,36 @@ linkGroups:
         assert!(text.contains("Active model: deepseek-v4-flash (OpenAiChatModel)"));
         assert!(text.contains("⚠"));
         assert!(text.contains("Source: configuration file"));
+    }
+
+    #[test]
+    fn render_llm_status_reports_provider_ignored_keys_and_configuration_error() {
+        let payload = json!({
+            "configured": true,
+            "detectedVia": "multiple",
+            "configuredKeys": [
+                {"key": "DEEPSEEK_API_KEY", "source": "configuration"},
+                {"key": "OPENAI_API_KEY", "source": "env"}
+            ],
+            "selectedKey": "DEEPSEEK_API_KEY",
+            "selectedProvider": "deepseek",
+            "selectedApiKey": "DEEPSEEK_API_KEY",
+            "ignoredApiKeys": ["OPENAI_API_KEY"],
+            "selectedBy": "auto-detection",
+            "multiKeyPolicy": "priority",
+            "multipleProviders": true,
+            "warning": null,
+            "configurationError": "Multiple LLM providers are configured",
+            "activeModel": {"model": "deepseek-v4-flash", "client": "OpenAiChatModel"},
+            "message": null
+        });
+
+        let text = render_llm_status_lines(&payload).join("\n");
+
+        assert!(text.contains("Selected provider: deepseek"));
+        assert!(text.contains("Selected key: DEEPSEEK_API_KEY"));
+        assert!(text.contains("Ignored keys: OPENAI_API_KEY"));
+        assert!(text.contains("⚠  Multiple LLM providers are configured"));
     }
 
     #[test]

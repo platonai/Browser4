@@ -4147,6 +4147,40 @@ pub fn all_commands() -> Vec<CommandDef> {
                 params
             },
         },
+        // ---- LLM provider management ----
+        CommandDef {
+            name: "llm-status",
+            description: "Show LLM provider status: configured keys with sources, active provider/key/model, ignored keys, and multi-key policy.",
+            category: Category::Browsers,
+            hidden: false,
+            batch_supported: false,
+            args: &[],
+            options: &[],
+            e2e_coverage: E2eCoverage::Excluded,
+            tool_name_fn: |_| String::new(),
+            tool_params_fn: |_| json!({}),
+        },
+        CommandDef {
+            name: "llm-use",
+            description: "Set the explicit LLM provider (writes llm.provider to the config file) or use 'auto' to restore automatic selection. Restarts the local backend so the change takes effect.",
+            category: Category::Browsers,
+            hidden: false,
+            batch_supported: false,
+            args: &[
+                ArgDef { name: "provider", description: "Provider name (e.g. openai, deepseek, openrouter) or 'auto' to clear the explicit selection", optional: false },
+            ],
+            options: &[
+                OptionDef { name: "no-restart", short: None, is_bool: true, description: "Do not stop the local backend after writing the configuration" },
+            ],
+            e2e_coverage: E2eCoverage::Excluded,
+            tool_name_fn: |_| String::new(),
+            tool_params_fn: |args| {
+                let mut params = json!({});
+                if let Some(provider) = get_str(args, "provider") { params["provider"] = json!(provider); }
+                if let Some(true) = get_bool(args, "no-restart") { params["no_restart"] = json!(true); }
+                params
+            },
+        },
         // ---- Agent ----
         CommandDef {
             name: "extract",

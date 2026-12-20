@@ -43,13 +43,20 @@ perplexity → fireworks → baichuan → yi → stepfun → (alias keys, e.g. K
 > The file is a full provider catalog, not just an order: a provider added to the base
 > library must be added here too, and a unit test fails when the two catalogs diverge.
 
-When more than one key is configured, select a provider explicitly:
+When more than one key is configured:
 
-- `llm.provider.deny.list=deepseek` — the denied provider is skipped during detection
-  (works on every version).
 - `llm.provider=openai` — explicit selection, wins over the order above. Available since
   `browser4-base` 4.11.20 (Browser4 4.13.x pins it); in older Browser4 releases it is only
   consulted when no provider key is configured at all.
+- `llm.provider=auto` — restore automatic selection (default).
+- `llm.provider.deny.list=deepseek` — the denied provider is skipped during detection
+  (works on every version).
+- `llm.provider.multi-key-policy=error` — fail with the configured provider list instead
+  of selecting automatically. Default is `priority` (first usable provider in the order
+  above). Available in `browser4-base` 4.12+.
+- `browser4-cli llm use openai` / `browser4-cli llm use auto` — write or clear
+  `llm.provider` and restart the local backend. `browser4-cli llm status` shows the
+  active provider, selected key, model and ignored keys.
 
 `browser4-cli doctor` reports what the backend will actually do:
 

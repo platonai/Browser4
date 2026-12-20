@@ -634,6 +634,8 @@ fn is_suppressed_command(command: &str) -> bool {
             | "doctor-log"
             | "doctor-metrics"
             | "doctor-status"
+            | "llm-status"
+            | "llm-use"
             | "stop"
             | "status"
             | "kill-all"

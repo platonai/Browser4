@@ -133,4 +133,61 @@ class LlmConfigTemplateTest {
         assertTrue(display.endsWith(LlmConfigTemplate.FILE_NAME))
         assertFalse(display.contains(home), "the absolute home prefix must not leak: $display")
     }
+
+    @Test
+    @DisplayName("setProvider should preserve other properties and replace only llm.provider")
+    fun setProviderShouldPreserveOtherProperties() {
+        withTempDirs { _, enabledDir ->
+            val enabled = enabledDir.resolve(LlmConfigTemplate.FILE_NAME)
+            Files.createDirectories(enabledDir)
+            Files.writeString(enabled, "# comment\ndeepseek.api.key=my-key\nllm.provider=deepseek\n")
+
+            val update = LlmConfigTemplate.setProvider("OpenAI", enabled)
+
+            assertEquals("openai", update.provider)
+            val lines = Files.readAllLines(enabled)
+            assertTrue(lines.contains("# comment"))
+            assertTrue(lines.contains("deepseek.api.key=my-key"))
+            assertTrue(lines.contains("llm.provider=openai"))
+            assertFalse(lines.contains("llm.provider=deepseek"))
+        }
+    }
+
+    @Test
+    @DisplayName("setProvider auto should remove only the active llm.provider line")
+    fun setProviderAutoShouldRemoveActiveLine() {
+        withTempDirs { _, enabledDir ->
+            val enabled = enabledDir.resolve(LlmConfigTemplate.FILE_NAME)
+            Files.createDirectories(enabledDir)
+            Files.writeString(
+                enabled,
+                "llm.provider=deepseek\nllm.provider.multi-key-policy=error\nllm.provider.deny.list=foo\n"
+            )
+
+            val update = LlmConfigTemplate.setProvider("auto", enabled)
+
+            assertEquals("auto", update.provider)
+            val lines = Files.readAllLines(enabled)
+            assertFalse(lines.contains("llm.provider=deepseek"))
+            assertTrue(lines.contains("llm.provider.multi-key-policy=error"))
+            assertTrue(lines.contains("llm.provider.deny.list=foo"))
+        }
+    }
+
+    @Test
+    @DisplayName("setProvider should reject invalid provider values")
+    fun setProviderShouldRejectInvalidValues() {
+        withTempDirs { _, enabledDir ->
+            val enabled = enabledDir.resolve(LlmConfigTemplate.FILE_NAME)
+            assertTrue(
+                runCatching { LlmConfigTemplate.setProvider("bad provider", enabled) }.isFailure,
+                "whitespace must be rejected"
+            )
+            assertTrue(
+                runCatching { LlmConfigTemplate.setProvider("", enabled) }.isFailure,
+                "empty provider must be rejected"
+            )
+            assertFalse(Files.exists(enabled), "an invalid update must not create the file")
+        }
+    }
 }

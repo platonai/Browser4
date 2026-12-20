@@ -18,15 +18,15 @@ import java.nio.file.Files
  *    base library's built-in one), the model the client will request, and the
  *    configuration key that supplied the API key.
  *
- * Answering only the first question is what made "✓ LLM is configured" coexist
- * with a request that went to DeepSeek: any configured provider key wins over the
- * one the user just added when it sits higher in the priority list, and a stale
- * `deepseek.api.key` in the very same properties file does exactly that.  Reporting
- * the configured keys *with their source* names the culprit instead of hiding it.
+ * The report also lists every configured key with its source, the providers that
+ * were not selected, and the effective multi-key policy, so selection is explicit
+ * and diagnosable without relying on documentation.
  *
  * Kept free of Spring so that it can be unit tested directly.
  */
 object LlmStatusReporter {
+    private const val LLM_PROVIDER_MULTI_KEY_POLICY = "llm.provider.multi-key-policy"
+    private const val MULTI_KEY_POLICY_PRIORITY = "priority"
 
     /** A key that is set, and where it was set. */
     private data class ConfiguredKey(val key: String, val source: String, val usable: Boolean)
@@ -142,6 +142,8 @@ object LlmStatusReporter {
         // Denied providers never win the auto-detection race, so they must not be
         // reported as the selected key either.
         val competing = usable.filterNot { isDenied(it.key, conf) }
+        val multiKeyPolicy = conf[LLM_PROVIDER_MULTI_KEY_POLICY]?.trim()?.lowercase()
+            ?.takeIf { it.isNotBlank() } ?: MULTI_KEY_POLICY_PRIORITY
 
         val factorySaysConfigured = runCatching { ChatModelFactory.isModelConfigured(conf, verbose = false) }
             .getOrElse { competing.isNotEmpty() }
@@ -150,15 +152,23 @@ object LlmStatusReporter {
         // counts as configured even when the factory cannot build a client with it.
         val configured = testLlmEnabled || factorySaysConfigured || usable.isNotEmpty()
 
-        val explicitProvider = runCatching { conf["llm.provider"] }.getOrNull()?.takeIf { it.isNotBlank() }
+        val explicitProvider = runCatching { conf["llm.provider"] }.getOrNull()
+            ?.trim()?.takeIf { it.isNotBlank() && !it.equals("auto", ignoreCase = true) }
 
         // The effective selection, resolved by the engine itself: unlike
         // SUPPORTED_API_KEY_NAMES (the base library's built-in order) it honors an
         // external registry — Browser4 ships its own provider list — the deny list
-        // and `llm.provider`.  Reporting the built-in order here made doctor name a
-        // "selected key" that was not the one the engine would actually use.
-        val selection = runCatching { ChatModelFactory.describeActiveProvider(conf) }.getOrNull()
+        // and `llm.provider`.
+        val selectionResult = runCatching { ChatModelFactory.describeActiveProvider(conf) }
+        val selection = selectionResult.getOrNull()
+        val configurationError = selectionResult.exceptionOrNull()?.message
         val selectedKey = selection?.takeIf { !it.explicit }?.apiKeyName
+        val selectedBy = when {
+            explicitProvider != null -> "llm.provider=$explicitProvider"
+            selection == null && competing.size > 1 && multiKeyPolicy == "error" ->
+                "llm.provider.multi-key-policy=error"
+            else -> "auto-detection"
+        }
         val detectedVia = when {
             testLlmEnabled -> SOURCE_TEST_FILE_BACKED
             present.isEmpty() -> null
@@ -181,11 +191,17 @@ object LlmStatusReporter {
             "foundEnvVars" to present.filter { it.source == SOURCE_ENV }.map { it.key },
             "foundProperties" to present.filter { it.source == SOURCE_SYSTEM_PROPERTY }.map { it.key },
             "configuredKeys" to present.map { mapOf("key" to it.key, "source" to it.source) },
+            "keySources" to present.associate { it.key to it.source },
             "emptyKeys" to emptyKeys,
             "selectedKey" to selectedKey,
-            "selectedBy" to (explicitProvider?.let { "llm.provider=$it" } ?: "auto-detection"),
+            "selectedProvider" to selection?.provider,
+            "selectedApiKey" to selection?.apiKeyName,
+            "ignoredApiKeys" to (selection?.otherConfiguredApiKeyNames ?: emptyList()),
+            "selectedBy" to selectedBy,
+            "multiKeyPolicy" to multiKeyPolicy,
             "multipleProviders" to (competing.size > 1),
-            "warning" to warning(competing, emptyKeys, explicitProvider, selectedKey),
+            "configurationError" to configurationError,
+            "warning" to warning(competing, emptyKeys, explicitProvider, selectedKey, multiKeyPolicy, configurationError),
             "activeModel" to if (configured) activeModel(conf) else null,
             "configFile" to configFile(),
             "keyPrefixes" to listOf("OPENROUTER", "DEEPSEEK", "VOLCENGINE", "OPENAI"),
@@ -199,19 +215,25 @@ object LlmStatusReporter {
         emptyKeys: List<String>,
         explicitProvider: String?,
         selectedKey: String?,
+        multiKeyPolicy: String,
+        configurationError: String?,
     ): String? {
         val issues = mutableListOf<String>()
+
+        if (!configurationError.isNullOrBlank()) {
+            issues += "LLM provider configuration error: $configurationError"
+        }
 
         if (emptyKeys.isNotEmpty()) {
             issues += "These provider keys are set but empty, and are ignored: " +
                 emptyKeys.joinToString(", ") + ". Remove the unused lines."
         }
 
-        if (usable.size > 1 && explicitProvider == null) {
+        if (usable.size > 1 && explicitProvider == null && multiKeyPolicy != "error") {
             issues += "Several LLM providers are configured: " + usable.joinToString(", ") { it.key } +
-                ". The first key in the priority list wins (" + (selectedKey ?: usable.first().key) +
-                "), so set llm.provider to choose explicitly, add the unused provider to " +
-                "llm.provider.deny.list, or remove its key."
+                " (using " + (selectedKey ?: usable.first().key) + "). Set llm.provider=<provider> " +
+                "to choose explicitly, set llm.provider.multi-key-policy=error to fail instead, " +
+                "or add an unused provider to llm.provider.deny.list."
         }
 
         return issues.takeIf { it.isNotEmpty() }?.joinToString(" ")

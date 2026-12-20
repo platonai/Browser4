@@ -24,6 +24,8 @@ English | [简体中文](cli-reference.zh.md)
 | `doctor log [name]` | List, view, tail, or grep backend log files. Supports `--tail`, grep-style flags, and `doctor log <name> grep <pattern>`. |
 | `doctor metrics [filter]` | List, filter, or grep backend metrics. Supports `doctor metrics grep <pattern>`. |
 | `doctor status [--section <name>] [--verbose]` | Print the aggregated status panel report in the terminal: summary layer by default, full detail with `--verbose`, one report with `--section` (health, build, runtime, llm, sessions, pulsar-sessions, swarm, url-pool, browsers, drivers, privacy, plugins, skills, metrics, logs), machine-readable JSON with `--json`. |
+| `llm status` | Show the active LLM configuration: configured keys with sources, selected provider/key/model, ignored keys, multi-key policy, and any configuration warning. |
+| `llm use <provider\|auto>` | Write or clear `llm.provider` in the enabled LLM config file and restart the local backend. `auto` removes the explicit selection. Supports `--no-restart`. |
 | `delete data` | Delete session data. |
 | `install` | Install the Browser4 runtime bundle. Supports `--tag <version>` and `--force`. |
 | `upgrade` | Upgrade the CLI/runtime bundle. Supports `--tag <version>` and `--force`. |
