@@ -1,6 +1,7 @@
 package ai.platon.pulsar.rest.api.service.crawl
 
 import ai.platon.browser4.common.B4Constants.BROWSER_CHANNEL
+import ai.platon.browser4.common.B4Constants.BROWSER_PROFILE_MODE
 import ai.platon.browser4.common.B4Constants.DEFAULT_SESSION_ID
 import ai.platon.pulsar.api.Browser
 import ai.platon.pulsar.rest.session.PulsarSessionManager
@@ -166,7 +167,9 @@ internal class CrawlSessionBinder(
         val channel = target.sessionConfig.get(BROWSER_CHANNEL)?.trim()?.takeIf { it.isNotEmpty() }
 
         val browser = try {
-            target.boundBrowser ?: target.getOrCreateBoundDriver().browser
+            target.boundBrowser
+                ?: reusableBrowser(taskId, sessionId, target, channel)
+                ?: target.getOrCreateBoundDriver().browser
         } catch (e: Exception) {
             if (channel == null) {
                 // No channel named: the pool serves the same engine, so the historical
@@ -204,5 +207,34 @@ internal class CrawlSessionBinder(
             owned = false,
             description = "session $sessionId"
         )
+    }
+
+    /**
+     * A browser another live session or a channel-scoped pool already runs on the same engine and
+     * the permanent profile, or null when the session has to launch its own.
+     *
+     * An engine that allows one process per profile (moli) cannot start a second process on a
+     * profile a running Browser4-managed browser already holds — it exits on the profile lock and
+     * the launch only reports a readiness timeout, so every page of the crawl fails with
+     * `SESSION_BROWSER_UNAVAILABLE`. Sharing the browser that already owns the profile keeps the
+     * crawl on the requested engine and profile; a temporary profile is never shared, because
+     * another session's throwaway cookies are not this crawl's cookies.
+     */
+    private fun reusableBrowser(
+        taskId: String,
+        sessionId: String,
+        target: PulsarSession,
+        channel: String?,
+    ): Browser? {
+        if (channel == null) return null
+        val mode = runCatching { target.sessionConfig.get(BROWSER_PROFILE_MODE) }.getOrNull()?.trim()
+        if (!mode.isNullOrEmpty() && !mode.equals("DEFAULT", ignoreCase = true)) return null
+        val browser = sessionManager.findReusableBrowser(channel) ?: return null
+        logger.info(
+            "Crawl {}: session '{}' has no browser of its own; reusing the live '{}' browser already " +
+                "holding the permanent profile (browser id {}) instead of launching a second process",
+            taskId, sessionId, channel, browser.id
+        )
+        return browser
     }
 }

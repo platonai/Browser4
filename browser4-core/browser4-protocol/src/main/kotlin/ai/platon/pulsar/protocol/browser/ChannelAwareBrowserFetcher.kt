@@ -5,6 +5,7 @@ import ai.platon.browser4.common.B4Constants.BROWSER_CONTEXT_DIR
 import ai.platon.browser4.common.B4Constants.BROWSER_LAUNCH_POLICY
 import ai.platon.browser4.common.B4Constants.BROWSER_LAUNCH_POLICY_ATTACHED
 import ai.platon.browser4.common.B4Constants.BROWSER_PROFILE_PATH
+import ai.platon.pulsar.api.Browser
 import ai.platon.pulsar.api.BrowserManager
 import ai.platon.pulsar.browser.privacy.PrivacyManager
 import ai.platon.pulsar.common.PropertyNameStyle
@@ -261,6 +262,28 @@ class ChannelAwareBrowserFetcher(
             }
         }
         return buildScopeKey(channel, shape)
+    }
+
+    /**
+     * Every live, healthy browser this fetcher owns, paired with the channel it was built for.
+     *
+     * An engine that allows one process per profile (moli) cannot start a second browser on a
+     * profile another Browser4-managed browser already holds, so a caller that needs a browser
+     * on an engine + permanent profile has to *share* the running one instead of launching a
+     * duplicate. The channel comes from the scope key for channel-scoped sets and from this
+     * fetcher's own engine for the shared set.
+     */
+    fun liveChannelBrowsers(): List<Pair<String, Browser>> {
+        val found = mutableListOf<Pair<String, Browser>>()
+        this.browserManager.browsers.values.forEach { found += ownChannel() to it }
+        channelFetchers.forEach { (scope, fetcher) ->
+            val channel = scope.substringAfter("channel=", "").substringBefore('|').trim()
+            if (channel.isEmpty()) return@forEach
+            fetcher.browserManager.browsers.values.forEach { found += channel to it }
+        }
+        return found.filter { (_, browser) ->
+            runCatching { browser.healthy().isOK }.getOrDefault(false)
+        }
     }
 
     /**

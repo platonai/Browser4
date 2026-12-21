@@ -3,11 +3,16 @@ package ai.platon.pulsar.rest.api.service.crawl
 import ai.platon.browser4.common.B4Constants.BROWSER_CHANNEL
 import ai.platon.browser4.common.B4Constants.DEFAULT_SESSION_ID
 import ai.platon.pulsar.agentic.AgenticSession
+import ai.platon.pulsar.agentic.context.AgenticContext
+import ai.platon.pulsar.api.Browser
 import ai.platon.pulsar.common.config.VolatileConfig
 import ai.platon.pulsar.rest.session.ManagedSession
 import ai.platon.pulsar.rest.session.PulsarSessionManager
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
@@ -81,6 +86,33 @@ class CrawlSessionBinderTest {
         val binding = binder.bind("task-1", CrawlRequest(url = "https://example.com", sessionId = DEFAULT_SESSION_ID))
 
         assertNull(binding, "an unresolvable browser must degrade to the pool, not throw")
+    }
+
+    @Test
+    @DisplayName("a crawl reuses the browser already holding the permanent profile instead of launching a second one")
+    fun reusesTheLiveBrowserHoldingTheProfile() {
+        // moli allows one process per profile: a second launch dies on the profile lock and the
+        // crawl only sees a readiness timeout, so every page fails. Sharing the browser that
+        // already owns the profile is the only way to keep the crawl on moli.
+        val agenticSession = Mockito.mock(AgenticSession::class.java)
+        val conf = VolatileConfig(false)
+        conf.set(BROWSER_CHANNEL, "moli")
+        Mockito.`when`(agenticSession.sessionConfig).thenReturn(conf)
+
+        val liveBrowser = Mockito.mock(Browser::class.java)
+        Mockito.`when`(sessionManager.findReusableBrowser("moli")).thenReturn(liveBrowser)
+        Mockito.`when`(sessionManager.getOrCreateSession(any(), anyOrNull()))
+            .thenReturn(ManagedSession("default", agenticSession, null))
+
+        val context = Mockito.mock(AgenticContext::class.java, Mockito.RETURNS_DEEP_STUBS)
+        Mockito.`when`(sessionManager.agenticContext).thenReturn(context)
+
+        val binding = binder.bind("task-1", CrawlRequest(url = "https://example.com", sessionId = DEFAULT_SESSION_ID))
+
+        assertNotNull(binding, "the crawl must bind to the reused browser")
+        assertSame(liveBrowser, binding!!.browser, "the crawl must fetch with the browser already holding the profile")
+        assertFalse(binding.owned, "a borrowed browser must not be closed with the crawl")
+        Mockito.verify(agenticSession, Mockito.never()).getOrCreateBoundDriver()
     }
 
     @Test

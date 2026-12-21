@@ -3120,6 +3120,36 @@ class PulsarSessionManager(
             (agenticContext as? AbstractAgenticContext)?.applicationContext?.getBean("browserFetcher")
         }.getOrNull() as? ChannelAwareBrowserFetcher
 
+    /**
+     * A live, healthy browser of [channel] on the permanent (DEFAULT) profile, or null.
+     *
+     * Single-process-per-profile engines (moli) refuse to start a second process on a profile
+     * another Browser4-managed browser already holds: the launch dies on the profile lock and
+     * the caller only sees a readiness timeout. A caller that needs a browser on that engine and
+     * profile must therefore share the running one — either a browser a live session is already
+     * bound to, or one a channel-scoped pool launched — instead of spawning a duplicate.
+     *
+     * Only the permanent profile is offered: a TEMPORARY/SEQUENTIAL browser carries another
+     * session's throwaway profile, so reusing it would read the site with the wrong cookies.
+     */
+    fun findReusableBrowser(channel: String): ai.platon.pulsar.api.Browser? {
+        val requested = channel.trim().takeIf { it.isNotEmpty() } ?: return null
+        val candidates = mutableListOf<Pair<ai.platon.pulsar.api.Browser?, String?>>()
+        sessions.values.forEach { managed ->
+            val session = managed.agenticSession
+            candidates += session.boundBrowser to session.sessionConfig.get(BROWSER_CHANNEL)
+        }
+        browserFetcherOrNull()?.liveChannelBrowsers()?.forEach { (scopedChannel, browser) ->
+            candidates += browser to scopedChannel
+        }
+        return candidates.firstOrNull { (browser, candidateChannel) ->
+            browser != null &&
+                candidateChannel?.trim().equals(requested, ignoreCase = true) &&
+                runCatching { browser.id.profile.isDefault }.getOrDefault(false) &&
+                runCatching { browser.healthy().isOK }.getOrDefault(false)
+        }?.first
+    }
+
     private fun releaseChannelScopedPool(session: ManagedSession, sessionId: String) {
         if (!session.kind.ownsBrowser) {
             return
