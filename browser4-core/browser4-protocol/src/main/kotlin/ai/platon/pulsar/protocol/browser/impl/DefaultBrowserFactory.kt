@@ -25,6 +25,7 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.file.Files
+import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 
 /**
@@ -87,7 +88,7 @@ class DefaultBrowserFactory(
         launcher.connect(port, settings)
 
     // ------------------------------------------------------------------
-    // Chromium 内核启动路径（现有路径，未改动）
+    // Chromium 内核启动路径
     // ------------------------------------------------------------------
 
     private fun launchChromium(
@@ -96,6 +97,16 @@ class DefaultBrowserFactory(
         launcherOptions: LauncherOptions,
         launchOptions: ChromeOptions,
     ): Browser {
+        // Reuse the browser that already serves this profile instead of launching a second one.
+        // The launcher's own "existing process" check keys on the recorded pid, which is dead while
+        // the browser keeps running, so launching again burns its retry budget AND kills the live
+        // browser through isZombie()/destroyForcibly() — the session driving that browser then hangs
+        // until its client times out. Borrowed: whoever launched it reaps it, this session does not.
+        attachPublishedBrowser(browserId, launcherOptions, publishedAfter = null)?.let {
+            logger.info("Reusing the browser already serving this profile | {} | port {}", browserId, it.port)
+            return it
+        }
+
         // A resolver that cannot find its binary fails loudly (e.g. CloakBrowser, whose
         // narrow binary would otherwise fall back to the system Chrome and run a
         // different browser under the requested channel). Surface that as a launch
@@ -105,18 +116,110 @@ class DefaultBrowserFactory(
         } catch (e: IllegalStateException) {
             throw BrowserLaunchException("$browserId, message: ${e.message}", e)
         }
-        return if (binary != null) {
-            val chromeLauncher = ChromeLauncher(browserId.userDataDir, launcherOptions)
-            val service = try {
-                chromeLauncher.launch(binary, launchOptions)
-            } catch (e: ChromeLaunchException) {
-                throw BrowserLaunchException("$browserId, message: ${e.message}", e)
-            }
-            PulsarBrowser(browserId, service, launcherOptions.settings, chromeLauncher)
-        } else {
+
+        // Chromium can hand the launch to another process: the child the launcher holds exits 0
+        // while the browser keeps running on the same profile and publishes its endpoint in
+        // <user-data-dir>/DevToolsActivePort. Remember what this profile had published before the
+        // attempt, so only an endpoint written by THIS attempt can be adopted below.
+        val publishedBefore = devToolsActivePortModifiedTime(browserId.userDataDir)
+
+        if (binary == null) {
             // resolver 返回 null（Chrome），让 PulsarBrowserLauncher 从外部库默认查找
-            launcher.launch(browserId, launcherOptions, launchOptions)
+            return try {
+                launcher.launch(browserId, launcherOptions, launchOptions)
+            } catch (e: BrowserLaunchException) {
+                recoverRunningChromium(browserId, launcherOptions, publishedBefore) ?: throw e
+            }
         }
+
+        val chromeLauncher = ChromeLauncher(browserId.userDataDir, launcherOptions)
+        val service = try {
+            chromeLauncher.launch(binary, launchOptions)
+        } catch (e: ChromeLaunchException) {
+            return recoverRunningChromium(browserId, launcherOptions, publishedBefore)
+                ?: throw BrowserLaunchException("$browserId, message: ${e.message}", e)
+        }
+        return PulsarBrowser(browserId, service, launcherOptions.settings, chromeLauncher)
+    }
+
+    /**
+     * Adopt a Chromium process that is already serving this profile although the launcher reported
+     * a failed start, or null when there is nothing usable to adopt.
+     *
+     * Observed with Chrome 159 on Windows: the spawned child exits with code 0 right away while the
+     * browser itself keeps the profile, writes `<user-data-dir>/DevToolsActivePort` and answers CDP
+     * on that port. The launcher waits for a "DevTools listening on …" line on the stdout of the
+     * (already dead) child, never sees one, and reports `Failed to start chrome process`. Taking
+     * that at face value fails every session although a perfectly usable browser is up.
+     *
+     * Deliberately conservative: only an endpoint this attempt published ([publishedBefore]) that
+     * answers CDP is adopted. Every other failure keeps the original exception and its message.
+     */
+    private fun recoverRunningChromium(
+        browserId: BrowserId,
+        launcherOptions: LauncherOptions,
+        publishedBefore: Long?,
+    ): Browser? {
+        val browser = attachPublishedBrowser(browserId, launcherOptions, publishedBefore)
+        if (browser == null) {
+            logger.warn(
+                "The launch for {} failed and no browser it published could be adopted | {}",
+                browserId, browserId.userDataDir
+            )
+            return null
+        }
+
+        logger.warn(
+            "The Chromium process launched for {} exited, but the browser is serving port {} - adopting it | {}",
+            browserId, browser.port, browserId.userDataDir
+        )
+        return RecoveredChromiumBrowser(browser, ChromeLauncher(browserId.userDataDir, launcherOptions))
+    }
+
+    /**
+     * Attach to the DevTools endpoint published for this profile, or null when there is none that
+     * answers CDP.
+     *
+     * Only an endpoint that is actually reachable and answering is accepted: a leftover
+     * `DevToolsActivePort` names a port that now belongs to some unrelated process, and attaching a
+     * session to that would be worse than launching.
+     */
+    private fun attachPublishedBrowser(
+        browserId: BrowserId,
+        launcherOptions: LauncherOptions,
+        publishedAfter: Long?,
+    ): PulsarBrowser? {
+        val port = readPublishedDevToolsPort(browserId.userDataDir, publishedAfter) ?: return null
+        if (!isPortOpen(CHROMIUM_DEVTOOLS_HOST, port)) {
+            logger.debug("DevToolsActivePort names port {}, but nothing is listening there", port)
+            return null
+        }
+
+        val browser = runCatching { PulsarBrowser(port, browserId, launcherOptions.settings) }
+            .onFailure { logger.debug("Failed to attach to the browser on port {} | {}", port, it.message) }
+            .getOrNull() ?: return null
+
+        if (!awaitConnected(browser, CHROMIUM_RECOVERY_READY_TIMEOUT_MILLIS)) {
+            logger.debug("Port {} is listening but the browser does not answer CDP", port)
+            runCatching { browser.close() }
+            return null
+        }
+        return browser
+    }
+
+    /** Wait until the attached browser answers CDP, so an open port alone is not accepted. */
+    private fun awaitConnected(browser: PulsarBrowser, timeoutMillis: Long): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMillis
+        while (System.currentTimeMillis() < deadline) {
+            if (browser.isConnected) return true
+            try {
+                Thread.sleep(150)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return false
+            }
+        }
+        return browser.isConnected
     }
 
     // ------------------------------------------------------------------
@@ -251,4 +354,38 @@ class DefaultBrowserFactory(
         Runtime.getRuntime().addShutdownHook(hook)
         return hook
     }
+}
+
+/** Endpoint file Chromium writes into its user data dir when launched with `--remote-debugging-port=0`. */
+private const val DEVTOOLS_ACTIVE_PORT_FILE_NAME = "DevToolsActivePort"
+
+/** Host that file names: the DevTools endpoint is loopback-only. */
+private const val CHROMIUM_DEVTOOLS_HOST = "127.0.0.1"
+
+/** How long an adopted browser is given to answer CDP before the launch failure stands. */
+private const val CHROMIUM_RECOVERY_READY_TIMEOUT_MILLIS = 5_000L
+
+/** Last modification time of `<userDataDir>/DevToolsActivePort`, or null when it does not exist. */
+internal fun devToolsActivePortModifiedTime(userDataDir: Path): Long? =
+    runCatching { Files.getLastModifiedTime(userDataDir.resolve(DEVTOOLS_ACTIVE_PORT_FILE_NAME)).toMillis() }
+        .getOrNull()
+
+/**
+ * The DevTools port Chromium published in `<userDataDir>/DevToolsActivePort`, or null.
+ *
+ * The file holds the port on its first line and the browser WebSocket path on the second. When
+ * [publishedAfter] is given, a file written at or before that moment is a leftover from an earlier
+ * launch and is ignored: attaching to it would attach to whatever process owns that port today.
+ */
+internal fun readPublishedDevToolsPort(userDataDir: Path, publishedAfter: Long?): Int? {
+    val published = devToolsActivePortModifiedTime(userDataDir) ?: return null
+    if (publishedAfter != null && published <= publishedAfter) {
+        return null
+    }
+    return runCatching { Files.readAllLines(userDataDir.resolve(DEVTOOLS_ACTIVE_PORT_FILE_NAME)) }
+        .getOrNull()
+        ?.firstOrNull()
+        ?.trim()
+        ?.toIntOrNull()
+        ?.takeIf { it > 0 }
 }
