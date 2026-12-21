@@ -17,16 +17,34 @@ class PulsarBrowserFactoryTest {
 
     private lateinit var browserFactory: PulsarBrowserFactory
     private val browsers = mutableListOf<Browser>()
+    private lateinit var savedSystemProperties: Map<String, String?>
 
     @BeforeEach
     fun setUp() {
+        // Creating browser ids/profiles through the base factory writes JVM-wide system
+        // properties (browser.profile.mode, browser.spa.mode, browser.context.number, ...).
+        // Snapshot them so the launch tests do not leak their shape into later tests in this
+        // shared surefire fork.
+        savedSystemProperties = browserSystemProperties().associateWith { System.getProperty(it) }
         browserFactory = PulsarBrowserFactory()
     }
 
     @AfterEach
     fun tearDown() {
         browsers.forEach { it.close() }
+        val current = browserSystemProperties()
+        current.forEach { key ->
+            if (key !in savedSystemProperties) System.clearProperty(key)
+        }
+        savedSystemProperties.forEach { (key, value) ->
+            if (value == null) System.clearProperty(key) else System.setProperty(key, value)
+        }
     }
+
+    private fun browserSystemProperties(): Set<String> = System.getProperties().stringPropertyNames().filter { key ->
+        key.startsWith("browser.") || key.startsWith("privacy.") || key.startsWith("fetch.") ||
+            key.startsWith("max.sequential.")
+    }.toSet()
 
     @Test
     fun testConnect() {

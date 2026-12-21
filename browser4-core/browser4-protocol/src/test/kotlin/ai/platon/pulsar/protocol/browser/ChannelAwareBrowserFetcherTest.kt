@@ -175,11 +175,31 @@ class ChannelAwareBrowserFetcherTest {
 
     @Test
     fun `a session matching the shared shape keeps the shared path`() {
-        val sessionConf = MutableConfig().apply {
-            set(BROWSER_PROFILE_MODE, "DEFAULT")
+        // Isolate the pool shape keys: other tests in this fork launch browsers through the
+        // base factory, which writes browser.profile.mode/context numbers to System properties.
+        val shapeKeys = listOf(
+            BROWSER_PROFILE_MODE,
+            "browser.profile.path",
+            "browser.context.dir",
+            BROWSER_CONTEXT_NUMBER,
+            "privacy.context.number",
+            BROWSER_MAX_OPEN_TABS,
+            "browser.display.mode",
+            BROWSER_LAUNCH_POLICY,
+        )
+        val previous = shapeKeys.associateWith { System.getProperty(it) }
+        shapeKeys.forEach { System.clearProperty(it) }
+        try {
+            val sessionConf = MutableConfig().apply {
+                set(BROWSER_PROFILE_MODE, "DEFAULT")
+            }
+            assertNull(fetcher().poolScopeFor(pageWithSession(sessionConf)))
+            assertNull(fetcher().scopeKeyFor(sessionConf.toVolatileConfig()))
+        } finally {
+            previous.forEach { (key, value) ->
+                if (value == null) System.clearProperty(key) else System.setProperty(key, value)
+            }
         }
-        assertNull(fetcher().poolScopeFor(pageWithSession(sessionConf)))
-        assertNull(fetcher().scopeKeyFor(sessionConf.toVolatileConfig()))
     }
 
     @Test
