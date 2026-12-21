@@ -1,6 +1,7 @@
 package ai.platon.pulsar.agentic.tools.advanced.crawl.common
 
 import ai.platon.browser4.common.B4Constants.VAR_IS_SCRAPE
+import ai.platon.browser4.common.B4Diagnosis
 import ai.platon.pulsar.agentic.tools.advanced.crawl.ScrapeRequest
 import ai.platon.pulsar.agentic.tools.advanced.crawl.ScrapeResponse
 import ai.platon.pulsar.agentic.tools.advanced.crawl.emitEvent
@@ -81,7 +82,20 @@ open class XSQLHyperlink(
                         hyperlink.fail(p, page == null)
                     }
 
-                    else -> hyperlink.complete(p)
+                    else -> {
+                        // Diagnosis (skipPostFetch): parsing is skipped, so the extract handler
+                        // never runs. Mark the delivered page as done so a benchmark batch still
+                        // counts it as completed instead of leaving it at SC_CREATED.
+                        if (B4Diagnosis.skipPostFetch() &&
+                            response.statusCode == ResourceStatus.SC_CREATED
+                        ) {
+                            response.statusCode = ResourceStatus.SC_OK
+                            response.pageStatusCode = p.protocolStatus.minorCode
+                            response.pageContentBytes = p.contentLength.toInt().coerceAtLeast(0)
+                            response.resultSet = emptyList()
+                        }
+                        hyperlink.complete(p)
+                    }
                 }
             }
         }

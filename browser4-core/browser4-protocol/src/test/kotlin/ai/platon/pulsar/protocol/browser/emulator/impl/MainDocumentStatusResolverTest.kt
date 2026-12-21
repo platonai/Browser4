@@ -8,6 +8,7 @@ import ai.platon.pulsar.persist.ProtocolStatus
 import ai.platon.pulsar.persist.RetryScope
 import ai.platon.pulsar.persist.metadata.ProtocolStatusCodes
 import ai.platon.pulsar.protocol.browser.emulator.util.BlockedResponsePolicy
+import ai.platon.pulsar.skeleton.workflow.protocol.http.ProtocolStatusTranslator
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -296,7 +297,7 @@ class MainDocumentStatusResolverTest {
     }
 
     @Test
-    @DisplayName("a 200 document that merely mentions captcha is not classified")
+    @DisplayName("a tracked 200 document that merely mentions captcha is not classified")
     fun tracked200WithCaptchaTextIsNotClassified() {
         val resolved = resolveFinalProtocolStatus(
             trackedResponse = trackedResponse(status = 200, statusText = "OK"),
@@ -306,6 +307,34 @@ class MainDocumentStatusResolverTest {
             pageSource = "<html><head><title>How captcha works</title></head><body>captcha tutorial</body></html>",
         )
         assertTrue(resolved.isSuccess)
+    }
+
+    @Test
+    @DisplayName("a tracked 206 resolves to success marked as partial content")
+    fun tracked206ResolvesToPartialSuccess() {
+        val resolved = resolveFinalProtocolStatus(
+            trackedResponse = trackedResponse(status = 206, statusText = "Partial Content"),
+            capture = false,
+            interactStatus = ProtocolStatus.STATUS_SUCCESS,
+            legacyHttpCode = -1,
+        )
+        assertTrue(resolved.isSuccess)
+        assertEquals("206", resolved.getArgOrElse(ProtocolStatus.ARG_HTTP_CODE, ""))
+        assertEquals("true", resolved.getArgOrElse(ProtocolStatusTranslator.ARG_PARTIAL_CONTENT, ""))
+    }
+
+    @Test
+    @DisplayName("a tracked 204 stays failed without content")
+    fun tracked204StaysFailed() {
+        val resolved = resolveFinalProtocolStatus(
+            trackedResponse = trackedResponse(status = 204, statusText = "No Content"),
+            capture = false,
+            interactStatus = ProtocolStatus.STATUS_SUCCESS,
+            legacyHttpCode = -1,
+        )
+        assertTrue(resolved.isFailed)
+        assertEquals(204, resolved.minorCode)
+        assertEquals("204", resolved.getArgOrElse(ProtocolStatus.ARG_HTTP_CODE, ""))
     }
 
     @Test

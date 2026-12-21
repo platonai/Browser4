@@ -1,4 +1,4 @@
-# Stage catalogue for bin/tests/run-channel-comparison.ps1.
+# Stage catalogue for bin/tests/moli/run-channel-comparison.ps1.
 #
 # Each stage names one or more Maven suites. A suite is identified by its module
 # path and the Surefire class patterns to run in it. `RestTests = $true` adds
@@ -7,7 +7,7 @@
 #
 # Only stages whose tests already exist are listed here. The diagnostics,
 # emulation and resource stages from
-# docs-dev/copilot/moli-vs-chrome-comparison-test-plan-2026-12-11.md are added
+# docs-dev/copilot/moli/moli-vs-chrome-comparison-test-plan-2026-12-11.md are added
 # once their test classes land (ConsoleAndCdpE2ETest, MoliDownloadE2ETest, ...).
 @{
     smoke = @{

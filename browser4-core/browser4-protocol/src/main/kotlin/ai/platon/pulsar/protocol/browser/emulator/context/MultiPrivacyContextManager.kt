@@ -22,7 +22,10 @@ import ai.platon.pulsar.browser.privacy.PrivacyContext
 import ai.platon.pulsar.browser.privacy.PrivacyException
 import ai.platon.pulsar.common.*
 import ai.platon.pulsar.common.browser.fingerprint.Fingerprint
+import ai.platon.pulsar.common.config.AppConstants.FETCH_TASK_TIMEOUT_DEFAULT
 import ai.platon.pulsar.common.config.CapabilityTypes.BROWSER_CONTEXT_NUMBER
+import ai.platon.pulsar.common.config.CapabilityTypes.BROWSER_SPA_MODE
+import ai.platon.pulsar.common.config.CapabilityTypes.FETCH_TASK_TIMEOUT
 import ai.platon.pulsar.common.config.CapabilityTypes.PRIVACY_CONTEXT_NUMBER
 import ai.platon.pulsar.common.config.ImmutableConfig
 import ai.platon.pulsar.common.emoji.PopularEmoji
@@ -41,6 +44,8 @@ import ai.platon.pulsar.skeleton.common.AppSystemInfo
 import ai.platon.pulsar.skeleton.common.metrics.MetricsSystem
 import ai.platon.pulsar.skeleton.workflow.fetch.FetchResult
 import ai.platon.pulsar.skeleton.workflow.fetch.FetchTask
+import ai.platon.pulsar.skeleton.workflow.common.FetchWaitListener
+import kotlinx.coroutines.delay
 import java.io.IOException
 import java.time.Duration
 import java.time.Instant
@@ -74,6 +79,100 @@ open class MultiPrivacyContextManager(
 
         internal fun isPrivacyRetryAllowed(retryCount: Int, maxRetries: Int): Boolean =
             retryCount <= maxRetries
+
+        /**
+         * Time a fetch may wait for a promised web driver before falling back to a crawl retry.
+         *
+         * When not configured explicitly, the budget follows the non-SPA per-page timeout
+         * ([FETCH_TASK_TIMEOUT], default [FETCH_TASK_TIMEOUT_DEFAULT] = 10 minutes): a busy
+         * driver is held for at most that timeout and is returned to the pool when the page
+         * times out, so waiting one page-timeout covers the longest legitimate occupancy.
+         *
+         * SPA mode sets `fetch.task.timeout` to 1000 days ("no timeout"); that is not a crawl
+         * page timeout and must not turn into the wait budget, so SPA mode falls back to
+         * [FETCH_TASK_TIMEOUT_DEFAULT]. `browser.task.wait.max=0` disables waiting.
+         */
+        const val TASK_WAIT_MAX_KEY = "browser.task.wait.max"
+        const val TASK_WAIT_POLL_INTERVAL_MILLIS = 1_000L
+        const val TASK_WAIT_HEARTBEAT_INTERVAL_MILLIS = 30_000L
+        private val DURATION_CONFIG_PATTERN = Regex("""^[+-]?\d+(\.\d+)?\s*(ms|s|m|h|d)?$""", RegexOption.IGNORE_CASE)
+        private val ISO_DURATION_PATTERN = Regex("""^[+-]?P.*$""", RegexOption.IGNORE_CASE)
+
+        internal fun waitBudgetMillis(conf: ImmutableConfig): Long {
+            val configured = conf[TASK_WAIT_MAX_KEY]?.trim()
+            if (!configured.isNullOrEmpty() &&
+                (DURATION_CONFIG_PATTERN.matches(configured) || ISO_DURATION_PATTERN.matches(configured))
+            ) {
+                val parsed = runCatching {
+                    conf.getDuration(TASK_WAIT_MAX_KEY, Duration.ZERO)
+                }.getOrNull()
+                if (parsed != null) {
+                    return parsed.toMillis().coerceAtLeast(0L)
+                }
+            }
+            return defaultWaitBudgetMillis(conf)
+        }
+
+        internal fun defaultWaitBudgetMillis(conf: ImmutableConfig): Long {
+            val fallback = FETCH_TASK_TIMEOUT_DEFAULT.toMillis()
+            val spaMode = runCatching { conf.getBoolean(BROWSER_SPA_MODE, false) }.getOrDefault(false)
+            if (spaMode) {
+                return fallback
+            }
+            val pageTimeout = runCatching {
+                conf.getDuration(FETCH_TASK_TIMEOUT, FETCH_TASK_TIMEOUT_DEFAULT)
+            }.getOrDefault(FETCH_TASK_TIMEOUT_DEFAULT)
+            val millis = pageTimeout.toMillis()
+            return if (millis > 0L) millis else fallback
+        }
+
+        /**
+         * Waits until [hasPromise] becomes true, the [maxWaitMillis] budget is exhausted, or
+         * [isUsable] turns false, reporting progress through a [FetchWaitListener] attached to
+         * [page] while waiting.
+         *
+         * A page that arrives while the privacy-context pool has no promised driver used to be
+         * returned as a crawl retry immediately, consuming the crawl retry budget (10 s x 4) even
+         * though the driver would become available soon. Waiting here keeps that capacity wait out
+         * of the retry budget and keeps the task alive for the stale-task reaper via heartbeats.
+         *
+         * @return how long the page waited, 0 when a promise was already available or the budget is disabled
+         */
+        internal suspend fun awaitWebDriverPromise(
+            page: WebPage?,
+            maxWaitMillis: Long,
+            hasPromise: () -> Boolean,
+            isUsable: () -> Boolean = { true },
+            pollIntervalMillis: Long = TASK_WAIT_POLL_INTERVAL_MILLIS,
+            heartbeatIntervalMillis: Long = TASK_WAIT_HEARTBEAT_INTERVAL_MILLIS,
+            nowMillis: () -> Long = { System.currentTimeMillis() },
+            sleep: suspend (Long) -> Unit = { delay(it) }
+        ): Long {
+            if (hasPromise() || maxWaitMillis <= 0L) {
+                return 0L
+            }
+
+            val listener = page?.getBeanOrNull(FetchWaitListener::class.java) as? FetchWaitListener
+            // Report contention immediately: a page that already waited a long time in the
+            // pipeline must not be reaped before the first periodic heartbeat.
+            listener?.onWaiting(0L)
+            val waitingSince = nowMillis()
+            var lastHeartbeat = 0L
+            while (!hasPromise()) {
+                val waited = nowMillis() - waitingSince
+                if (waited >= maxWaitMillis || !isUsable()) {
+                    return waited
+                }
+                if (waited - lastHeartbeat >= heartbeatIntervalMillis) {
+                    lastHeartbeat = waited
+                    listener?.onWaiting(waited)
+                }
+                val remaining = maxWaitMillis - waited
+                val sleepMillis = if (pollIntervalMillis > 0L) minOf(pollIntervalMillis, remaining) else remaining
+                sleep(sleepMillis.coerceAtLeast(1L))
+            }
+            return nowMillis() - waitingSince
+        }
     }
 
     private val logger = getLogger(MultiPrivacyContextManager::class)
@@ -490,15 +589,53 @@ open class MultiPrivacyContextManager(
             return FetchResult.crawlRetry(task, error)
         }
 
-        // No driver available currently, it indicates that all drivers are working, retry later
+        // No driver available currently: all drivers are busy or still starting. Wait for a
+        // promised driver within the configured budget instead of immediately returning a crawl
+        // retry that burns the retry budget while the driver is still on its way.
         if (!privacyContext.hasWebDriverPromise()) {
-            // The schedule will check the driver again, so it's OK to retry in a short period
-            logger.warn(
-                "No driver available | {} | promised: {} | state: {} | retry #{} | {}",
-                privacyContext.display, privacyContext.promisedWebDriverCount(), privacyContext.readableState,
-                task.nRetries, task.url
+            val maxWaitMillis = waitBudgetMillis(conf)
+            logger.debug(
+                "No driver available, waiting up to {} ms | {} | promised: {} | state: {} | retry #{} | {}",
+                maxWaitMillis, privacyContext.display, privacyContext.promisedWebDriverCount(),
+                privacyContext.readableState, task.nRetries, task.url
             )
-            return FetchResult.crawlRetry(task, delay = Duration.ofSeconds(10), "No driver available")
+            val waitedMillis = awaitWebDriverPromise(
+                page = task.page,
+                maxWaitMillis = maxWaitMillis,
+                hasPromise = { privacyContext.hasWebDriverPromise() },
+                isUsable = {
+                    isActive && !task.isCanceled && !privacyContext.isClosed && !privacyContext.isIdle &&
+                        privacyContext.isActive
+                }
+            )
+            if (!privacyContext.hasWebDriverPromise()) {
+                if (task.isCanceled) {
+                    logger.info(
+                        "Task was canceled while waiting {} ms for a web driver | #{} | {}",
+                        waitedMillis, task.id, task.url
+                    )
+                    return FetchResult.canceled(task, "Task was canceled while waiting for a web driver")
+                }
+                checkPrivacyContext(privacyContext, task)?.let { error ->
+                    logger.info(
+                        "Privacy context became unusable while waiting {} ms, retrying task | #{} | {} | {}",
+                        waitedMillis, task.id, privacyContext.readableState, task.url
+                    )
+                    return FetchResult.crawlRetry(task, error)
+                }
+                logger.warn(
+                    "No driver available after waiting {} ms (budget {} ms) | {} | promised: {} | state: {} | retry #{} | {}",
+                    waitedMillis, maxWaitMillis, privacyContext.display, privacyContext.promisedWebDriverCount(),
+                    privacyContext.readableState, task.nRetries, task.url
+                )
+                return FetchResult.crawlRetry(task, delay = Duration.ofSeconds(10), "No driver available")
+            }
+            if (waitedMillis > 0L) {
+                logger.info(
+                    "Web driver became available after waiting {} ms | {} | {}",
+                    waitedMillis, privacyContext.display, task.url
+                )
+            }
         }
 
         return doRunAndUpdate(privacyContext, task, fetchFun)

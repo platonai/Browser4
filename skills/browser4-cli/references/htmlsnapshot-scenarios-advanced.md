@@ -39,7 +39,7 @@ The discovery-first loop compresses the problem: `summary` builds a Web Page Sum
 
 ## Flags
 
-The scenarios use `htmlsnapshot` flags (`--selector`, `--sql`, `-limit`/`-offset`, load options) — see [htmlsnapshot.md](htmlsnapshot.md) for the full flag reference.
+The scenarios use `htmlsnapshot` flags (`--selector`, `--sql`, `-limit`/`-offset`, load options) — see [htmlsnapshot.md](htmlsnapshot.md) for the core command reference and [htmlsnapshot-tools.md](htmlsnapshot-tools.md) for summary/inspect flags.
 
 ## Errors & Recovery
 
@@ -338,10 +338,6 @@ browser4-cli htmlsnapshot query --sql "
 
 ## See Also
 
-- [htmlsnapshot-scenarios.md](htmlsnapshot-scenarios.md) — full scenario index, patterns & tips
-- [htmlsnapshot-scenarios-extraction.md](htmlsnapshot-scenarios-extraction.md) — e-commerce, news, jobs, academic, real estate extraction
-- [htmlsnapshot-scenarios-amazon.md](htmlsnapshot-scenarios-amazon.md) — Amazon discovery-to-extraction workflows
-- [htmlsnapshot-scenarios-audit.md](htmlsnapshot-scenarios-audit.md) — SEO, compliance, CI, pricing, incident response
-- [htmlsnapshot.md](htmlsnapshot.md) — full command reference
+- [htmlsnapshot-scenarios.md](htmlsnapshot-scenarios.md) — scenario index: sibling scenario docs and cross-cutting tips
+- [htmlsnapshot.md](htmlsnapshot.md) · [htmlsnapshot-tools.md](htmlsnapshot-tools.md) — core commands and tool commands
 - [css-selector-bridge.md](css-selector-bridge.md) — bridging snapshot refs to HTML snapshot CSS selectors
-- [SKILL.md](../SKILL.md) — Browser4 CLI automation skill overview

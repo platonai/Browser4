@@ -12,7 +12,7 @@
 
 .DESCRIPTION
     Implements the execution half of
-    docs-dev/copilot/moli-vs-chrome-comparison-test-plan-2026-12-11.md:
+    docs-dev/copilot/moli/moli-vs-chrome-comparison-test-plan-2026-12-11.md:
 
       stage (from channel-comparison-stages.psd1)
         -> for each channel (baseline first, then candidate)

@@ -24,8 +24,7 @@ and roughly 30 MB memory. It is **not** Chromium.
   `obscura serve --host … --port … --allow-private-network --allow-file-access`.
 - Binary lookup: `obscura.path` first, then `PATH`, then common install
   locations (`cargo install obscura`, or the GitHub release).
-- An already-running CDP server can be attached with
-  `attach --cdp '<ws-url>' --cdp-format browser --create-tab`.
+- Connection: `--cdp` attach with `--cdp-format browser` (see [non-standard-browsers.md](non-standard-browsers.md)).
 
 The resolver always enables `--allow-private-network` and `--allow-file-access`:
 Browser4 connects to the CDP server over loopback, so blocking private networks
@@ -78,11 +77,9 @@ Resolver options (`obscura.*`):
 
 ## Errors & Recovery
 
-Unverified — probe before use:
+Unverified — probe before use (procedure: [non-standard-browsers.md](non-standard-browsers.md#how-to-probe-a-new-engine-before-relying-on-it)):
 
-- HTTP status: do not assume it is accurate (or that it is always `200`).
-  Probe a 404 and a bad host.
-- Accessibility tree: `snapshot` / refs may work; run `snapshot --stdout` first.
-  Until verified, use CSS selectors and content assertions.
-- Screenshots, downloads, dialogs, `networkidle`, and the vendor's memory/startup
-  claims.
+- HTTP status: probe a 404 and a bad host instead of assuming it is accurate (or always `200`).
+- Accessibility tree: run `snapshot --stdout` before trusting refs; use CSS selectors and
+  content assertions until verified.
+- Screenshots, downloads, dialogs, `networkidle`, and the vendor's memory/startup claims.

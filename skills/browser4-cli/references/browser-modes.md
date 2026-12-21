@@ -1,22 +1,22 @@
 ---
 title: "Browser Modes — Session, Display, and Browser Source"
-description: "Decision guide for the three orthogonal choices when driving a browser with browser4-cli: which session to use (default / named / SWARM), which display mode (headless / headed / SUPERVISED), and where the browser comes from (backend-launched / attach --cdp / attach --extension) — plus the headless→headed escalation when a site blocks the bot, the secondary knobs (profile mode, interact level, browser contexts, proxy) and the failure modes of each combination."
+description: "Decision guide for browser4-cli's three orthogonal choices — session (default/named/SWARM), display (headless/headed/SUPERVISED), and browser source (backend-launched / attach --cdp / attach --extension) — plus bot-detection escalation, secondary knobs (profile mode, interact level, browser contexts, proxy) and the failure modes of each combination."
 tier: decision
 ---
 
 # Browser Modes — Session, Display, and Browser Source
 
-Three **independent** choices decide how a browser4-cli run behaves — every run picks one value on each axis:
+Three **independent** choices decide how a `browser4-cli` run behaves — every run picks one value on each axis:
 
 ```
 session (whose state container) × display (how it renders) × source (whose browser process)
 ```
 
-**Decision order:** source first (does it reuse an existing login? who owns the browser process?) → session (concurrency and state isolation) → display (must a human participate?) → secondary knobs (§4).
+**Decision order:** source first (does it reuse an existing login? who owns the process?) → session (concurrency, state isolation) → display (must a human participate?) → secondary knobs (§4).
 
 > **Two hard constraints** limit the combinations:
-> 1. **SWARM always launches its own browsers.** A swarm session cannot attach to an existing browser — `swarm create` only accepts `--profile-mode`/`--max-open-tabs`/`--max-browser-contexts`/`--display-mode`.
-> 2. **The display mode is fixed when the session is created.** Reconnecting with `open --headed` on an existing session ignores the flag (the CLI warns only when the requested mode differs from the active session's; re-running `open --headed` on a headed session stays silent). Use `close` + `open`, or `open --fresh`, to change mode.
+> 1. **SWARM always launches its own browsers** — it cannot attach. `swarm create` accepts only `--profile-mode`, `--max-open-tabs`, `--max-browser-contexts`, `--display-mode`, `--channel`, `--clear-stale`, and the shared-profile `--session`/`--profile`.
+> 2. **Display mode and channel are fixed when the session is created.** Reconnecting with `open --headed` or `open --channel` on an existing session ignores the flag (warning only when the requested mode differs from the active one); use `close` + `open` or `open --fresh` to change it.
 
 ---
 
@@ -25,59 +25,51 @@ session (whose state container) × display (how it renders) × source (whose bro
 | Axis | Option | Choose it when | Cost / caveat |
 |---|---|---|---|
 | **Session** | default (unnamed) | one task, sequential script, CI one-liner | singleton — two processes without `-s` navigate each other's pages |
-| | named `-s <name>` | **any parallelism**; per-task isolation; login survives reopens | one permanent profile dir per name, no automatic eviction |
+| | named `-s <name>` | **any parallelism**, per-task isolation, login survives reopens | one permanent profile dir per name, no automatic eviction |
 | | `SWARM` | bulk, non-interactive, throughput | launches its own browsers only; needs the `browser4-swarm` plugin; first jobs wait ~30–60 s |
 | **Display** | `HEADLESS` (default) | AI agents, CI, Docker, batch extraction | likelier to be fingerprinted as automation; nobody can intervene |
-| | `GUI` (`--headed`) | a human must act (login, CAPTCHA, QR code); demos; visual debugging | uses the desktop; impossible in CI / no-display environments |
-| | `SUPERVISED` | wrapping Chrome in an external supervisor process (in practice an Xvfb-based wrapper on Linux) | inert unless a supervisor is configured; **not** implicitly headless |
+| | `GUI` (`--headed`) | a human must act (login, CAPTCHA, QR code); demos; visual debugging; one-shot bot-block retry | uses the desktop; impossible in CI / no-display environments |
+| | `SUPERVISED` | external supervisor process (in practice an Xvfb-based wrapper on Linux) | inert unless a supervisor is configured; **not** implicitly headless |
 | **Source** | backend-launched (`open`) | production batches, clean environments, CI | `close` terminates the browser process |
-| | `attach --cdp` | debugging live issues, cloud browsers, Electron, SSH-tunnelled remote Chrome | needs a debugging endpoint (explicit one on Linux/macOS); a channel name resolves the common cases, otherwise pass `--cdp <url\|port\|host:port>` |
+| | `attach --cdp` | debugging live issues, cloud browsers, Electron, SSH-tunnelled remote Chrome | needs a debugging endpoint (explicit on Linux/macOS); a channel name resolves common cases, else pass `--cdp <url\|port\|host:port>` |
 | | `attach --extension` | "just use my own browser" with zero flags/ports | not for CI; one relay connection per browser; extension required |
 
 ## 1. Axis 1 — Session
 
 | | Default (unnamed) | Named `-s <name>` | SWARM |
 |---|---|---|---|
-| Slot | exactly one | one per name | fixed id `SWARM` |
-| State file | `~/.browser4/cli-state.json` | `~/.browser4/sessions/<name>.json` | `sessions/SWARM.json` |
-| Second session in the slot | **refused** (`An unnamed session already exists…`) | always allowed | reused if it already exists (create capabilities are ignored) |
-| Browser profile | shared Browser4 profile (`DEFAULT`) | dedicated dir `…/context/groups/named/PULSAR_CHROME/cx.<sessionUuid>` | rotation (`SEQUENTIAL`) or one-shot (`TEMPORARY`) |
-| Concurrency | singleton — two processes without `-s` **navigate each other's pages** | isolated per name; parallel-safe | parallel browser contexts + job queue |
-| Interaction | full command set | full command set | jobs only: `create` / `submit` / `query` / `status` / `result` / `list` / `close` |
-| Default footprint | 1 browser | 1 browser per session | 2 browser contexts × 8 tabs |
+| Slot / state | one slot, `~/.browser4/cli-state.json` | one per name, `~/.browser4/sessions/<name>.json` | fixed id `SWARM`, `sessions/SWARM.json` |
+| Second session | **refused** (`An unnamed session already exists…`) | always allowed | reused when the shape matches; a changed `--channel` / `--max-open-tabs` / `--max-browser-contexts` rebuilds it (pending tasks aborted) |
+| Browser profile | shared Browser4 profile (`DEFAULT`) | dedicated `…/context/groups/named/PULSAR_CHROME/cx.<sessionUuid>` | rotation (`SEQUENTIAL`) or one-shot (`TEMPORARY`) |
+| Concurrency | singleton | isolated per name, parallel-safe | parallel browser contexts + job queue |
+| Commands | full set | full set | jobs only: `create` / `submit` / `query` / `status` / `result` / `list` / `close` |
+| Footprint | 1 browser | 1 browser per session | 2 browser contexts × 8 tabs |
 
-**Rules and pitfalls**
-
-- Single task, sequential script, CI one-liner → default session. **Any parallelism → always pass `-s <name>`:** the unnamed slot is shared by every invocation that omits `-s`, and `goto` silently reconnects to it (last writer wins). Named sessions additionally keep their own cookies/login state across runs.
-- `session default <name>` promotes an existing named session into the unnamed slot (useful when a workflow should switch which session is "current").
-- Bulk, non-interactive, throughput-oriented → **SWARM** (`swarm create` → `swarm query --sql @q.sql --seed-file urls.txt --refresh`). Sequential multi-page crawling with link discovery is `crawl`; periodic repeats are `loop` — do not use swarm for either.
+- Single task, sequential script, CI one-liner → default. **Any parallelism → always pass `-s <name>`:** the unnamed slot is shared by every invocation that omits `-s`, and `goto` silently reconnects to it (last writer wins). Named sessions keep their own cookies/login state across runs.
+- `session default <name>` promotes an existing named session into the unnamed slot.
+- Bulk, non-interactive, throughput → **SWARM** (`swarm create` → `swarm query --sql @q.sql --seed-file urls.txt --refresh`). Sequential multi-page crawling with link discovery is `crawl`; periodic repeats are `loop` — not swarm.
 - `attach` and `open` share the session namespace: `attach --extension` fails with `An unnamed session already exists` unless you pass `-s <name>` or `close` first.
-- A swarm session is isolated from default/named sessions and needs the `browser4-swarm` runtime plugin — without it the API answers `503 {"error":"Swarm not installed"}`.
-- On a fresh swarm session the first jobs stay `queued` for ~30–60 s while the browser contexts boot. That is normal, not a stall.
-- One `close` = one session. `close all` closes all sessions and clears local state but leaves the backend running. Named sessions create one permanent profile directory each; there is no automatic retention/eviction.
+- A swarm session is isolated and needs the `browser4-swarm` runtime plugin — without it (or with `swarm.enabled=false`) the API answers `503 {"error":"Swarm not installed","message":"..."}`.
+- On a fresh swarm session the first jobs stay `queued` ~30–60 s while the browser contexts boot — normal, not a stall.
+- One `close` = one session; `close all` closes all sessions and clears local state but leaves the backend running. Named sessions create one permanent profile directory each; there is no automatic retention/eviction.
 
 ## 2. Axis 2 — Display Mode
 
-| Mode | Flag | When it is the right choice | Cost / risk |
+| Mode | Flag | When it is right | Cost / risk |
 |---|---|---|---|
-| **HEADLESS** (default) | `--headless` (implicit) | AI agents, CI, Docker, batch extraction | more likely to be fingerprinted as automation; nobody can intervene |
-| **GUI** | `--headed` / `open --display-mode GUI` | a human must act (login, CAPTCHA, scan a QR code); demonstrations; visual debugging; keeping a browser open for inspection; the **one-shot retry** after a site blocks the headless browser as a bot (see *Bot-detection escalation*) | uses the desktop; impossible in CI/no-display environments |
-| **SUPERVISED** | `open --display-mode SUPERVISED` (swarm: `swarm create --display-mode SUPERVISED`) | wrapping Chrome in an external supervisor process — in practice an Xvfb-based wrapper on Linux | inert unless the supervisor is configured (see below) |
+| **HEADLESS** (default) | `--headless` (implicit) | agents, CI, Docker, batch extraction | likelier fingerprint; nobody can intervene |
+| **GUI** | `--headed` / `open --display-mode GUI` | a human must act (login, CAPTCHA, QR code); demos; visual debugging; keeping a browser open for inspection; the **one-shot retry** after a headless bot block (see below) | uses the desktop; impossible in CI/no-display environments |
+| **SUPERVISED** | `open --display-mode SUPERVISED` (swarm: `--display-mode SUPERVISED`) | external supervisor wraps Chrome — in practice an Xvfb-based wrapper on Linux | inert unless a supervisor is configured (see below) |
 
-`--headed`/`--headless` and `--display-mode` are two spellings of the same axis: the boolean is the shorthand, `--display-mode GUI|HEADLESS|SUPERVISED` is the backend capability written the way the session sees it. `open` accepts exactly one of them — combining `--display-mode` with `--headed`/`--headless` is a usage error rather than a silent precedence rule. `open --max-open-tabs <n>` caps how many tabs the session's context may keep open.
+`--headed`/`--headless` and `--display-mode GUI|HEADLESS|SUPERVISED` are two spellings of one axis; `open` accepts exactly one (combining them is a usage error). `open --max-open-tabs <n>` caps tabs in the session's context.
 
-**Resolution order:** (1) `browser.display.mode` in the server config (shipped default `HEADLESS`); (2) the session's own display preference — an explicit `displayMode` capability beats the `headed` boolean, and both beat the server default; (3) `open` always sends an explicit preference (`--headed`/`--display-mode` → that mode, otherwise HEADLESS), so the server default in practice only applies to sessions created by other clients.
+**Resolution order:** (1) server `browser.display.mode` (shipped default `HEADLESS`); (2) the session's own preference — an explicit `displayMode` capability beats the `headed` boolean, and both beat the server default; (3) `open` always sends an explicit preference, so the server default applies only to sessions created by other clients.
 
-**Environment overrides**
+**Environment overrides:** a GUI-less environment (headless CI, Docker) launches headless regardless of `--headed` — it degrades instead of failing. The standalone MCP server (`java -jar Browser4.jar --app mcp`) has no Spring config, so `--headless` is the only guard against a visible window; the last of `--headless`/`--headed` wins.
 
-- In an environment without GUI support (headless CI, Docker) the browser is launched headless regardless of `--headed` — the flag degrades instead of failing.
-- The standalone MCP server (`java -jar Browser4.jar --app mcp`) has no Spring config, so `--headless` is the only thing that keeps it from opening a visible window; the last of `--headless`/`--headed` wins.
+**Bot-detection escalation — headless → headed, once.** Headless stays the default, but a blocked page justifies going visible **for exactly one retry**:
 
-**Bot-detection escalation — headless → headed, once**
-
-Headless stays the default, but a blocked page is a legitimate reason to go visible **for exactly one retry**:
-
-1. **Recognise the block:** CAPTCHA or "verify you are human" widget, an interstitial/challenge page (Cloudflare, DataDome, Akamai, PerimeterX, hCaptcha), Google's `/sorry/` page, "unusual traffic" / "access denied" / "请求过于频繁" wording, or a page that loads with an implausibly empty body. Do not escalate on ordinary failures — a wrong selector, a slow SPA or a 404 is not bot detection.
+1. **Recognise the block:** CAPTCHA or "verify you are human" widget, an interstitial/challenge page (Cloudflare, DataDome, Akamai, PerimeterX, hCaptcha), Google's `/sorry/` page, "unusual traffic" / "access denied" / "请求过于频繁" wording, or a page with an implausibly empty body. A wrong selector, slow SPA or 404 is not bot detection.
 2. **Switch once**, keeping the session name so profile and cookies survive:
 
    ```bash
@@ -85,123 +77,64 @@ Headless stays the default, but a blocked page is a legitimate reason to go visi
    browser4-cli -s <name> open --headed "<url>"        # retry the same step
    ```
 
-   `--headed` cannot be applied to a live session (the flag is ignored, with a warning only when the requested mode differs from the active session's) and `goto` never changes the mode — `close` or `open --fresh` is mandatory.
+   `goto` never changes the mode and `--headed` on a live session is ignored — `close` or `open --fresh` is mandatory.
 3. **Notify the user** that the mode changed and why — a visible window must never appear silently: *"The site blocked the headless browser (bot detection), so I switched to headed mode and retried."*
-4. **Stop after one retry.** If headed is blocked too, the block is fingerprint/IP-level rather than mode-level: move to the attach paths (§3), raise `--interact-level`, or report the site as unreachable. Never oscillate between modes.
-5. **GUI-less environments degrade** `--headed` to headless (see *Environment overrides* above) — report that the retry actually ran headless instead of claiming a visible window.
+4. **Stop after one retry.** If headed is blocked too, the block is fingerprint/IP-level: use the attach paths (§3), raise `--interact-level`, or report the site unreachable. Never oscillate.
+5. **GUI-less environments degrade** `--headed` to headless — report that the retry actually ran headless instead of claiming a visible window.
 
-**`SUPERVISED` — read this before using it.** It does not mean "headless with a virtual display" by itself: it makes Browser4 launch `supervisorProcess supervisorArgs chromeBinary chromeArgs` instead of Chrome directly. Therefore the mode only has an effect when a supervisor process is configured (`browser.launch.supervisor.process`, args in `browser.launch.supervisor.process.args`) — typically `xvfb-run` on Linux. If the configured supervisor binary cannot be located it is dropped with a
-warning and Chrome starts normally. `SUPERVISED` does **not** imply headless: on a desktop OS without a supervisor configured it behaves like GUI, and in Docker/headless environments the launch is forced headless anyway.
+**`SUPERVISED` caveat.** It does not mean "headless with a virtual display": Browser4 launches `supervisorProcess supervisorArgs chromeBinary chromeArgs` instead of Chrome, so the mode has an effect only when a supervisor is configured (`browser.launch.supervisor.process`, args in `browser.launch.supervisor.process.args` — typically `xvfb-run` on Linux). An unresolvable supervisor binary is dropped with a warning and Chrome starts normally. `SUPERVISED` does **not** imply headless: without a supervisor it behaves like GUI on a desktop, and Docker/headless environments force headless anyway.
 
 **Headed-mode reliability and anti-bot notes**
 
-- After `open --headed` (or `open` in a headed default mode), the CLI asks the backend whether a visible window actually exists for **this session**. A warning is printed only when the check concludes the window is *hidden* (launched headless anyway, or minimized) — then `close` and retry `open --headed` once. The check runs only for a **freshly created** session; reconnecting never runs it (the mode is already fixed), which prevents false "display-mode bug" alerts on a reopened `--headed`
-  session.
-- **The check answers three states, not two.** `VISIBLE`, `HIDDEN` or `UNKNOWN`, and "could not check" is deliberately its own answer — never rendered as success *and* never as a warning. `VISIBLE` requires two independent facts to agree: the process was not launched headless **and** the browser reports a non-minimized window (`Browser.getWindowForTarget`), because a headless Chrome answers that call with a synthetic window too. `UNKNOWN` covers a browser not launched yet
-  (the driver is created lazily by the first navigation), a missing PID marker, or an unreadable window state.
-- **The check is session-scoped, on every platform**: this session's own `launcher.pid` marker, that process's live command line (`--headless` or not) and the window state through the session's own CDP driver. Nothing is inferred from other processes, so a concurrent headless session can no longer skew the answer (the machine-wide process scan that produced exactly that false positive is gone). The same facts are available to scripts as the JSON of the `browser_window_state` tool
-  (`{visibility, verified, source, reason, observation{…}}`).
-- Browser4 passes plain `--headless` (never `--headless=new`), forces `--disable-blink-features=AutomationControlled`, and leaves user-agent rotation off by default because rotation itself is detectable.
-- **The page-world stealth payload is conditional on `navigator.webdriver`.** The base library ships a puppeteer-extra-plugin-stealth bundle as the classpath resource `js/stealth.js` and injects it into every document; this module shadows it with the same bundle behind one guard (`browser4-core/browser4-browser/src/main/resources/js/stealth.js`, pinned by `PageWorldStealthPayloadTest`):
-
-  ```js
-  if (navigator.webdriver === true) { …bundle… }
-  ```
-
-  - `navigator.webdriver === true` — a CDP-driven browser (`attach --cdp`, a browser started with a remote-debugging port, Puppeteer/Playwright): the bundle runs and hides the automation flags, chief among them `navigator.webdriver` itself. Its own cost remains (the `Function.prototype.toString` Proxy and the `iframe.contentWindow` evasion are rating-1 findings on `https://bot-detector.rebrowser.net/`'s `nativeTampering`), and that trade is deliberate: hiding `webdriver` is worth more than
-    passing the tampering check.
-  - `navigator.webdriver === false` — a real browser reached through the extension, and every Browser4 launch (which passes `--disable-blink-features=AutomationControlled`): the bundle does nothing. A browser that does not claim to be automated has nothing to hide, and a page world that was never patched cannot be caught tampering. This case scores `nativeTampering` green on the detector above — measured both extension-attached (a real Edge) and managed (headless Browser4 Chrome), because the
-    artifacts worth hiding are fixed natively: the AutomationControlled flag for `navigator.webdriver`, the launch-time `--user-agent` for the `HeadlessChrome` token, and `Emulation.setFocusEmulationEnabled` for focus/visibility.
-
-  Evidence and the reproducing probe live in `docs-dev/copilot/bot-stealth-probes/README.md`.
-- **The `HeadlessChrome` token is replaced at launch, in headless mode.** A CDP-driven headless Chrome advertises `HeadlessChrome/<version>`, which alone fails SannySoft `HEADCHR_UA`, Incolumitas `intoli.userAgent`, BrowserScan's "Robot" badge and deviceandbrowserinfo's `hasBotUserAgent`, and contradicts the `Sec-CH-UA*` client hints the same browser sends. Browser4 resolves the installed Chrome's major version and passes an explicit `--user-agent`:
-
-  | Display mode | `navigator.userAgent` |
-  |---|---|
-  | `--headless` (default) | `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36` |
-  | `--headed` | identical, and it is Chrome's own native value |
-  | `--supervised` | the same as whichever of the two the supervisor actually starts |
-
-  The platform prefix follows the host (`Macintosh; Intel Mac OS X 10_15_7` on macOS, `X11; Linux x86_64` elsewhere) and the version is Chrome's reduced form (`<major>.0.0.0`). A launch-time `--user-agent` is deliberate: it is the only mechanism that reaches every JavaScript scope — page, iframes, dedicated/shared/service workers.
-
-  The switch is added to **headless launches only**: a headed Chrome already reports the reduced form natively, and it is not free — with `--user-agent` on the command line Chrome empties `navigator.userAgentData.getHighEntropyValues(['fullVersionList'])` (the low-entropy `brands` list stays, measured on Chrome 155 even for a byte-identical string), which rebrowser-bot-detector rates "Cannot detect Chrome version" (0.5). Headless accepts that as the cost of removing the one-line `HeadlessChrome`
-  verdict.
-
-  Tune it with `browser.launch.user.agent` (an explicit string; a `Headless` token in it is repaired, not trusted) or disable it with `browser.launch.user.agent.stealth=false`; when the Chrome major version cannot be determined the driver logs a warning and keeps Chrome's default user agent — expect `HeadlessChrome` in that case.
-- **Master switch: `browser.stealth.enabled` (default `true`).** Setting it to `false` turns off **every** Browser4 stealth injection in one place: the page-world `js/stealth.js` payload is no longer registered on new documents, and the headless `HeadlessChrome` user-agent replacement is skipped (the browser keeps its native UA). Human-like input behaviour is **not** affected — trusted CDP clicks, segmented mouse movement, typing jitter, and the Browser4 isolated-world runtime all keep working.
-  This is intended for sessions driven through a fingerprint browser (`attach --cdp` to an anti-detect browser, …): let the fingerprint browser own the fingerprint instead of stacking Browser4's evasions on top. Set it in `application.properties` (server-wide) or pass `-Dbrowser.stealth.enabled=false` when starting the backend. **The `ego-lite` channel skips Browser4's stealth layer automatically** (see the managed-channel section below) — no configuration is needed for that case.
-- `navigator.deviceMemory` and `navigator.maxTouchPoints` are **Chrome's own readings of the host**, not Browser4 overrides. `deviceMemory` is the host RAM rounded down to a power of two (recent Chrome no longer clamps it at 8, so 32 GB legitimately reports `32`; SannySoft's `CHR_MEMORY` predates that). `maxTouchPoints` follows the touch digitizer — non-zero while `'ontouchstart' in window` is false and `(pointer: fine)` matches is a touch-capable desktop (`(any-pointer: coarse)` is true).
-  Compare with a plain `chrome --headless` reading before filing either as a driver bug.
-- A driven tab reports itself **visible and focused** by default. A tab created over CDP is never the window's selected tab, so it reports `document.hasFocus() == false`, and an unselected one also `document.visibilityState == "hidden"` / `document.hidden == true` — what a bot detector reads as a headless browser (ipfighter's `windowFocus` rule checks `document.hasFocus()`), unlike a plainly launched headless Chrome. Measured on Chrome 153.0.8010.53: one driven tab reads
-  `visible / false / false`, two driven tabs give `hidden / true / false` for the unselected one. Each tab therefore gets one `Emulation.setFocusEmulationEnabled {enabled: true}` (Playwright's mechanism), reporting a foreground document **without activating it** — `Target.activateTarget`/`Page.bringToFront` would steal focus from concurrent sessions. `browser.focus.emulation=false` keeps the real window state instead, preserving background-tab throttling and lazy-loading exactly at the cost of
-  the readings above.
-- `console` reads messages from the DevTools protocol, so it does **not** patch the page: `console.log` stays native and no driver-owned global appears on `window`. Capture starts with the first `console` call of a session, so earlier messages are not listed — the boundary the page-side buffer had. The CDP console domain belongs to the same family of side effect that made the base library stop sending `Runtime.enable` by default, so it was measured: on Chrome 153.0.8010.52 the getter,
-  inherited-getter and prototype-Proxy probes on a logged object stay silent with the domain off and on, while the page-side patch fails the same page's `String(console.log)` check. `browser.console.capture=false` opts out of the protocol entirely and takes that page-visible patch instead.
-- Where the transport cannot enable the domain (an extension relay), the driver falls back to the page-side buffer once per driver — it does replace `console.*` while active, and the warning names the underlying error, so it is neither retried nor reported twice. A relay that accepts the command but never delivers events cannot be told from a page that logs nothing: `console` prints an empty list with no error, so treat that as "capture unavailable", not "the page is quiet".
-- Pointer coordinates are humanised like the interaction delays: the move before a click lands within ±2 px of the element's center (clamped to the box), so repeated clicks do not hit the identical pixel. Explicit coordinates passed to `mousemove` are **not** jittered — that command means "put the pointer exactly here". A trusted click presses at that hovered point rather than the center (Chrome would otherwise move the pointer back and repeat the same pixel), and the hit test is repeated there,
-  so the click still never lands on an overlay covering the element's edge.
-- **`mousemove` coordinates are main-frame viewport CSS pixels** (the content area, not the desktop screen) — the same space as `getBoundingClientRect()`, `get box` and CDP `Input.dispatchMouseEvent`. They do not move the OS cursor. A coordinate outside the viewport means "leave the page" (the page sees `mouseleave`), not "move outside the browser window"; `--allow-outside` only silences the hint for that case. Boxes from `snapshot`/`htmlsnapshot` are document-absolute instead, so they go stale
-  as soon as the page scrolls or re-lays-out: pass them with `mousemove --space document` (the engine converts at dispatch time) or use `snapshot --viewport-boxes`. `--steps`/`--duration` replace the driver's human-like path with an explicit step count and total duration.
-- Clicks are dispatched as **trusted** input (`Input.dispatchMouseEvent` — `event.isTrusted` true, real coordinates) instead of synthetic DOM events. A one-shot check first proves trusted input reaches the page on this platform/session; when the element cannot be clicked at its own coordinates (occluded, `pointer-events: none`, inside a frame) the driver falls back to DOM dispatch, so the click lands on the requested element, never on whatever is on top.
-- Sites with strong bot protection may still block automated sessions. When the goal is "act as the logged-in user", prefer the attach paths (axis 3) over launching another browser, and consider raising `--interact-level` (§4).
-- GUI mode is also the diagnosis mode: on shutdown the accompanied pool closer can keep the browser open and point at `chrome://version/` and `chrome://history/` so a human can inspect what happened.
-- **No evidence:** there is currently no mode-specific implementation for video/screencast, clipboard, or download behaviour, so do not promise differences between headless and headed for those.
+- After `open --headed`, the CLI checks whether a visible window exists for **this session**; it warns only when the result is *hidden* (launched headless anyway or minimized) — then `close` and retry once. The check runs only for a freshly created session and returns `VISIBLE` (not launched headless **and** `Browser.getWindowForTarget` shows a non-minimized window), `HIDDEN`, or `UNKNOWN` (driver not created yet, missing PID marker, unreadable state) — "could not check" is neither success nor warning. It is session-scoped on every platform (this session's `launcher.pid`, its command line, its CDP driver); scripts get the same JSON from `browser_window_state` (`{visibility, verified, source, reason, observation{…}}`).
+- Browser4 passes plain `--headless` (never `--headless=new`), forces `--disable-blink-features=AutomationControlled`, and leaves UA rotation off (rotation itself is detectable).
+- **Stealth payload is conditional on `navigator.webdriver`:** the `js/stealth.js` bundle runs only when `navigator.webdriver === true` (CDP-driven browsers: `attach --cdp`, Puppeteer/Playwright) to hide automation flags; for `false` (extension-attached real browsers, every Browser4 launch) it does nothing. Evidence: `docs-dev/copilot/bot-stealth-probes/README.md`.
+- **`HeadlessChrome` UA token is replaced at launch, headless only:** an explicit `--user-agent` sets Chrome's reduced native form (`<major>.0.0.0`) for the host platform, reaching every JS scope; headed already reports it natively and is untouched. Tune with `browser.launch.user.agent`, disable with `browser.launch.user.agent.stealth=false`; an unresolvable Chrome major warns and keeps the native UA (expect `HeadlessChrome`).
+- **Master switch `browser.stealth.enabled` (default `true`):** `false` turns off every Browser4 stealth injection (page-world `js/stealth.js` and the headless UA replacement) while human-like input and the isolated-world runtime keep working — use it for a fingerprint browser. Set in `application.properties` or `-Dbrowser.stealth.enabled=false`. **ego-lite and CloakBrowser skip the stealth layer automatically.**
+- `navigator.deviceMemory` / `maxTouchPoints` are Chrome's own host readings, not overrides — compare with plain `chrome --headless` before filing a bug. A driven tab reports **visible and focused** via `Emulation.setFocusEmulationEnabled` without being activated; `browser.focus.emulation=false` keeps the real window state (background throttling preserved, at the cost of `hidden` / `hasFocus()==false` readings).
+- `console` reads via the protocol (no page patch) from the first `console` call of a session; an extension relay that cannot enable the domain falls back once to a page-side buffer, and a relay that drops events prints an empty list ("capture unavailable"). `browser.console.capture=false` opts into the page-side patch.
+- Pointer movement is humanised: the pre-click move lands within ±2 px of the element center (clamped to the box); explicit `mousemove` coordinates are not jittered. Clicks are **trusted** (`Input.dispatchMouseEvent`, real coordinates) with a DOM-dispatch fallback for occluded / `pointer-events:none` / in-frame targets. `mousemove` coordinates are **main-frame viewport CSS pixels** (same as `getBoundingClientRect()`/`get box`), outside-viewport = "leave the page"; `snapshot`/`htmlsnapshot` boxes are document-absolute — pass with `mousemove --space document` or use `snapshot --viewport-boxes`. `--steps`/`--duration` replace the human-like path.
+- Strong bot protection may still block: prefer attach paths (axis 3), raise `--interact-level` (§4), or report it. GUI mode is also diagnosis mode (the pool closer can keep the browser open at `chrome://version/` / `chrome://history/`). No mode-specific video/clipboard/download behaviour exists.
 
 ## 3. Axis 3 — Browser Source
 
 | | Backend-launched (`open`) | `attach --cdp` | `attach --extension` |
 |---|---|---|---|
-| Browser | Chrome by default, or ego lite / Brave / CloakBrowser via `open --channel` — launched by Browser4 | any already-running CDP endpoint: Chrome/Edge/Electron/cloud | already-running Chrome/Edge **with the Browser4 extension installed** |
-| Setup | none | remote debugging enabled in either form — start the browser with `--remote-debugging-port=N` (plus a non-default `--user-data-dir`), or flip `chrome://inspect/#remote-debugging` → *"Allow remote debugging for this browser instance"* | install the extension; optionally set `BROWSER4_EXTENSION_TOKEN` to skip the approval dialog |
+| Browser | Chrome by default, or ego lite / Brave / CloakBrowser via `open --channel` — launched by Browser4 | any already-running CDP endpoint: Chrome/Edge/Electron/cloud | running Chrome/Edge **with the Browser4 extension installed** |
+| Setup | none | `--remote-debugging-port=N` + non-default `--user-data-dir`, or `chrome://inspect/#remote-debugging` → "Allow remote debugging for this browser instance" | install the extension; optionally `BROWSER4_EXTENSION_TOKEN` skips the approval dialog |
 | Login state | whatever the Browser4 profile holds (or `state save`/`state load`) | the real profile you are using | the real profile you are using |
-| Connection check | — | candidates from `DevToolsActivePort` + process listeners are probed, and the first endpoint that can host a page wins: an HTTP endpoint with `/json` page targets, or a browser-level WebSocket that answers `Target.getTargets`; loud errors otherwise | session stays pending until the extension connects; pending connections expire after ~2 min |
-| `close` behaviour | **terminates the browser process** | disconnects; **the browser keeps running**, but the tab Browser4 was driving is closed | disconnects the relay; the browser keeps running, but the tabs Browser4 drove are removed (`chrome.tabs.remove`) |
-| If the connection drops | a new session can be created | **never silently replaced** — the command errors and asks you to re-attach | same, and a stale extension session is auto-reconnected once |
+| Connection check | — | candidates from `DevToolsActivePort` + process listeners are probed; the first endpoint that can host a page wins (HTTP `/json` page targets, or a browser-level WebSocket answering `Target.getTargets`); loud errors otherwise | session stays pending until the extension connects; pending connections expire after ~2 min |
+| `close` behaviour | **terminates the browser process** | disconnects; the browser keeps running, but the driven tab is closed | disconnects the relay; the browser keeps running, driven tabs removed (`chrome.tabs.remove`) |
+| Connection drops | a new session can be created | **never silently replaced** — the command errors and asks you to re-attach | same, and a stale extension session is auto-reconnected once |
 | Concurrency | one browser per session | several sessions may attach to the same browser | **one relay connection per browser** — a new attach tears down the previous one |
 | Works in CI | yes | only with an explicitly started browser/endpoint | no (needs an interactive Chrome with the extension) |
-| Best for | production batches, clean environments, CI | debugging live issues, cloud browsers, Electron, SSH-tunnelled remote Chrome | "just use my own browser" with zero flags/ports |
+| Best for | production batches, clean environments, CI | live debugging, cloud browsers, Electron, SSH-tunnelled remote Chrome | "just use my own browser" with zero flags/ports |
 
-**Managed browser channel (`open --channel`)**
+**Managed browser channel (`open --channel`)** — `chrome` (default), `brave`, `ego-lite`, `cloakbrowser`. `ego-lite` resolves from `ego.path` or the standard install locations (`Program Files` / `Program Files (x86)` / `LOCALAPPDATA` under `Citro Labs\ego lite\Application\ego.exe`); `cloakbrowser` is user-installed (`cloakbrowser.path`, `CLOAKBROWSER_BINARY_PATH`, or newest `~/.cloakbrowser/chromium-*`), and a missing binary fails the launch instead of silently running Chrome. Everything after the binary choice (CDP transport, profile modes, `close` reaping) is standard managed-launch machinery. The channel is fixed at creation (reconnect ignores it; use `close` or `open --fresh`). Any other channel name (`msedge`, …) is attach-only — `open` rejects it with a hint to `attach --cdp`.
 
-`open --channel chrome|brave|ego-lite|cloakbrowser` picks which browser the backend launches and manages for the session. `chrome` is the default and needs no flag. `ego-lite` launches an installed [ego lite](https://www.citrolab.ai/) browser instead of Chrome: the binary is resolved from `ego.path` (configuration or `-Dego.path=...` on the backend) or the standard install locations (`Program Files` / `Program Files (x86)` / `LOCALAPPDATA` under `Citro Labs\ego lite\Application\ego.exe`), and everything after the
-binary choice — CDP transport, profile modes, `close` process reaping — is the standard managed-launch machinery. `cloakbrowser` launches a user-installed CloakBrowser (a stealth Chromium): its binary comes from `cloakbrowser.path`, `CLOAKBROWSER_BINARY_PATH`, or the newest `~/.cloakbrowser/chromium-*`; Browser4 never downloads it, and a missing binary fails the launch instead of silently running Chrome. Like the display mode, the channel is fixed when the session is created: reconnecting ignores it, use `close` or `open --fresh` to switch. Any other channel name (`msedge`, …) is attach-only — `open` rejects it with a hint to `attach --cdp`.
+> **ego lite and CloakBrowser own their anti-detection behaviour.** Browser4 injects no stealth layer into those sessions — no page-world `js/stealth.js` and no `--user-agent` rewrite, regardless of `browser.stealth.enabled`; human-like input still applies, automatically. Managed ego launches also write `webrtc.ip_handling_policy = disable_non_proxied_udp` into the profile's `Preferences` (the `--force-webrtc-ip-handling-policy` switch is ignored by Chromium 156; an existing value wins). Attaching instead? Set the same key in the running profile's `Default/Preferences` while ego is closed, then restart.
 
-> **ego lite and CloakBrowser own their anti-detection behaviour.** Browser4 therefore never injects its stealth layer into those sessions: no page-world `js/stealth.js` payload and no `--user-agent` rewrite, regardless of `browser.stealth.enabled`. Human-like input (trusted clicks, segmented mouse moves, typing jitter) is still used. This is automatic — there is nothing to configure.
->
-> Managed ego launches additionally write `webrtc.ip_handling_policy = disable_non_proxied_udp` into the profile's `Preferences`, so WebRTC candidates never expose the host's real IP (srflx UDP is forced through the proxy, or dropped without one) — the same policy privacy extensions apply, WebRTC itself stays available. The `--force-webrtc-ip-handling-policy` switch is **ignored by Chromium 156**, only the preference works; an existing value in the profile always wins. **Attaching instead?** A
-> running browser cannot be reconfigured, so set the same key once in the profile's `Default/Preferences` while ego is closed (or in ego's own WebRTC setting), then restart.
+**`attach --cdp` endpoint resolution** — `--cdp` takes a channel name (`chrome`, `msedge`, `ego-lite`, …), an HTTP endpoint, a WebSocket URL, a bare port, or `host:port`. A channel resolves in tiers (the browser's `DevToolsActivePort`/debug port first, then its other listeners, the channel default and a 9222–9333 scan), so a `--remote-debugging-port=0` browser is found on every platform while `chrome://inspect/#remote-debugging` stays attachable over its browser-level socket. The endpoint is verified (page targets + browser family) before anything binds. Attaching binds an existing page tab or a new `about:blank`; `close` closes that tab and leaves the browser running. See [attach.md](attach.md#endpoint-resolution-channel-name), [close semantics](attach.md#close-vs-disconnect).
 
-**`attach --cdp` endpoint resolution**
+**`attach --extension` constraints** — non-debuggable pages (`chrome://`, `edge://`, `devtools://`, extension pages) are filtered, and navigating to `chrome://` can drop the relay; every attach creates a new session/tab scope (use `-s <name>` to keep one across re-attach); `--extension` combines with neither `--cdp` nor `--endpoint`; `BROWSER4_EXTENSION_TOKEN` only auto-approves the connect page (not a security boundary); `--extension <channel>` opens the connect page only in that channel and fails on a wrong family ([attach.md](attach.md#verify-the-actual-browser-after-attach)).
 
-`--cdp` takes a channel name (`chrome`, `msedge`, `ego-lite`, …), an HTTP endpoint, a WebSocket URL, a bare port, or `host:port`; a channel resolves in tiers — the browser's own `DevToolsActivePort`/debug port first, then its other listeners, the channel default and a 9222–9333 scan — so a `--remote-debugging-port=0` browser (what Browser4 launches) is found on every platform, while Chrome's built-in `chrome://inspect/#remote-debugging` toggle is attachable over its browser-level socket. The
-endpoint is verified — page targets, and the browser family against the requested channel — **before** anything binds. Attaching binds a page tab: an existing one, else a new `about:blank`; `close` closes that tab and leaves the browser running ([attach.md](attach.md#endpoint-resolution-channel-name), [close semantics](attach.md#close-vs-disconnect)).
-
-**`attach --extension` constraints**
-
-- Non-debuggable pages (`chrome://`, `edge://`, `devtools://`, extension pages) are filtered out, and navigating to a `chrome://` page can drop the relay.
-- Every attach creates a **new session and a new tab scope**; use `-s <name>` to keep one across re-attach.
-- One transport per invocation: `--extension` combines with neither `--cdp` (a different transport) nor `--endpoint` (a server URL, not a CDP endpoint).
-- `BROWSER4_EXTENSION_TOKEN` only auto-approves the connect page — it is not a security boundary.
-- `--extension <channel>` opens the connect page **only in that channel's browser**; a wrong family fails the attach instead of driving the wrong browser: [attach.md](attach.md#verify-the-actual-browser-after-attach).
-
-**`SYSTEM_DEFAULT` profile mode is deprecated.** Pointing Browser4 at your everyday browser profile no longer works with Chrome ≥143. To act as the logged-in user, use one of the attach paths; to move authentication into a managed session, use `state save` / `state load`.
+**`SYSTEM_DEFAULT` profile mode is deprecated.** Pointing Browser4 at an everyday profile no longer works with Chrome ≥143: use an attach path to act as the logged-in user, or `state save` / `state load` to move authentication into a managed session.
 
 ## 4. Secondary Knobs
 
 | Knob | Values / default | Why it matters |
 |---|---|---|
-| `--profile-mode` | `DEFAULT` (shared) · `SEQUENTIAL` (rotating pool) · `TEMPORARY` (one-shot) · `SYSTEM_DEFAULT` (deprecated) · `PROTOTYPE` (advanced) | Isolation vs state retention vs proxy rotation. `DEFAULT`/`SYSTEM_DEFAULT`/`PROTOTYPE` use 1 context and no tab limit; `SEQUENTIAL`/`TEMPORARY` rotate a pool. |
-| `--interact-level` | `FASTEST` … `DEFAULT` … `BEST_DATA` | Selects an interaction profile and delay preset: higher = more human-like, more complete data, slower. The main "behave less like a bot" knob. |
-| `--max-browser-contexts` / `--max-open-tabs` | swarm: 2 contexts × 8 tabs | Each context is a browser instance — this is the throughput/memory dial. |
-| Browser contexts (server) | `browser.context.number=2`, `browser.max.open.tabs=8` | Global defaults for managed browsers. |
-| Navigation settle | `browser.navigation.settle.ms` (default `1000`; env `BROWSER4_NAVIGATION_SETTLE_MS`; `0` disables) | `goto`/`open`/`reload`/history moves return as soon as the page stops changing (two matching DOM samples); the budget only caps pages that keep mutating. Raise it for async dashboards — it is not a substitute for `wait "<css>"`. |
-| Proxy rotation | `proxy.rotation.url`, only for `SEQUENTIAL`/`TEMPORARY` | IP rotation requires giving up the shared `DEFAULT` profile. A single fixed proxy is `browser.launch.chrome.args=--proxy-server=…`; full guide: [ip-proxy.md](../../../docs/ip-proxy.md). |
-| Browser channel | managed = Chrome (default), Brave, ego lite or CloakBrowser via `open --channel`; attach = chrome*/msedge*/ego-lite | Managed ego lite needs the browser installed (or `ego.path` on the backend); CloakBrowser needs its own binary (`cloakbrowser.path` or `~/.cloakbrowser/chromium-*`); Edge/Canary/Electron/cloud → attach only. |
-| Platform | GUI-less envs force headless; sandboxed shells need writable `BROWSER4_RUNTIME_DIR` / `BROWSER4_CLI_STATE_DIR` | Determines whether headed is even possible and whether the backend can start. |
-| Lifecycle | `close` (one session) · `close all` · `swarm close` | `swarm close` also aborts pending tasks; forgetting it holds contexts and the worker pool. |
-| Observability | `list` (Connection column shows the **actual** browser, flagging channel mismatches; Display column shows the creation-time mode — Headed/Headless/Supervised/Attached) · `status` · `screenshot` | Always confirm the real browser after an attach — driving the wrong profile looks like "lost login state". |
-| Cold start | first `open` starts the runtime; first swarm jobs wait 30–60 s | Do not diagnose a cold start as a hang. |
-| Per-session concurrency | commands on one session are serialized | Parallelism comes from multiple sessions/contexts, not from issuing commands concurrently to one session. |
+| `--profile-mode` | `DEFAULT` (shared) · `SEQUENTIAL` (rotating pool) · `TEMPORARY` (one-shot) · `SYSTEM_DEFAULT` (deprecated) · `PROTOTYPE` (advanced) | Isolation vs state retention vs proxy rotation. `DEFAULT`/`SYSTEM_DEFAULT`/`PROTOTYPE` use 1 context and no tab limit; `SEQUENTIAL`/`TEMPORARY` rotate a pool |
+| `--interact-level` | `FASTEST` … `DEFAULT` … `BEST_DATA` | Interaction profile + delay preset: higher = more human-like, more complete data, slower. The main "behave less like a bot" knob |
+| `--max-browser-contexts` / `--max-open-tabs` | swarm: 2 contexts × 8 tabs | Each context is a browser instance — the throughput/memory dial |
+| Browser contexts (server) | `browser.context.number=2`, `browser.max.open.tabs=8` | Global defaults for managed browsers |
+| Navigation settle | `browser.navigation.settle.ms` (default `1000`; env `BROWSER4_NAVIGATION_SETTLE_MS`; `0` disables) | `goto`/`open`/`reload`/history return when the page stops changing; the budget caps only pages that keep mutating. Not a substitute for `wait "<css>"` |
+| Proxy rotation | `proxy.rotation.url`, only `SEQUENTIAL`/`TEMPORARY` | Rotation requires giving up the shared `DEFAULT` profile. Fixed proxy: `browser.launch.chrome.args=--proxy-server=…`; [ip-proxy.md](../../../docs/ip-proxy.md) |
+| Browser channel | managed = Chrome / Brave / ego lite / CloakBrowser; attach = chrome*/msedge*/ego-lite | ego lite and CloakBrowser need their binary installed; Edge/Canary/Electron/cloud → attach only |
+| Platform | GUI-less envs force headless; sandboxed shells need writable `BROWSER4_RUNTIME_DIR` / `BROWSER4_CLI_STATE_DIR` | Whether headed is possible and whether the backend can start |
+| Lifecycle | `close` · `close all` · `swarm close` | `swarm close` also aborts pending tasks; forgetting it holds contexts and the worker pool |
+| Observability | `list` (Connection shows the **actual** browser, flagging channel mismatches; Display shows creation-time mode) · `status` · `screenshot` | Confirm the real browser after attach — the wrong profile looks like "lost login state" |
+| Cold start / concurrency | first `open` starts the runtime; first swarm jobs wait 30–60 s; commands on one session are serialized | Do not diagnose a cold start as a hang; parallelism comes from multiple sessions/contexts |
 
 ## Decision Tree
 
@@ -211,24 +144,20 @@ Need to drive a browser
 │  browser, or Electron?
 │  ├─ No debugging-port setup wanted → attach --extension [channel]
 │  │    (avoid chrome:// pages; one session per browser; not for CI)
-│  └─ Want a controlled/remote endpoint → attach --cdp <url|host:port|channel>
-│       (a channel finds DevToolsActivePort on every platform; otherwise pass an
-│        explicit endpoint; `close` leaves the browser running)
+│  └─ Controlled/remote endpoint → attach --cdp <url|host:port|channel>
+│       (a channel finds DevToolsActivePort on every platform; close leaves it running)
 ├─ Bulk, non-interactive, throughput?
 │  └─ swarm create [--profile-mode TEMPORARY] [--max-browser-contexts N]
-│     → swarm query --sql @q.sql --seed-file urls.txt --refresh
-│     (browser4-swarm plugin required; always `swarm close` at the end)
+│     → swarm query --sql @q.sql --seed-file urls.txt --refresh   (plugin required; always swarm close)
 ├─ Parallel work, several tasks, or isolated state?
-│  └─ one `-s <name>` per task  (dedicated profile; login state survives reopens)
+│  └─ one `-s <name>` per task (dedicated profile; login survives reopens)
 └─ Otherwise → default session, `open --headless <url>`
-   ├─ Human must act (login/CAPTCHA/demo)? → `open --headed`
-   │    (display mode is fixed at creation: `close` or `--fresh` to change it)
+   ├─ Human must act (login/CAPTCHA/demo) → `open --headed` (mode fixed at creation: close/--fresh to change)
    ├─ Blocked as a bot (CAPTCHA / challenge / empty body)?
-   │    → `close` → `open --headed` with the same `-s`, retry ONCE, tell the user;
-   │      if headed fails too → attach (§3), raise `--interact-level`, or report it
-   ├─ Want a throwaway environment? → `--profile-mode TEMPORARY`
-   └─ Page withholds data from "robots"? → raise `--interact-level`
-        (FAST → GOOD_DATA/BEST_DATA), or switch to attach
+   │    → close → open --headed with the same `-s`, retry ONCE, tell the user;
+   │      if headed fails too → attach (§3), raise --interact-level, or report it
+   ├─ Throwaway environment → `--profile-mode TEMPORARY`
+   └─ Page withholds data from "robots" → raise `--interact-level` or switch to attach
 ```
 
 ## When to Use Each
@@ -241,24 +170,18 @@ Need to drive a browser
 | Human-in-the-loop (CAPTCHA, 2FA, demo) | default/named | **headed** | managed or attach |
 | Bulk extraction (hundreds–thousands of URLs) | SWARM | `HEADLESS` | managed (swarm's own contexts) |
 | Debugging a live issue / user's session | `-s debug` | n/a | `attach --cdp` |
-| Cloud browser / headless server / Electron | `-s cloud` | n/a | `attach --cdp <ws|url>` |
+| Cloud browser / headless server / Electron | `-s cloud` | n/a | `attach --cdp <ws\|url>` |
 | CI / Docker | default | headless (forced) | managed |
 | One-off clean scrape | default | headless | managed + `--profile-mode TEMPORARY` |
 
 ## Quick Patterns
 
 ```bash
-# Headless one-off in the default (singleton) session
-browser4-cli open --headless https://example.com
-# Parallel work: one named session per task, isolated profile and login state
-browser4-cli -s task-a open --headless https://example.com
-# A human must act (login/CAPTCHA/QR): headed, then reuse the profile afterwards
-browser4-cli -s task-a open --headed https://example.com
-# Reuse your own logged-in browser: no ports, no flags
-browser4-cli attach --extension
-# Controlled or remote endpoint; `close` leaves that browser running
-browser4-cli attach --cdp http://localhost:9222
-# Bulk throughput: swarm jobs, then always close the swarm
+browser4-cli open --headless https://example.com                   # one-off in the default (singleton) session
+browser4-cli -s task-a open --headless https://example.com         # parallel work, isolated profile
+browser4-cli -s task-a open --headed https://example.com           # human must act; profile reused afterwards
+browser4-cli attach --extension                                    # reuse your own logged-in browser
+browser4-cli attach --cdp http://localhost:9222                    # remote endpoint; `close` leaves it running
 browser4-cli swarm create --profile-mode TEMPORARY --max-browser-contexts 4
 browser4-cli swarm query --sql @q.sql --seed-file urls.txt --refresh
 browser4-cli swarm close
@@ -268,42 +191,14 @@ Display mode is fixed at session creation — `close` + `open`, or `open --fresh
 
 ## Limits Worth Verifying Before You Rely On Them
 
-Both behaviours below are documented but not covered by an assertion. Each has a runnable measurement script under `browser4-tests/tests-production/` (they print a verdict and never assert, so any measured outcome exits 0).
+Both behaviours are documented but unasserted; runnable scripts under `browser4-tests/tests-production/` print a verdict and always exit 0.
 
-**A. Named-session profile binding across a backend restart.** Named sessions get the profile directory `cx.<sessionUuid>`, and the CLI reuses a stored session id only while the backend still reports that session as active. The backend's name→UUID mapping is in memory, so after a restart a re-open by name may resolve to a *new* UUID and therefore a new (empty) profile directory.
+- **A. Named-session profile across a backend restart** — the backend's name→UUID map is in memory, so after a restart reopening by name may resolve to a new UUID and an empty profile: `pwsh browser4-tests/tests-production/verify-named-session-profile.ps1 -RestartBackend`. `STABLE` = same session id and marker cookie returned; `REBOUND` = identity lost — persist auth with `state save`/`state load`. The restart step is destructive: `browser4-cli stop` also sweeps every Browser4-launched browser.
+- **B. What `close` does to attached-session tabs** — start `chrome --remote-debugging-port=9222 https://example.com`, then `pwsh browser4-tests/tests-production/verify-attach-close-tabs.ps1 -Cdp 9222`; it reports `PROCESS SURVIVED`/`KILLED` and `TABS CLOSED`/`UNTOUCHED`. Extension sessions: compare `tab list` before/after `close` (the relay removes driven tabs via `chrome.tabs.remove`).
 
-```powershell
-# automated (the restart phase is destructive → opt-in)
-pwsh browser4-tests/tests-production/verify-named-session-profile.ps1 -RestartBackend
-```
+**Measured (2026-09-11, CLI 4.13.17 / bundle 4.13.14-SNAPSHOT — re-run after a bundle rebuild):** named session across a restart = **REBOUND** (id changed `b8c986c7…` → `8d99d197…`, persistent marker cookie gone); `close` on a CDP-attached session = **PROCESS SURVIVED + TABS CLOSED** (pre-existing tab stayed open). Confirms [attach.md](attach.md#close-vs-disconnect).
 
-Manual equivalent: `-s repro open` → `-s repro cookie set b4_repro_marker keepme --expires 7d` (persistent) → `-s repro cookie list` (present) → `browser4-cli stop` (stops the backend) → `-s repro open` (auto-starts a fresh backend) → `-s repro cookie list` (still there?). Compare the directories under `~/.browser4/context/groups/named/PULSAR_CHROME/` too: a **new** `cx.<uuid>` means a new, empty profile.
-
-- **STABLE** — same session id and the marker cookie came back: reopening by name really restores the same profile.
-- **REBOUND** — identity was not preserved (new session id) and/or the marker cookie was lost: login state is *not* guaranteed across a restart — persist auth with `state save`/`state load` instead. A lost cookie alone does not prove a new profile directory (a non-persistent context drops it too), so the script reports the session id, the cookie and the profile directories as separate signals; the on-disk layout has differed between versions, so the directory signal is best effort
-  (`context/groups/named/**` and `browser/chrome/**` are both searched for `cx.*`).
-
-> **Careful with the restart step:** `browser4-cli stop` also sweeps orphaned browser processes, so every browser Browser4 launched is closed with it.
-
-**B. What `close` does to the tabs of an attached session.**
-
-```powershell
-# 1. start a target browser with remote debugging enabled
-chrome --remote-debugging-port=9222 https://example.com
-# 2. measure (observes /json/version and /json/list directly, not through the CLI)
-pwsh browser4-tests/tests-production/verify-attach-close-tabs.ps1 -Cdp 9222
-```
-
-It reports `PROCESS SURVIVED`/`PROCESS KILLED` plus `TABS CLOSED` (listing the tabs that disappeared) or `TABS UNTOUCHED`. Extension-attached sessions can be checked by hand: `attach --extension`, note the tabs with `tab list`, `close`, compare — the relay removes the tabs it drove via `chrome.tabs.remove`.
-
-**Measured results (reference machine, 2026-09-11)** — CLI `4.13.17` against runtime bundle `4.13.14-SNAPSHOT`, with the CLI warning that the served backend was **older than the checked-out sources** (`4.13.18-SNAPSHOT`); re-run both scripts after a bundle rebuild before treating these as current.
-
-| Measurement | Observed |
-|---|---|
-| Named-session profile across a backend restart | **REBOUND** — the session id changed (`b8c986c7…` → `8d99d197…`) after `stop` + re-open by name, and the persistent marker cookie (`--expires 7d`) was gone (`cookie list` → `[]`, `document.cookie` empty). No `named`/`cx.*` profile directories existed on that build, so the directory signal could not be attributed. |
-| `close` on a CDP-attached session | **PROCESS SURVIVED + TABS CLOSED** — the browser kept answering `/json/version`; the tab the session had bound (a newly created `about:blank`) disappeared, while the pre-existing `https://example.com/` tab stayed open. Confirms the close semantics in [attach.md](attach.md#close-vs-disconnect). |
-
-**Other open points.** `PROTOTYPE` profile mode is documented as the base for `SEQUENTIAL`/`TEMPORARY`, while the in-repo generator for it currently creates a default profile — treat it as advanced/unverified. Mode-specific media behaviour (video, clipboard, downloads) is not implemented per mode, so no differences can be promised.
+**Other open points:** `PROTOTYPE` is documented as the base for `SEQUENTIAL`/`TEMPORARY`, but its in-repo generator creates a default profile — treat it as advanced/unverified. Mode-specific media behaviour (video, clipboard, downloads) is not implemented per mode.
 
 ## Reference Map
 
@@ -312,4 +207,4 @@ It reports `PROCESS SURVIVED`/`PROCESS KILLED` plus `TABS CLOSED` (listing the t
 - [decision-trees.md](decision-trees.md) — which extraction method to use
 - [storage-state.md](storage-state.md) — moving auth state into managed sessions
 - [load-options-guide.md](load-options-guide.md) — `-interactLevel` and friends
-- **[external-agent-browser-selection.md](external-agent-browser-selection.md)** — how an external MCP agent (Claude Desktop, GPT, any MCP client) picks `session.open` vs `session.attach`, every `capabilities` key, channel/display/profileMode matrix, bot-detection escalation, and ready-to-copy examples by task type
+- [external-agent-browser-selection.md](external-agent-browser-selection.md) — how an external MCP agent picks `session.open` vs `session.attach` (capabilities, channel/display/profileMode matrix, escalation, examples)

@@ -27,15 +27,7 @@ Use tab commands for multi-tab workflows — opening several pages in one sessio
 
 All tab commands scope to a session: they affect the session targeted via `-s <session>` (or the DEFAULT session when `-s` is omitted). Run `browser4-cli list` first to see all sessions and their IDs before multi-session tab work.
 
-Tab operations never leave the session. In the managed/headless backend `window new` behaves like
-`tab new`: it creates an **additional tab/target in the same browser instance** and auto-selects
-it (the CLI prints the same `Created tab with GUID: …` / `✓ Switched to tab <n>` lines for both),
-so the two commands are aliases today — different windows appear only when the backing browser
-gives each target its own OS window (headed mode).
-
-Page-opened popups (`window.open`, `target="_blank"`) are ordinary new targets: the CLI neither
-announces them nor switches to them (auto-select is implemented in the `tab new` / `window new`
-dispatch only), so list and select them explicitly after triggering one:
+`window new` behaves like `tab new` here — see [tabs.md](tabs.md#key-notes) for the alias and window semantics. Page-opened popups are not announced or switched to automatically; list and select them explicitly:
 
 ```bash
 browser4-cli click "#open-popup"     # page opens a popup target
@@ -44,12 +36,9 @@ browser4-cli tab select 1            # switch to it explicitly
 browser4-cli page info               # confirm which page the session is on now
 ```
 
-> **Note:** no document or test yet covers whether a `window.open` target is registered in
-> `tab list` in every mode — verify with `tab list` on your build instead of assuming it.
-
 ## How It Works
 
-Each tab command acts on the browser of the session it is given (`-s <session>`, otherwise the DEFAULT session), on the tab named by index or by `--guid`. Selecting a tab changes the active page context, so re-snapshot before touching elements in it. The behaviours behind that — GUID forms and prefixes, where Chrome inserts a new tab, the `--json` envelope, what happens to the last tab, and what an extension re-attach resets — are documented once in [tabs.md](tabs.md).
+Each tab command acts on the browser of the session it is given (`-s <session>`, otherwise the DEFAULT session), on the tab named by index or by `--guid`. Selecting a tab changes the active page context, so re-snapshot before touching elements in it. All behaviour behind the commands — GUID forms and prefixes, insert position, the `--json` envelope, the last-tab rule, popups, and extension re-attach quirks — is documented once in [tabs.md](tabs.md#key-notes).
 
 ## Patterns
 
@@ -71,8 +60,7 @@ browser4-cli tab close          # closes the active tab (bare form = current tab
 browser4-cli window new "https://example.com"   # new tab/target + auto-select (alias of tab new)
 ```
 
-In the managed/headless backend this is the same operation as `tab new`: one more tab/target in
-the session's browser, auto-selected. Expect a separate OS window only in headed mode.
+See [tabs.md](tabs.md#key-notes) for when a separate OS window actually appears.
 
 ### Cross-session tab operations
 

@@ -235,4 +235,33 @@ class AbstractPulsarSessionTest {
             AbstractPulsarSession.resolveLaunchProfileSource(contextDir = "  ", profilePath = "")
         )
     }
+
+    @Test
+    fun `launch config masks supervisor fallback for headless and gui sessions`() {
+        val serverConfig = ai.platon.pulsar.common.config.MutableConfig().apply {
+            set("browser.launch.supervisor.process", "/usr/bin/xvfb-run")
+            set("browser.launch.supervisor.process.args", "--auto-servernum")
+        }
+        val sessionConfig = VolatileConfig(serverConfig)
+        sessionConfig["browser.display.mode"] = "HEADLESS"
+
+        val view = SessionBrowserSettingsConfig(sessionConfig)
+
+        assertNull(view["browser.launch.supervisor.process"])
+        assertNull(view["browser.launch.supervisor.process.args"])
+        assertEquals("HEADLESS", view["browser.display.mode"])
+    }
+
+    @Test
+    fun `launch config keeps supervisor fallback for supervised sessions`() {
+        val serverConfig = ai.platon.pulsar.common.config.MutableConfig().apply {
+            set("browser.launch.supervisor.process", "/usr/bin/xvfb-run")
+        }
+        val sessionConfig = VolatileConfig(serverConfig)
+        sessionConfig["browser.display.mode"] = "SUPERVISED"
+
+        val view = SessionBrowserSettingsConfig(sessionConfig)
+
+        assertEquals("/usr/bin/xvfb-run", view["browser.launch.supervisor.process"])
+    }
 }

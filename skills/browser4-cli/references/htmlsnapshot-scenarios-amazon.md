@@ -37,7 +37,7 @@ The Amazon workflow is discovery-first by necessity: `summary` compresses the pa
 
 ## Flags
 
-The scenarios use `htmlsnapshot` flags and load options (e.g. `-i 1h` to avoid quota burns) — see [htmlsnapshot.md](htmlsnapshot.md) for the full flag reference.
+The scenarios use `htmlsnapshot` flags and load options (e.g. `-i 1h` to avoid quota burns) — see [htmlsnapshot.md](htmlsnapshot.md) for the core command reference and [htmlsnapshot-tools.md](htmlsnapshot-tools.md) for grep/export/inspect flags.
 
 ## Errors & Recovery
 
@@ -481,8 +481,5 @@ browser4-cli htmlsnapshot grep '[$][0-9]+\.[0-9]{2}'   # literal $ written [$] �
 
 ## See Also
 
-- [htmlsnapshot-scenarios.md](htmlsnapshot-scenarios.md) — full scenario index, patterns & tips
-- [htmlsnapshot-scenarios-extraction.md](htmlsnapshot-scenarios-extraction.md) — e-commerce, news, jobs, academic, real estate extraction
-- [htmlsnapshot-scenarios-audit.md](htmlsnapshot-scenarios-audit.md) — SEO, compliance, CI, pricing, incident response
-- [htmlsnapshot-scenarios-advanced.md](htmlsnapshot-scenarios-advanced.md) — summary, inspect, and agent form discovery
-- [htmlsnapshot.md](htmlsnapshot.md) — full command reference
+- [htmlsnapshot-scenarios.md](htmlsnapshot-scenarios.md) — scenario index: sibling scenario docs and cross-cutting tips
+- [htmlsnapshot.md](htmlsnapshot.md) · [htmlsnapshot-tools.md](htmlsnapshot-tools.md) — core commands and tool commands

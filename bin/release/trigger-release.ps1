@@ -534,13 +534,15 @@ if ($wingetCheck.Required -and -not $wingetCheck.Ok) {
 }
 
 # ═══════════════════════════════════════════════════════════════════
-# Skill-doc lint — release gate for M1-M8 methodology conformance.
+# Skill-doc lint — release gate for M1-M10 methodology conformance.
 # The linter lives at bin/skill-doc-lint.ps1 and checks every .md
 # under skills/: frontmatter, title/H1 match, SKILL.md name/ directory,
-# template section presence and order (per tier), line-count budgets,
-# relative-link resolution, callout emoji, and warning-text uniqueness
-# outside SKILL.md §5. Without this gate, non-conforming skill docs ship
-# and only surface later in `cargo test skills` or CI lint.
+# template section presence and order (per tier), line-count and
+# estimated-token budgets, relative-link and #anchor resolution, reference
+# discoverability from SKILL.md, callout emoji, warning-text uniqueness
+# outside SKILL.md §5, and duplicated prose wording (advisory). Without
+# this gate, non-conforming skill docs ship and only surface later in
+# `cargo test skills` or CI lint.
 #
 # Dry-run : warn and continue (preview mode stays friendly).
 # -Apply  : hard-fail — a non-conforming SKILL.md cannot ship.
@@ -551,7 +553,7 @@ $skillLintScript = Join-Path $repoRoot 'bin' 'skill-doc-lint.ps1'
 $skillDir = Join-Path $repoRoot 'skills'
 if ((Test-Path -LiteralPath $skillLintScript) -and (Test-Path -LiteralPath $skillDir)) {
     Write-Host ""
-    Write-Host "Running skill-doc-lint (-Strict, M1-M8 conformance)..."
+    Write-Host "Running skill-doc-lint (-Strict, M1-M10 conformance)..."
     $lintOutput = & $skillLintScript -Strict -Path $skillDir 2>&1
     $lintExit = $LASTEXITCODE
 

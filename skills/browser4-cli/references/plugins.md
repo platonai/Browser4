@@ -58,7 +58,7 @@ command fails listing every candidate — pass one explicit file name instead.
   scans every JAR in `plugins/` for `META-INF/browser4-plugin.json` plus its
   Spring auto-configuration. Adding or removing a JAR therefore needs a
   restart; the CLI detects the changed `plugins/` directory and warm-restarts a
-  backend it started itself (see [development-mode.md](development-mode.md) and
+  backend it started itself (see [development-mode.md](../../../docs/development-mode.md) and
   `docs/cli-install-upgrade.md`).
 - **What a dev bundle ships.** `build-runtime-bundle.ps1` bundles the
   first-party plugins this checkout builds — `browser4-swarm`,

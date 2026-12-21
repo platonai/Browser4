@@ -22,7 +22,7 @@ handles that in `ai.platon.pulsar.browser.compat.patch.lightpanda`.
 ```bash
 # Managed backend
 BROWSER4_SERVER_OPTS="-Dbrowser.channel=lightpanda" ...
-# Or attach to a running lightpanda server (attach-only; open --channel is Chromium-only)
+# Or attach to a running lightpanda server (managed launch: open --channel lightpanda)
 browser4-cli attach --cdp 'ws://127.0.0.1:9411/' --cdp-format browser --create-tab
 browser4-cli goto "https://example.com"
 browser4-cli eval "() => document.title"

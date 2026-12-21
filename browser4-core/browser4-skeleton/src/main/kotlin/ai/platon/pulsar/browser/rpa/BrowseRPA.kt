@@ -1,5 +1,6 @@
 package ai.platon.pulsar.browser.rpa
 
+import ai.platon.browser4.common.B4Diagnosis
 import ai.platon.pulsar.api.AbstractWebDriver
 import ai.platon.pulsar.api.model.NavigateEntry
 import ai.platon.pulsar.common.AppContext
@@ -44,6 +45,9 @@ open class DefaultBrowseRPA: BrowseRPA {
     }
 
     override suspend fun waitForPreviousPage(page: WebPage, driver: WebDriver) {
+        if (B4Diagnosis.skipRpaWait()) {
+            return
+        }
         var tick = 0
         var checkState = checkPreviousPage(driver)
         while (tick++ <= 180 && checkState.code == PREV_PAGE_WILL_READY) {

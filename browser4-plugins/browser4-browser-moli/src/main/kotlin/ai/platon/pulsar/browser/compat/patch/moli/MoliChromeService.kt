@@ -5,6 +5,7 @@ import ai.platon.pulsar.api.model.ChromeVersion
 import ai.platon.pulsar.api.model.DevToolsConfig
 import ai.platon.pulsar.chrome.ChromeDevToolsService
 import ai.platon.pulsar.chrome.ChromeService
+import ai.platon.pulsar.chrome.Transport
 import ai.platon.pulsar.chrome.util.ChromeServiceException
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -46,6 +47,20 @@ internal class MoliChromeService(
 
         /** How long to wait for moli to acknowledge `Target.closeTarget`. */
         const val CLOSE_TARGET_TIMEOUT_MILLIS = 5_000L
+
+        /**
+         * How many times to try opening a CDP transport to moli.
+         *
+         * moli serves many concurrent browser/page frontends, but under a burst of
+         * parallel tab creations `KtorTransport.connect` can occasionally hit its
+         * 10s connect timeout even though the server is healthy (the same socket
+         * connects immediately on the next attempt). A transient failure here must
+         * not be reported as a browser launch failure, because the driver pool then
+         * relaunches a second `moli serve` for the same `--profile-dir`, which moli
+         * rejects with a profile lock error.
+         */
+        const val TRANSPORT_CONNECT_ATTEMPTS = 3
+        const val TRANSPORT_CONNECT_BACKOFF_MILLIS = 250L
     }
 
     private val logger = LoggerFactory.getLogger(MoliChromeService::class.java)
@@ -150,10 +165,8 @@ internal class MoliChromeService(
         val pageUrl = tab.webSocketDebuggerUrl
             ?: throw ChromeServiceException("moli reports no web socket url for tab '${tab.id}'")
 
-        val browserTransport = MoliProtocolBridge.newTransport()
-        browserTransport.connect(URI.create(browserUrl))
-        val pageTransport = MoliProtocolBridge.newTransport()
-        pageTransport.connect(URI.create(pageUrl))
+        val browserTransport = connectTransport(browserUrl, "browser")
+        val pageTransport = connectTransport(pageUrl, "page")
 
         logger.info("Creating moli CDP session with event repair | tab: {} | page: {}", tab.id, pageUrl)
         return MoliProtocolBridge.newChromeDevTools(
@@ -163,6 +176,41 @@ internal class MoliChromeService(
             // MoliCdpCommandPatch).
             PayloadAdaptingTransport(pageTransport, MoliCdpEventPatch::patch, MoliCdpCommandPatch::patch),
             config,
+        )
+    }
+
+    /**
+     * Open a CDP transport to [url], retrying the transient connect timeout described in
+     * [TRANSPORT_CONNECT_ATTEMPTS]. Each attempt uses a fresh transport; a partially
+     * initialized one is closed before retrying.
+     */
+    private fun connectTransport(url: String, kind: String): Transport {
+        var lastError: Throwable? = null
+        for (attempt in 1..TRANSPORT_CONNECT_ATTEMPTS) {
+            val transport = MoliProtocolBridge.newTransport()
+            try {
+                transport.connect(URI.create(url))
+                return transport
+            } catch (e: Exception) {
+                runCatching { transport.close() }
+                lastError = e
+                if (attempt < TRANSPORT_CONNECT_ATTEMPTS) {
+                    logger.warn(
+                        "moli {} CDP transport connect attempt {}/{} failed, retrying | {}",
+                        kind, attempt, TRANSPORT_CONNECT_ATTEMPTS, e.message
+                    )
+                    Thread.sleep(TRANSPORT_CONNECT_BACKOFF_MILLIS * attempt)
+                } else {
+                    logger.error(
+                        "moli {} CDP transport connect failed after {} attempts | {}",
+                        kind, TRANSPORT_CONNECT_ATTEMPTS, e.message
+                    )
+                }
+            }
+        }
+        throw ChromeServiceException(
+            "Failed to connect moli $kind CDP transport after $TRANSPORT_CONNECT_ATTEMPTS attempts | $url",
+            requireNotNull(lastError)
         )
     }
 }

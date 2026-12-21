@@ -15,6 +15,7 @@
  */
 package ai.platon.pulsar.protocol.browser.emulator.impl
 
+import ai.platon.pulsar.api.AbstractWebDriver
 import ai.platon.pulsar.api.Browser
 import ai.platon.pulsar.api.BrowserManager
 import ai.platon.pulsar.api.model.IllegalWebDriverStateException
@@ -38,6 +39,7 @@ import ai.platon.pulsar.skeleton.workflow.protocol.browser.AbstractBrowserFetche
 import ai.platon.pulsar.skeleton.workflow.protocol.browser.BrowserEmulator
 import ai.platon.pulsar.skeleton.workflow.protocol.browser.IncognitoBrowserFetcher
 import org.slf4j.LoggerFactory
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -128,6 +130,12 @@ open class PrivacyManagedBrowserFetcher constructor(
     private val driverLeases = DriverLeaseRegistry()
 
     /**
+     * Active fetch tasks, so [cancel] / [cancelAll] can actually transition task and driver state.
+     * */
+    private val runningTasks = ConcurrentHashMap<Int, FetchTask>()
+    private val taskDrivers = ConcurrentHashMap<Int, WebDriver>()
+
+    /**
      * Fetch page content
      * */
     @Throws(Exception::class)
@@ -158,50 +166,76 @@ open class PrivacyManagedBrowserFetcher constructor(
      */
     @Throws(Exception::class)
     suspend fun fetchDeferred(task: FetchTask): Response {
-        // Attempt to get a specified web driver for the page
-        val driver = getWebDriver(task.page)
-        if (driver != null) {
-            // A driver that did not come from the pool is used by whoever asks
-            // for it, so two concurrent fetches can end up driving the same tab:
-            // the second navigation advances the tab while the first is still
-            // capturing, and the capture then reads a document another fetch
-            // produced (the snapshot-origin guard refuses it, and before the
-            // guard existed the page was recorded under the wrong URL).
-            // Drive it under a per-driver lease so a tab only ever has one
-            // fetch's navigation in flight.
-            if (driverLeases.tryAcquire(driver.id, DRIVER_LEASE_TIMEOUT_MILLIS)) {
-                try {
-                    return webdriverFetcher.fetchDeferred(task, driver).response
-                } finally {
-                    driverLeases.release(driver.id)
+        runningTasks[task.id] = task
+        try {
+            // Attempt to get a specified web driver for the page
+            val driver = getWebDriver(task.page)
+            if (driver != null) {
+                // A driver that did not come from the pool is used by whoever asks
+                // for it, so two concurrent fetches can end up driving the same tab:
+                // the second navigation advances the tab while the first is still
+                // capturing, and the capture then reads a document another fetch
+                // produced (the snapshot-origin guard refuses it, and before the
+                // guard existed the page was recorded under the wrong URL).
+                // Drive it under a per-driver lease so a tab only ever has one
+                // fetch's navigation in flight.
+                if (driverLeases.tryAcquire(driver.id, DRIVER_LEASE_TIMEOUT_MILLIS)) {
+                    try {
+                        taskDrivers[task.id] = driver
+                        return webdriverFetcher.fetchDeferred(task, driver).response
+                    } finally {
+                        taskDrivers.remove(task.id)
+                        driverLeases.release(driver.id)
+                    }
                 }
+
+                // The driver stayed busy for longer than a whole fetch should take.
+                // Waiting any longer would stall the caller, and driving the tab
+                // concurrently is what corrupts the capture, so lease an independent
+                // tab from the pool instead.
+                logger.warn(
+                    "{}. The specified web driver #{} is busy with another fetch for more than {}ms, " +
+                            "leasing an independent driver instead of sharing the tab | {}",
+                    task.page.id, driver.id, DRIVER_LEASE_TIMEOUT_MILLIS, task.url
+                )
             }
 
-            // The driver stayed busy for longer than a whole fetch should take.
-            // Waiting any longer would stall the caller, and driving the tab
-            // concurrently is what corrupts the capture, so lease an independent
-            // tab from the pool instead.
-            logger.warn(
-                "{}. The specified web driver #{} is busy with another fetch for more than {}ms, " +
-                        "leasing an independent driver instead of sharing the tab | {}",
-                task.page.id, driver.id, DRIVER_LEASE_TIMEOUT_MILLIS, task.url
-            )
+            // If no driver is specified, execute the task within a privacy context
+            // The PrivacyManager will provide a driver for the task
+            return privacyManager.run(task) { _, driver2 ->
+                taskDrivers[task.id] = driver2
+                try {
+                    webdriverFetcher.fetchDeferred(task, driver2)
+                } finally {
+                    taskDrivers.remove(task.id)
+                }
+            }.response
+        } finally {
+            runningTasks.remove(task.id)
+            taskDrivers.remove(task.id)
         }
-
-        // If no driver is specified, execute the task within a privacy context
-        // The PrivacyManager will provide a driver for the task
-        return privacyManager.run(task) { _, driver2 ->
-            webdriverFetcher.fetchDeferred(task, driver2)
-        }.response
     }
 
     override fun reset() {
+        privacyManager.reset("reset")
     }
 
     override fun cancel(page: WebPage) {
+        runningTasks.values
+            .filter { it.page.id == page.id || it.page.url == page.url }
+            .forEach { cancelTask(it) }
     }
 
     override fun cancelAll() {
+        runningTasks.values.toList().forEach { cancelTask(it) }
+    }
+
+    private fun cancelTask(task: FetchTask) {
+        val driver = taskDrivers.remove(task.id)
+        if (driver is AbstractWebDriver) {
+            driver.cancel()
+        }
+        browserEmulator.cancelNow(task)
     }
 
     override fun close() {

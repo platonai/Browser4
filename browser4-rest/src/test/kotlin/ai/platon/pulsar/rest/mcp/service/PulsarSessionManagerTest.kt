@@ -86,6 +86,52 @@ class PulsarSessionManagerTest {
     }
 
     @Test
+    fun serverDefaultProfileModeAppliesWhenCapabilityIsOmitted() {
+        val serverConfig = ai.platon.pulsar.common.config.MutableConfig().apply {
+            set("browser.profile.mode", "TEMPORARY")
+        }
+        Mockito.`when`(agenticContext.configuration).thenReturn(serverConfig)
+
+        val session = sessionManager.getOrCreateSession(mapOf("sessionId" to "team-server-default"))
+
+        assertEquals("TEMPORARY", session.capabilities?.get("profileMode"))
+    }
+
+    @Test
+    fun explicitProfileModeCapabilityOverridesServerDefault() {
+        val serverConfig = ai.platon.pulsar.common.config.MutableConfig().apply {
+            set("browser.profile.mode", "TEMPORARY")
+        }
+        Mockito.`when`(agenticContext.configuration).thenReturn(serverConfig)
+
+        val session = sessionManager.getOrCreateSession(
+            mapOf("sessionId" to "team-server-override", "profileMode" to "SEQUENTIAL")
+        )
+
+        assertEquals("SEQUENTIAL", session.capabilities?.get("profileMode"))
+    }
+
+    @Test
+    fun namedSessionWithProfilePathDoesNotGenerateContextDir() {
+        val session = sessionManager.getOrCreateSession(
+            mapOf("sessionId" to "team-profile-path", "profilePath" to "C:/tmp/browser-profile")
+        )
+
+        assertNull(session.capabilities?.get("contextDir"))
+        assertEquals("C:/tmp/browser-profile", session.capabilities?.get("profilePath"))
+    }
+
+    @Test
+    fun maxBrowsersCapabilityIsMirroredToMaxBrowserContexts() {
+        val capabilities = mutableMapOf<String, String?>("maxBrowsers" to " 4 ")
+
+        PulsarSessionManager.canonicalizeMaxBrowserContexts(capabilities)
+
+        assertEquals("4", capabilities["maxBrowserContexts"])
+        assertEquals("4", capabilities["maxBrowsers"])
+    }
+
+    @Test
     fun getOrCreateSessionUsesSequentialProfileModeForNamedSessionsByDefault() {
         val session = sessionManager.getOrCreateSession(
             mapOf(

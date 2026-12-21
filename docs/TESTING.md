@@ -207,7 +207,7 @@ M6 行数规则，Pester 的 25 个文件在每一次里都全绿。
 | Workflow | 检查 | 触发路径 | 预算 |
 | --- | --- | --- | --- |
 | `ps1-tests.yml` | `./bin/test.ps1 ps -SkipDocs`（Pester） | `**/*.ps1` 等 | ~3 min |
-| `skill-docs.yml` | `./bin/skill-doc-lint.ps1`（M1-M8） | `skills/**/*.md`、linter 及其边界测试 | ~15 s |
+| `skill-docs.yml` | `./bin/skill-doc-lint.ps1`（M1-M10） | `skills/**/*.md`、linter 及其边界测试 | ~15 s |
 
 `-SkipDocs` 是关键：CI 的 PowerShell job 在原理上就不可能因为一份文档而红。
 
@@ -232,7 +232,8 @@ pwsh bin/skill-doc-lint.ps1 -Strict   # advisory 也当失败（发版 / 还债�
 * `pr.yml` / `ci.yml` 仍各自显式跑 `./bin/skill-doc-lint.ps1`；`skill-docs.yml` 是它在 push 分支上的
   独立看门人（含 nightly cron），不改变既有判定。
 * 挂载与 `-SkipDocs` 的回归保护在 `bin/tests/test.ps1.tests.ps1`；M6 边界在
-  `bin/tests/skill-doc-lint.tests.ps1`（500 / 501 / 700 / 701、`-Strict`、catalog 无上限）。
+  `bin/tests/skill-doc-lint.tests.ps1`（500 / 501 / 700 / 701、`-Strict`、catalog 无行数上限、
+  token 预算、短 catalog 的 Quick Index 例外、M7 锚点与直链告警、M10 重复措辞告警）。
 * `ps` 只认 `-Quiet`（转发给每个测试脚本，Pester 分支转成 `-Show None`）与 `-SkipDocs`；
   **其余参数一律报错**（仅当 `ps` 是唯一目标时；`ps fast -pl x` 这类组合仍按原样透传）。
   此前未识别的参数会被静静转发、再被测试脚本丢弃，所以 `ps --list` 不是列文件而是把整套测试跑了一遍

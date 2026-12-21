@@ -15,6 +15,7 @@
  */
 package ai.platon.pulsar.protocol.browser.emulator.impl
 
+import ai.platon.browser4.common.B4Diagnosis
 import ai.platon.pulsar.chrome.Browser4WebDriver
 import ai.platon.pulsar.chrome.PulsarWebDriver
 import ai.platon.pulsar.api.AbstractWebDriver
@@ -469,7 +470,9 @@ open class InteractiveBrowserEmulator(
         // a snapshot once kept navigating pages whose elements carry no `vi` features.  (The base
         // library's pulsar-protocol copy carries the same fix; this module is the one browser4 runs.)
         val previousIgnoreDOMFeatures = driver.ignoreDOMFeatures
-        if (capture) {
+        // Diagnosis (skipPostFetch): a fetch-only benchmark skips parsing/persistence, so it
+        // skips the DOM feature computation and the HTML integrity check that depend on it.
+        if (capture || B4Diagnosis.skipPostFetch()) {
             driver.ignoreDOMFeatures = true
         }
         try {
@@ -653,21 +656,12 @@ open class InteractiveBrowserEmulator(
         // A driver retired by an earlier fetch and reused keeps its old entry —
         // its typed URL is the earlier fetch's URL, so it can never be mistaken
         // for this fetch's redirect.
-        val entry = driver.navigateEntry
-        // On Browser4 sessions the base NavigateEntry only records the first navigation
-        // (NetworkObserver owns the CDP listener slots, see Browser4base#23), so the
-        // Browser4 main-document tracker is an equal commit record: its requestedUrl is
-        // this fetch's URL and its response url is the committed document.
-        val tracked = (driver as? Browser4WebDriver)?.mainDocumentResponse
-        val trackedMatchesTask = tracked != null && tracked.hasNavigation &&
-            tracked.requestedUrl.isNotBlank() && urlsReferToSameDocument(tracked.requestedUrl, taskUrl)
-        val entryMatchesTask = entry.userTypedUrl.isNotBlank() &&
-            urlsReferToSameDocument(entry.userTypedUrl, taskUrl)
-        if (!entryMatchesTask && !trackedMatchesTask) {
-            val stale = if (entry.userTypedUrl.isBlank()) {
+        val evidence = collectCommitEvidence(driver)
+        if (!evidence.navigates(taskUrl)) {
+            val stale = if (evidence.entryUrl.isBlank()) {
                 "the driver recorded no navigation for it"
             } else {
-                "the driver's recorded navigation is '" + entry.userTypedUrl.take(200) +
+                "the driver's recorded navigation is '" + evidence.entryUrl.take(200) +
                     "', not this fetch's URL"
             }
             // Recording the snapshot would silently attribute another
@@ -678,21 +672,7 @@ open class InteractiveBrowserEmulator(
             logger.warn(message)
             throw TabOriginMismatchException(message, driver = driver)
         }
-        val trackedUrl = tracked?.takeIf { it.hasNavigation && it.hasResponse }
-            ?.let { it.url.ifEmpty { it.requestedUrl } }
-        val trackedCommitVerified = trackedMatchesTask && !trackedUrl.isNullOrBlank() &&
-            (urlsReferToSameDocument(trackedUrl, committedUrl) ||
-                UrlDocumentMatcher.referToSamePageIgnoringQuery(trackedUrl, committedUrl))
-        // Either record is proof that a document committed for this navigation:
-        // Chromium reports both, while a non-Chromium CDP engine (moli) reports
-        // only `Page.frameNavigated` — its `Network.requestWillBeSent` payload is
-        // missing a schema-required field and is dropped before it can reach the
-        // entry. Requiring the network record alone refused every redirect such an
-        // engine committed, one retry per refusal.
-        if (trackedCommitVerified || isSnapshotOriginVerified(
-                taskUrl, committedUrl, entry.mainRequestId.isNotBlank(), entry.mainFrameReceived
-            )
-        ) {
+        if (evidence.provesCommitted(taskUrl, committedUrl)) {
             logger.debug(
                 "Snapshot origin verified: shows '{}' for fetch '{}' — a main-document " +
                 "request or a main-frame commit was recorded for this navigation " +
@@ -713,6 +693,77 @@ open class InteractiveBrowserEmulator(
             "main-document request or main-frame commit was recorded for this navigation"
         logger.warn(message)
         throw TabOriginMismatchException(message, driver = driver)
+    }
+
+    /**
+     * Collect the commit records of the navigation this fetch issued, from the
+     * base `NavigateEntry` and — on Browser4 sessions — the Browser4
+     * main-document tracker.
+     *
+     * On Browser4 sessions the base `NavigateEntry` only records the first
+     * navigation of a driver (the `NetworkObserver` owns the CDP listener slots,
+     * see Browser4base#23), so the tracker is an equal commit record: its
+     * `requestedUrl` is this fetch's URL and its response url is the committed
+     * document. Once the base issue is fixed and the entry records every
+     * navigation, delete the tracker fields and keep the entry-only checks.
+     */
+    private fun collectCommitEvidence(driver: WebDriver): NavigationCommitEvidence {
+        val entry = driver.navigateEntry
+        val tracked = (driver as? Browser4WebDriver)?.mainDocumentResponse
+            ?.takeIf { it.hasNavigation }
+        return NavigationCommitEvidence(
+            entryUrl = entry.userTypedUrl,
+            entryMainRequestReceived = entry.mainRequestId.isNotBlank(),
+            entryMainFrameReceived = entry.mainFrameReceived,
+            trackedRequestedUrl = tracked?.requestedUrl.orEmpty(),
+            trackedResponseUrl = tracked?.takeIf { it.hasResponse }
+                ?.let { it.url.ifEmpty { it.requestedUrl } }.orEmpty(),
+        )
+    }
+
+    /**
+     * Commit records for this fetch's navigation; a URL field is empty when the
+     * corresponding record has no navigation.
+     */
+    private data class NavigationCommitEvidence(
+        /** URL typed for this navigation as recorded by the base entry. */
+        val entryUrl: String,
+        /** Whether the base entry recorded a main-document request. */
+        val entryMainRequestReceived: Boolean,
+        /** Whether the base entry recorded a main-frame commit. */
+        val entryMainFrameReceived: Boolean,
+        /** Requested URL recorded by the Browser4 main-document tracker. */
+        val trackedRequestedUrl: String,
+        /** Final response URL observed by the Browser4 main-document tracker. */
+        val trackedResponseUrl: String,
+    ) {
+        /** Whether either record says a navigation was issued for [taskUrl]. */
+        fun navigates(taskUrl: String): Boolean =
+            refersTo(entryUrl, taskUrl) || refersTo(trackedRequestedUrl, taskUrl)
+
+        /**
+         * Whether either record proves the document committed for this navigation
+         * shows [committedUrl] for [taskUrl].
+         *
+         * Either record is proof that a document committed for this navigation:
+         * Chromium reports both, while a non-Chromium CDP engine (moli) reports
+         * only `Page.frameNavigated` — its `Network.requestWillBeSent` payload is
+         * missing a schema-required field and is dropped before it can reach the
+         * entry. Requiring the network record alone refused every redirect such an
+         * engine committed, one retry per refusal.
+         */
+        fun provesCommitted(taskUrl: String, committedUrl: String): Boolean {
+            val trackedVerified = refersTo(trackedRequestedUrl, taskUrl) &&
+                trackedResponseUrl.isNotBlank() &&
+                (UrlDocumentMatcher.referToSameDocument(trackedResponseUrl, committedUrl) ||
+                    UrlDocumentMatcher.referToSamePageIgnoringQuery(trackedResponseUrl, committedUrl))
+            return trackedVerified || isSnapshotOriginVerified(
+                taskUrl, committedUrl, entryMainRequestReceived, entryMainFrameReceived
+            )
+        }
+
+        private fun refersTo(url: String, other: String): Boolean =
+            url.isNotBlank() && UrlDocumentMatcher.referToSameDocument(url, other)
     }
 
     /** A single document's origin URL and serialized content, read in one evaluation. */
@@ -1152,6 +1203,7 @@ open class InteractiveBrowserEmulator(
 
         val pollMillis = NETWORK_IDLE_POLL_MS
         val maxRound = NETWORK_IDLE_TOTAL_MS / pollMillis
+        val startedAt = System.currentTimeMillis()
         var i = 0
         while (i++ < maxRound && isActive && !interactTask.navigateTask.fetchTask.isCanceled) {
             // On Browser4 sessions the base `driver.isNetworkIdle` is always true (the base
@@ -1166,6 +1218,13 @@ open class InteractiveBrowserEmulator(
             }
             delay(pollMillis.milliseconds)
         }
+        // How long the settle wait actually cost and whether it ran into the cap: an engine whose
+        // Network events never drain (`loadingFinished` missing) burns the whole budget on every
+        // page without failing, which shows up as a uniformly slow fetch rather than an error.
+        logger.debug(
+            "Network idle wait finished | rounds={}/{} | elapsed={}ms | {}",
+            i, maxRound, System.currentTimeMillis() - startedAt, interactTask.url
+        )
 
         if (!isActive || interactTask.navigateTask.fetchTask.isCanceled) {
             result.protocolStatus = ProtocolStatus.retry(RetryScope.PRIVACY, "Task canceled during network idle wait")

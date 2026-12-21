@@ -39,7 +39,7 @@ Extraction scenarios use the same building blocks: `get` extracts the first matc
 
 ## Flags
 
-The scenarios use `htmlsnapshot` flags (`--sql`, `-limit`/`-offset`, `--file`) — see [htmlsnapshot.md](htmlsnapshot.md) for the full flag reference.
+The scenarios use `htmlsnapshot` flags (`--sql`, `-limit`/`-offset`, `--file`) — see [htmlsnapshot.md](htmlsnapshot.md) for the core command reference and [htmlsnapshot-tools.md](htmlsnapshot-tools.md) for grep/export/inspect flags.
 
 ## Errors & Recovery
 
@@ -125,7 +125,7 @@ diff product-page-20260621.html product-page-20260622.html
 
 **Problem:** You need the top 10 headlines, bylines, and timestamps from a news homepage every morning, formatted as structured data.
 
-**Why HTML Snapshot:** X-SQL can extract multiple articles from a listing page in one shot. The `export` command preserves the captured HTML — an annotated serialization (`vi` boxes, synthetic head links), see the Export section of [htmlsnapshot.md](htmlsnapshot.md) — for archival or later re-parsing with different selectors.
+**Why HTML Snapshot:** X-SQL can extract multiple articles from a listing page in one shot. The `export` command preserves the captured HTML — an annotated serialization (`vi` boxes, synthetic head links), see the Export section of [htmlsnapshot-tools.md](htmlsnapshot-tools.md) — for archival or later re-parsing with different selectors.
 
 ### 2a. One-shot extraction with X-SQL
 
@@ -325,9 +325,5 @@ browser4-cli htmlsnapshot query --sql "
 
 ## See Also
 
-- [htmlsnapshot-scenarios.md](htmlsnapshot-scenarios.md) — full scenario index, patterns & tips
-- [htmlsnapshot-scenarios-amazon.md](htmlsnapshot-scenarios-amazon.md) — Amazon discovery-to-extraction workflows (scenarios 14–16)
-- [htmlsnapshot-scenarios-audit.md](htmlsnapshot-scenarios-audit.md) — SEO, compliance, CI, pricing, incident response (scenarios 3, 4, 6, 9, 12)
-- [htmlsnapshot-scenarios-advanced.md](htmlsnapshot-scenarios-advanced.md) — summary, inspect, and agent form discovery (scenarios 10, 11, 13)
-- [htmlsnapshot.md](htmlsnapshot.md) — full command reference
-- [SKILL.md](../SKILL.md) — Browser4 CLI automation skill overview
+- [htmlsnapshot-scenarios.md](htmlsnapshot-scenarios.md) — scenario index: sibling scenario docs and cross-cutting tips
+- [htmlsnapshot.md](htmlsnapshot.md) · [htmlsnapshot-tools.md](htmlsnapshot-tools.md) — core commands and query/export/grep tools

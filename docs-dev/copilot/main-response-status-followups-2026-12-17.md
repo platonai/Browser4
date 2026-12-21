@@ -56,9 +56,11 @@
 
 - `MainDocumentFetchStatusE2ETest.realSiteResolvesToSuccess`：经真实 fetch 工作流抓取
   `https://example.com/`，确认 200 正常页仍为 success 且内容非空（已跑通）。
-- `ProtocolStatusTranslator`：201/202/203/205 等 2xx 映射为 success；204（No Content）与
-  206（Partial Content）保留自身 HTTP 码 `failed(204/206)` 并带 reason（缺失/截断文档不能当
-  完整页面）；`ProtocolStatusTranslatorTest` 新增用例通过。
+- `ProtocolStatusTranslator`：201/202/203/205 等 2xx 映射为 success；204（No Content）保留
+  自身 HTTP 码 `failed(204)` 并带 reason（浏览器不会提交该导航，文档仍是上一页）；
+  206（Partial Content）映射为 success，并在 args 中写 `httpCode=206` 与
+  `partialContent=true`（部分文档在抓取场景仍可用，但可能被截断，调用方可据此判断）；
+  `ProtocolStatusTranslatorTest` 新增用例通过。
 
 ## 已完成（真实 L1/L2 站点验证，2026-12-18）
 
@@ -66,11 +68,21 @@
   `https://books.toscrape.com/`（L1）与 `https://scrapeme.live/shop/`（L2），两者均为
   success 200 且内容非空（已跑通）；`MainDocumentStatusResolverTest` 仍全部通过。
 
+## 已完成（Browser4 侧就地收敛，2026-12-18）
+
+- `InteractiveBrowserEmulator.captureNavigationSnapshot`：把 base `NavigateEntry` 与
+  Browser4 tracker 两路提交证据收敛为 `collectCommitEvidence` +
+  `NavigationCommitEvidence`（`navigates` / `provesCommitted`），行为不变、分支减少；
+  tracker 字段集中标注 `Browser4base#23` 的移除条件（基库修复后删除 tracker 字段，
+  仅保留 entry 检查）。
+- 基库 #23 仍 OPEN（2026-12-17 创建，此后基库无新提交，最新 v4.12.0 未包含相关修复），
+  上游修复前保留 tracker / origin guard 兼容逻辑。
+
 ## 待办
 
-- 204/206 映射如业务上期望不同语义（例如 206 视作可接受的部分内容），可再调整。
 - 基库 issue [Browser4base#23](https://github.com/platonai/Browser4base/issues/23) 跟踪；
-  上游修复后可简化 Browser4 侧 tracker / origin guard 兼容逻辑。
+  上游修复并发布后，按 `collectCommitEvidence` 处的标注删除 Browser4 侧 tracker / origin
+  guard 兼容逻辑，并复核 `MainDocumentStatusResolver` 的 legacy 回退分支。
 
 ## 已完成（waitForNetworkIdle 优化，2026-12-17）
 

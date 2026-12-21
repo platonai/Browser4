@@ -28,8 +28,9 @@ source: ../SKILL.md
                states the same rules, with this machine's live environment, in its
                `### Browser channel selection` block).
               ⚠ If the named/discovered engine is non-standard (lightpanda / moli / obscura),
-                STOP and read its reference first: browser-lightpanda.md (verified), browser-moli.md
-                or browser-obscura.md (not E2E verified). Do not assume Chrome or another engine's behavior.
+                STOP and read its reference first: browser-lightpanda.md and browser-moli.md
+                (core workflows verified), browser-obscura.md (not E2E verified).
+                Do not assume Chrome or another engine's behavior.
 2. SNAPSHOT    browser4-cli snapshot -v 0           # read the page, get refs (e5/e12...)
 3. INTERACT    browser4-cli click <ref> | fill <ref> "<value>" | press Enter
 4. RE-SNAPSHOT browser4-cli snapshot -v 0 --auto-diff   # verify changes
@@ -88,7 +89,7 @@ refs are temporary handles: any interaction (click/fill/type/press/select/check/
 
 - **Selectors go stale**: they break when sites change their HTML. Discover selectors with `htmlsnapshot inspect` / `summary` before extracting; scenario docs are patterns, not recipes.
 - **Shell quoting (Windows)**: for complex JS/SQL use `--sql @file.sql`, `--sql-stdin`, `eval --file` / `--stdin` / `--base64`; quote `@file` paths in PowerShell (`--sql "@q.sql"`). Never inline double-quoted CSS selectors.
-- **Git Bash / MSYS**: arguments starting with `/` are path-converted before PowerShell starts, so invoke `./b4w.sh <command>` or prefix `MSYS2_ARG_CONV_EXCL='*'`; prefer the slash-free spelling (`-olp "product/"`), and remember `cookie set --path` already defaults to `/`.
+- **Git Bash / MSYS**: arguments starting with `/` are path-converted before PowerShell starts, so prefix `MSYS2_ARG_CONV_EXCL='*'`; prefer the slash-free spelling (`-olp "product/"`), and remember `cookie set --path` already defaults to `/`.
 - **`eval` runs in the page's own JavaScript world** (page-defined globals resolve; `--world isolated` switches to the driver's `__browser4_runtime__` world, where page scripts cannot see what you write and page globals read as `null`). **An async expression needs `--await`** — without it the call fails with "result is a Promise", not with data. **`--ref` takes an arrow function** (`element => element.textContent`); a bare `element.textContent` prints `null` — the most common mistake. JS `undefined` prints a `null` line plus an explanation (`--json` keeps `null`); return an explicit value when it matters. The result goes to **stdout and there is no `--output` option**: write it to a file through the shell (`eval --file x.js > out.json`), or `--json` when you only need the scalar.
 - **`b4.run` runs in the task workspace**: relative paths like `eval --file .b4scratch/x.js` resolve there (the same directory `coding.*` uses, not the checkout or an earlier task's workspace), and one workspace per task means a file an earlier task wrote is not in this run's `filesChanged`. Details: [agent-workspace.md](agent-workspace.md).
 - **Verdicts vs exit codes**: `is visible|enabled|checked` print the value and exit 0 even when false — read the value or use `--json`, or pass `--fail-on-false` to make a false/null assertion exit 1. A `wait` whose condition never became true exits non-zero. `wait --download` baselines the directory when the call starts, so only files that appear or change during the wait count as the download — pre-existing files never do.

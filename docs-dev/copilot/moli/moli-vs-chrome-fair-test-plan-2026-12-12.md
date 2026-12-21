@@ -1,9 +1,11 @@
 # moli × Chrome 公平性能对比测试计划
 
+> 方法部分已由 [Chrome × moli 测试方法论（统一版）](moli-vs-chrome-test-methodology-2026-12-19.md) 取代；本文保留为执行记录，其结果属于 L1a（用例级单页成本），不能外推吞吐。
+
 - 日期：2026-12-12 03:00（Asia/Shanghai）执行
 - 代码基线：`4.17.x`（`4.17.7-SNAPSHOT`）
 - 关联：[总对比计划](moli-vs-chrome-comparison-test-plan-2026-12-11.md)、[moli 适用性矩阵](moli-browser-test-matrix-2026-12-10.md)
-- 脚本：[run-fair-comparison.ps1](file:///D:/workspace/Browser4/Browser4-4.17/bin/tests/run-fair-comparison.ps1)
+- 脚本：[run-fair-comparison.ps1](file:///D:/workspace/Browser4/Browser4-4.17/bin/tests/moli/run-fair-comparison.ps1)
 
 ## 1. 目的
 
@@ -88,7 +90,7 @@
 ## 7. 执行
 
 ```powershell
-pwsh bin/tests/run-fair-comparison.ps1 `
+pwsh bin/tests/moli/run-fair-comparison.ps1 `
   -Stage fair `
   -Warmup 1 `
   -Rounds 5 `
@@ -205,7 +207,7 @@ Chrome 更快的 4 项均为亚秒级微用例或噪声带边界：`testToolsEnd
 输出目录 `target/comparison/fair-20261216-r3`，命令：
 
 ```powershell
-pwsh -NoProfile -File bin/tests/run-fair-comparison.ps1 -Stage fair -Warmup 1 -Rounds 5 -Out target/comparison/fair-20261216-r3
+pwsh -NoProfile -File bin/tests/moli/run-fair-comparison.ps1 -Stage fair -Warmup 1 -Rounds 5 -Out target/comparison/fair-20261216-r3
 ```
 
 #### 环境

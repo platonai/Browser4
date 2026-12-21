@@ -519,7 +519,8 @@ class AbstractPulsarSessionLoadTest {
             val opts = options {
                 readonly = true
                 this.expireAt = now.plusSeconds(3600) // 1 hour in future
-                this.expires = Duration.ofDays(365 * 57) // cover EPOCH-based prevFetchTime
+                // 相对 now 计算，覆盖 EPOCH-based prevFetchTime，避免固定天数随时间过期
+                this.expires = Duration.between(Instant.EPOCH, now).plusSeconds(3600)
             }
             assertFalse(opts.isExpired(Instant.EPOCH), "expireAt in future should not expire EPOCH-based page")
         }
@@ -557,12 +558,13 @@ class AbstractPulsarSessionLoadTest {
 
             // not expired
             val notExpired = options {
-                expires = Duration.ofDays(365 * 57)
+                // 相对 now 计算，覆盖 EPOCH-based prevFetchTime，避免固定天数随时间过期
+                expires = Duration.between(Instant.EPOCH, now).plusSeconds(3600)
                 refresh = false
             }
             assertFalse(
                 notExpired.isExpired(Instant.EPOCH),
-                "now < EPOCH + expires(57y) → not expired"
+                "now < EPOCH + expires → not expired"
             )
         }
     }

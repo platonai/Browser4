@@ -1,8 +1,11 @@
 package ai.platon.pulsar.protocol.browser.driver
 
-import ai.platon.pulsar.api.AbstractBrowser
 import ai.platon.pulsar.api.Browser
 import ai.platon.pulsar.api.BrowserId
+import ai.platon.pulsar.api.model.BrowserSettings
+import ai.platon.pulsar.api.model.DisplayMode
+import ai.platon.pulsar.common.Runtimes
+import ai.platon.pulsar.common.config.CapabilityTypes.BROWSER_DISPLAY_MODE
 import ai.platon.pulsar.common.getLogger
 import ai.platon.pulsar.common.warnInterruptible
 import ai.platon.pulsar.skeleton.common.AppSystemInfo
@@ -117,7 +120,7 @@ internal class BrowserAccompaniedDriverPoolCloser(
         }
 
         val browser = browserManager.findBrowserOrNull(browserId) ?: return
-        if (browser.settings.isGUI) {
+        if (displayModeOf(browser.settings) == DisplayMode.GUI) {
             // open for diagnosis
             val urls = listOf("chrome://version/", "chrome://history/")
             runBlocking { urls.forEach { openInformationPage(it, browser) } }
@@ -131,8 +134,8 @@ internal class BrowserAccompaniedDriverPoolCloser(
     private fun closeLeastValuableDriverPool(browserId: BrowserId, retiredDriverPool: LoadingWebDriverPool?) {
         val browser = browserManager.findBrowserOrNull(browserId) ?: return
 
-        val isGUI = browser.settings.isGUI
-        val displayMode = browser.settings.displayMode
+        val displayMode = displayModeOf(browser.settings)
+        val isGUI = displayMode == DisplayMode.GUI
 
         // Keep some web drivers in GUI mode open for diagnostic purposes.
         val dyingDriverPool = when {
@@ -157,13 +160,25 @@ internal class BrowserAccompaniedDriverPoolCloser(
         }
     }
 
+    /**
+     * Read the effective display mode without calling `BrowserSettings.displayMode`: that getter
+     * writes the JVM-wide `browser.display.mode` system property in headless-only environments.
+     */
+    private fun displayModeOf(settings: BrowserSettings): DisplayMode {
+        if (Runtimes.hasOnlyHeadlessBrowser()) return DisplayMode.HEADLESS
+        val raw = settings.config[BROWSER_DISPLAY_MODE]?.trim()
+        return DisplayMode.values().firstOrNull { it.name.equals(raw, ignoreCase = true) }
+            ?: DisplayMode.GUI
+    }
+
     private fun closeBrowserAccompaniedDriverPool(browser: Browser, driverPool: LoadingWebDriverPool) {
         require(browser.id == driverPool.browserId) { "Browser id not match \n${browser.id}\n${driverPool.browserId}" }
-        require(browser is AbstractBrowser)
+        // A non-Chromium engine's browser is a [ai.platon.pulsar.protocol.browser.impl.NonChromiumBrowser]
+        // wrapper (Browser by delegate) that owns the OS process; requiring AbstractBrowser here
+        // aborted the close with IllegalArgumentException and leaked every moli process.
 
         val browserId = browser.id
-        val isGUI = browser.settings.isGUI
-        val displayMode = browser.settings.displayMode
+        val displayMode = displayModeOf(browser.settings)
 
         logger.info(
             "Closing browser & driver pool with {} mode | #{} | {} | {} | {}",

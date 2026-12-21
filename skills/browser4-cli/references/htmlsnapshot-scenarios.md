@@ -135,7 +135,8 @@ All scenarios using `get`, `export`, `grep`, and `summary` commands have been te
 
 ## Reference Map
 
-- [htmlsnapshot.md](htmlsnapshot.md) — command reference for `get` / `query` / `grep` / `summary` / `inspect` / `export`
+- [htmlsnapshot.md](htmlsnapshot.md) — core command reference: `capture`, `get`, `query`, `--expires`
+- [htmlsnapshot-tools.md](htmlsnapshot-tools.md) — tool commands: `summary`, `export`, `grep`, `inspect`, `readability`
 - [crawl.md](crawl.md) — bulk multi-page extraction with link discovery
 - [swarm.md](swarm.md) — parallel scraping across multiple browser contexts
 - [loop.md](loop.md) — repeated monitoring at intervals
@@ -143,7 +144,7 @@ All scenarios using `get`, `export`, `grep`, and `summary` commands have been te
 
 ## See Also
 
-- [HTML Snapshot Reference](htmlsnapshot.md) — full command reference for `get`, `query`, `grep`, `summary`, `export`, `inspect`
+- [HTML Snapshot Reference](htmlsnapshot.md) · [HTML Snapshot Tools](htmlsnapshot-tools.md) — full command reference
 - [CSS Selector Bridge](css-selector-bridge.md) — bridging interactive snapshot refs to HTML snapshot CSS selectors
 - [X-SQL Reference](x-sql.md) — DOM and string function reference for `htmlsnapshot query`
 - [PowerCSS :expr()](power-dom.md) — visual feature selectors for resilient element targeting

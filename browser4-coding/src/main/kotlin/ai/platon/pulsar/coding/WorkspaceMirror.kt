@@ -146,6 +146,14 @@ object WorkspaceMirror {
     /** Root directories linked as a whole (Maven wrapper config). */
     private val ROOT_DIRS = listOf(".mvn")
 
+    /**
+     * Top-level directories that are never linked even though they are not
+     * reactor modules: build output, logs and the user's deliverables (they
+     * live in the checkout but are not source a task should see through its
+     * workspace), plus dependency/out dirs from other toolchains.
+     */
+    private val NON_REACTOR_EXCLUDES = setOf("target", "build", "out", "dist", "node_modules", "logs", "deliverables")
+
     private val IS_WINDOWS = System.getProperty("os.name").lowercase().contains("win")
 
     /** Default runner (override in tests). */
@@ -231,6 +239,26 @@ object WorkspaceMirror {
                 linked += dir
             }
         }
+        // Non-Maven top-level source directories (`cli`, `cdp-protocol`, `skills`, ...).
+        // Without them an agent editing the Rust CLI has no link to write through and
+        // copies `cli/` into its workspace; the 2.3 GB `cli/browser4-cli/target` built
+        // there then stays behind in the task workspace.
+        val extraDirs = extraSourceDirs(source, sortedModules)
+        for (dir in extraDirs) {
+            val link = target.resolve(dir)
+            if (Files.exists(link, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                skipped += dir
+                continue
+            }
+            runCatching { Files.createDirectories(link.parent) }
+            val failure = linkDirectory(source.resolve(dir), link)
+            if (failure != null) {
+                unavailable += MirrorFailure(dir, failure.kind, failure.detail)
+                errors += "mklink failed for $dir: ${failure.detail}"
+            } else {
+                linked += dir
+            }
+        }
         for (file in ROOT_FILES) {
             val sourceFile = source.resolve(file)
             if (!Files.isRegularFile(sourceFile)) continue
@@ -254,11 +282,17 @@ object WorkspaceMirror {
         // checkout the agent pointed at a writable root). Entries that already existed are included
         // when they still resolve to the module they mirror, otherwise a second pass would shrink
         // the grant to the modules it created itself.
-        val mirroredModules = sortedModules
-            .associateWith { source.resolve(it) }
-            .filter { (module, moduleTarget) -> isLinkTo(target.resolve(module), moduleTarget) }
-        if (mirroredModules.isNotEmpty()) {
-            MirrorRoots.writeManifest(target, source, mirroredModules)
+        val mirroredEntries = LinkedHashMap<String, Path>()
+        sortedModules.forEach { module ->
+            val moduleTarget = source.resolve(module)
+            if (isLinkTo(target.resolve(module), moduleTarget)) mirroredEntries[module] = moduleTarget
+        }
+        extraDirs.forEach { dir ->
+            val sourceDir = source.resolve(dir)
+            if (isLinkTo(target.resolve(dir), sourceDir)) mirroredEntries[dir] = sourceDir
+        }
+        if (mirroredEntries.isNotEmpty()) {
+            MirrorRoots.writeManifest(target, source, mirroredEntries)
         }
 
         if (linked.isNotEmpty() || errors.isNotEmpty()) {
@@ -292,11 +326,41 @@ object WorkspaceMirror {
         return raw.sortedBy { it.count { c -> c == '/' } }
     }
 
+    /**
+     * Non-Maven top-level directories of [sourceRepo] that a self-development
+     * workspace should expose (`cli`, `cdp-protocol`, `skills`, `bin`, ...).
+     *
+     * Excludes hidden directories (`.git`, `.browser4`, `.mvn`), every top-level
+     * directory already covered by a reactor module, and [NON_REACTOR_EXCLUDES].
+     */
+    fun extraSourceDirs(sourceRepo: Path, modules: List<String> = reactorModules(sourceRepo)): List<String> {
+        if (!Files.isDirectory(sourceRepo)) return emptyList()
+        val moduleRoots = modules.map { it.substringBefore('/') }.toSet()
+        return runCatching {
+            Files.newDirectoryStream(sourceRepo).use { stream ->
+                stream
+                    .filter { Files.isDirectory(it, java.nio.file.LinkOption.NOFOLLOW_LINKS) }
+                    .map { it.fileName.toString() }
+                    .filter { name ->
+                        !name.startsWith(".") &&
+                            name !in moduleRoots &&
+                            name.lowercase() !in NON_REACTOR_EXCLUDES
+                    }
+                    .sorted()
+                    .toList()
+            }
+        }.getOrElse { e ->
+            logger.debug("could not list {} for non-reactor source dirs: {}", sourceRepo, e.message)
+            emptyList()
+        }
+    }
+
     /** Whether [workspace] already exposes every reactor module of [sourceRepo]. */
     fun isComplete(workspace: Path, sourceRepo: Path): Boolean {
         val modules = reactorModules(sourceRepo)
         if (modules.isEmpty()) return false
-        return modules.all { Files.exists(workspace.resolve(it), java.nio.file.LinkOption.NOFOLLOW_LINKS) }
+        val entries = modules + extraSourceDirs(sourceRepo, modules)
+        return entries.all { Files.exists(workspace.resolve(it), java.nio.file.LinkOption.NOFOLLOW_LINKS) }
     }
 
     /** Outcome of one [linkDirectory] call. Either `null` on success or a

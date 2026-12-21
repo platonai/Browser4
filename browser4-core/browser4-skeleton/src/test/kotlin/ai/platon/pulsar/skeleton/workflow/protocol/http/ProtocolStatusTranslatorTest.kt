@@ -50,17 +50,35 @@ class ProtocolStatusTranslatorTest {
     }
 
     @Test
-    @DisplayName("201/202 resolve to success; 204/206 keep their own failed code")
+    @DisplayName("2xx resolve to success except 204; 206 is success marked as partial content")
     fun other2xxStatuses() {
         listOf(201, 202, 203, 205).forEach { code ->
             assertTrue(ProtocolStatusTranslator.translateHttpCode(code).isSuccess, "expected success for $code")
         }
-        listOf(204 to "No Content", 206 to "Partial Content").forEach { (code, text) ->
-            val status = ProtocolStatusTranslator.translateHttpCode(code, text)
-            assertTrue(status.isFailed, "expected failed for $code")
-            assertEquals(code, status.minorCode)
-            assertEquals("HTTP $code $text", status.reason)
-        }
+
+        val noContent = ProtocolStatusTranslator.translateHttpCode(204, "No Content")
+        assertTrue(noContent.isFailed, "expected failed for 204")
+        assertEquals(204, noContent.minorCode)
+        assertEquals("HTTP 204 No Content", noContent.reason)
+
+        val partial = ProtocolStatusTranslator.translateHttpCode(206, "Partial Content")
+        assertTrue(partial.isSuccess, "expected success for 206")
+        assertEquals(
+            "true",
+            partial.getArgOrElse(ProtocolStatusTranslator.ARG_PARTIAL_CONTENT, ""),
+            "206 must be marked as partial content"
+        )
+        assertEquals("206", partial.getArgOrElse(ProtocolStatus.ARG_HTTP_CODE, ""))
+        assertEquals("HTTP 206 Partial Content", partial.reason)
+    }
+
+    @Test
+    @DisplayName("206 leaves the shared STATUS_SUCCESS untouched")
+    fun partialContentDoesNotMutateSharedSuccess() {
+        val before = ProtocolStatus.STATUS_SUCCESS.args.toMap()
+        ProtocolStatusTranslator.translateHttpCode(206, "Partial Content")
+        assertEquals(before, ProtocolStatus.STATUS_SUCCESS.args.toMap())
+        assertTrue(ProtocolStatus.STATUS_SUCCESS.isSuccess)
     }
 
     @Test

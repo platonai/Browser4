@@ -30,10 +30,10 @@ Use **crawl** for sequential multi-page workflows with built-in link discovery, 
 
 **Engine note:** `lightpanda` and `moli` are the lightweight engines recommended for large
 seed-file crawls in this project — no Chromium/V8 footprint, single binary, fast startup, and a
-lower deployment/runtime cost per page are what make bulk collection scale. `moli` runs one active
-page per process, so Browser4 clamps and serializes its pages automatically and you scale out with
-processes rather than tabs; `lightpanda` declares no concurrency ceiling. Use Chrome instead when
-the site needs Chromium-only behavior.
+lower deployment/runtime cost per page are what make bulk collection scale. Both run the normal
+shape (one browser process per context, multiple tabs per context — moli 1.1.32 supports 4×8
+tabs across contexts) and neither declares a concurrency ceiling. Use Chrome instead when the
+site needs Chromium-only behavior.
 
 ## How It Works
 
@@ -95,9 +95,9 @@ browser4-cli crawl --seed-file urls.txt -d 0 -a @loadopts.txt   # or: --args-std
 > **On lightpanda (verified), every page reports HTTP `200`** — a 404 or a DNS failure included,
 > because it emits no `Network.*` events. Do not use `statusCode` to count successful pages; require
 > the content that only a real page has, e.g. `-a "-requireNotBlank '.product-title'"`. Crawl also has
-> no ARIA refs on lightpanda, so `-ol` must be a CSS selector. **moli/obscura are not E2E verified**:
-> read [browser-moli.md](browser-moli.md) / [browser-obscura.md](browser-obscura.md) and probe the
-> status before applying this rule. Index: [non-standard-browsers.md](non-standard-browsers.md).
+> no ARIA refs on lightpanda, so `-ol` must be a CSS selector. **moli**: core crawl/X-SQL flows are E2E verified
+> on 1.1.32 but its HTTP-status reporting is still probe-gated; **obscura is not E2E verified** — read
+> [browser-moli.md](browser-moli.md) / [browser-obscura.md](browser-obscura.md). Index: [non-standard-browsers.md](non-standard-browsers.md).
 
 ### X-SQL from stdin or a file
 
