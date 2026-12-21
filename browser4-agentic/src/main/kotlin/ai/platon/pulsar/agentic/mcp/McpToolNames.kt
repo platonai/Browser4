@@ -143,6 +143,9 @@ object McpToolNames {
      */
     val dispatcherOnlyAliases: List<McpToolAlias> = listOf(
         McpToolAlias("browser_window_state", "session", "windowState"),
+        // Read-only login-state probe. It has no (domain, method) tool: the dispatcher
+        // answers it from the session's already-bound driver before generic resolution.
+        McpToolAlias("browser_auth_check", "session", "authCheck"),
     )
 
     /** The names of [dispatcherOnlyAliases]. */

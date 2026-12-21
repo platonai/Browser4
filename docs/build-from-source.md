@@ -78,7 +78,7 @@ backend startup by about 40%:
 | Metric | No AOT cache | AOT cache |
 |---|---|---|
 | Spring `Started … in N seconds` | 2.00 s | 1.12 s |
-| CLI "backend usable" (`/actuator/health` UP **and** `/mcp/tools` ready) | 3.59 s (median) | 2.25 s (median) |
+| CLI "backend usable" (`/actuator/health` UP, then `GET /mcp/ready`; `/mcp/tools` on bundles that predate that endpoint) | 3.59 s (median) | 2.25 s (median) |
 
 The cache is keyed by runtime tag + jar list + JVM flags, so a new version — or a
 source-checkout bundle rebuild that changes the jar list/sizes — trains once

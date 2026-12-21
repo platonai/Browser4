@@ -42,16 +42,50 @@ class AgentProfile(
 
     companion object {
         /** Allows `:` for scoped keys such as `domain_count:<domain>`. */
-        private val KEY_PATTERN = Regex("[a-zA-Z0-9_.:-]{1,48}")
+        private const val MAX_KEY_LEN = 48
+        private val KEY_PATTERN = Regex("[a-zA-Z0-9_.:-]{1,$MAX_KEY_LEN}")
+        /** `domain_count:` 前缀长度 —— extractDomain 返回值必须不超过 KEY 上限减去此前缀。 */
+        private const val DOMAIN_COUNT_PREFIX = "domain_count:"
         private val LANGUAGE_RE = Regex(
             "(?i)(以后|今后|下次)?(都|就)?(用|使用|以)?(中文|汉语|英文|英语|english)(输出|总结|回答|回复|汇报|沟通)?"
         )
 
-        /** `https?://host/...` → host (best-effort). */
+        /**
+         * `https?://host/...` → host (best-effort).
+         *
+         * 处理三类 hostname:
+         *   1. IPv6 literal —— `[::1]:8080` → `::1:8080` (保留方括号内容 + 端口)
+         *   2. IPv4 literal —— `127.0.0.1:8080` → `127.0.0.1:8080`
+         *   3. 域名 —— `www.example.com` → `example.com` (剥离 www.)
+         *
+         * 防御层: 当 extractUrl 上游因意外未终止时, hostname 会被正则严格清洗,
+         * 且返回值会被截断到 MAX_KEY_LEN - DOMAIN_COUNT_PREFIX.length,
+         * 确保后续 KEY_PATTERN 校验永远不会因超长而抛异常。
+         */
         fun extractDomain(url: String?): String? {
             if (url.isNullOrBlank()) return null
             val m = Regex("https?://([^/\\s]+)").find(url) ?: return null
-            return m.groupValues[1].removePrefix("www.").lowercase()
+            val rawHost = m.groupValues[1]
+
+            val host: String? = run {
+                // IPv6 literal: [xxxx]:port 或 [xxxx]
+                val ipv6Regex = Regex("""\[([0-9a-fA-F:]+)\](?::([0-9]+))?""")
+                ipv6Regex.find(rawHost)?.let { ipv6 ->
+                    val addr = ipv6.groupValues[1]
+                    val port = ipv6.groupValues[2]
+                    val full = if (port.isNotEmpty()) "$addr:$port" else addr
+                    return@run full.lowercase()
+                }
+                // 常规 hostname / IPv4 / punycode + 可选端口
+                val cleaned = Regex("""([a-zA-Z0-9.-]+)(?::([0-9]+))?""").find(rawHost) ?: return@run null
+                val host = cleaned.groupValues[1].removePrefix("www.").lowercase()
+                val port = cleaned.groupValues[2]
+                if (port.isNotEmpty()) "$host:$port" else host
+            }
+
+            // 长度保护: 预留 DOMAIN_COUNT_PREFIX 前缀空间, 避免 KEY_PATTERN 校验失败
+            val maxHostLen = MAX_KEY_LEN - DOMAIN_COUNT_PREFIX.length
+            return host?.take(maxHostLen)
         }
     }
 
@@ -118,7 +152,9 @@ class AgentProfile(
     /** Rendered preference line for the recall injection, or null when empty. */
     fun render(maxChars: Int = 300): String? {
         val parts = mutableListOf<String>()
-        values.entries.sortedBy { it.key }.forEach { (k, v) -> parts.add("$k=$v") }
+        values.entries.sortedBy { it.key }.forEach { (k, v) ->
+            parts.add(renderPreference(k, v))
+        }
         counters.entries
             .filter { it.key.startsWith("domain_count:") }
             .sortedByDescending { it.value }
@@ -126,6 +162,17 @@ class AgentProfile(
             .forEach { (k, v) -> parts.add("常访问 ${k.substringAfter(':')}×$v") }
         if (parts.isEmpty()) return null
         return ("- 用户偏好: " + parts.joinToString(" · ")).take(maxChars)
+    }
+
+    /** Human-readable label for a preference key/value pair. */
+    private fun renderPreference(key: String, value: String): String = when (key) {
+        "language" -> when (value.lowercase()) {
+            "zh", "zh-cn", "zh-hans" -> "输出语言=简体中文"
+            "zh-tw", "zh-hant" -> "输出语言=繁體中文"
+            "en", "en-us", "en-gb" -> "输出语言=English"
+            else -> "输出语言=$value"
+        }
+        else -> "$key=$value"
     }
 
     private fun save() {

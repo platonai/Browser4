@@ -10,7 +10,9 @@ import ai.platon.pulsar.skeleton.common.options.LoadOptions
 import ai.platon.pulsar.skeleton.session.PulsarSession
 import ai.platon.pulsar.skeleton.workflow.common.url.ParsableHyperlink
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
 import org.slf4j.LoggerFactory
 import java.time.Instant
@@ -96,7 +98,8 @@ internal interface CrawlProgressSink {
  *
  * Every round reports what it lost, not only what it collected: a submitted URL
  * that never produced a page is settled through [CrawlLedger] and comes back in
- * [CrawlRound.failedPages].
+ * [CrawlRound.failedPages] when the failure is terminal, and in
+ * [CrawlRound.outstanding] when the round ran out of time before the URL settled.
  */
 internal class CrawlRoundRunner(
     private val sessionManager: PulsarSessionManager,
@@ -122,6 +125,10 @@ internal class CrawlRoundRunner(
         // caches and protocol-level state from prior sessions don't cause 0-byte responses for URLs
         // after the first — unless the caller asked for a read-only crawl, see resolveRoundArgs.
         val effectiveArgs = resolveRoundArgs(request.args)
+        // The identity a row reports and the X-SQL reads back, and the address the seed is opened
+        // by.  Both halves stay available to the failure rows below, so a failed seed reports the
+        // same identity a successful one would.
+        val transport = resolveLinkTransport(request.url, hasOption(effectiveArgs, "noNorm"))
 
         var lastError: Exception? = null
         repeat(MAX_FETCH_RETRIES) { attempt ->
@@ -152,7 +159,8 @@ internal class CrawlRoundRunner(
                     }
                     logger.error("Crawl {}: {} for '{}' after {} attempts", taskId, msg, request.url, MAX_FETCH_RETRIES)
                     return listOf(CrawlPageResult(
-                        url = request.url, title = null, contentLength = 0, depth = 0,
+                        url = transport.url, requestedUrl = transport.href,
+                        title = null, contentLength = 0, depth = 0,
                         extractionError = msg,
                         fetchedAt = Instant.now(), run = run
                     ))
@@ -163,7 +171,7 @@ internal class CrawlRoundRunner(
                 val extractionResult = if (request.sql != null) {
                     // The page and its document travel with the query: they are what makes the
                     // read-only X-SQL a local read instead of a hidden re-fetch.
-                    executeCrawlSqlQuery(session, request.url, request.sql, page, document)
+                    executeCrawlSqlQuery(session, transport.url, request.sql, page, document)
                 } else Pair(null, null)
 
                 // Fallback: if document.title is blank, try extracting <title>
@@ -175,7 +183,8 @@ internal class CrawlRoundRunner(
 
                 val (servedFromStore, storeAgeSeconds) = storeServeMarkers(page)
                 val result = CrawlPageResult(
-                    url = request.url,
+                    url = transport.url,
+                    requestedUrl = transport.href,
                     title = title,
                     contentLength = page.contentLength,
                     depth = 0,
@@ -204,7 +213,8 @@ internal class CrawlRoundRunner(
                 logger.error("Crawl {}: failed to fetch seed URL {}", taskId, request.url, e)
                 return listOf(
                     CrawlPageResult(
-                        url = request.url,
+                        url = transport.url,
+                        requestedUrl = transport.href,
                         title = null,
                         contentLength = null,
                         depth = 0,
@@ -220,7 +230,7 @@ internal class CrawlRoundRunner(
         // All retries exhausted with 0-byte results
         logger.error("Crawl {}: all {} fetch attempts returned 0 bytes for '{}'", taskId, MAX_FETCH_RETRIES, request.url)
         return listOf(CrawlPageResult(
-            url = request.url, title = null, contentLength = 0, depth = 0,
+            url = transport.url, requestedUrl = transport.href, title = null, contentLength = 0, depth = 0,
             extractionError = lastError?.message ?: "All fetch attempts returned 0 bytes",
             fetchedAt = Instant.now(), run = run
         ))
@@ -238,6 +248,10 @@ internal class CrawlRoundRunner(
      *   purpose: a fixed budget that outlives the task-level limit only ever gets
      *   the round killed, and a killed round cannot report the URLs it knows are
      *   missing.
+     * @param settleGraceMs how long the round may wait *past* [roundTimeoutMs] for
+     *   pages that are still in flight, derived from what the task can still afford
+     *   by [resolveSettleGraceMs].  `0` means the round reports as soon as its
+     *   budget expires.
      * @param progress where this round publishes what it collects; bound to the
      *   task it belongs to, so the publish can take that task's lock.
      * @param resume the work an interrupted run left behind for this seed, or null
@@ -253,6 +267,7 @@ internal class CrawlRoundRunner(
         request: CrawlRequest,
         linksDiscovered: AtomicInteger,
         roundTimeoutMs: Long,
+        settleGraceMs: Long,
         progress: CrawlProgressSink,
         resume: CrawlSeedResume? = null,
         run: Int = 1,
@@ -260,8 +275,8 @@ internal class CrawlRoundRunner(
         pinnedBrowser: Browser? = null,
     ): CrawlRound {
         logger.info(
-            "Crawl {}: depth=1 round budget {}ms (drawn from what the task has left)",
-            taskId, roundTimeoutMs
+            "Crawl {}: depth=1 round budget {}ms (+{}ms settle grace), drawn from what the task has left",
+            taskId, roundTimeoutMs, settleGraceMs
         )
         // A borrowed session belongs to the caller (it carries the browser the crawl was
         // told to read the site with) and is never closed here; a private one is labelled
@@ -374,6 +389,10 @@ internal class CrawlRoundRunner(
              * URL again under the token that retry claimed ([resolveDeliveryAttempt]).
              */
             fun submitAttempt(linkUrl: String, token: Long) {
+                // The identity the row and the X-SQL are keyed by, and the raw spelling that is
+                // opened (see resolveLinkTransport).  They differ while the load normalizes the
+                // url, which is the engine's default and the crawl's too.
+                val transport = resolveLinkTransport(linkUrl, options.noNorm)
                 val onParse = parse@{ _page: WebPage, _document: FeaturedDocument ->
                     if (!ledger.enter()) {
                         logger.debug(
@@ -406,7 +425,7 @@ internal class CrawlRoundRunner(
                         emptyDeliveries.remove(normalizeForVisit(linkUrl))
                         if (recorded.add(normalizeForVisit(linkUrl))) {
                             val extractionResult = if (request.sql != null) {
-                                executeCrawlSqlQuery(session, linkUrl, request.sql, _page, _document)
+                                executeCrawlSqlQuery(session, transport.url, request.sql, _page, _document)
                             } else Pair(null, null)
                             val (servedFromStore, storeAgeSeconds) = storeServeMarkers(_page)
                             // A continued round re-fetches URLs the first run queued, so
@@ -417,7 +436,8 @@ internal class CrawlRoundRunner(
                             val published = synchronized(results) {
                                 results.add(
                                     CrawlPageResult(
-                                        url = linkUrl,
+                                        url = transport.url,
+                                        requestedUrl = transport.href,
                                         title = _document.title.takeIf { !it.isNullOrBlank() }
                                             ?: extractTitleFromHtml(_document.html),
                                         contentLength = _page.contentLength,
@@ -458,7 +478,9 @@ internal class CrawlRoundRunner(
                     }
                     null
                 }
-                val hyperlink = ParsableHyperlink("$linkUrl $linkArgs", onParse)
+                // The url is the identity and the args/href are fields: appending the args to the
+                // url string would let the url parser truncate a selector that contains '#'.
+                val hyperlink = ParsableHyperlink(transport.url, linkArgs, transport.href, onParse)
                 // A fetch that never fires a parse event (retry budget exhausted,
                 // dropped task, terminal 4xx/5xx) is settled here instead of
                 // vanishing from the result — and a load that delivered nothing gets
@@ -502,8 +524,11 @@ internal class CrawlRoundRunner(
             // The budget is the caller's, derived from what the task has left, so
             // this round hits its timeout while it can still report the URLs that
             // never came back instead of being killed mid-flight by the task limit.
-            withTimeout(roundTimeoutMs.milliseconds) {
-                ledger.awaitAllSettled()
+            // A round that hits it with pages still in flight gets one bounded grace
+            // window first: those loads keep running after the wait returns, and the
+            // late event of a page that did arrive is dropped by the closed ledger.
+            if (!awaitRoundSettled(taskId, ledger, roundTimeoutMs, settleGraceMs, "depth=1")) {
+                return timedOutRoundDepth1(taskId, results, ledger)
             }
 
             // Deterministic ordering: identical runs over an unchanged site
@@ -515,25 +540,12 @@ internal class CrawlRoundRunner(
                 frontier = ledger.frontier()
             )
         } catch (e: TimeoutCancellationException) {
-            // The round ran out of time.  Report it as a timed-out round with its
-            // outstanding URLs instead of re-throwing: the throw used to be
-            // swallowed by the per-seed catch, which then let the terminal write
-            // replace the TIMEOUT record with OK — a truncated crawl that looked
-            // successful.
-            val partial = snapshotResults(results)
-            logger.warn("Crawl {}: depth=1 timed out after collecting {} pages; saving partial results", taskId, partial.size)
-            return CrawlRound(
-                pages = partial.sortedBy { it.url },
-                failedPages = ledger.failedPages() + ledger.outstanding(),
-                pagesExpected = ledger.pagesExpected,
-                timedOut = true,
-                timeoutError = "Crawl timed out after collecting ${partial.size} pages (partial results saved)",
-                // The URLs this round never settled are exactly what a resume
-                // re-submits, so they travel out of the round separately from the
-                // losses the report carries.
-                outstanding = ledger.outstanding(),
-                frontier = ledger.frontier()
-            )
+            // A timeout from somewhere inside the round itself: report it as a
+            // timed-out round with what it knows, instead of re-throwing (the throw
+            // used to be swallowed by the per-seed catch, which then let the terminal
+            // write replace the TIMEOUT record with OK — a truncated crawl that
+            // looked successful).
+            return timedOutRoundDepth1(taskId, results, ledger)
         } finally {
             ledger.close()
             if (ownsSession) releaseSession(taskId, session)
@@ -547,6 +559,8 @@ internal class CrawlRoundRunner(
      * @param roundTimeoutMs how long this round may wait for its URLs to settle
      *   before reporting what it has, derived from the task budget by
      *   [resolveRoundTimeoutMs] (see [crawlDepth1] for why it is a parameter).
+     * @param settleGraceMs how long the round may wait past that budget for pages
+     *   still in flight, derived by [resolveSettleGraceMs].
      * @param progress where this round publishes what it collects (see
      *   [crawlDepth1]).
      * @param resume the work an interrupted run left behind for this seed, or null
@@ -564,6 +578,7 @@ internal class CrawlRoundRunner(
         request: CrawlRequest,
         linksDiscovered: AtomicInteger,
         roundTimeoutMs: Long,
+        settleGraceMs: Long,
         progress: CrawlProgressSink,
         resume: CrawlSeedResume? = null,
         run: Int = 1,
@@ -571,8 +586,8 @@ internal class CrawlRoundRunner(
         pinnedBrowser: Browser? = null,
     ): CrawlRound {
         logger.info(
-            "Crawl {}: depth={} round budget {}ms (drawn from what the task has left)",
-            taskId, request.depth, roundTimeoutMs
+            "Crawl {}: depth={} round budget {}ms (+{}ms settle grace), drawn from what the task has left",
+            taskId, request.depth, roundTimeoutMs, settleGraceMs
         )
         // A borrowed session belongs to the caller (it carries the browser the crawl was
         // told to read the site with) and is never closed here.  A private one is labelled
@@ -628,6 +643,11 @@ internal class CrawlRoundRunner(
             val depths = ConcurrentHashMap<String, Int>().apply {
                 resume?.depths?.forEach { (k, v) -> put(k, v) }
             }
+            // The raw spelling each queued identity was submitted under.  A row reports the
+            // normalized url (the store/cache key) and, when it differs, the address that was
+            // actually opened — the difference is what `-noNorm` used to hide by turning
+            // normalization off for the whole crawl.  See resolveLinkTransport.
+            val spellings = ConcurrentHashMap<String, String>()
             // Serializes the visited-check + visited-mark + submit sequence so two
             // pages that discover the same child cannot both pass the check and
             // submit it twice.
@@ -735,6 +755,7 @@ internal class CrawlRoundRunner(
                         results.add(
                             CrawlPageResult(
                                 url = page.url,
+                                requestedUrl = queueKey?.let { spellings[it] }?.takeIf { it != page.url },
                                 title = document.title.takeIf { !it.isNullOrBlank() }
                                     ?: extractTitleFromHtml(document.html),
                                 contentLength = page.contentLength,
@@ -813,6 +834,7 @@ internal class CrawlRoundRunner(
                             progress.publishSubmitted(newLinks.map { CrawlWorkItem(it, childDepth) })
                             newLinks.forEach { link ->
                                 depths[normalizeForVisit(link)] = childDepth
+                                spellings[normalizeForVisit(link)] = link
                                 // Register before submitting: a page that settles
                                 // faster than it is counted would end the round.
                                 // `submit` refuses once the round is terminal and
@@ -889,7 +911,12 @@ internal class CrawlRoundRunner(
             } // parseHandler defined
 
             submitAttempt = { url, depth, token ->
-                val hyperlink = ParsableHyperlink("$url ${buildLinkArgs(options, expandable = true)}", parseHandler)
+                // The identity is the row's url and the X-SQL's key; the raw spelling is the
+                // address.  Both travel as fields, so a '#' in the options survives.
+                val transport = resolveLinkTransport(url, options.noNorm)
+                val hyperlink = ParsableHyperlink(
+                    transport.url, buildLinkArgs(options, expandable = true), transport.href, parseHandler
+                )
                 // A fetch that never fires a parse event (retry budget exhausted,
                 // dropped task, terminal 4xx/5xx) is settled here instead of vanishing
                 // from the result — and a load that delivered nothing is retried here
@@ -927,6 +954,7 @@ internal class CrawlRoundRunner(
                 progress.publishSubmitted(work)
                 work.forEach { item ->
                     depths.putIfAbsent(item.key, item.depth)
+                    spellings.putIfAbsent(item.key, item.url)
                     if (ledger.submit(item.url, item.depth)) {
                         queued++
                         submitAttempt(item.url, item.depth, ledger.beginAttempt(item.url))
@@ -944,6 +972,7 @@ internal class CrawlRoundRunner(
                 val seedKey = normalizeForVisit(request.url)
                 visited.add(seedKey)
                 depths[seedKey] = 0
+                spellings[seedKey] = request.url
                 progress.publishSubmitted(listOf(CrawlWorkItem(request.url, 0)))
                 // A refused seed submission must not be followed by a wait for a page
                 // that was never queued.  (Nothing can make the ledger terminal this
@@ -960,9 +989,10 @@ internal class CrawlRoundRunner(
             // `depth * 5 min`: for depth >= 3 that product exceeds the whole task
             // limit, so the round could only ever be killed by it — and a killed
             // round reports nothing, which is how a timed-out deep crawl used to
-            // come back with fewer pages and no losses.
-            withTimeout(roundTimeoutMs.milliseconds) {
-                ledger.awaitAllSettled()
+            // come back with fewer pages and no losses.  The settle grace (see
+            // [awaitRoundSettled]) is the same wait a depth=1 round gets.
+            if (!awaitRoundSettled(taskId, ledger, roundTimeoutMs, settleGraceMs, "depth>1")) {
+                return timedOutRoundDepthN(taskId, results, ledger)
             }
 
             // Deterministic ordering: identical runs over an unchanged site
@@ -974,28 +1004,143 @@ internal class CrawlRoundRunner(
                 frontier = ledger.frontier()
             )
         } catch (e: TimeoutCancellationException) {
-            // The round ran out of time.  Report it as a timed-out round with its
-            // outstanding URLs instead of re-throwing: the throw used to be
-            // swallowed by the per-seed catch, which then let the terminal write
-            // replace the TIMEOUT record with OK — a truncated crawl that looked
-            // successful.
-            val partial = snapshotResults(results)
-            logger.warn("Crawl {}: depth>1 timed out after collecting {} pages; saving partial results", taskId, partial.size)
-            return CrawlRound(
-                pages = partial.sortedWith(compareBy({ it.depth }, { it.url })),
-                failedPages = ledger.failedPages() + ledger.outstanding(),
-                pagesExpected = ledger.pagesExpected,
-                timedOut = true,
-                timeoutError = "Crawl timed out after collecting ${partial.size} pages (partial results saved)",
-                // What a resume continues from: the URLs left in flight, and the
-                // links this round discovered after it stopped handing work out.
-                outstanding = ledger.outstanding(),
-                frontier = ledger.frontier()
-            )
+            // A timeout from somewhere inside the round itself: report it as a
+            // timed-out round with what it knows, instead of re-throwing (the throw
+            // used to be swallowed by the per-seed catch, which then let the terminal
+            // write replace the TIMEOUT record with OK — a truncated crawl that
+            // looked successful).
+            return timedOutRoundDepthN(taskId, results, ledger)
         } finally {
             ledger.close()
             if (ownsSession) releaseSession(taskId, session)
         }
+    }
+
+    /**
+     * Wait until every URL this round submitted has settled.
+     *
+     * The first wait is the round's own budget.  When that expires with work still in
+     * flight, the round is given one bounded grace window ([settleGraceMs]): the loads
+     * it is waiting for keep running after the wait returns, so returning now would
+     * report their pages as lost and then drop the parse events that prove otherwise
+     * (see [SETTLE_GRACE_MS]).
+     *
+     * Ending a round is a decision, and both windows have to be exhausted before it is
+     * made: the ledger is only closed by the caller, so every URL reported as
+     * outstanding here is genuinely still un-settled at the moment of the report.
+     *
+     * @return true when everything settled (inside the budget or the grace window);
+     *   false when the grace window expired too and the round has to report what it has.
+     *
+     * Internal rather than private so the wait contract can be driven against a real
+     * ledger without a browser (see `CrawlRoundSettleWaitTest`): this is the only place
+     * that decides whether an unsettled URL is a loss of this round or work for the next.
+     */
+    internal suspend fun awaitRoundSettled(
+        taskId: String,
+        ledger: CrawlLedger,
+        roundTimeoutMs: Long,
+        settleGraceMs: Long,
+        label: String,
+    ): Boolean {
+        if (waitForSettled(roundTimeoutMs, ledger)) {
+            return true
+        }
+        // The round can also complete between its deadline firing and this check, in
+        // which case there is nothing left to be patient about.
+        if (ledger.isComplete) return true
+        val collected = ledger.outstanding().size
+        if (settleGraceMs <= 0L) {
+            logger.warn(
+                "Crawl {}: {} round budget {}ms expired with {} URL(s) still unsettled and no " +
+                    "grace window left in the task budget; reporting partial results",
+                taskId, label, roundTimeoutMs, collected
+            )
+            return false
+        }
+        logger.warn(
+            "Crawl {}: {} round budget {}ms expired with {} URL(s) still unsettled; " +
+                "granting {}ms for late pages to land",
+            taskId, label, roundTimeoutMs, collected, settleGraceMs
+        )
+        if (waitForSettled(settleGraceMs, ledger)) {
+            logger.info("Crawl {}: {} round settled inside the {}ms grace window", taskId, label, settleGraceMs)
+            return true
+        }
+        logger.warn(
+            "Crawl {}: {} round still has {} URL(s) unsettled after the grace window; " +
+                "reporting partial results",
+            taskId, label, ledger.outstanding().size
+        )
+        return false
+    }
+
+    /** Wait at most [timeoutMs] for the ledger to settle; false when the wait expired. */
+    private suspend fun waitForSettled(timeoutMs: Long, ledger: CrawlLedger): Boolean = try {
+        withTimeout(timeoutMs.coerceAtLeast(1L).milliseconds) {
+            ledger.awaitAllSettled()
+        }
+        true
+    } catch (e: TimeoutCancellationException) {
+        // A task-level limit cancels this coroutine the same way, and that cancellation
+        // has to keep travelling: turning it into "this round timed out" would let a
+        // round of an already-finished task keep publishing.  Only the wait's own
+        // deadline belongs to the round.
+        currentCoroutineContext().ensureActive()
+        false
+    }
+
+    /**
+     * The round a depth=1 crawl reports when it ran out of time: its partial pages plus
+     * the accounting of what it never settled.
+     *
+     * [CrawlRound.failedPages] carries only the URLs that *failed* — a fetch whose retry
+     * budget was exhausted.  The URLs still in flight are [CrawlRound.outstanding]: work
+     * a resume continues, not losses.  Counting them in both lists made the report say
+     * "9 of 9 page(s) were submitted but never delivered" next to "3 URL(s) of this
+     * crawl were not delivered" about the same three URLs (see
+     * `CrawlInFlightProgressTest`).
+     */
+    private fun timedOutRoundDepth1(
+        taskId: String,
+        results: MutableList<CrawlPageResult>,
+        ledger: CrawlLedger,
+    ): CrawlRound {
+        val partial = snapshotResults(results)
+        logger.warn("Crawl {}: depth=1 timed out after collecting {} pages; saving partial results", taskId, partial.size)
+        return CrawlRound(
+            pages = partial.sortedBy { it.url },
+            failedPages = ledger.failedPages(),
+            pagesExpected = ledger.pagesExpected,
+            timedOut = true,
+            timeoutError = "Crawl timed out after collecting ${partial.size} pages (partial results saved)",
+            // The URLs this round never settled are exactly what a resume re-submits,
+            // so they travel out of the round separately from the losses the report
+            // carries.
+            outstanding = ledger.outstanding(),
+            frontier = ledger.frontier()
+        )
+    }
+
+    /** The depth>1 twin of [timedOutRoundDepth1], ordered by depth then URL. */
+    private fun timedOutRoundDepthN(
+        taskId: String,
+        results: MutableList<CrawlPageResult>,
+        ledger: CrawlLedger,
+    ): CrawlRound {
+        val partial = snapshotResults(results)
+        logger.warn("Crawl {}: depth>1 timed out after collecting {} pages; saving partial results", taskId, partial.size)
+        return CrawlRound(
+            pages = partial.sortedWith(compareBy({ it.depth }, { it.url })),
+            failedPages = ledger.failedPages(),
+            pagesExpected = ledger.pagesExpected,
+            timedOut = true,
+            timeoutError = "Crawl timed out after collecting ${partial.size} pages (partial results saved)",
+            // What a resume continues from: the URLs left in flight, and the
+            // links this round discovered after it stopped handing work out.
+            outstanding = ledger.outstanding(),
+            frontier = ledger.frontier()
+        )
     }
 
     /**

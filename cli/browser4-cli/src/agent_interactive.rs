@@ -32,9 +32,10 @@ use line_editor::{Console, Input};
 
 use crate::http::{
     cancel_command_task, get_agent_access_view, get_agent_access_view_with_timeout,
-    get_command_events, get_command_result, get_command_stats, get_command_status,
-    post_agent_access_decision, send_command_input,
+    get_command_events, get_command_goal, get_command_result, get_command_stats,
+    get_command_status, post_agent_access_decision, post_command_goal, send_command_input,
 };
+use crate::agent_goal;
 
 /// How often a running task's pending access requests are polled.
 const ACCESS_POLL_INTERVAL: Duration = Duration::from_millis(2_500);
@@ -169,35 +170,53 @@ const TOP_TOOLS: usize = 5;
 // ---------------------------------------------------------------------------
 
 /// One step of a task as served by `GET /api/commands/{id}/events`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct TaskEvent {
-    seq: u64,
-    kind: String,
-    epoch_millis: i64,
-    tool: Option<String>,
-    arguments: Option<String>,
-    ok: Option<bool>,
-    duration_ms: Option<i64>,
-    text: Option<String>,
-    turn: Option<i64>,
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct TaskEvent {
+    pub(crate) seq: u64,
+    pub(crate) kind: String,
+    pub(crate) epoch_millis: i64,
+    pub(crate) tool: Option<String>,
+    pub(crate) arguments: Option<String>,
+    pub(crate) ok: Option<bool>,
+    pub(crate) duration_ms: Option<i64>,
+    pub(crate) text: Option<String>,
+    pub(crate) turn: Option<i64>,
     /// Provider-reported tokens of one model request (`run.usage` steps).
-    input_tokens: Option<u64>,
-    output_tokens: Option<u64>,
-    total_tokens: Option<u64>,
+    pub(crate) input_tokens: Option<u64>,
+    pub(crate) output_tokens: Option<u64>,
+    pub(crate) total_tokens: Option<u64>,
     /// Prompt tokens the provider served from its prompt cache, when it reported
     /// cache details (`None` = unknown, which is not the same as 0).
-    cached_input_tokens: Option<u64>,
+    pub(crate) cached_input_tokens: Option<u64>,
     /// Prompt tokens the request wrote into the provider prompt cache
     /// (Anthropic-style APIs; `None` = unreported).
-    cache_write_input_tokens: Option<u64>,
+    pub(crate) cache_write_input_tokens: Option<u64>,
     /// The run's effective token budget (`run.usage` steps; 0 = unlimited).
-    budget_tokens: Option<u64>,
+    pub(crate) budget_tokens: Option<u64>,
     /// Tokens consumed by the run so far, this request included.
-    cumulative_tokens: Option<u64>,
+    pub(crate) cumulative_tokens: Option<u64>,
     /// Machine-readable failure reason (`task.failed`/`task.cancelled` steps).
-    error_code: Option<String>,
+    pub(crate) error_code: Option<String>,
     /// Whether `agent run --resume <id>` can continue the task.
-    resumable: Option<bool>,
+    pub(crate) resumable: Option<bool>,
+    /// The id shared by a tool call and its result (`tool.call`/`tool.result`).
+    ///
+    /// The exact pairing key. The line numbering still falls back to the
+    /// name heuristic when a backend does not send it.
+    pub(crate) call_id: Option<String>,
+    /// Structured payload of a decision step (`gate.evaluated`, `verify.verdict`,
+    /// `repair.round`, `nudge`, `isolation.merge`, …).
+    ///
+    /// Held as raw JSON so `--ndjson` can forward it unchanged, and so the
+    /// renderer can pull one field (a violation count, a repair round) without a
+    /// typed struct per event.
+    pub(crate) detail: Option<Value>,
+    /// Version of the backend's event model (absent on rows written before it).
+    pub(crate) schema_version: Option<i64>,
+    /// Cumulative file mutations of the run as of this step (`round.start`; gauge).
+    pub(crate) mutations: Option<u64>,
+    /// Consecutive coding rounds without a mutation (`round.start`; gauge).
+    pub(crate) read_only_rounds: Option<i64>,
 }
 
 impl TaskEvent {
@@ -259,6 +278,25 @@ impl TaskEvent {
         if let Some(resumable) = self.resumable {
             obj["resumable"] = json!(resumable);
         }
+        // Supervision fields (issue #652): `--ndjson` is the machine view, so the
+        // decision payload, the call pairing key and the progress gauges must survive
+        // the trip unchanged — a follower that only sees tool names cannot tell two
+        // parallel calls apart, and one that only sees counters cannot see the gate.
+        if let Some(call_id) = &self.call_id {
+            obj["callId"] = json!(call_id);
+        }
+        if let Some(detail) = &self.detail {
+            obj["detail"] = detail.clone();
+        }
+        if let Some(version) = self.schema_version {
+            obj["schemaVersion"] = json!(version);
+        }
+        if let Some(mutations) = self.mutations {
+            obj["mutations"] = json!(mutations);
+        }
+        if let Some(rounds) = self.read_only_rounds {
+            obj["readOnlyRounds"] = json!(rounds);
+        }
         obj
     }
 
@@ -292,12 +330,19 @@ impl TaskEvent {
 }
 
 /// One page of the step log.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct EventsPage {
-    status: String,
-    done: bool,
-    next_seq: u64,
-    events: Vec<TaskEvent>,
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct EventsPage {
+    pub(crate) status: String,
+    pub(crate) done: bool,
+    pub(crate) next_seq: u64,
+    pub(crate) events: Vec<TaskEvent>,
+    /// Seq of the oldest step the backend still retains (0 = empty/unknown).
+    pub(crate) first_retained_seq: u64,
+    /// Steps the backend evicted from its bounded buffer over the log's lifetime.
+    pub(crate) dropped: u64,
+    /// True when our cursor had fallen behind the retained window: the page is a
+    /// tail, not a continuation, so steps were missed rather than never produced.
+    pub(crate) resynced: bool,
 }
 
 /// Parse a `GET /api/commands/{id}/events` body.
@@ -307,7 +352,7 @@ struct EventsPage {
 /// cursor is unchanged) instead of killing the session. A page that stays
 /// malformed is handled by [`TaskFollower::recover_unparseable_page`], which
 /// narrows the page and finally steps over the one unreadable step.
-fn parse_events_page(body: &str) -> Result<EventsPage, String> {
+pub(crate) fn parse_events_page(body: &str) -> Result<EventsPage, String> {
     let value: Value = serde_json::from_str(body)
         .map_err(|e| format!("could not parse the events response as JSON: {e}"))?;
 
@@ -320,6 +365,15 @@ fn parse_events_page(body: &str) -> Result<EventsPage, String> {
         done: value.get("done").and_then(|v| v.as_bool()).unwrap_or(false),
         next_seq: value.get("nextSeq").and_then(|v| v.as_u64()).unwrap_or(0),
         events: Vec::new(),
+        first_retained_seq: value
+            .get("firstRetainedSeq")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0),
+        dropped: value.get("dropped").and_then(|v| v.as_u64()).unwrap_or(0),
+        resynced: value
+            .get("resynced")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
     };
 
     for item in value
@@ -358,6 +412,11 @@ fn parse_events_page(body: &str) -> Result<EventsPage, String> {
             cumulative_tokens: item.get("cumulativeTokens").and_then(|v| v.as_u64()),
             error_code: string_field(item, "errorCode"),
             resumable: item.get("resumable").and_then(|v| v.as_bool()),
+            call_id: string_field(item, "callId"),
+            detail: item.get("detail").filter(|v| !v.is_null()).cloned(),
+            schema_version: item.get("schemaVersion").and_then(|v| v.as_i64()),
+            mutations: item.get("mutations").and_then(|v| v.as_u64()),
+            read_only_rounds: item.get("readOnlyRounds").and_then(|v| v.as_i64()),
         });
     }
 
@@ -524,30 +583,30 @@ fn parse_status_progress(body: &str) -> StatusProgress {
 /// session observed itself ([RunStats::observe]). The verdict whether a report is
 /// local is carried by [TaskStatsReport::local], never inferred from the numbers.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct RunStats {
+pub(crate) struct RunStats {
     /// Outer agent rounds (`round.start` steps).
-    rounds: u64,
+    pub(crate) rounds: u64,
     /// Successful model requests (`run.usage` steps): one per LLM API call.
-    model_requests: u64,
-    tool_calls: u64,
-    tool_failures: u64,
-    steer_messages: u64,
-    input_tokens: u64,
-    output_tokens: u64,
-    total_tokens: u64,
+    pub(crate) model_requests: u64,
+    pub(crate) tool_calls: u64,
+    pub(crate) tool_failures: u64,
+    pub(crate) steer_messages: u64,
+    pub(crate) input_tokens: u64,
+    pub(crate) output_tokens: u64,
+    pub(crate) total_tokens: u64,
     /// Prompt tokens served from the provider prompt cache, when reported.
-    cached_input_tokens: u64,
+    pub(crate) cached_input_tokens: u64,
     /// Prompt tokens written into the provider prompt cache, when reported.
-    cache_write_input_tokens: u64,
+    pub(crate) cache_write_input_tokens: u64,
     /// True when at least one model request reported cache details; `false`
     /// means the cache counters are unknown, not 0.
-    cache_reported: bool,
+    pub(crate) cache_reported: bool,
     /// Every step the run emitted (retained plus evicted).
-    events: u64,
+    pub(crate) events: u64,
     /// Steps evicted from the backend's bounded buffer.
-    dropped_events: u64,
+    pub(crate) dropped_events: u64,
     /// Per-tool call counts, unordered until rendered.
-    tool_counts: Vec<(String, u64)>,
+    pub(crate) tool_counts: Vec<(String, u64)>,
 }
 
 impl RunStats {
@@ -601,7 +660,7 @@ impl RunStats {
     ///
     /// A run whose provider omits usage made [Self::model_requests] calls but its
     /// token numbers are *unknown* — a report must not claim "0 tokens".
-    fn tokens_reported(&self) -> bool {
+    pub(crate) fn tokens_reported(&self) -> bool {
         self.input_tokens > 0 || self.output_tokens > 0 || self.total_tokens > 0
     }
 
@@ -609,7 +668,7 @@ impl RunStats {
     ///
     /// `None` when no model request reported cache details (an unknown cache is
     /// not a 0% hit rate) or when the run counted no prompt tokens.
-    fn cache_hit_ratio(&self) -> Option<f64> {
+    pub(crate) fn cache_hit_ratio(&self) -> Option<f64> {
         if self.cache_reported && self.input_tokens > 0 {
             Some(self.cached_input_tokens as f64 / self.input_tokens as f64)
         } else {
@@ -618,7 +677,7 @@ impl RunStats {
     }
 
     /// The most-called tools, highest count first (at most [TOP_TOOLS]).
-    fn top_tools(&self, limit: usize) -> Vec<(String, u64)> {
+    pub(crate) fn top_tools(&self, limit: usize) -> Vec<(String, u64)> {
         let mut tools = self.tool_counts.clone();
         tools.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         tools.truncate(limit);
@@ -657,16 +716,25 @@ impl RunStats {
 
 /// One task's statistics as reported to the user.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct TaskStatsReport {
-    task_id: String,
+pub(crate) struct TaskStatsReport {
+    pub(crate) task_id: String,
     /// The task's status word (`running|done|failed|cancelled|unknown`).
-    status: String,
-    is_done: bool,
-    elapsed_ms: Option<u64>,
-    stats: RunStats,
+    pub(crate) status: String,
+    pub(crate) is_done: bool,
+    pub(crate) elapsed_ms: Option<u64>,
+    pub(crate) stats: RunStats,
     /// True when [Self::stats] was counted by this session instead of served by
     /// the backend.
-    local: bool,
+    pub(crate) local: bool,
+    /// Cumulative file mutations of the run (a gauge; `None` when the engine never
+    /// reported one — a browsing task does not track file mutations).
+    ///
+    /// Shown next to the tool-call count because that pair is the run's convergence
+    /// signal: hundreds of tool calls with zero mutations is a run that will not
+    /// reach the goal (issue #652).
+    pub(crate) mutations: Option<u64>,
+    /// Consecutive coding rounds that ran tools without changing a file (gauge).
+    pub(crate) read_only_rounds: Option<u64>,
 }
 
 /// Parse a `GET /api/commands/{id}/stats` body.
@@ -675,7 +743,7 @@ struct TaskStatsReport {
 /// must not die on a field the backend stopped sending. A body with no `stats`
 /// object at all is an error (there is nothing to report), which the caller
 /// surfaces as "could not read stats".
-fn parse_task_stats(body: &str) -> Result<TaskStatsReport, String> {
+pub(crate) fn parse_task_stats(body: &str) -> Result<TaskStatsReport, String> {
     let value: Value = serde_json::from_str(body)
         .map_err(|e| format!("could not parse the stats response as JSON: {e}"))?;
     let stats = value
@@ -724,6 +792,9 @@ fn parse_task_stats(body: &str) -> Result<TaskStatsReport, String> {
             tool_counts,
         },
         local: false,
+        // Absent means "not tracked" (a browsing task), which is not 0 files changed.
+        mutations: stats.get("mutations").and_then(|v| v.as_u64()),
+        read_only_rounds: stats.get("readOnlyRounds").and_then(|v| v.as_u64()),
     })
 }
 
@@ -773,6 +844,14 @@ struct Renderer {
     /// successful tools. `/verbose on` in the session; off otherwise (format plan
     /// P2-2).
     verbose: bool,
+    /// Print the purpose line the model states with each tool call
+    /// (`model.intent` steps). `/intent off` hides it; on by default because it is
+    /// the one line that says WHY a tool is about to run.
+    show_intent: bool,
+    /// Print the tool lines themselves (`tool.call` / `tool.result`). `/tools off`
+    /// silences them; the call numbering still advances so a re-enabled view is
+    /// consistent.
+    show_tool_calls: bool,
 }
 
 /// How many model requests between two progress usage lines.
@@ -800,6 +879,8 @@ impl Renderer {
             warned_80: false,
             exhausted_printed: false,
             verbose: false,
+            show_intent: true,
+            show_tool_calls: true,
         }
     }
 
@@ -844,6 +925,12 @@ impl Renderer {
                 // the same `#n`, which is the only way to tell two calls of the
                 // same tool apart.
                 self.pending_calls.push((tool.to_string(), index));
+                // `/tools off` hides the tool lines but must not disturb the
+                // bookkeeping above: the queue is drained by the result, and the
+                // numbering has to stay aligned with a view that turns them back on.
+                if !self.show_tool_calls {
+                    return None;
+                }
                 let args = event
                     .arguments
                     .as_deref()
@@ -862,6 +949,9 @@ impl Renderer {
                 // Drains even when the line below is skipped: a fast success
                 // renders nothing, but it still frees its call.
                 let call = self.take_pending_call(tool);
+                if !self.show_tool_calls {
+                    return None;
+                }
                 let failed = event.ok == Some(false);
                 let slow = event.duration_ms.unwrap_or(0) >= SLOW_TOOL_MS;
                 // `/verbose` also shows the fast successes — the ones that are
@@ -900,6 +990,20 @@ impl Renderer {
                         duration
                     ))
                 }
+            }
+            "model.intent" => {
+                let text = event.text.as_deref().unwrap_or_default();
+                if text.is_empty() || !self.show_intent {
+                    return None;
+                }
+                // `»` marks "the model's stated purpose for the next step". Wrapped
+                // like the model's own text: one step's intent is a sentence, not a
+                // single short line.
+                let gutter = format!("{}   » ", self.time_prefix());
+                Some(
+                    wrap_with_gutter(&truncate(text, MODEL_TEXT_PREVIEW), &gutter, self.width)
+                        .join("\n"),
+                )
             }
             "model.text" => {
                 let text = event.text.as_deref().unwrap_or_default();
@@ -960,6 +1064,130 @@ impl Renderer {
                 )
             }
             "run.usage" => self.format_usage(event),
+            // Decision steps (issue #652): the engine's own verdicts were log-only
+            // before, so a human watching `--follow` saw the tool lines but not why
+            // the run was about to be judged failed. Three lines, not one per gate:
+            // a pass stays silent (the completion line reports success), a rejection
+            // is the thing worth interrupting the scroll for.
+            "gate.evaluated" => {
+                let detail = event.detail.as_ref()?;
+                if detail.get("passed").and_then(|v| v.as_bool()) != Some(false) {
+                    return None;
+                }
+                let violations = detail
+                    .get("violations")
+                    .and_then(|v| v.as_array())
+                    .map(Vec::len)
+                    .unwrap_or(0);
+                let first = detail
+                    .get("violations")
+                    .and_then(|v| v.as_array())
+                    .and_then(|items| items.first())
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("the completion report did not hold");
+                Some(format!(
+                    "{}   ⏱ gate rejected: {} violation(s) — {}",
+                    self.time_prefix(),
+                    violations,
+                    truncate(first, 160)
+                ))
+            }
+            "repair.round" => {
+                let detail = event.detail.as_ref()?;
+                let round = detail.get("round").and_then(|v| v.as_i64()).unwrap_or(0);
+                let max = detail.get("maxRounds").and_then(|v| v.as_i64()).unwrap_or(0);
+                let reason = detail
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("verification did not pass");
+                Some(format!(
+                    "{}   🔁 repair round {round}/{max} — {}",
+                    self.time_prefix(),
+                    truncate(reason, 160)
+                ))
+            }
+            "finish.amend" => {
+                let added = event
+                    .detail
+                    .as_ref()
+                    .and_then(|detail| detail.get("added"))
+                    .and_then(|v| v.as_array())
+                    .map(Vec::len)
+                    .unwrap_or(0);
+                Some(format!(
+                    "{}   ✔ finish report amended from the mutation trace: +{added} file(s)",
+                    self.time_prefix()
+                ))
+            }
+            // Permission queue (issue #652, P1-6): a run parked on an approval looks exactly
+            // like a slow tool, so the live view says it is WAITING — and says what the
+            // operator's answer was, instead of only changing on the next poll of
+            // `GET /api/agent/{taskId}/access`.
+            "access.requested" => {
+                let detail = event.detail.as_ref()?;
+                let target = detail
+                    .get("target")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("(unknown)");
+                let effect = detail
+                    .get("effect")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("access");
+                let request_id = detail
+                    .get("requestId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("?");
+                Some(format!(
+                    "{}   ⏸ waiting for approval: {effect} {target} ({request_id}) — \
+                     /approve {request_id} in `agent run -i`, or POST /api/agent/{{taskId}}/access/{request_id}/approve",
+                    self.time_prefix()
+                ))
+            }
+            "access.resolved" => {
+                let detail = event.detail.as_ref()?;
+                let decision = detail
+                    .get("decision")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("decided");
+                let request_id = detail
+                    .get("requestId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("?");
+                let reason = detail
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .filter(|reason| !reason.is_empty());
+                let icon = if decision == "approved" { "✔" } else { "✖" };
+                let tail = reason.map(|r| format!(" — {}", truncate(r, 140))).unwrap_or_default();
+                Some(format!(
+                    "{}   {icon} access {decision}: {request_id}{tail}",
+                    self.time_prefix()
+                ))
+            }
+            // Which browser this task drives, and why: `b4.selectChannel` opens the gate the
+            // browser commands below depend on, so the live view shows the decision next to
+            // them instead of leaving it in the backend log.
+            "browser.channel.selected" => {
+                let detail = event.detail.as_ref()?;
+                let action = detail
+                    .get("action")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("channel");
+                let target = detail
+                    .get("target")
+                    .and_then(|v| v.as_str())
+                    .filter(|target| !target.is_empty());
+                let reason = detail
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .filter(|reason| !reason.is_empty());
+                let bound = target.map(|t| format!(" {t}")).unwrap_or_default();
+                let tail = reason.map(|r| format!(" — {}", truncate(r, 140))).unwrap_or_default();
+                Some(format!(
+                    "{}   🌐 browser channel: {action}{bound}{tail}",
+                    self.time_prefix()
+                ))
+            }
             _ => None,
         }
     }
@@ -1156,7 +1384,7 @@ fn format_duration_ms(duration_ms: i64) -> String {
 
 /// A run's duration: `18.4s` under a minute, `3m12s` under an hour, `1h04m`
 /// above — a coding run can last hours, and `7200.0s` is unreadable.
-fn format_run_duration(duration_ms: u64) -> String {
+pub(crate) fn format_run_duration(duration_ms: u64) -> String {
     if duration_ms < 60_000 {
         return format!("{:.1}s", duration_ms as f64 / 1000.0);
     }
@@ -1185,7 +1413,7 @@ pub(crate) fn format_thousands(value: u64) -> String {
 ///
 /// A usage line has to fit next to the elapsed time; the exact digit string is
 /// what `agent result --json` / `/stats` are for.
-fn format_token_amount(value: u64) -> String {
+pub(crate) fn format_token_amount(value: u64) -> String {
     if value >= 1_000_000 {
         format!("{:.2}M", value as f64 / 1_000_000.0)
     } else if value >= 10_000 {
@@ -1895,6 +2123,26 @@ const SESSION_HELP: &[(&str, &str, &str)] = &[
         "consecutive no-op abort threshold (<n>; blank resets)",
     ),
     (
+        "provider",
+        "session",
+        "override the LLM provider for this session (<name> | off)",
+    ),
+    (
+        "model",
+        "session",
+        "override the LLM model name for this session (<name> | off)",
+    ),
+    (
+        "effort",
+        "session",
+        "reasoning effort for this session (low | medium | high | off)",
+    ),
+    (
+        "llm",
+        "session",
+        "print the current provider / model / effort overrides",
+    ),
+    (
         "history",
         "session",
         "tasks typed in earlier sessions ([n] | clear)",
@@ -2134,6 +2382,20 @@ fn format_stats_report(report: &TaskStatsReport) -> Vec<String> {
     }
     lines.push(tools);
 
+    // "tools ran, files changed" side by side: the earliest reliable sign of a run
+    // that will not converge (issue #652). Printed only when the engine reported a
+    // mutation gauge — a browsing task never does, and 0 there would be a lie.
+    if let Some(mutations) = report.mutations {
+        let mut files = format!("  files   {mutations} changed");
+        if let Some(rounds) = report.read_only_rounds.filter(|rounds| *rounds > 0) {
+            files.push_str(&format!(" · {rounds} round(s) without a change"));
+        }
+        if mutations == 0 && stats.tool_calls > 0 {
+            files.push_str("  ⚠ tools ran but nothing was written — this run is not converging");
+        }
+        lines.push(files);
+    }
+
     let mut steps = format!("  steps   {}", stats.events);
     if stats.dropped_events > 0 {
         steps.push_str(&format!(
@@ -2328,6 +2590,11 @@ struct TaskFollower {
     /// When the last heartbeat was printed, cleared by every new step so the
     /// next silence starts its own window.
     last_heartbeat_at: Option<Instant>,
+    /// Whether the "you fell behind the retained window" notice was printed.
+    ///
+    /// One line per follower, not per page: a long sleep resumes once, and the
+    /// `resynced` flag stays true only for the page that made up the gap.
+    resync_noted: bool,
     /// Steering messages the backend has settled — delivered (`steer`) or reported
     /// undeliverable (`steering.undelivered`). The session subtracts this from the
     /// steers it sent to show how many are still waiting (`steer[2]> `).
@@ -2355,6 +2622,7 @@ impl TaskFollower {
             observed: RunStats::default(),
             last_step_at: started,
             last_heartbeat_at: None,
+            resync_noted: false,
             resolved_steers: 0,
             last_step: None,
         }
@@ -2448,6 +2716,7 @@ impl TaskFollower {
         // Back off the narrowing now that pages parse again: a long coding run
         // must not stay limited to the one step that isolated a bad page.
         self.page_limit = self.page_limit.saturating_mul(2).min(EVENTS_PAGE_LIMIT);
+        self.note_resync(&page);
         for event in &page.events {
             self.emit(event);
         }
@@ -2581,6 +2850,43 @@ impl TaskFollower {
             });
         }
         Ok(PollOutcome::Running)
+    }
+
+    /// Report a cursor that fell behind the backend's retained step window.
+    ///
+    /// Until the backend started sending `resynced`, a follower that slept past the
+    /// 1000-step buffer got an empty page with an unchanged cursor — the same answer as
+    /// "no new steps" — so it silently lost a stretch of the run and could conclude the
+    /// agent had stalled (issue #652, P0-D). One notice per follower: the flag is only
+    /// true for the page that made up the gap, and repeating it on every poll would bury
+    /// the steps it is describing.
+    fn note_resync(&mut self, page: &EventsPage) {
+        if !page.resynced || self.resync_noted {
+            return;
+        }
+        self.resync_noted = true;
+        if self.ndjson {
+            // Machine output end to end: a prose warning would break the stream, so the
+            // gap travels as a step-shaped record with the facts in `detail`.
+            let marker = json!({
+                "taskId": self.task_id,
+                "type": "events.resynced",
+                "firstRetainedSeq": page.first_retained_seq,
+                "dropped": page.dropped,
+                "after": self.after,
+            });
+            crate::print_stdout_line(&marker.to_string());
+            return;
+        }
+        if !notice_enabled(self.ndjson, self.renderer.quiet) {
+            return;
+        }
+        self.renderer.print(&format!(
+            "{}   ⚠ fell behind the retained step window — {} step(s) dropped, resumed at seq {}",
+            self.renderer.time_prefix(),
+            page.dropped,
+            page.first_retained_seq
+        ));
     }
 
     fn emit(&mut self, event: &TaskEvent) {
@@ -3124,6 +3430,10 @@ struct Repl {
     coding: bool,
     fresh_workspace: bool,
     shared_workspace: bool,
+    /// `--workspace <dir>`: every task of this session runs in that directory, in place
+    /// (the absolute path the command definition resolved). `None` keeps the per-task
+    /// workspace.
+    workspace: Option<String>,
     /// Per-task token budget (`--token-budget`); `None` keeps the server default.
     token_budget: Option<i64>,
     /// Access preset for this REPL's tasks (`--access`); `None` keeps the
@@ -3141,6 +3451,17 @@ struct Repl {
     /// `/verbose on`: the step renderer also shows round markers and fast
     /// successful tools.
     verbose: bool,
+    /// `/intent off`: stop asking the backend for the model's per-step purpose line
+    /// and stop rendering it. The switch is sent with every submitted task, because
+    /// turning it off is also what removes the instruction (and its token cost).
+    show_intent: bool,
+    /// The explicit `/intent on|off` the user asked for, sent verbatim so that `on`
+    /// also overrides a backend default of off; `None` means "never touched it, keep
+    /// the server default".
+    intent_override: Option<bool>,
+    /// `/tools off`: hide the tool call/result lines, keeping only the intent (or
+    /// model) lines and the events that are always printed.
+    show_tool_calls: bool,
     current: Option<TaskFollower>,
     last_task: Option<String>,
     /// Session generation [Self::last_task] was started in.
@@ -3196,6 +3517,19 @@ struct Repl {
     resumed: bool,
     /// When that earlier session was last used (RFC 3339), for the age warning.
     resumed_at: Option<String>,
+    // --- LLM overrides (session-wide, every task inherits until changed) ---
+    /// `/provider <name>`: LLM provider override for all subsequent tasks of this
+    /// session (e.g. `deepseek`, `openrouter`, `openai`, `anthropic`, `moonshot`).
+    /// `None` means "use the backend default"; `Some("")` is never set (blank is
+    /// normalized to `None` on parse).
+    provider_override: Option<String>,
+    /// `/model <name>`: LLM model name override for all subsequent tasks.
+    /// `None` means "use the provider's defaultModel".
+    model_override: Option<String>,
+    /// `/effort <low|medium|high|off>`: reasoning effort / thinking intensity.
+    /// Only affects models that support it; unsupported values are ignored silently
+    /// by the backend. `None` means "use the model's default behaviour".
+    reasoning_effort_override: Option<String>,
 }
 
 impl Repl {
@@ -3223,6 +3557,12 @@ impl Repl {
             .get("sharedWorkspace")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let workspace = params
+            .get("workspace")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|dir| !dir.is_empty())
+            .map(str::to_string);
         let access = params
             .get("access")
             .and_then(|v| v.as_str())
@@ -3245,6 +3585,7 @@ impl Repl {
             coding,
             fresh_workspace,
             shared_workspace,
+            workspace,
             token_budget,
             access,
             add_dirs,
@@ -3252,6 +3593,9 @@ impl Repl {
             tty: io::stdin().is_terminal(),
             quiet: quiet_enabled(),
             verbose: false,
+            show_intent: true,
+            intent_override: None,
+            show_tool_calls: true,
             current: None,
             last_task: None,
             last_task_generation: 0,
@@ -3271,6 +3615,26 @@ impl Repl {
             last_access_poll: None,
             resumed: false,
             resumed_at: None,
+            // LLM overrides — read from `agent run -i --provider/--model/--effort`.
+            // Blank strings are normalized to `None` (the backend default).
+            provider_override: params
+                .get("providerName")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            model_override: params
+                .get("modelName")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            reasoning_effort_override: params
+                .get("reasoningEffort")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
         }
     }
 
@@ -3362,6 +3726,11 @@ impl Repl {
             // names them after the other knobs instead of hiding the grant.
             line.push_str(&format!(" · add-dir={}", self.add_dirs.join(",")));
         }
+        if let Some(workspace) = self.workspace.as_deref() {
+            // Every task of the session writes there in place: the one knob a long session must
+            // not have to remember from the command line it started with.
+            line.push_str(&format!(" · workspace={workspace}"));
+        }
         if self.unrestricted {
             // A session-wide power grant must never be silent.
             line.push_str(" · unrestricted");
@@ -3369,12 +3738,33 @@ impl Repl {
         if let Some(budget) = self.token_budget.filter(|budget| *budget > 0) {
             line.push_str(&format!(" · budget={}", format_token_amount(budget as u64)));
         }
+        // LLM overrides only appear when the user actually set one — the banner
+        // stays minimal for default sessions (banner_lines has dedicated tests
+        // asserting these keys are absent when unset).
+        if let Some(provider) = self.provider_override.as_deref() {
+            line.push_str(&format!(" · provider={provider}"));
+        }
+        if let Some(model) = self.model_override.as_deref() {
+            line.push_str(&format!(" · model={model}"));
+        }
+        if let Some(effort) = self.reasoning_effort_override.as_deref() {
+            line.push_str(&format!(" · effort={effort}"));
+        }
         if self.quiet {
             line.push_str(" · quiet");
         }
+        // The web console is the same session over the REST API: the banner is the one
+        // place a terminal user can discover it without reading docs, and the session
+        // in the query string is what makes "open the page and keep going" work.
+        let console_url = format!(
+            "{}/agent.html?session={}",
+            self.base_url.trim_end_matches('/'),
+            urlencoding::encode(&session)
+        );
         vec![
             line,
             "  type a task · /help for commands · Ctrl+C cancels the running task".to_string(),
+            format!("  web console: {console_url}  ·  same session"),
         ]
     }
 
@@ -3812,10 +4202,23 @@ impl Repl {
             color_enabled(),
             self.quiet,
         ));
+        self.sync_view_flags();
         self.out(&format!(
             "… following task {task_id} again — live steps resume"
         ));
         self.refresh_prompt();
+    }
+
+    /// Apply this session's live-view switches to the current follower.
+    ///
+    /// A follower attached after `/verbose`, `/intent` or `/tools` must inherit the
+    /// session's choices; otherwise re-attaching silently reverts the view.
+    fn sync_view_flags(&mut self) {
+        if let Some(follower) = self.current.as_mut() {
+            follower.renderer.verbose = self.verbose;
+            follower.renderer.show_intent = self.show_intent;
+            follower.renderer.show_tool_calls = self.show_tool_calls;
+        }
     }
 
     /// `/followup <text>`: queue a message that is delivered when the task would
@@ -3945,6 +4348,7 @@ impl Repl {
         ));
         // A follower created after `/verbose on` starts verbose; `/quiet on`
         // already arrived through the constructor's `quiet` argument.
+        self.sync_view_flags();
         if let Some(follower) = self.current.as_mut() {
             follower.renderer.verbose = self.verbose;
         }
@@ -4007,9 +4411,33 @@ impl Repl {
         // Extra folders granted with `--add-dir`: every task of this session keeps
         // the grant, exactly like `--access` does. The list is already absolute.
         crate::apply_add_dirs(&mut extra, &self.add_dirs);
+        // `--workspace <dir>` is session-wide in `-i` mode, exactly like `--add-dir`: every task
+        // this REPL submits runs in that directory, in place. Already absolute.
+        crate::apply_workspace_override(&mut extra, self.workspace.as_deref());
         // `--unrestricted` is a session-wide grant, exactly like `--add-dir`: every
         // task this REPL submits carries it until `-i` exits.
         crate::apply_unrestricted(&mut extra, self.unrestricted);
+        // `/intent on|off` reaches the backend, not just the renderer: the line is only
+        // produced because the system prompt asks for it, so toggling it locally without
+        // telling the backend would either keep paying tokens for a hidden line or render
+        // nothing. An explicit toggle is sent verbatim (`on` must override a server
+        // default of off); an untouched switch sends nothing and leaves the server
+        // default (`browser4.agent.intent.enabled`) as the single source of truth.
+        if let Some(value) = self.intent_override {
+            extra["intent"] = json!(value);
+        }
+        // Session-wide LLM overrides (provider/model/reasoningEffort).
+        // Omitted values keep the backend's defaults — blank strings never reach here
+        // (new() and the setter normalize them to None).
+        if let Some(name) = self.provider_override.as_deref() {
+            extra["providerName"] = json!(name);
+        }
+        if let Some(name) = self.model_override.as_deref() {
+            extra["modelName"] = json!(name);
+        }
+        if let Some(effort) = self.reasoning_effort_override.as_deref() {
+            extra["reasoningEffort"] = json!(effort);
+        }
         extra
     }
 
@@ -4098,9 +4526,7 @@ impl Repl {
                     color_enabled(),
                     self.quiet,
                 ));
-                if let Some(follower) = self.current.as_mut() {
-                    follower.renderer.verbose = self.verbose;
-                }
+                self.sync_view_flags();
                 self.prompt_pending = false;
                 self.poll_and_recover().await;
             }
@@ -4214,6 +4640,9 @@ impl Repl {
             elapsed_ms: Some(elapsed_ms),
             stats: observed,
             local: true,
+            // A locally tallied report never saw the backend's gauges.
+            mutations: None,
+            read_only_rounds: None,
         });
         // `-i --json` used to overwrite `task_id`/`raw`/`stats` on every task, so a
         // harness that ran two tasks could only see the last one. The scalars stay
@@ -4354,7 +4783,18 @@ impl Repl {
             "followup" | "follow-up" => self.follow_up(argument).await,
             "quiet" => self.set_quiet(argument),
             "verbose" => self.set_verbose(argument),
+            // `/intent [on|off]`: the model's one-line "what happens next, and why".
+            // `/tools [on|off]`: the tool call/result lines themselves.
+            "intent" => self.set_intent(argument),
+            "tools" => self.set_tool_calls(argument),
             "noop-limit" => self.set_noop_limit(argument),
+            // LLM overrides — session-wide, every task inherits.
+            // `/provider <name>` sets; `/provider off` or blank resets to default.
+            "provider" => self.set_provider(argument),
+            "model" => self.set_model(argument),
+            "effort" => self.set_effort(argument),
+            // `/llm` (no args): show current provider/model/effort overrides.
+            "llm" => self.show_llm_overrides(),
             "session" => {
                 let session = self.session_id().unwrap_or_else(|| "default".to_string());
                 self.out(&format!("session: {session}"));
@@ -4362,6 +4802,10 @@ impl Repl {
             "events" => self.print_events(argument).await,
             // `/stats [task-id]`: no argument means the running (or last) task.
             "stats" => self.print_stats(argument).await,
+            // `/goal [--json] [--task <id>]` reads it; `/goal <text>` replaces it. The one
+            // channel that may move a running task's goal — no tool the model can call
+            // rewrites it, which is what makes "the run does not drift" an engine property.
+            "goal" => self.goal_command(argument).await,
             // `/history [n]` / `/history clear`: the tasks earlier sessions ran.
             "history" => self.print_history(argument),
             // The access-approval commands are answered by the session itself,
@@ -4844,8 +5288,119 @@ impl Repl {
         }
     }
 
-    /// The fallback report: counters this session kept while following the task.
+    /// `/goal [--json] [--task <id>]` reads a task's goal; `/goal <text>` replaces it.
     ///
+    /// Every task runs under a goal the engine pins into every model request, so this is
+    /// the answer to "is this run still working on what it was asked to" that a step log
+    /// cannot give: the target itself, the plan the run committed to, and which steps it
+    /// still owes. Supplying text is the operator's only way to move that target — no tool
+    /// the model can call reaches the same queue, which is what "a task never drifts from
+    /// its goal" means in practice.
+    async fn goal_command(&mut self, argument: &str) {
+        let mut rest = argument.trim();
+        let mut as_json = false;
+        let mut named_task: Option<String> = None;
+        loop {
+            if let Some(tail) = rest.strip_prefix("--json") {
+                as_json = true;
+                rest = tail.trim_start();
+                continue;
+            }
+            if let Some(tail) = rest
+                .strip_prefix("--task")
+                .or_else(|| rest.strip_prefix("-t"))
+            {
+                let mut parts = tail.trim_start().splitn(2, char::is_whitespace);
+                named_task = parts.next().map(str::to_string).filter(|id| !id.is_empty());
+                rest = parts.next().unwrap_or_default().trim_start();
+                continue;
+            }
+            break;
+        }
+
+        let task_id = match named_task {
+            Some(id) => Some(id),
+            None => self
+                .current
+                .as_ref()
+                .map(|follower| follower.task_id.clone())
+                .or_else(|| self.last_task.clone()),
+        };
+        let Some(task_id) = task_id else {
+            self.out(
+                "no task in this session yet — a task's instruction IS its goal; type a task to start one",
+            );
+            return;
+        };
+
+        if rest.is_empty() {
+            self.show_goal(&task_id, as_json).await;
+        } else {
+            self.change_goal(&task_id, rest).await;
+        }
+    }
+
+    /// Print the goal, its plan and the steps the run still owes.
+    async fn show_goal(&mut self, task_id: &str, as_json: bool) {
+        match get_command_goal(&self.client, &self.base_url, task_id).await {
+            Ok(response) if response.is_success() => {
+                let body: Value = serde_json::from_str(&response.body).unwrap_or(Value::Null);
+                if as_json {
+                    crate::json_field("goal", body);
+                    return;
+                }
+                let goal = agent_goal::parse_goal(body.get("goal").unwrap_or(&Value::Null));
+                match goal {
+                    Some(goal) => {
+                        let done = body
+                            .get("isDone")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        for line in agent_goal::format_goal(task_id, &goal, done) {
+                            self.out(&line);
+                        }
+                    }
+                    None => self.out(&format!(
+                        "no goal recorded for {task_id} — a page visit, or a run older than goal \
+                         mode (every new `agent run` task is a goal task)"
+                    )),
+                }
+            }
+            Ok(response) if response.status == 404 => self.out(&format!(
+                "no task '{task_id}' on this server (finished and aged out, or another process's task)"
+            )),
+            Ok(response) => self.out(&format!(
+                "could not read the goal of {task_id}: HTTP {} {}",
+                response.status,
+                truncate(response.body.trim(), 200)
+            )),
+            Err(error) => self.out(&format!("could not read the goal of {task_id}: {error}")),
+        }
+    }
+
+    /// Replace the goal of a running task (the operator's channel).
+    async fn change_goal(&mut self, task_id: &str, text: &str) {
+        let reason = "operator: /goal";
+        match post_command_goal(&self.client, &self.base_url, task_id, text, Some(reason)).await {
+            Ok(response) if response.is_success() => {
+                match agent_goal::parse_goal_change(&response.body) {
+                    Ok(change) => {
+                        let line = agent_goal::format_goal_change(task_id, &change);
+                        self.out(&line);
+                    }
+                    Err(error) => self.out(&format!("could not read the goal response: {error}")),
+                }
+            }
+            Ok(response) => self.out(&format!(
+                "⚠ could not change the goal of {task_id}: HTTP {} {}",
+                response.status,
+                truncate(response.body.trim(), 200)
+            )),
+            Err(error) => self.out(&format!("could not change the goal of {task_id}: {error}")),
+        }
+    }
+
+    /// The fallback report: counters this session kept while following the task.    ///
     /// Honest about its limits — steps the session never saw (a task followed from
     /// its middle, a coding round that outran the poll interval, a backend that
     /// serves no step log at all) are missing, so the numbers can only undercount.
@@ -4861,6 +5416,9 @@ impl Repl {
                 elapsed_ms: Some(follower.elapsed().as_millis() as u64),
                 stats: follower.observed.clone(),
                 local: true,
+                // A locally tallied report never saw the backend's gauges.
+                mutations: None,
+                read_only_rounds: None,
             });
         // The saved tally belongs to the LAST task: naming another id must not
         // report one task's numbers under another task's name.
@@ -5337,6 +5895,60 @@ impl Repl {
         ));
     }
 
+    /// `/intent [on|off]`: render the purpose the model states for the next step.
+    ///
+    /// The switch covers both halves of the feature on purpose: the line exists only
+    /// because the model was asked to write it, so hiding it while still paying for
+    /// the instruction would be the worst of both. It is sent with every subsequent
+    /// task of this session ([`Self::payload_with`]).
+    fn set_intent(&mut self, argument: &str) {
+        let Some(value) = parse_toggle(argument) else {
+            self.out(&format!(
+                "usage: /intent [on|off] (got '{}')",
+                argument.trim()
+            ));
+            return;
+        };
+        self.show_intent = value.unwrap_or(!self.show_intent);
+        // `intent_override=None` means "never touched it, keep the server default"
+        // (see the `intent_override` field docs). `/intent on` restores that default;
+        // `/intent off` forces the backend to skip the intent-generation instructions.
+        self.intent_override = if self.show_intent { None } else { Some(false) };
+        if let Some(follower) = self.current.as_mut() {
+            follower.renderer.show_intent = self.show_intent;
+        }
+        self.out(&format!(
+            "intent {}",
+            if self.show_intent {
+                "on — the model states the purpose of each next step"
+            } else {
+                "off — no intent line, and the backend stops asking for it"
+            }
+        ));
+    }
+
+    /// `/tools [on|off]`: render the tool call/result lines.
+    ///
+    /// Pure client-side: the steps are always recorded by the backend, so turning it
+    /// back on shows the following ones immediately.
+    fn set_tool_calls(&mut self, argument: &str) {
+        let Some(value) = parse_toggle(argument) else {
+            self.out(&format!(
+                "usage: /tools [on|off] (got '{}')",
+                argument.trim()
+            ));
+            return;
+        };
+        self.show_tool_calls = value.unwrap_or(!self.show_tool_calls);
+        if let Some(follower) = self.current.as_mut() {
+            follower.renderer.show_tool_calls = self.show_tool_calls;
+        }
+        self.out(&format!(
+            "tool calls {}",
+            if self.show_tool_calls { "on" } else { "off" }
+        ));
+    }
+
     fn set_noop_limit(&mut self, argument: &str) {
         if argument.is_empty() {
             self.noop_limit = None;
@@ -5352,6 +5964,301 @@ impl Repl {
                 "usage: /noop-limit <positive integer> (got '{argument}')"
             )),
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // Task-scoped LLM overrides (/provider, /model, /effort, /llm)
+    // -----------------------------------------------------------------------
+
+    /// The 12 most-used providers in providers.json, as canonical lower-case names.
+    /// `/provider` without arguments prints this list with numbers so the user can
+    /// pick `3` instead of typing the name.  Order matches the dropdown on the web UI.
+    ///
+    /// Selection rationale: 5 China domestic leaders (deepseek, moonshot, volcengine,
+    /// bailian, zhipu), 4 international leaders (openai, anthropic, gemini, mistral),
+    /// 2 routing/aggregators (openrouter, groq), 1 niche but distinct (xai).
+    /// The remaining 9 providers in providers.json (minimax, hunyuan, qianfan,
+    /// together, perplexity, fireworks, baichuan, yi, stepfun) are available via
+    /// free-text input — type them directly.
+    const TOP_PROVIDERS: &[&'static str] = &[
+        "deepseek", "openrouter", "openai", "anthropic", "moonshot",
+        "volcengine", "bailian", "zhipu", "gemini", "mistral", "xai", "groq",
+    ];
+
+    /// Aliases → canonical providerName (mirrors providers.json's
+    /// `canonicalAliases` field).  Users typing `/provider claude` expect
+    /// anthropic; `/provider google` expects gemini.
+    const ALIAS_TO_CANONICAL: &[(&'static str, &'static str)] = &[
+        ("claude", "anthropic"),
+        ("dashscope", "bailian"),
+        ("google", "gemini"),
+        ("qwen", "bailian"),       // people often say "qwen" instead of "bailian"
+    ];
+
+    /// Resolve a free-text provider name (or alias) to its canonical name.
+    /// Returns the input lowercased if no alias matches (free-text providers
+    /// not in TOP_PROVIDERS are fine — they're just not in the numbered list).
+    fn resolve_provider_name(input: &str) -> String {
+        let lower = input.trim().to_lowercase();
+        for (alias, canonical) in Self::ALIAS_TO_CANONICAL {
+            if alias == &lower {
+                return (*canonical).to_string();
+            }
+        }
+        lower
+    }
+
+    /// Each top-12 provider → curated list of well-known model names users can pick.
+    /// First entry is providers.json's defaultModel; the rest are popular alternatives.
+    /// `/model` (no args, provider set) lists them with numbers.
+    fn provider_models(provider: &str) -> &'static [&'static str] {
+        match provider {
+            "deepseek"    => &["deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro"],
+            "openrouter"  => &["openai/gpt-6.1-sol", "openai/gpt-6-astra", "anthropic/claude-sonnet-5.5", "anthropic/claude-opus-5.5",
+                               "google/gemini-3.8-flash", "deepseek/deepseek-flash", "moonshotai/kimi-k3.1-pro", "x-ai/grok-4.7"],
+            "openai"      => &["gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna"],
+            "anthropic"   => &["claude-sonnet-5.5", "claude-opus-5.5", "claude-haiku-5.5", "claude-fable-5.1"],
+            "moonshot"    => &["kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k3"],
+            "volcengine"  => &["doubao-seed-2-1-pro-260915"],
+            "bailian"     => &["qwen3.8-max", "qwen3.8-flash", "qwen3.7-max"],
+            "zhipu"       => &["glm-5.3", "glm-5.3-flash"],
+            "gemini"      => &["gemini-3.8-flash", "gemini-3.6-flash"],
+            "mistral"     => &["mistral-large-4", "mistral-small-2603"],
+            "xai"         => &["grok-4.5", "grok-4.7"],
+            "groq"        => &["openai/gpt-oss-120b", "openai/gpt-oss-20b"],
+            _             => &[],
+        }
+    }
+
+    /// Valid `reasoningEffort` values — the backend/provider accepts anything, but
+    /// we warn on values outside this list so the user knows their model may not
+    /// honour it rather than silently pay for nothing.
+    const VALID_EFFORT_VALUES: &[&'static str] = &["low", "medium", "high", "off"];
+
+    /// Reset keyword list — any of these (or blank) clears the override.
+    const RESET_KEYWORDS: &[&'static str] = &["off", "default", "reset", "none", "clear"];
+
+    /// `/provider` (no args) → print numbered list of TOP_PROVIDERS.
+    /// `/provider 3` → set to TOP_PROVIDERS[2].
+    /// `/provider deepseek` → set free-text name.
+    /// `/provider off` → reset to server default (reset keywords only, blank = list).
+    fn set_provider(&mut self, argument: &str) {
+        let trimmed = argument.trim();
+        // 1) blank → numbered list (the whole point of a dropdown!)
+        if trimmed.is_empty() {
+            self.out(&format!(
+                "Top-{} providers — pick by number, alias, or type a name:",
+                Self::TOP_PROVIDERS.len()
+            ));
+            for (i, name) in Self::TOP_PROVIDERS.iter().enumerate() {
+                let marker = if Some(name.as_ref()) == self.provider_override.as_deref() { " ← current" } else { "" };
+                self.out(&format!("  {:>2}. {}{}", i + 1, name, marker));
+            }
+            self.out("  aliases: claude→anthropic, dashscope→bailian, google→gemini, qwen→bailian");
+            self.out("  use: /provider 3   or   /provider claude   or   /provider deepseek   or   /provider off");
+            return;
+        }
+        // 2) reset keywords
+        if Self::RESET_KEYWORDS.contains(&trimmed.to_lowercase().as_str()) {
+            if self.provider_override.take().is_some() {
+                self.out("provider reset to the server default");
+            } else {
+                self.out("provider is already at the server default");
+            }
+            // Provider reset → model must reset too (old model doesn't belong to default provider).
+            if self.model_override.take().is_some() {
+                self.out("  (model reset to provider default)");
+            }
+            return;
+        }
+        // 3) number → index into TOP_PROVIDERS
+        if let Ok(idx) = trimmed.parse::<usize>() {
+            let one_based = idx;
+            match Self::TOP_PROVIDERS.get(one_based.saturating_sub(1)) {
+                Some(name) => {
+                    let name_str = (*name).to_string();
+                    self.provider_override = Some(name_str.clone());
+                    if self.model_override.take().is_some() {
+                        self.out(&format!("provider set to '{name_str}' (model reset to provider default)"));
+                    } else {
+                        self.out(&format!("provider set to '{name_str}' (applies to every task of this session)"));
+                    }
+                }
+                None => self.out(&format!(
+                    "no provider numbered {one_based}; valid range: 1-{}",
+                    Self::TOP_PROVIDERS.len()
+                )),
+            }
+            return;
+        }
+        // 4) free-text name (resolve alias first — e.g. "claude" → "anthropic")
+        let resolved = Self::resolve_provider_name(trimmed);
+        let alias_applied = resolved != trimmed.to_lowercase();
+        let is_top = Self::TOP_PROVIDERS.contains(&resolved.as_str());
+        self.provider_override = Some(resolved.clone());
+        let alias_hint = if alias_applied {
+            format!(" (alias '{trimmed}' → '{resolved}')")
+        } else {
+            String::new()
+        };
+        if is_top {
+            self.out(&format!(
+                "provider set to '{resolved}'{alias_hint} (applies to every task of this session)"
+            ));
+        } else {
+            self.out(&format!(
+                "provider set to '{resolved}'{alias_hint} (not in the top-{} list — make sure it exists in providers.json)",
+                Self::TOP_PROVIDERS.len()
+            ));
+        }
+        if self.model_override.take().is_some() {
+            self.out("  (model reset to provider default)");
+        }
+    }
+
+    /// `/model` (no args) → numbered list of models for the current provider.
+    /// `/model 2` → pick by number.
+    /// `/model <name>` → free-text.
+    /// `/model off` → reset to provider default.
+    fn set_model(&mut self, argument: &str) {
+        let trimmed = argument.trim();
+        // 1) blank → list (but need a provider first!)
+        if trimmed.is_empty() {
+            match self.provider_override.as_deref() {
+                Some(provider) => {
+                    let list = Self::provider_models(provider);
+                    if list.is_empty() {
+                        self.out(&format!("provider '{provider}' has no curated model list — use free-text /model <name>"));
+                        return;
+                    }
+                    self.out(&format!("Models for '{provider}' — pick by number, or type a name:"));
+                    for (i, name) in list.iter().enumerate() {
+                        let marker = if Some(name.as_ref()) == self.model_override.as_deref() { " ← current" } else { "" };
+                        self.out(&format!("  {:>2}. {}{}", i + 1, name, marker));
+                    }
+                    self.out("  use: /model 2   or   /model deepseek-flash   or   /model off");
+                }
+                None => {
+                    self.out("⚠ no provider set — use /provider first, or /model <name> for free-text");
+                }
+            }
+            return;
+        }
+        // 2) reset keywords
+        if Self::RESET_KEYWORDS.contains(&trimmed.to_lowercase().as_str()) {
+            if self.model_override.take().is_some() {
+                self.out("model reset to the provider's default");
+            } else {
+                self.out("model is already at the provider's default");
+            }
+            return;
+        }
+        let provider = match self.provider_override.as_deref() {
+            Some(p) => p,
+            None => {
+                // Numbers need a provider; free-text still allowed (advanced).
+                if trimmed.parse::<usize>().is_ok() {
+                    self.out("⚠ no provider set — can't pick model by number without one");
+                    return;
+                }
+                ""
+            }
+        };
+        // 3) number → index into provider's list
+        if let Ok(idx) = trimmed.parse::<usize>() {
+            let list = Self::provider_models(provider);
+            if list.is_empty() {
+                self.out(&format!("no curated model list for provider '{provider}' — use free-text /model <name>"));
+                return;
+            }
+            let one_based = idx;
+            match list.get(one_based.saturating_sub(1)) {
+                Some(name) => {
+                    let name_str = (*name).to_string();
+                    self.model_override = Some(name_str.clone());
+                    self.out(&format!(
+                        "model set to '{name_str}' (applies to every task of this session)"
+                    ));
+                }
+                None => self.out(&format!(
+                    "no model numbered {one_based} for '{provider}'; valid range: 1-{}",
+                    list.len()
+                )),
+            }
+            return;
+        }
+        // 4) free-text
+        let name = trimmed.to_string();
+        let list = Self::provider_models(provider);
+        if !list.is_empty() && !list.contains(&name.as_str()) {
+            self.out(&format!(
+                "⚠ '{name}' is not in '{provider}''s curated list — it will be passed through, but check providers.json has it."
+            ));
+        }
+        self.model_override = Some(name.clone());
+        self.out(&format!("model set to '{name}' (applies to every task of this session)"));
+    }
+
+    /// `/effort` (no args) → numbered list: 1=low 2=medium 3=high 4=off.
+    /// `/effort 2` → pick by number. `/effort off` → reset.
+    fn set_effort(&mut self, argument: &str) {
+        let trimmed = argument.trim();
+        // 1) blank → numbered list
+        if trimmed.is_empty() {
+            self.out("Reasoning effort (thinking intensity) — pick by number, or type a name:");
+            for (i, name) in Self::VALID_EFFORT_VALUES.iter().enumerate() {
+                let marker = if Some(name.as_ref()) == self.reasoning_effort_override.as_deref() { " ← current" } else { "" };
+                self.out(&format!("  {:>2}. {}{}", i + 1, name, marker));
+            }
+            self.out("  use: /effort 2   or   /effort high   or   /effort off");
+            return;
+        }
+        // 2) reset keywords
+        if Self::RESET_KEYWORDS.contains(&trimmed.to_lowercase().as_str()) {
+            if self.reasoning_effort_override.take().is_some() {
+                self.out("reasoning effort reset to the model's default");
+            } else {
+                self.out("reasoning effort is already at the model's default");
+            }
+            return;
+        }
+        // 3) number → VALID_EFFORT_VALUES
+        if let Ok(idx) = trimmed.parse::<usize>() {
+            let one_based = idx;
+            match Self::VALID_EFFORT_VALUES.get(one_based.saturating_sub(1)) {
+                Some(name) => {
+                    let name_str = (*name).to_string();
+                    self.reasoning_effort_override = Some(name_str.clone());
+                    self.out(&format!("reasoning effort set to '{name_str}' (applies to every task of this session)"));
+                }
+                None => self.out(&format!(
+                    "no effort numbered {one_based}; valid range: 1-{} (low, medium, high, off)",
+                    Self::VALID_EFFORT_VALUES.len()
+                )),
+            }
+            return;
+        }
+        // 4) free-text
+        let lower = trimmed.to_lowercase();
+        if !Self::VALID_EFFORT_VALUES.contains(&lower.as_str()) {
+            self.out(&format!(
+                "⚠ '{trimmed}' is not one of the standard values (low, medium, high, off). \
+                 The backend will pass it through, but the model may ignore it. Proceeding anyway."
+            ));
+        }
+        self.reasoning_effort_override = Some(lower.clone());
+        self.out(&format!("reasoning effort set to '{lower}' (applies to every task of this session)"));
+    }
+
+    /// `/llm`: print the current provider/model/effort overrides (or "using server default"
+    /// where no override is set).
+    fn show_llm_overrides(&self) {
+        let provider = self.provider_override.as_deref().unwrap_or("(server default)");
+        let model = self.model_override.as_deref().unwrap_or("(provider default)");
+        let effort = self.reasoning_effort_override.as_deref().unwrap_or("(model default)");
+        self.out(&format!("provider: {provider}"));
+        self.out(&format!("model:    {model}"));
+        self.out(&format!("effort:   {effort}"));
     }
 
     /// `/events [n]`: the newest [n] raw step events (default 20).
@@ -6091,6 +6998,172 @@ mod tests {
         assert!(parse_events_page("<html>oops</html>").is_err());
     }
 
+    // ---- supervision fields (issue #652) ------------------------------------
+
+    #[test]
+    fn parse_events_page_reads_the_supervision_payload() {
+        // The full decision surface: a call id (pairing), a bounded detail payload (the
+        // verdict a supervisor judges), the model version, and the round gauges.
+        let body = r#"{
+            "taskId": "t1",
+            "status": "running",
+            "done": false,
+            "nextSeq": 43,
+            "firstRetainedSeq": 5,
+            "dropped": 4,
+            "resynced": true,
+            "events": [
+                {"seq": 42, "type": "verify.verdict", "schemaVersion": 1,
+                 "detail": {"passed": false, "module": "browser4-browser",
+                            "checks": [{"name": "compile", "ran": true, "ok": false, "exitCode": 1}]}},
+                {"seq": 43, "type": "round.start", "turn": 15, "mutations": 7, "readOnlyRounds": 0},
+                {"seq": 44, "type": "tool.call", "tool": "coding.read", "callId": "call-7"}
+            ]
+        }"#;
+
+        let page = parse_events_page(body).expect("page must parse");
+        assert_eq!(page.first_retained_seq, 5);
+        assert_eq!(page.dropped, 4);
+        assert!(page.resynced, "a fallen-behind cursor must be recognisable");
+
+        let verdict = &page.events[0];
+        assert_eq!(verdict.schema_version, Some(1));
+        let detail = verdict.detail.as_ref().expect("the verdict payload");
+        assert_eq!(detail.get("passed").and_then(|v| v.as_bool()), Some(false));
+        let checks = detail
+            .get("checks")
+            .and_then(|v| v.as_array())
+            .expect("the check list");
+        assert_eq!(
+            checks[0].get("name").and_then(|v| v.as_str()),
+            Some("compile")
+        );
+
+        assert_eq!(page.events[1].mutations, Some(7));
+        assert_eq!(page.events[1].read_only_rounds, Some(0));
+        assert_eq!(page.events[2].call_id.as_deref(), Some("call-7"));
+    }
+
+    #[test]
+    fn a_page_without_supervision_fields_stays_honest() {
+        // An older backend: no cursor facts, no gauges. Absent is "unknown", and the
+        // follower must not read it as "0 files changed, nothing dropped".
+        let page = parse_events_page(
+            r#"{"status":"running","done":false,"nextSeq":2,
+                "events":[{"seq":2,"type":"round.start","turn":1}]}"#,
+        )
+        .expect("page must parse");
+
+        assert_eq!(page.first_retained_seq, 0);
+        assert_eq!(page.dropped, 0);
+        assert!(!page.resynced);
+        assert_eq!(page.events[0].mutations, None);
+        assert_eq!(page.events[0].read_only_rounds, None);
+        assert_eq!(page.events[0].detail, None);
+    }
+
+    #[test]
+    fn ndjson_forwards_the_supervision_fields_unchanged() {
+        // `--ndjson` is the machine view: a decision payload, the call pairing key and the
+        // progress gauges must survive the trip, or a follower cannot judge the run.
+        let page = parse_events_page(
+            r#"{"status":"running","done":false,"nextSeq":43,
+                "events":[
+                  {"seq": 43, "type": "gate.evaluated", "schemaVersion": 1,
+                   "detail": {"passed": false, "violations": ["a file git does not show"]}},
+                  {"seq": 44, "type": "round.start", "mutations": 3, "readOnlyRounds": 2},
+                  {"seq": 45, "type": "tool.result", "tool": "coding.write", "ok": true, "callId": "c9"}
+                ]}"#,
+        )
+        .expect("page must parse");
+
+        let gate = page.events[0].to_json("t1");
+        assert_eq!(gate["type"], "gate.evaluated");
+        assert_eq!(gate["schemaVersion"], 1);
+        assert_eq!(gate["detail"]["passed"], false);
+        assert_eq!(gate["detail"]["violations"][0], "a file git does not show");
+
+        let round = page.events[1].to_json("t1");
+        assert_eq!(round["mutations"], 3);
+        assert_eq!(round["readOnlyRounds"], 2);
+
+        let tool = page.events[2].to_json("t1");
+        assert_eq!(tool["callId"], "c9");
+    }
+
+    #[test]
+    fn the_decision_steps_render_three_human_lines() {
+        let mut renderer = Renderer::new(Instant::now(), false, false);
+
+        let mut rejected = event("gate.evaluated");
+        rejected.detail = Some(serde_json::json!({
+            "passed": false,
+            "violations": ["filesChanged lists a file neither git nor the trace shows"],
+        }));
+        let line = renderer.format(&rejected).expect("a rejection is worth a line");
+        assert!(line.contains("gate rejected"), "{line}");
+        assert!(line.contains("1 violation(s)"), "{line}");
+
+        // A pass stays silent: the completion line already reports success.
+        let mut passed = event("gate.evaluated");
+        passed.detail = Some(serde_json::json!({"passed": true, "violations": []}));
+        assert_eq!(renderer.format(&passed), None);
+
+        let mut repair = event("repair.round");
+        repair.detail = Some(serde_json::json!({
+            "round": 1, "maxRounds": 3, "reason": "compile browser4-browser failed (exit 1)",
+        }));
+        let line = renderer.format(&repair).expect("a repair round is worth a line");
+        assert!(line.contains("repair round 1/3"), "{line}");
+        assert!(line.contains("compile browser4-browser failed"), "{line}");
+
+        let mut amended = event("finish.amend");
+        amended.detail = Some(serde_json::json!({"added": ["ev.js", "run.js"]}));
+        let line = renderer.format(&amended).expect("an amendment is worth a line");
+        assert!(line.contains("amended"), "{line}");
+        assert!(line.contains("+2 file(s)"), "{line}");
+
+        // The permission queue: a run parked on an approval used to look exactly like a slow
+        // tool, and the decision only appeared on the next access poll (issue #652, P1-6).
+        let mut waiting = event("access.requested");
+        waiting.detail = Some(serde_json::json!({
+            "requestId": "req-1", "effect": "fs.write", "target": "/etc/hosts",
+        }));
+        let line = renderer.format(&waiting).expect("a pending approval is worth a line");
+        assert!(line.contains("waiting for approval"), "{line}");
+        assert!(line.contains("fs.write /etc/hosts"), "{line}");
+        assert!(line.contains("/approve req-1"), "the line must name the way out: {line}");
+
+        let mut denied = event("access.resolved");
+        denied.detail = Some(serde_json::json!({
+            "requestId": "req-1", "decision": "denied", "reason": "credential locations are never approved",
+        }));
+        let line = renderer.format(&denied).expect("a decision is worth a line");
+        assert!(line.contains("access denied: req-1"), "{line}");
+        assert!(line.contains("never approved"), "{line}");
+
+        // Which browser this task drives: the decision the browser commands below depend on,
+        // recorded when `b4.selectChannel` opens the gate.
+        let mut channel = event("browser.channel.selected");
+        channel.detail = Some(serde_json::json!({
+            "policyVersion": "1.0",
+            "action": "attach",
+            "target": "cdp:9222",
+            "command": "attach --cdp 9222",
+            "reason": "a dedicated Chrome already holds the login",
+        }));
+        let line = renderer.format(&channel).expect("a channel selection is worth a line");
+        assert!(line.contains("browser channel: attach cdp:9222"), "{line}");
+        assert!(line.contains("already holds the login"), "{line}");
+
+        // `reuse` binds nothing, so the line names no target.
+        let mut reuse = event("browser.channel.selected");
+        reuse.detail = Some(serde_json::json!({"action": "reuse", "reason": "no browser needed"}));
+        let line = renderer.format(&reuse).expect("a reuse decision is worth a line");
+        assert!(line.contains("browser channel: reuse"), "{line}");
+        assert!(!line.contains("cdp:"), "{line}");
+    }
+
     #[test]
     fn parse_status_progress_prefers_the_shared_envelope() {
         let progress = parse_status_progress(
@@ -6595,6 +7668,9 @@ mod tests {
                 ],
             },
             local: false,
+            // Served by the backend: 4 mutations, no read-only streak.
+            mutations: Some(4),
+            read_only_rounds: Some(0),
         }
     }
 
@@ -7231,7 +8307,7 @@ mod tests {
 
         let default_repl = Repl::new(&client, "http://localhost:1", &json!({}), None);
         let lines = default_repl.banner_lines();
-        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines.len(), 3, "{lines:?}");
         // An unnamed session names its own id: it is not the backend's DEFAULT pool
         // any more, so the banner must say what the session is bound to.
         assert!(
@@ -7245,6 +8321,14 @@ mod tests {
         }
         assert!(
             lines[1].contains("type a task") && lines[1].contains("Ctrl+C cancels"),
+            "{lines:?}"
+        );
+        // The web console shares this session: the URL carries the id, so opening it
+        // continues the same context instead of starting a parallel one.
+        let session = default_repl.session_id().expect("a session id");
+        assert!(
+            lines[2].contains("/agent.html?session=")
+                && lines[2].contains(&*urlencoding::encode(&session)),
             "{lines:?}"
         );
 
@@ -7285,6 +8369,30 @@ mod tests {
         let plain = Repl::new(&client, "http://localhost:1", &json!({}), None);
         assert!(plain.payload().get("addDirs").is_none(), "{:?}", plain.payload());
         assert!(!plain.banner_lines()[0].contains("add-dir="), "{:?}", plain.banner_lines());
+    }
+
+    /// `--workspace <dir>` is session-wide in `-i` mode, exactly like `--add-dir`:
+    /// every task of the session runs in that directory, in place, so the banner has
+    /// to name it — a long session must not have to remember the path from the command
+    /// line it started with.
+    #[test]
+    fn the_repl_forwards_the_workspace_and_names_it_in_the_banner() {
+        let client = Client::builder().build().expect("client");
+        let repl = Repl::new(
+            &client,
+            "http://localhost:1",
+            &json!({"workspace": " /corpus/in-place "}),
+            None,
+        );
+
+        assert_eq!(repl.payload()["workspace"], json!("/corpus/in-place"));
+        let first = &repl.banner_lines()[0];
+        assert!(first.contains("workspace=/corpus/in-place"), "{first}");
+
+        // No flag: the payload must not carry the key at all (per-task workspace).
+        let plain = Repl::new(&client, "http://localhost:1", &json!({}), None);
+        assert!(plain.payload().get("workspace").is_none(), "{:?}", plain.payload());
+        assert!(!plain.banner_lines()[0].contains("workspace="), "{:?}", plain.banner_lines());
     }
 
     /// `--unrestricted` is a session-wide power grant in `-i` mode, exactly like
@@ -7500,6 +8608,74 @@ mod tests {
         assert!(line.contains("ok in 40ms"), "{line}");
     }
 
+    /// `model.intent`: the purpose the model states for the next step is its own kind of
+    /// row — shown by default, hidden by `/intent off`, independent of the tool rows.
+    #[test]
+    fn intent_line_renders_and_the_switch_hides_it() {
+        let mut renderer = Renderer::new(Instant::now(), false, false);
+        let mut intent = event("model.intent");
+        intent.text = Some("Intent: open the product page — to read its price".to_string());
+        let line = renderer
+            .format(&intent)
+            .expect("the intent line prints by default");
+        assert!(line.contains("open the product page"), "{line}");
+        assert!(line.contains('»'), "the intent row has its own marker: {line}");
+
+        renderer.show_intent = false;
+        assert!(renderer.format(&intent).is_none(), "/intent off hides it");
+
+        // The tool rows have their own switch: hiding the intent does not silence them.
+        let mut call = event("tool.call");
+        call.tool = Some("b4.run".to_string());
+        assert!(renderer.format(&call).is_some());
+    }
+
+    /// `/tools off` hides the tool rows but must keep the call bookkeeping intact, or a
+    /// result that arrives while they are hidden would shift the `#n` of a later call.
+    #[test]
+    fn tool_rows_can_be_hidden_without_disturbing_the_numbering() {
+        let mut renderer = Renderer::new(Instant::now(), false, false);
+        renderer.show_tool_calls = false;
+        let mut first = event("tool.call");
+        first.tool = Some("b4.run".to_string());
+        assert!(renderer.format(&first).is_none(), "/tools off hides the call");
+
+        let mut result = event("tool.result");
+        result.tool = Some("b4.run".to_string());
+        result.ok = Some(false);
+        assert!(
+            renderer.format(&result).is_none(),
+            "/tools off hides the result too"
+        );
+        assert!(
+            renderer.pending_calls.is_empty(),
+            "the hidden result still drains its call"
+        );
+
+        renderer.show_tool_calls = true;
+        let mut second = event("tool.call");
+        second.tool = Some("fill".to_string());
+        let line = renderer.format(&second).expect("shown again");
+        assert!(
+            line.contains("#2"),
+            "the hidden call still consumed #1: {line}"
+        );
+    }
+
+    /// `/intent off` reaches the backend, not only the renderer: the line is produced
+    /// because the prompt asks for it, so hiding it must stop the request. "On" sends
+    /// nothing, keeping the server default as the single definition of the switch.
+    #[test]
+    fn payload_carries_intent_only_while_it_is_switched_off() {
+        let client = Client::builder().build().expect("client");
+        let mut repl = Repl::new(&client, "http://localhost:1", &json!({}), None);
+        assert_eq!(repl.payload().get("intent"), None, "the default sends nothing");
+        repl.set_intent("off");
+        assert_eq!(repl.payload().get("intent"), Some(&json!(false)));
+        repl.set_intent("on");
+        assert_eq!(repl.payload().get("intent"), None);
+    }
+
     /// `/quiet` and `/verbose` must reach the follower that is already running —
     /// a toggle that only applies to the next task is a bug waiting to be filed.
     #[test]
@@ -7517,6 +8693,22 @@ mod tests {
         assert!(
             repl.current.as_ref().expect("follower").renderer.verbose,
             "verbose must reach the running follower"
+        );
+
+        repl.set_intent("off");
+        assert!(!repl.show_intent);
+        assert!(
+            !repl.current.as_ref().expect("follower").renderer.show_intent,
+            "intent must reach the running follower"
+        );
+        repl.set_tool_calls("off");
+        assert!(
+            !repl.current
+                .as_ref()
+                .expect("follower")
+                .renderer
+                .show_tool_calls,
+            "the tool switch must reach the running follower"
         );
 
         repl.set_quiet("on");
@@ -7689,6 +8881,34 @@ mod tests {
     }
 
     #[test]
+    fn format_stats_report_pairs_tool_calls_with_file_mutations() {
+        // "39 tool calls / 4 files changed" is the convergence signal the report used to
+        // lack entirely (issue #652): the pair now comes from the backend's gauges.
+        let mut report = a_served_stats_report();
+        report.mutations = Some(4);
+        report.read_only_rounds = Some(2);
+        let lines = format_stats_report(&report).join("\n");
+        assert!(
+            lines.contains("files   4 changed · 2 round(s) without a change"),
+            "{lines}"
+        );
+
+        // A run that has changed nothing while running tools is called out.
+        report.mutations = Some(0);
+        report.read_only_rounds = Some(6);
+        let stalled = format_stats_report(&report).join("\n");
+        assert!(stalled.contains("files   0 changed"), "{stalled}");
+        assert!(stalled.contains("not converging"), "{stalled}");
+
+        // A backend that never reported a gauge prints no line at all: unknown is not
+        // "0 files changed" (a browsing task does not track mutations).
+        report.mutations = None;
+        report.read_only_rounds = None;
+        let silent = format_stats_report(&report).join("\n");
+        assert!(!silent.contains("files"), "{silent}");
+    }
+
+    #[test]
     fn parse_task_stats_reads_the_prompt_cache_breakdown() {
         let body = r#"{
             "taskId": "t3",
@@ -7799,6 +9019,8 @@ mod tests {
                 ..Default::default()
             },
             local: true,
+            mutations: None,
+            read_only_rounds: None,
         };
         let lines = format_stats_report(&report).join("\n");
         assert!(
@@ -8663,5 +9885,52 @@ mod tests {
             "first line\nsecond line"
         );
         assert_eq!(sanitize_task_text("\u{1b}[A\n\u{0}"), "");
+    }
+
+    /// The curated `/model` picker lists are shared with the web console: each provider's
+    /// first entry must be its providers.json `defaultModel`, and retired generations stay
+    /// out so the picker never offers a model the vendor has stopped selling.
+    #[test]
+    fn provider_model_lists_start_at_the_backend_default() {
+        for (provider, default_model) in [
+            ("deepseek", "deepseek-flash"),
+            ("openrouter", "openai/gpt-6.1-sol"),
+            ("openai", "gpt-6.1-sol"),
+            ("anthropic", "claude-sonnet-5.5"),
+            ("moonshot", "kimi-k3.1-pro"),
+            ("volcengine", "doubao-seed-2-1-pro-260915"),
+            ("bailian", "qwen3.8-max"),
+            ("zhipu", "glm-5.3"),
+            ("gemini", "gemini-3.8-flash"),
+            ("mistral", "mistral-large-4"),
+            ("xai", "grok-4.5"),
+            ("groq", "openai/gpt-oss-120b"),
+        ] {
+            let models = Repl::provider_models(provider);
+            assert!(!models.is_empty(), "{provider} needs at least one model");
+            assert_eq!(
+                models.first().copied(),
+                Some(default_model),
+                "{provider} must start at its backend default"
+            );
+        }
+
+        let retired = [
+            "deepseek-v3", "deepseek-reasoner", "gpt-4o", "claude-sonnet-4",
+            "kimi-k2", "glm-4", "gemini-3.0", "-latest",
+        ];
+        for provider in [
+            "deepseek", "openrouter", "openai", "anthropic", "moonshot", "volcengine",
+            "bailian", "zhipu", "gemini", "mistral", "xai", "groq",
+        ] {
+            for model in Repl::provider_models(provider) {
+                for legacy in retired {
+                    assert!(
+                        !model.contains(legacy),
+                        "{provider}/{model} is a retired model and must not be offered"
+                    );
+                }
+            }
+        }
     }
 }

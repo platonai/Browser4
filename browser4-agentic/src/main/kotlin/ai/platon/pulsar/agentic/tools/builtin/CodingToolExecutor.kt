@@ -71,6 +71,8 @@ import kotlin.reflect.KClass
  *
  * ### Shell (via CodingAgentShell)
  * - `shell(command, timeoutSeconds?, workingDir?)` — Execute any allowed dev command
+ * - `shell(script, scriptPath?, interpreter?, timeoutSeconds?, workingDir?)` — Write a script
+ *   through [CodingAgentFileSystem] and execute the file (multi-line/large scripts, one call)
  * - `shellOutput(sessionId)` — Read output of a previous command
  * - `shellStatus(sessionId)` — Get status of a previous command
  * - `shellList()` — List all shell sessions
@@ -154,6 +156,65 @@ class CodingToolExecutor : AbstractToolExecutor() {
     /** Meta tools that must not be recorded (they exist to report on the rest). */
     private val metaMethods = setOf("tokenStats", "estimateTokens")
 
+    /** Sequence for default `.b4scratch/shell-*` script names (unique within this executor). */
+    private val scriptSequence = java.util.concurrent.atomic.AtomicLong()
+
+    /**
+     * Default destination for `coding.shell(script=…)`: `.b4scratch/` is scratch, so the write
+     * is not counted as a deliverable by the finish gate. The platform shell's extension picks
+     * the default interpreter (`cmd` on Windows, `sh` elsewhere).
+     */
+    private fun defaultScriptPath(): String {
+        val ext = if (System.getProperty("os.name").lowercase().contains("win")) "cmd" else "sh"
+        return ".b4scratch/shell-${System.currentTimeMillis()}-${scriptSequence.incrementAndGet()}.$ext"
+    }
+
+    /**
+     * Whether the script will be run by a POSIX shell — the only case where CRLF has to be
+     * normalized before the write. Mirrors `CodingAgentShell.interpreterPrefixFor`: an explicit
+     * interpreter decides by its program name, otherwise `.sh`/`.bash` and any unknown extension
+     * fall back to `sh` on POSIX, while `.py`/`.js`/`.ps1` keep their own line-ending tolerance.
+     */
+    private fun posixShellNeedsLf(scriptPath: String, interpreter: String?): Boolean {
+        if (System.getProperty("os.name").lowercase().contains("win")) return false
+        val explicit = interpreter?.trim()?.takeIf { it.isNotEmpty() }
+        if (explicit != null) {
+            return programNameOf(explicit) in setOf("sh", "bash")
+        }
+        return scriptExtension(scriptPath) !in setOf("py", "js", "mjs", "cjs", "ps1", "bat", "cmd")
+    }
+
+    /**
+     * Whether a PowerShell will run the script, and therefore whether it needs a UTF-8 BOM.
+     * An explicit non-PowerShell interpreter (e.g. `sh` on a `.ps1` path) must not get one.
+     */
+    private fun needsPowerShellBom(scriptPath: String, interpreter: String?): Boolean {
+        if (scriptExtension(scriptPath) != "ps1") return false
+        val explicit = interpreter?.trim()?.takeIf { it.isNotEmpty() } ?: return true
+        return programNameOf(explicit) in setOf("pwsh", "pwsh.exe", "powershell", "powershell.exe")
+    }
+
+    /** Program name of an interpreter prefix, quoted paths included. */
+    private fun programNameOf(prefix: String): String {
+        val text = prefix.trim()
+        val head = if (text.startsWith("\"")) {
+            text.substringAfter('"').substringBefore('"')
+        } else {
+            text.substringBefore(' ')
+        }
+        return head.substringAfterLast('/').substringAfterLast('\\').lowercase()
+    }
+
+    /**
+     * Extension used for interpreter selection. Windows ignores trailing spaces and dots in file
+     * names (`job.ps1.` is `job.ps1`) and POSIX keeps them, so trim before splitting; otherwise
+     * `job.ps1.` falls back to the platform shell and runs the file as a batch/shell script.
+     */
+    private fun scriptExtension(scriptPath: String): String {
+        val fileName = scriptPath.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
+        return fileName.trimEnd(' ', '.').substringAfterLast('.', "").lowercase()
+    }
+
     /**
      * Record token usage around every tool call, then delegate to the
      * abstract executor. Failed calls (exception carried in [TcEvaluate])
@@ -223,12 +284,40 @@ class CodingToolExecutor : AbstractToolExecutor() {
         toolSpec["shell"] = ToolSpec(
             domain = domain, method = "shell",
             arguments = listOf(
-                ToolSpec.Arg("command", "String"),
+                ToolSpec.Arg("command", "String", "null"),
                 ToolSpec.Arg("timeoutSeconds", "Long", "120"),
                 ToolSpec.Arg("workingDir", "String", "null"),
+                ToolSpec.Arg(
+                    "script", "String", "null",
+                    "Script source to write to a file and run as a whole. Use instead of `command` " +
+                        "for multi-line or large scripts: the text never travels on the command line, " +
+                        "so neither cmd.exe's ~8 KB limit nor its first-line-only multi-line behaviour " +
+                        "applies. A leading BOM is stripped; on POSIX, CRLF is normalized to LF for " +
+                        "sh/bash; a `.ps1` target is written with a UTF-8 BOM so Windows PowerShell " +
+                        "5.1 reads non-ASCII text correctly (pwsh 7 is unaffected). " +
+                        "Mutually exclusive with `command`.",
+                ),
+                ToolSpec.Arg(
+                    "scriptPath", "String", "null",
+                    "Destination for `script` (default `.b4scratch/shell-<id>.<sh|cmd>`). The " +
+                        "extension selects the interpreter (.py, .js, .ps1, .sh, .bat/.cmd). " +
+                        "`.cmd`/`.bat` must stay ASCII-only on Windows (cmd.exe decodes batch files " +
+                        "with the OEM code page, so non-ASCII is refused). " +
+                        "A path containing `%` is refused on Windows (cmd.exe expands %VAR% even in " +
+                        "quotes); trailing spaces/dots are ignored when reading the extension. " +
+                        "A `.b4scratch/` path is scratch and is not counted as a deliverable.",
+                ),
+                ToolSpec.Arg(
+                    "interpreter", "String", "null",
+                    "Interpreter command prefix for `script` (e.g. \"python\", " +
+                        "\"pwsh -NoProfile -File\"); default derives from the file extension. " +
+                        "Quote a program path that contains a space: interpreter='\"C:\\Program " +
+                        "Files\\PowerShell\\7\\pwsh.exe\" -NoProfile -File' — an unquoted one is " +
+                        "refused instead of being split at the space.",
+                ),
             ),
             returnType = "String",
-            description = "Execute a shell command. Supports git, cargo, mvn, npm, python, node, javac, and hundreds more dev tools. Use for building, testing, running scripts, and version control. " +
+            description = "Execute a shell command or a script file. Supports git, cargo, mvn, npm, python, node, javac, and hundreds more dev tools. Use for building, testing, running scripts, and version control. " +
                 "Windows runs the command through cmd.exe (use Windows syntax: dir, type, cd /); Linux/macOS through sh -c. " +
                 "Chaining with &&, ; and | is fine (every segment is checked). On Windows a single-line `if` is " +
                 "supported — `if [not] exist <path> <cmd>`, `if [/i] [not] <a>==<b> <cmd>`, " +
@@ -238,6 +327,10 @@ class CodingToolExecutor : AbstractToolExecutor() {
                 "payloads) is handed to the platform shell verbatim, and the shell's own parse error is the " +
                 "feedback; the command tier, blocked patterns, credentials/protected paths and the runtime " +
                 "vetoes (killing or rebuilding this backend, mklink/ln/mount) still refuse. " +
+                "LARGE OR MULTI-LINE SCRIPTS: pass `script` instead of `command` — the text is written " +
+                "through the coding file system and executed as a file, so every line runs and the " +
+                "command-line length is irrelevant. An inline `command` over the platform limit, or a " +
+                "multi-line one on Windows, is refused before anything runs and points here. " +
                 "Under `agent run --unrestricted` the command allow-list is lifted as well."
         )
         toolSpec["shellOutput"] = ToolSpec(
@@ -993,12 +1086,79 @@ class CodingToolExecutor : AbstractToolExecutor() {
         return when (functionName) {
             // --- Shell ---
             "shell" -> {
-                validateArgs(args, allowed = setOf("command", "timeoutSeconds", "workingDir"), required = setOf("command"), functionName)
-                shell.execute(
-                    command = paramString(args, "command", functionName)!!,
-                    timeoutSeconds = paramLong(args, "timeoutSeconds", functionName, required = false, default = 120L) ?: 120L,
-                    workingDir = paramString(args, "workingDir", functionName, required = false, default = null),
+                validateArgs(
+                    args,
+                    allowed = setOf("command", "timeoutSeconds", "workingDir", "script", "scriptPath", "interpreter"),
+                    required = emptySet(),
+                    functionName,
                 )
+                val timeoutSeconds =
+                    paramLong(args, "timeoutSeconds", functionName, required = false, default = 120L) ?: 120L
+                val workingDir = paramString(args, "workingDir", functionName, required = false, default = null)
+                val script = paramString(args, "script", functionName, required = false, default = null)
+                val command = paramString(args, "command", functionName, required = false, default = null)
+                    ?.takeIf { it.isNotBlank() }
+                val scriptPathArg = paramString(args, "scriptPath", functionName, required = false, default = null)
+                    ?.takeIf { it.isNotBlank() }
+                val interpreterArg = paramString(args, "interpreter", functionName, required = false, default = null)
+                    ?.takeIf { it.isNotBlank() }
+                if (script == null) {
+                    if (command == null) {
+                        throw IllegalArgumentException(
+                            "Missing required parameter 'command' for $functionName — pass a command " +
+                                "line, or pass 'script' to write a script file and run it in one call"
+                        )
+                    }
+                    val stray = buildList {
+                        if (scriptPathArg != null) add("scriptPath")
+                        if (interpreterArg != null) add("interpreter")
+                    }
+                    if (stray.isNotEmpty()) {
+                        throw IllegalArgumentException(
+                            "Parameter${if (stray.size == 1) "" else "s"} " +
+                                stray.joinToString(", ") { "'$it'" } +
+                                " require 'script' for $functionName — they cannot be combined with 'command'"
+                        )
+                    }
+                    shell.execute(command, timeoutSeconds, workingDir)
+                } else {
+                    if (command != null) {
+                        throw IllegalArgumentException(
+                            "Parameters 'command' and 'script' are mutually exclusive for $functionName — " +
+                                "put the whole script in 'script' (optionally with 'scriptPath'/'interpreter'), " +
+                                "or pass a single command line in 'command'"
+                        )
+                    }
+                    if (script.isBlank()) {
+                        throw IllegalArgumentException("Parameter 'script' must not be blank for $functionName")
+                    }
+                    val scriptPath = scriptPathArg ?: defaultScriptPath()
+                    // A BOM at the start is a transport artefact (a UTF-8 file read into a string),
+                    // not script text: cmd reports `'ï»¿@echo'` and sh reports a missing `#!/bin/sh`.
+                    val body = script.removePrefix("\uFEFF")
+                    // sh/bash treat a trailing CR as part of the token (`set -e\r`), so give the
+                    // POSIX shell the line endings it can execute instead of failing on `$'\r'`.
+                    val normalized = if (posixShellNeedsLf(scriptPath, interpreterArg)) {
+                        body.replace("\r\n", "\n")
+                    } else {
+                        body
+                    }
+                    // Windows PowerShell 5.1 decodes a BOM-less file with the ANSI code page, so
+                    // UTF-8 Chinese text turns into mojibake; a BOM makes 5.1 read UTF-8 and is
+                    // accepted by pwsh 7 as well. Only add it when a PowerShell will run the file.
+                    val payload = if (needsPowerShellBom(scriptPath, interpreterArg)) {
+                        "\uFEFF$normalized"
+                    } else {
+                        normalized
+                    }
+                    // The write goes through the file system, not the shell: it is recorded by the
+                    // mutation funnel (a `.b4scratch/` target is scratch, a real path is a
+                    // deliverable) and gets the same boundary/protection/read-only checks as
+                    // `coding.write`. A failed write must not fall through to executing a stale file.
+                    val written = fs.writeFile(scriptPath, payload)
+                    if (!written.startsWith("✓")) return written
+                    shell.executeFile(scriptPath, interpreterArg, timeoutSeconds, workingDir)
+                }
             }
             "shellOutput" -> {
                 validateArgs(args, allowed = setOf("sessionId"), required = setOf("sessionId"), functionName)

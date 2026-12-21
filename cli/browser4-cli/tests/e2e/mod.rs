@@ -119,6 +119,19 @@ fn fixture_host() -> String {
     std::env::var("BROWSER4_E2E_FIXTURE_HOST").unwrap_or_else(|_| "127.0.0.1".to_string())
 }
 
+/// Whether the Browser4 service shares a host with this test process, i.e.
+/// whether a listener bound here on `127.0.0.1` is reachable from it.
+///
+/// The harness only overrides [fixture_host] when the service runs elsewhere
+/// (a remote service would otherwise be handed `127.0.0.1` fixture URLs that
+/// point at itself), so that value doubles as "which host is the service on".
+fn service_shares_this_host(fixture_host: &str) -> bool {
+    matches!(
+        fixture_host.trim().to_ascii_lowercase().as_str(),
+        "127.0.0.1" | "localhost" | "::1" | "[::1]"
+    )
+}
+
 fn use_maven_startup_for_local_server() -> bool {
     std::env::var(USE_MAVEN_STARTUP_ENV)
         .ok()
@@ -225,6 +238,10 @@ struct FixturePages {
     console_probe_html: String,
     experience_html: String,
     formats_html: String,
+    auth_in_html: String,
+    auth_out_html: String,
+    auth_probe_html: String,
+    auth_api_json: String,
     /// Port the cross-origin listener ([`CrossOriginFixtureServer`]) actually
     /// bound on `127.0.0.2`, published by the scenario that starts it.  The
     /// cross-origin page's iframe `src` must carry this port, and it cannot be
@@ -278,6 +295,10 @@ impl FixtureServer {
             console_probe_html: load_html_fixture(CONSOLE_PROBE_FIXTURE_FILE),
             experience_html: load_html_fixture(EXPERIENCE_FIXTURE_FILE),
             formats_html: load_html_fixture(FORMATS_FIXTURE_FILE),
+            auth_in_html: load_html_fixture("site-auth-in.html"),
+            auth_out_html: load_html_fixture("site-auth-out.html"),
+            auth_probe_html: load_html_fixture("site-auth-probe.html"),
+            auth_api_json: load_html_fixture("site-auth-api-me.json"),
             cross_origin_port,
             download_requests,
         });
@@ -510,6 +531,30 @@ fn serve_fixture_request(mut stream: std::net::TcpStream, pages: Arc<FixturePage
             "text/html; charset=utf-8",
             pages.experience_html.clone(),
         )
+    } else if path == "/site-auth-in.html" {
+        (
+            "200 OK",
+            "text/html; charset=utf-8",
+            pages.auth_in_html.clone(),
+        )
+    } else if path == "/site-auth-out.html" {
+        (
+            "200 OK",
+            "text/html; charset=utf-8",
+            pages.auth_out_html.clone(),
+        )
+    } else if path == "/site-auth-probe.html" {
+        (
+            "200 OK",
+            "text/html; charset=utf-8",
+            pages.auth_probe_html.clone(),
+        )
+    } else if path == "/site-auth-api-me.json" {
+        (
+            "200 OK",
+            "application/json; charset=utf-8",
+            pages.auth_api_json.clone(),
+        )
     } else {
         (
             "404 Not Found",
@@ -670,6 +715,11 @@ struct FixtureDownloadServer {
     /// Artificial latency applied before serving each request (for speed-test
     /// scenarios that need one mirror to appear slower than another).
     latency: Duration,
+    /// When set, the bundle download body is delayed by this much before it is
+    /// written (after [`Self::latency`]). The manifest lookup is unaffected, so the
+    /// resolve timeout stays safe while a prefetch agent downloading the fake bundle
+    /// lives long enough for the e2e harness to observe its process tree (#638).
+    download_throttle: Option<Duration>,
 }
 
 impl FixtureDownloadServer {
@@ -685,11 +735,25 @@ impl FixtureDownloadServer {
             tag,
             Duration::ZERO,
             Some(rc_tag.to_string()),
+            None,
         )
     }
 
     fn start_with_latency(bundle_bytes: Vec<u8>, tag: &str, latency: Duration) -> Self {
-        Self::start_with_latency_and_rc(bundle_bytes, tag, latency, None)
+        Self::start_with_latency_and_rc(bundle_bytes, tag, latency, None, None)
+    }
+
+    /// Like [`Self::start_with_latency`], but additionally delays the bundle
+    /// download body by `download_throttle` (after `latency`). The manifest
+    /// lookup is unaffected, so the resolve timeout stays safe while a prefetch
+    /// agent downloading the fake bundle lives long enough to be observed (#638).
+    fn start_with_latency_and_throttle(
+        bundle_bytes: Vec<u8>,
+        tag: &str,
+        latency: Duration,
+        download_throttle: Duration,
+    ) -> Self {
+        Self::start_with_latency_and_rc(bundle_bytes, tag, latency, None, Some(download_throttle))
     }
 
     fn start_with_latency_and_rc(
@@ -697,6 +761,7 @@ impl FixtureDownloadServer {
         tag: &str,
         latency: Duration,
         latest_rc: Option<String>,
+        download_throttle: Option<Duration>,
     ) -> Self {
         let listener =
             TcpListener::bind("127.0.0.1:0").expect("fixture download server bind failed");
@@ -725,7 +790,7 @@ impl FixtureDownloadServer {
                         let t = tag_for_thread.clone();
                         let rc = rc_owned.clone();
                         thread::spawn(move || {
-                            serve_download_request(stream, b, r, t, rc, latency)
+                            serve_download_request(stream, b, r, t, rc, latency, download_throttle)
                         });
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -746,6 +811,7 @@ impl FixtureDownloadServer {
             tag: tag_owned,
             latest_rc,
             latency,
+            download_throttle,
         }
     }
 
@@ -774,6 +840,7 @@ fn serve_download_request(
     tag: String,
     latest_rc: Option<String>,
     latency: Duration,
+    download_throttle: Option<Duration>,
 ) {
     if !latency.is_zero() {
         thread::sleep(latency);
@@ -844,6 +911,9 @@ fn serve_download_request(
             body_len
         );
         let _ = stream.write_all(response.as_bytes());
+        if let Some(delay) = download_throttle {
+            thread::sleep(delay);
+        }
         let _ = stream.write_all(&bundle_bytes);
     } else {
         write_http_response(&mut stream, "404 Not Found", "text/plain", "not found");
@@ -1006,11 +1076,42 @@ struct MockBrowser4State {
     /// Scripted run counters per task id, served by `GET /api/commands/{id}/stats`
     /// (the `stats` object only; the envelope is built by the mock).
     custom_command_stats: HashMap<String, serde_json::Value>,
+    /// Scripted cursor window per task id: `firstRetainedSeq`, `dropped`, `resynced`.
+    ///
+    /// A backend whose 1000-event ring already evicted steps reports these on the
+    /// events page; without them the mock answers the older shape (fields absent),
+    /// which is itself a case worth testing (issue #652, P0-D).
+    command_events_windows: HashMap<String, (u64, u64, bool)>,
     /// When true, the stats endpoint answers 404 — a backend that predates it.
     command_stats_disabled: bool,
     /// Recorded `GET /api/commands/{id}/stats` task ids.
     command_stats_calls: Vec<String>,
-    /// Recorded `/api/agent/{id}/access...` calls as "METHOD route" (the
+    /// Scripted `goal` objects per task id, served by `GET /api/commands/{id}/goal`.
+    ///
+    /// The endpoint answers `{taskId, goal, isDone}`; only the `goal` object is
+    /// scripted here — the goal text, the plan the run committed to and the counts
+    /// the backend derived — because that is what `/goal` renders
+    /// (`docs-dev/copilot/agent-goal-mode.md`).
+    custom_command_goals: HashMap<String, serde_json::Value>,
+    /// Recorded `GET /api/commands/{id}/goal` task ids, in order.
+    command_goal_calls: Vec<String>,
+    /// Recorded `POST /api/commands/{id}/goal` changes as (task id, new text).
+    command_goal_changes: Vec<(String, String)>,
+    /// When true, `POST /api/commands/{id}/goal` answers `accepted=false` — the
+    /// operator typed a change for a task that is no longer running.
+    command_goal_refused: bool,
+    /// Scripted trace listings per task id, served by `GET /api/commands/{id}/trace`.
+    ///
+    /// The backend serves what a run actually wrote (artifact names, sizes, last write); the
+    /// mock scripts that envelope so the CLI's listing panel is testable without a real run
+    /// (issue #652, gap 5).
+    custom_command_trace: HashMap<String, serde_json::Value>,
+    /// Scripted trace artifact lines per `"{taskId}|{name}"`, served by
+    /// `GET /api/commands/{id}/trace/file?name=`.
+    custom_command_trace_files: HashMap<String, Vec<String>>,
+    /// Recorded `GET /api/commands/{id}/trace[/file]` calls as "taskId|name" (an empty name
+    /// is the listing request).
+    command_trace_calls: Vec<String>,    /// Recorded `/api/agent/{id}/access...` calls as "METHOD route" (the
     /// interactive session's `/access`, `/approve` and `/deny` commands).
     agent_access_calls: Vec<String>,
     /// Scripted `GET /api/agent/{id}/access` bodies per task id. Unscripted tasks
@@ -1224,6 +1325,29 @@ impl MockBrowser4Server {
             .insert(task_id.to_string(), events);
     }
 
+    /// Script the cursor window `GET /api/commands/{id}/events` reports for
+    /// [task_id]: the oldest retained step, how many were dropped, and whether the
+    /// caller's cursor fell behind the ring (`resynced`).
+    ///
+    /// This is what a backend with a wrapped 1000-event buffer answers; without it
+    /// the mock omits the fields, exactly like a backend written before they existed.
+    fn set_command_events_window(
+        &self,
+        task_id: &str,
+        first_retained_seq: u64,
+        dropped: u64,
+        resynced: bool,
+    ) {
+        self.state
+            .lock()
+            .expect("mock Browser4 state mutex poisoned")
+            .command_events_windows
+            .insert(
+                task_id.to_string(),
+                (first_retained_seq, dropped, resynced),
+            );
+    }
+
     /// Keep [task_id] `running` until a steering input arrives, so a REPL test
     /// can deterministically type into a live task.
     fn await_command_input(&self, task_id: &str) {
@@ -1273,6 +1397,33 @@ impl MockBrowser4Server {
 
     /// Pretend this backend predates the stats endpoint (404), so `/stats`
     /// exercises its local-counting fallback.
+    /// Script the trace listing `GET /api/commands/{id}/trace` serves for [task_id].
+    fn set_command_trace(&self, task_id: &str, listing: serde_json::Value) {
+        self.state
+            .lock()
+            .expect("mock Browser4 state mutex poisoned")
+            .custom_command_trace
+            .insert(task_id.to_string(), listing);
+    }
+
+    /// Script the lines `GET /api/commands/{id}/trace/file?name=` serves for [task_id] and
+    /// [name]; the mock pages them with the request's offset/limit.
+    fn set_command_trace_file(&self, task_id: &str, name: &str, lines: Vec<String>) {
+        self.state
+            .lock()
+            .expect("mock Browser4 state mutex poisoned")
+            .custom_command_trace_files
+            .insert(format!("{task_id}|{name}"), lines);
+    }
+
+    /// Recorded `GET /api/commands/{id}/trace[/file]` calls as "taskId|name".
+    fn command_trace_calls(&self) -> Vec<String> {
+        self.state
+            .lock()
+            .expect("mock Browser4 state mutex poisoned")
+            .command_trace_calls
+            .clone()
+    }
     fn disable_command_stats(&self) {
         self.state
             .lock()
@@ -1289,6 +1440,47 @@ impl MockBrowser4Server {
             .clone()
     }
 
+    /// Script the `goal` object `GET /api/commands/{id}/goal` serves for [task_id]
+    /// (the interactive session's `/goal` command and the supervise panel).
+    ///
+    /// Only the goal is scripted — `taskId` and `isDone` are built by the mock from
+    /// the same terminal event the other command endpoints derive the status from, so
+    /// a test states the goal text, plan and counts and nothing else.
+    fn set_command_goal(&self, task_id: &str, goal: serde_json::Value) {
+        self.state
+            .lock()
+            .expect("mock Browser4 state mutex poisoned")
+            .custom_command_goals
+            .insert(task_id.to_string(), goal);
+    }
+
+    /// Task ids whose goal was read, in order.
+    fn command_goal_calls(&self) -> Vec<String> {
+        self.state
+            .lock()
+            .expect("mock Browser4 state mutex poisoned")
+            .command_goal_calls
+            .clone()
+    }
+
+    /// Recorded goal changes as (task id, new text).
+    fn command_goal_changes(&self) -> Vec<(String, String)> {
+        self.state
+            .lock()
+            .expect("mock Browser4 state mutex poisoned")
+            .command_goal_changes
+            .clone()
+    }
+
+    /// Make `POST /api/commands/{id}/goal` answer `accepted=false`, the way a real
+    /// backend answers a change for a task that already finished.
+    fn refuse_command_goal_changes(&self) {
+        self.state
+            .lock()
+            .expect("mock Browser4 state mutex poisoned")
+            .command_goal_refused = true;
+    }
+
     /// Session ids the `command_run` submissions carried, in order — what
     /// `-i --continue` is asserted against.
     fn plain_command_sessions(&self) -> Vec<String> {
@@ -1298,7 +1490,6 @@ impl MockBrowser4Server {
             .plain_command_sessions
             .clone()
     }
-
     /// Set a custom response for the `browser_snapshot` tool.  When set, every
     /// `browser_snapshot` call returns this text instead of the default
     /// `"mock snapshot"`.  Call [clear_browser_snapshot_response] to restore
@@ -1449,6 +1640,13 @@ fn serve_mock_browser4_request(mut stream: TcpStream, state: Arc<Mutex<MockBrows
             "200 OK",
             "application/json",
             r#"{"tools":["open_session","list_sessions","browser_navigate","agent_extract","agent_summarize","crawl_submit","markdown_read","markdown_fetch","profile_import_list_sources","profile_import_import"]}"#,
+        ),
+        // Cheap readiness probe the CLI prefers over /mcp/tools.
+        ("GET", "/mcp/ready") => write_http_response(
+            &mut stream,
+            "200 OK",
+            "application/json",
+            r#"{"ready":true,"domains":["session","page"]}"#,
         ),
         ("GET", "/mcp/tools/specs") => write_http_response(
             &mut stream,
@@ -1973,6 +2171,7 @@ fn serve_mock_browser4_request(mut stream: TcpStream, state: Arc<Mutex<MockBrows
             let failed = scripted.iter().any(|event| {
                 event.get("type").and_then(|value| value.as_str()) == Some("task.failed")
             });
+            let window = guard.command_events_windows.get(task_id).copied();
             drop(guard);
 
             let status = if !done {
@@ -1982,17 +2181,96 @@ fn serve_mock_browser4_request(mut stream: TcpStream, state: Arc<Mutex<MockBrows
             } else {
                 "done"
             };
-            let response = serde_json::json!({
+            let mut response = serde_json::json!({
                 "taskId": task_id,
                 "status": status,
                 "done": done,
                 "nextSeq": next_seq,
                 "events": page,
+            });
+            // A scripted cursor window is the "your cursor fell behind the ring"
+            // answer (issue #652, P0-D); without one the fields are omitted, which is
+            // the older-backend shape a follower must also tolerate.
+            if let Some((first_retained, dropped, resynced)) = window {
+                response["firstRetainedSeq"] = serde_json::json!(first_retained);
+                response["dropped"] = serde_json::json!(dropped);
+                response["resynced"] = serde_json::json!(resynced);
+            }
+            write_http_response(&mut stream, "200 OK", "application/json", &response.to_string());
+        }
+        // ---- agent task full run trace (agent trace) ----
+        _ if method == "GET"
+            && route.starts_with("/api/commands/")
+            && route.ends_with("/trace/file") =>
+        {
+            let Some(task_id) = route
+                .strip_prefix("/api/commands/")
+                .and_then(|rest| rest.strip_suffix("/trace/file"))
+            else {
+                write_http_response(&mut stream, "404 Not Found", "text/plain", "not found");
+                return;
+            };
+            let name = query_param(&path, "name").unwrap_or_default();
+            let offset: usize = query_param(&path, "offset")
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(0);
+            let limit: usize = query_param(&path, "limit")
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(500);
+
+            let mut guard = state.lock().expect("mock Browser4 state mutex poisoned");
+            guard.command_trace_calls.push(format!("{task_id}|{name}"));
+            let scripted = guard
+                .custom_command_trace_files
+                .get(&format!("{task_id}|{name}"))
+                .cloned();
+            drop(guard);
+
+            let Some(lines) = scripted else {
+                write_http_response(&mut stream, "404 Not Found", "text/plain", "not found");
+                return;
+            };
+            let total = lines.len();
+            let page: Vec<String> = lines.into_iter().skip(offset).take(limit).collect();
+            let response = serde_json::json!({
+                "taskId": task_id,
+                "file": name,
+                "offset": offset,
+                "limit": limit,
+                "totalLines": total,
+                "lines": page,
             })
             .to_string();
             write_http_response(&mut stream, "200 OK", "application/json", &response);
         }
-        // ---- agent task run statistics (interactive `/stats`) ----
+        _ if method == "GET"
+            && route.starts_with("/api/commands/")
+            && route.ends_with("/trace") =>
+        {
+            let Some(task_id) = route
+                .strip_prefix("/api/commands/")
+                .and_then(|rest| rest.strip_suffix("/trace"))
+            else {
+                write_http_response(&mut stream, "404 Not Found", "text/plain", "not found");
+                return;
+            };
+            let mut guard = state.lock().expect("mock Browser4 state mutex poisoned");
+            guard.command_trace_calls.push(format!("{task_id}|"));
+            let listing = guard.custom_command_trace.get(task_id).cloned();
+            drop(guard);
+
+            match listing {
+                Some(listing) => write_http_response(
+                    &mut stream,
+                    "200 OK",
+                    "application/json",
+                    &listing.to_string(),
+                ),
+                None => {
+                    write_http_response(&mut stream, "404 Not Found", "text/plain", "not found")
+                }
+            }
+        }        // ---- agent task run statistics (interactive `/stats`) ----
         _ if method == "GET"
             && route.starts_with("/api/commands/")
             && route.ends_with("/stats") =>
@@ -2044,6 +2322,50 @@ fn serve_mock_browser4_request(mut stream: TcpStream, state: Arc<Mutex<MockBrows
             .to_string();
             write_http_response(&mut stream, "200 OK", "application/json", &response);
         }
+        // ---- the goal of a task (interactive `/goal`, supervise panel) ----
+        _ if method == "GET"
+            && route.starts_with("/api/commands/")
+            && route.ends_with("/goal") =>
+        {
+            let Some(task_id) = route
+                .strip_prefix("/api/commands/")
+                .and_then(|rest| rest.strip_suffix("/goal"))
+            else {
+                write_http_response(&mut stream, "404 Not Found", "text/plain", "not found");
+                return;
+            };
+
+            let mut guard = state.lock().expect("mock Browser4 state mutex poisoned");
+            guard.command_goal_calls.push(task_id.to_string());
+            let goal = guard
+                .custom_command_goals
+                .get(task_id)
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
+            // Same terminal-step signal the stats route uses: a task is done once a
+            // scripted `task.done`/`task.failed`/`task.cancelled` step was served.
+            let done = guard
+                .custom_command_events
+                .get(task_id)
+                .map(|events| {
+                    events.iter().any(|event| {
+                        matches!(
+                            event.get("type").and_then(|value| value.as_str()),
+                            Some("task.done") | Some("task.failed") | Some("task.cancelled")
+                        )
+                    })
+                })
+                .unwrap_or(false);
+            drop(guard);
+
+            let response = serde_json::json!({
+                "taskId": task_id,
+                "goal": goal,
+                "isDone": done,
+            })
+            .to_string();
+            write_http_response(&mut stream, "200 OK", "application/json", &response);
+        }
         _ if method == "POST"
             && route.starts_with("/api/commands/")
             && route.ends_with("/input") =>
@@ -2075,6 +2397,58 @@ fn serve_mock_browser4_request(mut stream: TcpStream, state: Arc<Mutex<MockBrows
                 "taskId": task_id,
                 "accepted": true,
                 "message": "queued: the agent sees it at its next model round",
+            })
+            .to_string();
+            write_http_response(&mut stream, "200 OK", "application/json", &response);
+        }
+        // ---- replacing the goal (the operator's channel: `/goal <text>`) ----
+        _ if method == "POST"
+            && route.starts_with("/api/commands/")
+            && route.ends_with("/goal") =>
+        {
+            let Some(task_id) = route
+                .strip_prefix("/api/commands/")
+                .and_then(|rest| rest.strip_suffix("/goal"))
+            else {
+                write_http_response(&mut stream, "404 Not Found", "text/plain", "not found");
+                return;
+            };
+            let text = serde_json::from_str::<serde_json::Value>(
+                String::from_utf8_lossy(&body).as_ref(),
+            )
+                .ok()
+                .and_then(|value| {
+                    value
+                        .get("text")
+                        .and_then(|text| text.as_str())
+                        .map(str::to_string)
+                })
+                .unwrap_or_default();
+
+            let mut guard = state.lock().expect("mock Browser4 state mutex poisoned");
+            guard
+                .command_goal_changes
+                .push((task_id.to_string(), text.clone()));
+            let refused = guard.command_goal_refused;
+            // The revision the change produces: the scripted goal's revision + 1. A
+            // refused change leaves the goal alone, so it reports the current one.
+            let current = guard
+                .custom_command_goals
+                .get(task_id)
+                .and_then(|goal| goal.get("revision"))
+                .and_then(|value| value.as_u64());
+            drop(guard);
+
+            let response = serde_json::json!({
+                "taskId": task_id,
+                "accepted": !refused,
+                "message": if refused {
+                    "task is not running or has no goal channel"
+                } else {
+                    "queued: the agent applies it at its next round and is told about it"
+                },
+                "amendmentId": if refused { serde_json::Value::Null } else { serde_json::json!("amendment-1") },
+                "revision": if refused { current } else { current.map(|revision| revision + 1) },
             })
             .to_string();
             write_http_response(&mut stream, "200 OK", "application/json", &response);
@@ -2959,6 +3333,9 @@ struct FailureDetail {
 struct ScenarioOutcome {
     report: TimingReport,
     failures: Vec<FailureDetail>,
+    /// Why the scenario did not run, when it was deliberately skipped before its
+    /// setup (see [scenarios::SAME_HOST_ONLY_SCENARIOS]).
+    skipped: Option<&'static str>,
 }
 
 type CleanupJoinHandle = JoinHandle<Result<Vec<TimedStep>, String>>;
@@ -2966,6 +3343,24 @@ type CleanupJoinHandle = JoinHandle<Result<Vec<TimedStep>, String>>;
 impl ScenarioOutcome {
     fn passed(&self) -> bool {
         self.failures.is_empty()
+    }
+
+    /// A deliberate, reported skip: nothing ran, nothing failed.
+    fn skipped(reason: &'static str, report: TimingReport) -> Self {
+        ScenarioOutcome {
+            report,
+            failures: Vec::new(),
+            skipped: Some(reason),
+        }
+    }
+
+    /// The scenario ran to completion (successfully or not).
+    fn ran(report: TimingReport, failures: Vec<FailureDetail>) -> Self {
+        ScenarioOutcome {
+            report,
+            failures,
+            skipped: None,
+        }
     }
 }
 
@@ -2986,6 +3381,15 @@ struct E2ECtx {
     /// are not observable here, so scenarios that inspect such files must say
     /// what they can still verify instead.
     external_service: bool,
+    /// `true` when the Browser4 service shares a host with this test process —
+    /// i.e. the service reaches this harness over loopback.  Scenarios that need
+    /// to hand the backend a listener of their own (an attached browser, a local
+    /// port) require this; see [scenarios::SAME_HOST_ONLY_SCENARIOS].
+    ///
+    /// Inferred from `BROWSER4_E2E_FIXTURE_HOST`, the one knob the harness sets
+    /// when the service runs elsewhere: a remote service would otherwise receive
+    /// `127.0.0.1` fixture URLs that only point at itself.
+    service_on_same_host: bool,
     browser4_base_url: String,
     invocation_dir: PathBuf,
     use_maven_startup: bool,
@@ -4822,6 +5226,7 @@ fn save_test_report(
     timings: &[TimingReport],
     scenario_failures: &[(String, FailureDetail)],
     failed_scenario_names: HashSet<String>,
+    skipped_scenarios: &[(String, &'static str)],
     passed: usize,
     failed: usize,
     filtered_out: usize,
@@ -4841,9 +5246,22 @@ fn save_test_report(
     let scenarios: Vec<serde_json::Value> = timings
         .iter()
         .map(|t| {
+            // A skipped scenario ran nothing: reporting it as "pass" would make
+            // the artifact claim coverage the run never had.
+            let skipped_reason = skipped_scenarios
+                .iter()
+                .find(|(name, _)| name == &t.name)
+                .map(|(_, reason)| *reason);
             serde_json::json!({
                 "name": t.name,
-                "result": if failed_scenario_names.contains(&t.name) { "fail" } else { "pass" },
+                "result": if failed_scenario_names.contains(&t.name) {
+                    "fail"
+                } else if skipped_reason.is_some() {
+                    "skip"
+                } else {
+                    "pass"
+                },
+                "skip_reason": skipped_reason,
                 "duration_secs": t.duration_secs,
                 "steps": t.steps,
             })
@@ -4863,13 +5281,22 @@ fn save_test_report(
         })
         .collect();
 
+    let skipped: Vec<serde_json::Value> = skipped_scenarios
+        .iter()
+        .map(|(scenario_name, reason)| {
+            serde_json::json!({ "scenario": scenario_name, "reason": reason })
+        })
+        .collect();
+
     let report = serde_json::json!({
         "passed": passed,
         "failed": failed,
+        "skipped": skipped.len(),
         "filtered_out": filtered_out,
         "total": total,
         "scenarios": scenarios,
         "failures": failures,
+        "skipped_scenarios": skipped,
     });
 
     let payload =
@@ -5012,8 +5439,14 @@ fn ensure_browser4_runtime_bundle_prebuilt(force_rebuild: bool) {
         mvn_command
             .args([
                 "install",
-                "-Pall-main-modules,asset-bundle",
+                // `asset-bundle` adds only the bundle module; `all-main-modules`
+                // would also repackage the 107 MB standalone Spring Boot jar,
+                // which no bundle build consumes.
+                "-Passet-bundle",
                 "-DskipTests",
+                "-Dkotlin.compiler.incremental=true",
+                "-T",
+                "1C",
                 "-q",
             ])
             .current_dir(&root)
@@ -5147,7 +5580,7 @@ fn ensure_browser4_runtime_bundle_prebuilt(force_rebuild: bool) {
     let ps_command = format!(
         "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
          [Console]::ErrorEncoding = [System.Text.Encoding]::UTF8; \
-         & '{}' -SkipMavenInstall",
+         & '{}' -SkipMavenInstall -SkipArchive",
         script_path_escaped
     );
 
@@ -5317,6 +5750,7 @@ fn create_e2e_test_resources() -> E2ETestResources {
             cross_origin_port,
             download_requests,
             external_service: is_external,
+            service_on_same_host: service_shares_this_host(&fhost),
             browser4_base_url,
             invocation_dir,
             use_maven_startup,
@@ -5598,6 +6032,9 @@ fn tested_commands(include_batch_command: bool) -> HashSet<&'static str> {
         "open",
         "list",
         "close",
+        // test_attach_tab_self_heal_and_create_tab — attach to an external
+        // Chrome, survive its driven tab being closed, and `--create-tab`
+        "attach",
         // test_close_active_session — the documented alias of close
         "disconnect",
         // test_session_default_*
@@ -5610,6 +6047,8 @@ fn tested_commands(include_batch_command: bool) -> HashSet<&'static str> {
         "stop",
         // test_status_*
         "status",
+        // discover — one-shot browser inventory, client-side (no backend)
+        "discover",
         // test_install_*, test_upgrade_*
         "install",
         "upgrade",
@@ -6072,12 +6511,70 @@ fn apply_scenario_server_env(name: &str, ctx: &mut E2ECtx) {
     ctx.set_env("BROWSER4_TEST_LLM_RESPONSE_FILE", "");
     ctx.set_env("BROWSER4_TEST_LLM_RESPONSE_DIR", "");
 
+    // The file-backed model is a fixed script consumed one file per chat call.
+    // The task title (`browser4.agent.title.enabled`, default on) is a second,
+    // ASYNC consumer of the same model: it races the loop for the next file, so
+    // a scripted conversation cannot be deterministic while it is enabled — the
+    // loop then gets a response meant for the titler (or exhausts the script,
+    // which is what "consumed 3 of 3 file(s)" reported). The title is decoration
+    // (unit-covered by `task title: ...`), so mock-LLM scenarios turn it off and
+    // every other scenario restores the normal setting.
+    const TITLE_OFF: &str = " -Dbrowser4.agent.title.enabled=false";
+    if let Some((_, opts)) = ctx
+        .extra_env
+        .iter_mut()
+        .find(|(key, _)| key == "BROWSER4_SERVER_OPTS")
+    {
+        if let Some(restored) = opts.strip_suffix(TITLE_OFF) {
+            *opts = restored.to_string();
+        }
+        if name.starts_with("test_e2e_agent_run_mock_llm_") {
+            opts.push_str(TITLE_OFF);
+        }
+    }
+
     if name.starts_with("test_e2e_agent_run_mock_llm_") {
         let dir = file_backed_llm_response_dir(ctx);
         fs::create_dir_all(&dir).expect("create mock LLM response directory");
         let dir_str = dir.to_string_lossy().into_owned();
         ctx.set_env("BROWSER4_TEST_LLM_RESPONSE_DIR", &dir_str);
     }
+}
+
+/// Why the file-backed mock-LLM scenarios are skipped: the backend build has no
+/// file-backed chat model, so scripted replies could never be served.
+const MOCK_LLM_SKIP_REASON: &str = "backend does not support file-backed mock LLM responses";
+
+/// Skip a scenario whose declared host requirement this service cannot meet —
+/// BEFORE any setup runs, so nothing is started for a test that cannot pass.
+///
+/// Returns the already-reported outcome when the scenario is skipped, or `None`
+/// when it should run.  A skip is never silent: `SKIPPED` is printed with the
+/// reason, the run is annotated under GitHub Actions, and the summary lists the
+/// reason — a green run must not be mistaken for coverage
+/// (see [scenarios::SAME_HOST_ONLY_SCENARIOS]).
+fn skip_before_setup(
+    resources: &E2ETestResources,
+    scenario: &scenarios::ScenarioDef,
+    display_name: &str,
+) -> Option<ScenarioOutcome> {
+    let reason = scenario.same_host_only_reason()?;
+    if resources.ctx.service_on_same_host {
+        return None;
+    }
+    println!(
+        "{} SKIPPED ({}) - needs the Browser4 service on this host: {reason}",
+        Local::now(),
+        display_name
+    );
+    if std::env::var("GITHUB_ACTIONS").is_ok() {
+        println!(
+            "::notice title=Skipped e2e scenario::{display_name} skipped: needs the Browser4 \
+             service on this host (external service configured), not a test failure"
+        );
+    }
+    let report = TimingReport::new(display_name, Duration::ZERO, Vec::new());
+    Some(ScenarioOutcome::skipped(reason, report))
 }
 
 fn run_named_scenario(
@@ -6124,16 +6621,10 @@ fn run_named_scenario(
         if is_mock_llm_scenario
             && !backend_supports_file_backed_mock_llm(&resources.ctx.browser4_base_url)
         {
-            println!(
-                "SKIPPED ({}) - backend does not support file-backed mock LLM responses",
-                name
-            );
+            println!("SKIPPED ({}) - {MOCK_LLM_SKIP_REASON}", name);
             resources.ctx.browser4_base_url = saved_browser4_base_url;
             let report = TimingReport::new(name, total_started_at.elapsed(), harness_steps);
-            return ScenarioOutcome {
-                report,
-                failures: Vec::new(),
-            };
+            return ScenarioOutcome::skipped(MOCK_LLM_SKIP_REASON, report);
         }
         test_fn(&mut resources.ctx);
         let mut steps = harness_steps;
@@ -6145,10 +6636,7 @@ fn run_named_scenario(
         let report = TimingReport::new(name, total_started_at.elapsed(), steps);
         println!("ok ({})", format_duration(report.total));
         resources.ctx.browser4_base_url = saved_browser4_base_url;
-        return ScenarioOutcome {
-            report,
-            failures: Vec::new(),
-        };
+        return ScenarioOutcome::ran(report, Vec::new());
     }
 
     // Wrap the test in catch_unwind so that Browser4 and Chrome are always
@@ -6183,16 +6671,10 @@ fn run_named_scenario(
     }));
 
     if mock_llm_unsupported {
-        println!(
-            "SKIPPED ({}) - backend does not support file-backed mock LLM responses",
-            name
-        );
+        println!("SKIPPED ({}) - {MOCK_LLM_SKIP_REASON}", name);
         resources.ctx.browser4_base_url = saved_browser4_base_url;
         let report = TimingReport::new(name, total_started_at.elapsed(), harness_steps);
-        return ScenarioOutcome {
-            report,
-            failures: Vec::new(),
-        };
+        return ScenarioOutcome::skipped(MOCK_LLM_SKIP_REASON, report);
     }
 
     let cleanup_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -6224,10 +6706,10 @@ fn run_named_scenario(
                 println!("FAILED ({}) - {}", format_duration(report.total), error);
                 print_timing_steps(&report.steps);
                 failures.push(failure_from_cleanup_error(error));
-                return ScenarioOutcome { report, failures };
+                return ScenarioOutcome::ran(report, failures);
             }
             println!("ok ({})", format_duration(report.total));
-            ScenarioOutcome { report, failures }
+            ScenarioOutcome::ran(report, failures)
         }
         Err(payload) => {
             let msg = panic_payload_to_string(payload.as_ref());
@@ -6238,7 +6720,7 @@ fn run_named_scenario(
             }
             print_timing_steps(&report.steps);
             failures.push(failure_from_panic("scenario", msg));
-            ScenarioOutcome { report, failures }
+            ScenarioOutcome::ran(report, failures)
         }
     }
 }
@@ -6743,6 +7225,9 @@ fn total_declared_e2e_tests() -> usize {
 fn main() {
     let suite_started_at = Instant::now();
     let run_options = parse_run_options();
+    // Fail before running anything when a capability table names a scenario that
+    // no longer exists: a rename would otherwise silently re-enable a skip.
+    scenarios::validate_same_host_only_scenarios();
     let has_explicit_scenario_filter = run_options.scenario_filter.is_some();
     let all_scenarios = scenarios::all_scenarios();
     let available_names = all_scenarios
@@ -7058,6 +7543,7 @@ fn main() {
         let mut timings: Vec<TimingReport> = Vec::with_capacity(total_tests);
         let mut scenario_failures: Vec<(String, FailureDetail)> = Vec::new();
         let mut failed_scenario_names: HashSet<String> = HashSet::new();
+        let mut skipped_scenarios: Vec<(String, &'static str)> = Vec::new();
 
         if run_coverage {
             let report = run_named_test(COVERAGE_TEST_NAME, || {
@@ -7092,18 +7578,26 @@ fn main() {
                     );
                 }
             }
-            let outcome = run_named_scenario(
-                &display_name,
-                &mut resources,
-                planned_run.scenario.requires_browser4,
-                planned_run.scenario.restart_browser4,
-                cleanup_mode,
-                run_options.fail_fast,
-                planned_run.scenario.test_fn,
-            );
+            let outcome =
+                match skip_before_setup(&resources, &planned_run.scenario, &display_name) {
+                    Some(outcome) => outcome,
+                    None => run_named_scenario(
+                        &display_name,
+                        &mut resources,
+                        planned_run.scenario.requires_browser4,
+                        planned_run.scenario.restart_browser4,
+                        cleanup_mode,
+                        run_options.fail_fast,
+                        planned_run.scenario.test_fn,
+                    ),
+                };
             let scenario_finished_at = Local::now();
             let scenario_elapsed = scenario_started_instant.elapsed();
-            let status = if outcome.passed() { "ok" } else { "FAILED" };
+            let status = match outcome.skipped {
+                Some(_) => "SKIPPED",
+                None if outcome.passed() => "ok",
+                None => "FAILED",
+            };
             let progress_bar = render_progress_bar(scenario_progress, scenario_runs, 24);
             let progress_percent = render_progress_percent(scenario_progress, scenario_runs);
             println!(
@@ -7122,6 +7616,9 @@ fn main() {
             if !outcome.passed() {
                 failed_scenario_names.insert(planned_run.scenario.name.to_string());
             }
+            if let Some(reason) = outcome.skipped {
+                skipped_scenarios.push((display_name.clone(), reason));
+            }
             for failure in &outcome.failures {
                 scenario_failures.push((display_name.clone(), failure.clone()));
             }
@@ -7136,14 +7633,18 @@ fn main() {
             format_duration_human(suite_elapsed),
             format_duration(suite_elapsed)
         );
-        (timings, scenario_failures)
+        (timings, scenario_failures, skipped_scenarios)
     }));
 
     let pending_cleanup_result = resources.join_pending_cleanup_if_any();
     let final_cleanup_result = run_final_cleanup();
 
     match (run_result, pending_cleanup_result, final_cleanup_result) {
-        (Ok((timings, scenario_failures)), pending_cleanup_result, final_cleanup_result) => {
+        (
+            Ok((timings, scenario_failures, skipped_scenarios)),
+            pending_cleanup_result,
+            final_cleanup_result,
+        ) => {
             let mut final_cleanup_steps = pending_cleanup_result.unwrap_or_else(|error| {
                 panic!("{error}");
             });
@@ -7157,12 +7658,21 @@ fn main() {
                 }
             }
             let failed_scenario_count = failed_scenarios.len();
-            let passed = total_tests.saturating_sub(failed_scenario_count);
+            let skipped_count = skipped_scenarios.len();
+            // A skipped scenario is neither a pass nor a failure: it must never
+            // inflate the pass count (see scenarios::SAME_HOST_ONLY_SCENARIOS).
+            let passed = total_tests.saturating_sub(failed_scenario_count + skipped_count);
+            let skipped_field = if skipped_count == 0 {
+                String::new()
+            } else {
+                format!("{skipped_count} skipped; ")
+            };
 
             save_test_report(
                 &timings,
                 &scenario_failures,
                 failed_scenarios.iter().cloned().collect::<HashSet<_>>(),
+                &skipped_scenarios,
                 passed,
                 failed_scenario_count,
                 filtered_out,
@@ -7173,19 +7683,25 @@ fn main() {
             let pass_rate = if total_tests == 0 {
                 100.0
             } else {
-                (passed as f64) * 100.0 / (total_tests as f64)
+                let denominator = total_tests.saturating_sub(skipped_count);
+                if denominator == 0 {
+                    100.0
+                } else {
+                    (passed as f64) * 100.0 / (denominator as f64)
+                }
             };
 
             if failed_scenario_count == 0 {
                 println!(
-                    "test result: ok. {} passed; 0 failed; 0 ignored; 0 measured; {} filtered out",
-                    total_tests, filtered_out
+                    "test result: ok. {} passed; 0 failed; {}0 ignored; 0 measured; {} filtered out",
+                    passed, skipped_field, filtered_out
                 );
             } else if failed_scenario_count <= tolerated {
                 println!(
-                    "test result: ok (tolerated). {} passed; {} failed; 0 ignored; 0 measured; {} filtered out ({} failure entries; tolerated <= {}; pass rate {:.2}%)",
+                    "test result: ok (tolerated). {} passed; {} failed; {}0 ignored; 0 measured; {} filtered out ({} failure entries; tolerated <= {}; pass rate {:.2}%)",
                     passed,
                     failed_scenario_count,
+                    skipped_field,
                     filtered_out,
                     scenario_failures.len(),
                     tolerated,
@@ -7212,14 +7728,28 @@ fn main() {
                 }
             } else {
                 println!(
-                    "test result: FAILED. {} passed; {} failed; 0 ignored; 0 measured; {} filtered out ({} failure entries; allowed <= {}; pass rate {:.2}%)",
+                    "test result: FAILED. {} passed; {} failed; {}0 ignored; 0 measured; {} filtered out ({} failure entries; allowed <= {}; pass rate {:.2}%)",
                     passed,
                     failed_scenario_count,
+                    skipped_field,
                     filtered_out,
                     scenario_failures.len(),
                     tolerated,
                     pass_rate
                 );
+            }
+            // A skip is not a pass and must never look like one: list every
+            // skipped scenario with the reason it could not run, in every
+            // outcome branch (a green run included).
+            if !skipped_scenarios.is_empty() {
+                eprintln!(
+                    "⚠️  {} of {} scenario(s) did NOT run (skipped, not passed):",
+                    skipped_scenarios.len(),
+                    total_tests
+                );
+                for (scenario_name, reason) in &skipped_scenarios {
+                    eprintln!("   - {scenario_name}: {reason}");
+                }
             }
             if !run_options.quiet {
                 println!("per-test timing:");

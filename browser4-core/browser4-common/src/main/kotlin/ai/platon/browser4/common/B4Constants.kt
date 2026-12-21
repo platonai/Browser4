@@ -98,10 +98,10 @@ object B4Constants {
      * style, not a stealth patch, and the fingerprint browser still needs it.
      *
      * A session launched through a **fingerprint-browser channel**
-     * ([BROWSER_CHANNEL_EGO_LITE], i.e. ego lite) skips Browser4's stealth layer
-     * automatically: ego lite owns the fingerprint and its own anti-detection
-     * behaviour, so this switch is only consulted for ordinary channels. See
-     * [stealthAppliesTo].
+     * ([BROWSER_CHANNEL_EGO_LITE], i.e. ego lite, or [BROWSER_CHANNEL_CLOAK_BROWSER],
+     * i.e. CloakBrowser) skips Browser4's stealth layer automatically: those browsers
+     * own the fingerprint and their own anti-detection behaviour, so this switch is
+     * only consulted for ordinary channels. See [stealthAppliesTo].
      */
     const val STEALTH_ENABLED = "browser.stealth.enabled"
 
@@ -124,14 +124,86 @@ object B4Constants {
     }
 
     /**
+     * True when [channel] names CloakBrowser, a stealth Chromium whose fingerprint
+     * patches are compiled into the binary. Like ego lite it owns its fingerprint, so
+     * Browser4's stealth layer must stay out of the way.
+     *
+     * Accepts `cloakbrowser`, `cloak-browser`, `cloak browser`, `cloak`,
+     * case-insensitive.
+     */
+    fun isCloakBrowserChannel(channel: String?): Boolean {
+        val normalized = channel?.trim()?.lowercase() ?: return false
+        return normalized in CLOAK_BROWSER_CHANNEL_ALIASES
+    }
+
+    /**
+     * True when [channel] is a fingerprint-browser channel: ego lite or CloakBrowser.
+     * Such a channel owns its fingerprint, so Browser4's stealth layer is skipped.
+     */
+    fun isFingerprintBrowserChannel(channel: String?): Boolean =
+        isEgoLiteChannel(channel) || isCloakBrowserChannel(channel)
+
+    /**
      * True when Browser4's stealth layer applies to a session on [channel].
      *
-     * Fingerprint-browser channels ([isEgoLiteChannel]) own their evasion, so
-     * Browser4 stays out of the way regardless of [STEALTH_ENABLED].
+     * Fingerprint-browser channels ([isFingerprintBrowserChannel]) own their evasion,
+     * so Browser4 stays out of the way regardless of [STEALTH_ENABLED].
      */
-    fun stealthAppliesTo(channel: String?): Boolean = !isEgoLiteChannel(channel)
+    fun stealthAppliesTo(channel: String?): Boolean = !isFingerprintBrowserChannel(channel)
 
     private val EGO_LITE_CHANNEL_ALIASES = setOf(BROWSER_CHANNEL_EGO_LITE, "egolite", "ego lite", "ego")
+
+    private val CLOAK_BROWSER_CHANNEL_ALIASES =
+        setOf(BROWSER_CHANNEL_CLOAK_BROWSER, "cloak-browser", "cloak browser", "cloak")
+
+    /**
+     * Selects which [ai.platon.browser4.behavior.stealth.BrowserStealthProvider] handles
+     * browser stealth, by provider id (case-insensitive).
+     *
+     * Absent/blank (the default) selects the highest-priority provider discovered on the
+     * classpath, which is the community default (`browser4-behavior-default`, id `default`)
+     * unless a professional or custom edition module is installed. The value is read from the
+     * browser configuration, so it can be set in `application.properties` or passed as a
+     * `-Dbrowser.behavior.stealth.provider=<id>` JVM option.
+     *
+     * An id that is not installed is not fatal: the highest-priority provider is used and a
+     * warning names the configured and the effective provider once.
+     */
+    const val BEHAVIOR_STEALTH_PROVIDER = "browser.behavior.stealth.provider"
+
+    /**
+     * Selects which [ai.platon.browser4.behavior.humanization.InteractionHumanizer] paces
+     * browser interactions, by provider id (case-insensitive).
+     *
+     * Same resolution rules as [BEHAVIOR_STEALTH_PROVIDER]: absent/blank selects the
+     * highest-priority provider on the classpath (the community `default` implementation),
+     * and an unknown id falls back to that provider with one warning.
+     */
+    const val BEHAVIOR_HUMANIZATION_PROVIDER = "browser.behavior.humanization.provider"
+
+    /**
+     * Enables the idle pointer wander: when a session has seen no interaction for
+     * [BEHAVIOR_HUMANIZATION_IDLE_THRESHOLD_MS], the driver periodically moves the pointer to a
+     * point chosen by the active humanizer's
+     * [ai.platon.browser4.behavior.humanization.InteractionHumanizer.idleMove].
+     *
+     * Off by default. Enabled only in combination with a humanizer that plans idles (the
+     * `ghostcursor` provider does; the community default returns `null`), so turning it on with
+     * the default provider still changes nothing.
+     */
+    const val BEHAVIOR_HUMANIZATION_IDLE_ENABLED = "browser.behavior.humanization.idle.enabled"
+
+    /** Default for [BEHAVIOR_HUMANIZATION_IDLE_ENABLED]: idle behaviour is opt-in. */
+    const val BEHAVIOR_HUMANIZATION_IDLE_ENABLED_DEFAULT = false
+
+    /**
+     * How long, in milliseconds, a session must see no interaction before the idle pointer
+     * wander starts (see [BEHAVIOR_HUMANIZATION_IDLE_ENABLED]).
+     */
+    const val BEHAVIOR_HUMANIZATION_IDLE_THRESHOLD_MS = "browser.behavior.humanization.idle.threshold.ms"
+
+    /** Default for [BEHAVIOR_HUMANIZATION_IDLE_THRESHOLD_MS]. */
+    const val BEHAVIOR_HUMANIZATION_IDLE_THRESHOLD_MS_DEFAULT = 3_000
 
     const val SESSION_ID_CAPABILITY = "sessionId"
     const val PROFILE_MODE_CAPABILITY = "profileMode"
@@ -171,15 +243,21 @@ object B4Constants {
     /**
      * The session-level browser channel (`browser.channel`), set from the
      * [CHANNEL_CAPABILITY] capability. Absent or blank means the default Chrome;
-     * [BROWSER_CHANNEL_EGO_LITE] launches the installed ego (lite) browser
-     * instead. The channel decides which browser binary the launch resolves
-     * (see `EgoLiteBrowserLauncher`); profile mode, display mode and every
-     * other launch setting apply unchanged.
+     * [BROWSER_CHANNEL_EGO_LITE] launches the installed ego (lite) browser,
+     * [BROWSER_CHANNEL_CLOAK_BROWSER] the user-installed CloakBrowser.
+     * The channel is routed through
+     * [ai.platon.pulsar.protocol.browser.resolver.BrowserBinaryResolverRegistry]
+     * to find the matching resolver, which decides which binary to launch and
+     * whether Browser4's stealth layer should apply. Profile mode, display mode
+     * and every other launch setting apply unchanged.
      */
     const val BROWSER_CHANNEL = "browser.channel"
 
     /** [BROWSER_CHANNEL] value selecting the ego (lite) browser. */
     const val BROWSER_CHANNEL_EGO_LITE = "ego-lite"
+
+    /** [BROWSER_CHANNEL] value selecting CloakBrowser (a stealth Chromium). */
+    const val BROWSER_CHANNEL_CLOAK_BROWSER = "cloakbrowser"
 
     /**
      * The session-level browser profile path, set from the `profilePath`

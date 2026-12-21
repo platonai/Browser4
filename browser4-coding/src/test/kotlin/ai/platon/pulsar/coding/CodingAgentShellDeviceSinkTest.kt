@@ -4,6 +4,8 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.condition.EnabledOnOs
+import org.junit.jupiter.api.condition.OS
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
 
@@ -64,12 +66,25 @@ class CodingAgentShellDeviceSinkTest {
     }
 
     @Test
-    @DisplayName("real devices and ordinary outside paths stay refused")
-    fun realDevicesAndOutsidePathsStayRefused() {
+    @DisplayName("an ordinary path outside the workspace stays refused")
+    fun ordinaryOutsidePathStaysRefused() {
+        val s = shell()
+
+        assertDenied(s, "type \"${outsideFile()}\"")
+    }
+
+    /**
+     * `/dev/sda` and `/dev/mem` are POSIX device nodes, not Windows paths. On Windows the
+     * same tokens are ordinary strings, so the guard's Windows path parser has nothing to
+     * classify; asserting a denial there tested the host OS, not the guard.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    @DisplayName("real POSIX devices stay refused")
+    fun realPosixDevicesStayRefused() {
         val s = shell()
 
         assertDenied(s, "ls /dev/sda")
         assertDenied(s, "cat /dev/mem")
-        assertDenied(s, "type \"${outsideFile()}\"")
     }
 }

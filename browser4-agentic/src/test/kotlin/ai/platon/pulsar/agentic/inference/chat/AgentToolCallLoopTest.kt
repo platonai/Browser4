@@ -1,5 +1,6 @@
 package ai.platon.pulsar.agentic.inference.chat
 
+import ai.platon.pulsar.agentic.context.ChannelRunToken
 import ai.platon.pulsar.agentic.inference.RequestTokenLimiter
 import ai.platon.pulsar.agentic.model.ToolSpec
 import ai.platon.pulsar.agentic.tools.langchain4j.ToolExecutionCoordinator
@@ -22,6 +23,7 @@ import io.mockk.mockk
 import io.mockk.verify
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
@@ -56,6 +58,26 @@ class AgentToolCallLoopTest {
         compressor = compressor,
         onToolExecuted = onToolExecuted,
     )
+
+    @Test
+    @DisplayName("a tool call carries the channel run token into the coordinator")
+    fun toolCallCarriesTheChannelRunToken() = runBlocking {
+        val model = mockk<BrowserChatModel>()
+        val coordinator = mockk<ToolExecutionCoordinator>()
+        val callMessage = AiMessage.from("calling", listOf(toolRequest("c1")))
+        coEvery { model.langChainChat(any<ChatRequest>(), any()) } returnsMany listOf(
+            chatResponseOf(callMessage),
+            chatResponseOf(AiMessage.from("done")),
+        )
+        every { coordinator.execute(any(), "run-7") } returns
+            ToolExecutionResultMessage.from("c1", "coding.read", "ok")
+
+        withContext(ChannelRunToken("run-7")) {
+            loop(model, coordinator, maxIterations = 2).generate(listOf(UserMessage.from("do it")))
+        }
+
+        verify(exactly = 1) { coordinator.execute(any(), "run-7") }
+    }
 
     @Test
     @DisplayName("overflow modelError carries executed tool names AND a bounded result digest")
@@ -155,7 +177,7 @@ class AgentToolCallLoopTest {
     }
 
     @Test
-    @DisplayName("onToolRequest callback receives name and arguments before execution")
+    @DisplayName("onToolRequest callback receives name, arguments and the call id before execution")
     fun onToolRequestCallbackReceivesNameAndArgs() = runBlocking {
         val model = mockk<BrowserChatModel>()
         val coordinator = mockk<ToolExecutionCoordinator>()
@@ -164,18 +186,20 @@ class AgentToolCallLoopTest {
         every { coordinator.execute(any()) } returns
             ToolExecutionResultMessage.from("c1", "coding.read", "ok")
 
-        val seen = mutableListOf<Pair<String, String>>()
+        // The call id is the pairing key a follower needs: name-based pairing cannot
+        // tell two parallel calls of the same tool apart (issue #652, P1-2).
+        val seen = mutableListOf<Triple<String, String, String?>>()
         val loop = AgentToolCallLoop(
             model = model,
             toolSpecifications = emptyList(),
             coordinator = coordinator,
             maxIterations = 1,
-            onToolRequest = { name, args -> seen += name to args },
+            onToolRequest = { name, args, callId -> seen += Triple(name, args, callId) },
         )
 
         loop.generate(listOf(UserMessage.from("do it")))
 
-        assertEquals(listOf("coding.read" to "{}"), seen)
+        assertEquals(listOf(Triple("coding.read", "{}", "c1")), seen)
     }
 
     @Test
@@ -962,6 +986,89 @@ class AgentToolCallLoopTest {
         }
 
         assertTrue(outcome.exceptionOrNull() != null, "with retries disabled the error must propagate immediately")
+    }
+
+    @Test
+    @DisplayName("a pressure compaction inside generate is reported as a history rewrite")
+    fun pressureCompactionIsReportedAsHistoryRewrite() = runBlocking {
+        val model = mockk<BrowserChatModel>()
+        val coordinator = mockk<ToolExecutionCoordinator>()
+        val requests = AtomicInteger()
+        coEvery { model.langChainChat(any<ChatRequest>(), any()) } answers {
+            when (requests.incrementAndGet()) {
+                1 -> chatResponseOf(AiMessage.from("calling", listOf(toolRequest("c1"))))
+                2 -> chatResponseOf(AiMessage.from("calling", listOf(toolRequest("c2"))))
+                else -> chatResponseOf(AiMessage.from("done"))
+            }
+        }
+        every { coordinator.execute(any()) } answers {
+            val request = firstArg<ToolExecutionRequest>()
+            ToolExecutionResultMessage.from(request.id(), request.name(), "z".repeat(3_000))
+        }
+        val compressor = ToolLoopCompressor(
+            enabled = true,
+            thresholdTokens = 1L,           // pressure is always exceeded
+            retainTokens = 0L,              // only the newest round is kept raw
+            pruneThresholdChars = Int.MAX_VALUE, // pruning must not be what rewrites here
+            pruneHeadChars = 0,
+            pruneTailChars = 0,
+            maxResultTokens = 0,
+            summarizer = ToolLoopSummarizer { validSummary() },
+        )
+
+        val loop = loop(model, coordinator, maxIterations = 5, compressor = compressor)
+        val response = loop.generate(listOf(UserMessage.from("do it")))
+
+        assertEquals("done", response.content)
+        assertTrue(
+            loop.historyRewrittenInLastGenerate,
+            "a folded round span must be reported so the caller adopts the rewritten list " +
+                "instead of appending by a stale offset",
+        )
+        assertTrue(
+            loop.finalMessages.any { it is UserMessage && it.singleText().contains(ToolLoopCompressor.SUMMARY_OPEN_TAG) },
+            "the checkpoint must survive in the produced list: ${loop.finalMessages.map { it.javaClass.simpleName }}",
+        )
+        assertFalse(
+            loop.finalMessages.any { it is ToolExecutionResultMessage && it.id() == "c1" },
+            "the folded round's raw result must be gone from the rewritten list",
+        )
+    }
+
+    @Test
+    @DisplayName("model-free pruning alone is NOT a history rewrite")
+    fun pruningAloneIsNotAHistoryRewrite() = runBlocking {
+        val model = mockk<BrowserChatModel>()
+        val coordinator = mockk<ToolExecutionCoordinator>()
+        val requests = AtomicInteger()
+        coEvery { model.langChainChat(any<ChatRequest>(), any()) } answers {
+            if (requests.incrementAndGet() == 1) {
+                chatResponseOf(AiMessage.from("calling", listOf(toolRequest("c1"))))
+            } else {
+                chatResponseOf(AiMessage.from("done"))
+            }
+        }
+        every { coordinator.execute(any()) } returns
+            ToolExecutionResultMessage.from("c1", "coding.read", "y".repeat(3_000))
+        val compressor = ToolLoopCompressor(
+            enabled = true,
+            thresholdTokens = 1_000_000L, // compaction off
+            retainTokens = 1_000_000L,
+            pruneThresholdChars = 100,    // but pruning fires
+            pruneHeadChars = 50,
+            pruneTailChars = 50,
+            maxResultTokens = 0,
+            summarizer = ToolLoopSummarizer { validSummary() },
+        )
+
+        val loop = loop(model, coordinator, maxIterations = 5, compressor = compressor)
+        loop.generate(listOf(UserMessage.from("do it")))
+
+        assertFalse(
+            loop.historyRewrittenInLastGenerate,
+            "a prune rewrites content in place (the list keeps its shape), so the caller must " +
+                "still append — adopting would discard the unpruned originals",
+        )
     }
 
     private fun validSummary(): String = """

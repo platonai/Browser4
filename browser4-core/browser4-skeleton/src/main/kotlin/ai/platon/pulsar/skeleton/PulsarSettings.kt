@@ -122,7 +122,12 @@ data class PulsarSettings(
         fun parse(capabilities: Map<String, Any?>? = null): PulsarSettings {
             val spa: Boolean? = capabilities?.get("spa")?.toString()?.toBooleanStrictOrNull()
             val displayMode: DisplayMode? = parseDisplayMode(capabilities)
-            val maxBrowsers: Int? = capabilities?.get("maxBrowsers")?.toString()?.toIntOrNull()
+            // `maxBrowserContexts` is the swarm CLI's spelling of the same knob
+            // (`swarm create --max-browser-contexts N`). Accepting it as a fallback is what
+            // makes that flag work at all — before, the capability was normalized, stored and
+            // reported, but never read, so the flag silently did nothing (issue #664).
+            val maxBrowsers: Int? = (capabilities?.get("maxBrowsers") ?: capabilities?.get("maxBrowserContexts"))
+                ?.toString()?.toIntOrNull()
             val maxOpenTabs: Int? = capabilities?.get("maxOpenTabs")?.toString()?.toIntOrNull()
             val interactSettings: InteractSettings? = capabilities?.get("interactSettings")?.toString()?.let { InteractSettings.fromJsonOrNull(it) }
             val interactLevel = parseInteractLevel(capabilities)

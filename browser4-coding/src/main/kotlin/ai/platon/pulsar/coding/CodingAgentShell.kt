@@ -199,6 +199,20 @@ class CodingAgentShell(
      */
     private val commandAllowedProvider: ((String) -> Boolean)? = null,
     /**
+     * Refusal for a direct `browser4-cli <args>` invocation, or null when the arguments may run.
+     *
+     * The agent gates its `b4` tools on an explicit browser-channel choice; a literal call of
+     * the product's own CLI was the way around that gate. The veto is a callback because this
+     * module cannot depend on the agent that defines the gate: it receives the arguments that
+     * follow the program name and returns the refusal text. `null` (direct construction, the
+     * internal build shell) disables the check.
+     *
+     * Best effort by design: only the literal program name is recognised — also inside an
+     * inline script body, which is validated segment by segment — so a script *file* that calls
+     * the CLI is not seen.
+     */
+    private val productCliChannelVeto: ((args: String) -> String?)? = null,
+    /**
      * The boundary [Authorizer] shared with the file system. When provided, [workspaceBoundaryViolation]
      * pins its request to [CodingComponents.CAP_SHELL_BOUNDARY] (lexical scope + toolchain/launcher
      * exemptions). When null, the instance builds its own boundary authorizer — kept so tests and
@@ -329,6 +343,34 @@ class CodingAgentShell(
     companion object {
         const val MAX_TIMEOUT_SECONDS = 600L
         const val MAX_OUTPUT_CHARS = 200_000
+
+        /**
+         * Soft limits for an inline `command` string.
+         *
+         * The whole command is handed to `cmd.exe /c` (Windows) or `sh -c` (POSIX) as one argv:
+         * Windows dies at 8,191 characters with a localized "命令行太长。" and no actionable hint,
+         * POSIX at ~128 KiB per argument. The margin absorbs the launcher prefix and keeps the
+         * refusal away from the exact OS edge; a script that large belongs in a file (`script=`).
+         */
+        const val WINDOWS_COMMAND_LINE_SOFT_LIMIT = 7_500
+        const val POSIX_COMMAND_LINE_SOFT_LIMIT = 100_000
+
+        /** Interpreter prefix selected by script extension; an unknown extension falls through. */
+        private val SCRIPT_INTERPRETERS = mapOf(
+            "sh" to "sh",
+            "bash" to "bash",
+            "py" to "python",
+            "js" to "node",
+            "mjs" to "node",
+            "cjs" to "node",
+            "ps1" to "pwsh -NoProfile -File",
+        )
+
+        /** Interpreter programs whose batch decoding follows the Windows OEM code page. */
+        private val CMD_PROGRAMS = setOf("cmd", "cmd.exe")
+
+        /** Interpreter programs that need LF line endings. */
+        private val POSIX_SHELL_PROGRAMS = setOf("sh", "bash")
 
         /**
          * How long to wait for a captured pipe to reach EOF after the process exited.
@@ -719,6 +761,13 @@ class CodingAgentShell(
             "taskkill", "tskill", "pskill", "kill", "pkill", "killall", "stop-process", "spps",
         )
 
+        /**
+         * Program names that run the product's own CLI: the binary itself, `b4` (the short name
+         * the installers create next to it) and `b4w`, the source-tree wrapper — spelt `b4w.sh`
+         * on Linux/macOS, where the suffix is not stripped (see [productCliChannelViolation]).
+         */
+        private val PRODUCT_CLI_NAMES = setOf("browser4-cli", "b4", "b4w", "b4w.sh")
+
         /** The pid named by `taskkill /PID 42`, `Stop-Process -Id 42`, `kill -9 42`, … */
         private val PID_ARGUMENT = Regex(
             """(?i)(?:/pid[=\s]+|-id[=\s]+|--pid[=\s]+|\bkill\s+(?:-\w+\s+)*)(\d+)"""
@@ -835,6 +884,7 @@ class CodingAgentShell(
         if (command.isBlank()) {
             return "Error: Command must not be blank."
         }
+        commandShapeViolation(command)?.let { return "Error: " + it }
 
         val violation = validateCommand(normalizeShellCommand(command))
         if (violation != null) {
@@ -886,6 +936,9 @@ class CodingAgentShell(
         if (command.isBlank()) {
             return ShellResult("", command, -1, "", "Command must not be blank.", 0)
         }
+        commandShapeViolation(command)?.let {
+            return ShellResult("", command, -1, "", it, 0)
+        }
 
         val violation = validateCommand(normalizeShellCommand(command))
         if (violation != null) {
@@ -915,6 +968,220 @@ class CodingAgentShell(
         } catch (e: Exception) {
             ShellResult(sessionId, command, -1, "", e.message ?: "Unknown error", 0)
         }
+    }
+
+    /**
+     * Execute a script **file** instead of an inline command line.
+     *
+     * The script text never travels on the command line: the interpreter is started with the
+     * file path as its argument. That removes two defects of the inline form — the platform
+     * command-line limit (Windows ≈8 KB) and `cmd.exe /c` running only the first line of a
+     * multi-line string while still reporting `exit 0`.
+     *
+     * `coding.shell(script=…, scriptPath=…)` writes the text to the workspace first and calls
+     * this method. The file is still subject to this shell's guards: the interpreter prefix goes
+     * through the same tier/operator checks as a command, and the path must exist, be a regular
+     * file, stay inside the allowed scope and avoid protected/credential locations.
+     *
+     * @param scriptPath workspace-relative (or absolute inside the allowed scope) script file
+     * @param interpreter interpreter prefix such as `python` or `pwsh -NoProfile -File`; `null`
+     *   derives it from the file extension (see [interpreterPrefixFor])
+     * @param timeoutSeconds timeout in seconds (default: 120, max: 600)
+     * @param workingDir working directory override, exactly as [execute]
+     * @return formatted execution result, or an `Error:` line when nothing was run
+     */
+    suspend fun executeFile(
+        scriptPath: String,
+        interpreter: String? = null,
+        timeoutSeconds: Long = defaultTimeoutSeconds,
+        workingDir: String? = null,
+    ): String {
+        if (!isExecutionAllowed()) {
+            return "Error: " + execDisabledRefusal()
+        }
+        if (scriptPath.isBlank()) {
+            return "Error: Script path must not be blank."
+        }
+
+        val raw = runCatching { Path.of(scriptPath) }.getOrNull()
+            ?: return "Error: Invalid script path '$scriptPath'."
+        val resolved = (if (raw.isAbsolute) raw else canonicalBaseDir.resolve(scriptPath)).normalize()
+        if (!allowExternalAccess && !resolved.startsWith(canonicalBaseDir)) {
+            return "Error: script '$scriptPath' is outside the allowed workspace — " +
+                outsideWorkspaceHint(resolved)
+        }
+        protectedRoots.firstOrNull { resolved.startsWith(it) }?.let { root ->
+            return "Error: script '$scriptPath' is inside protected directory " +
+                "'${canonicalBaseDir.relativize(root).toString().replace('\\', '/')}' — " +
+                "put the script in the workspace (or .b4scratch/) instead"
+        }
+        if (SensitivePaths.isRefused(resolved, sensitiveRoots, resolvedReadableRoots)) {
+            return "Error: script '$scriptPath' resolves to a credential location ($resolved)"
+        }
+        if (!Files.exists(resolved)) {
+            return "Error: Script not found: $scriptPath"
+        }
+        if (!Files.isRegularFile(resolved)) {
+            return "Error: Script path is not a regular file: $scriptPath"
+        }
+        if (isWindowsHost() && resolved.toString().contains('%')) {
+            return "Error: script path '$scriptPath' contains '%', which cmd.exe expands as an " +
+                "environment variable even inside double quotes. Put the script (and its " +
+                "directories) under a '%'-free path, or use the default .b4scratch destination."
+        }
+        unquotedInterpreterPathProblem(interpreter)?.let { return "Error: $it" }
+
+        val prefix = interpreterPrefixFor(resolved, interpreter)
+            ?: return "Error: cannot execute '$scriptPath' on this platform — a .bat/.cmd script " +
+                "needs Windows; pass interpreter=… or use .sh/.py"
+        val prefixViolation = validateCommand(normalizeShellCommand(prefix))
+        if (prefixViolation != null) {
+            return "Error: " + commandRefusal(prefixViolation)
+        }
+        operatorScopeViolation(normalizeShellCommand(prefix))?.let { return "Error: " + it }
+        recordScopeAdvisories(normalizeShellCommand(prefix))
+
+        // Interpreter encoding preflight. `writeFile` is byte-exact UTF-8 with no BOM, so the
+        // interpreter's own decoding assumption decides whether the text survives.
+        val program = programName(prefix)
+        if (isWindowsHost() && program in CMD_PROGRAMS) {
+            val bytes = runCatching { Files.readAllBytes(resolved) }.getOrNull()
+                ?: return "Error: cannot read script '$scriptPath'"
+            if (bytes.any { (it.toInt() and 0xFF) > 0x7F }) {
+                return "Error: '$scriptPath' contains non-ASCII characters and would be run by " +
+                    "cmd.exe, which decodes batch files with the console OEM code page — the text " +
+                    "would be corrupted. Keep .cmd/.bat scripts ASCII-only, or pass interpreter=… " +
+                    "for a UTF-8 capable runtime (for example scriptPath=\".b4scratch/job.py\", " +
+                    "interpreter=\"python\")."
+            }
+        }
+        if (!isWindowsHost() && program in POSIX_SHELL_PROGRAMS) {
+            val bytes = runCatching { Files.readAllBytes(resolved) }.getOrNull()
+                ?: return "Error: cannot read script '$scriptPath'"
+            if (bytes.any { (it.toInt() and 0xFF) == 0x0D }) {
+                return "Error: '$scriptPath' contains a carriage return; sh/bash needs LF line " +
+                    "endings. Rewrite the script with LF, or pass the text as " +
+                    "coding.shell(script=…), which normalizes CRLF for POSIX shells."
+            }
+        }
+
+        val command = "$prefix ${quoteScriptPath(resolved)}"
+        val effectiveTimeout = timeoutSeconds.coerceIn(1, MAX_TIMEOUT_SECONDS)
+        val sessionId = "devshell-${sessionCounter.incrementAndGet()}"
+        val dir = resolveWorkingDir(workingDir)
+
+        return try {
+            val result = withContext(Dispatchers.IO) {
+                runCommand(sessionId, command, effectiveTimeout, dir, emptyMap())
+            }
+            results[sessionId] = result
+            formatResult(result)
+        } catch (e: IOException) {
+            "Error: I/O failure for '$scriptPath' — ${e.message ?: ""}"
+        } catch (e: SecurityException) {
+            "Error: Permission denied for '$scriptPath' — ${e.message ?: ""}"
+        } catch (e: WorkspaceEscapeException) {
+            throw e  // propagate so the caller reports the boundary, not a generic I/O error
+        } catch (e: WorkspaceDirMissingException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn("Unexpected error executing script '$scriptPath'", e)
+            "Error: Unexpected error executing '$scriptPath' — ${e.message ?: ""}"
+        }
+    }
+
+    /**
+     * Interpreter prefix for [script]: an explicit `interpreter` wins, otherwise the extension
+     * decides, and an unknown extension falls back to the platform shell (the same shell an
+     * inline command gets). Returns `null` when the file type cannot run here (`.bat`/`.cmd`
+     * outside Windows).
+     */
+    internal fun interpreterPrefixFor(script: Path, interpreter: String?): String? {
+        interpreter?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        // Windows ignores trailing spaces and dots in a file name, and POSIX keeps them; trim
+        // before reading the extension so `job.ps1.` / `job.sh ` still choose the right interpreter.
+        val ext = script.fileName.toString().trimEnd(' ', '.').substringAfterLast('.', "").lowercase()
+        SCRIPT_INTERPRETERS[ext]?.let { return it }
+        if (ext == "bat" || ext == "cmd") {
+            return if (isWindowsHost()) "cmd.exe /c" else null
+        }
+        return if (isWindowsHost()) "cmd.exe /c" else "sh"
+    }
+
+    /**
+     * Refuse an interpreter prefix whose program path contains a space but is not quoted:
+     * `C:\Program Files\Python311\python.exe` would otherwise be split at the first space and
+     * reported as an unknown command (`C:\Program`). Whitespace between separate arguments
+     * (`pwsh -NoProfile -File`, `/usr/bin/env python`) stays valid: the first token is a real
+     * executable in those forms, and a single-token prefix has no ambiguity.
+     */
+    private fun unquotedInterpreterPathProblem(interpreter: String?): String? {
+        val text = interpreter?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (text.startsWith("\"")) return null
+        val first = text.substringBefore(' ')
+        if (first == text) return null
+        if (!first.contains('\\') && !first.contains('/')) return null
+        val complete = runCatching { Files.isRegularFile(Path.of(first)) }.getOrDefault(false)
+        if (complete) return null
+        return "interpreter '$text' starts with an unquoted program path containing a space " +
+            "('$first'); quote the program path (interpreter='\"C:\\Program Files\\…\\python.exe\" …') " +
+            "or use a program name that is on PATH"
+    }
+
+    /** Quote a script path for the platform shell the composed command is handed to. */
+    private fun quoteScriptPath(path: Path): String {
+        val text = path.toString()
+        return if (isWindowsHost()) {
+            "\"$text\""
+        } else {
+            "'" + text.replace("'", "'\\''") + "'"
+        }
+    }
+
+    /**
+     * Program name of an interpreter prefix, so `cmd.exe /c`, `/usr/bin/bash` and
+     * `"C:\Program Files\PowerShell\pwsh.exe" -File` all reduce to the program that decodes the
+     * script. The first token is taken as written: quoted paths are read up to the closing quote,
+     * everything else up to the first space.
+     */
+    private fun programName(prefix: String): String {
+        val text = prefix.trim()
+        val head = if (text.startsWith("\"")) {
+            text.substringAfter('"').substringBefore('"')
+        } else {
+            text.substringBefore(' ')
+        }
+        return head.substringAfterLast('\\').substringAfterLast('/').lowercase()
+    }
+
+    /**
+     * Refuse an inline command the platform cannot execute faithfully.
+     *
+     * Both shapes used to be reported as success or as an opaque localized OS error:
+     * - Windows `cmd.exe /c` truncates a multi-line string at the first line and still exits 0;
+     * - over the command-line limit the process fails with "命令行太长。" / `CreateProcess error=206`.
+     *
+     * Nothing has run when this returns non-null; the message says so and points at a script
+     * file, which has neither limit.
+     */
+    private fun commandShapeViolation(command: String): String? {
+        val windows = isWindowsHost()
+        if (windows && (command.contains('\n') || command.contains('\r'))) {
+            return "The command contains a line break, and cmd.exe /c stops at the first line — " +
+                "only the first line would run, so nothing was executed. Pass the whole text as " +
+                "coding.shell(script=\"…\", scriptPath=\".b4scratch/job.cmd\") (it is written to a " +
+                "file and run as a whole), or join the lines with '&'."
+        }
+        val limit = if (windows) WINDOWS_COMMAND_LINE_SOFT_LIMIT else POSIX_COMMAND_LINE_SOFT_LIMIT
+        if (command.length > limit) {
+            val platform = if (windows) "Windows (cmd.exe)" else "POSIX"
+            val ext = if (windows) "cmd" else "sh"
+            return "The command is ${command.length} characters, over the $platform command-line " +
+                "limit (~$limit) — nothing was executed. Write it once with " +
+                "coding.shell(script=\"…\", scriptPath=\".b4scratch/job.$ext\") (or coding.write) " +
+                "and run the file instead."
+        }
+        return null
     }
 
     fun readOutput(sessionId: String): String {
@@ -1475,6 +1742,7 @@ class CodingAgentShell(
                 }
                 processKillViolation(command, programTokens.subList(index, programTokens.size))?.let { return it }
                 bootstrapViolation(command, programTokens, index)?.let { return it }
+                productCliChannelViolation(programTokens, index)?.let { return it }
                 if (base in NETWORK_COMMANDS && !networkAllowed()) {
                     return "'$base' $VETO_NETWORK_DISABLED (inside a shape coding.shell cannot decompose)"
                 }
@@ -2132,6 +2400,21 @@ class CodingAgentShell(
         return null
     }
 
+    /**
+     * Refuse a literal call of the product's own CLI when [productCliChannelVeto] says so.
+     *
+     * Recognised by program name only: `browser4-cli` itself, its short name `b4` and `b4w`,
+     * the source-tree wrapper that runs the same CLI. The arguments after the program are
+     * handed to the veto as one string — quotes are already gone, which is enough for a
+     * decision made on the subcommand. A wrapper subcommand the tier already refuses
+     * (`b4w build`, see [bootstrapViolation]) never reaches this check.
+     */
+    private fun productCliChannelViolation(tokens: List<String>, index: Int): String? {
+        val veto = productCliChannelVeto ?: return null
+        if (normalizeCommandName(tokens[index]) !in PRODUCT_CLI_NAMES) return null
+        return veto(tokens.drop(index + 1).joinToString(" "))
+    }
+
     private fun processKillViolation(command: String, tokens: List<String>): String? {
         if (tokens.isEmpty()) return null
         val base = normalizeCommandName(tokens[0])
@@ -2225,6 +2508,8 @@ class CodingAgentShell(
         processKillViolation(segment, tokens.subList(index, tokens.size))?.let { return it }
         // …and it must not rebuild that runtime either (isolation plan §D8).
         bootstrapViolation(segment, tokens, index)?.let { return it }
+        // …and it must not drive the product's own CLI around the agent's browser-channel gate.
+        productCliChannelViolation(tokens, index)?.let { return it }
         // Explicit deny — absolute veto
         if (baseCommand in explicitDeny) return "'$baseCommand' $VETO_EXPLICIT_DENY"
         for (pattern in denyPatterns) {

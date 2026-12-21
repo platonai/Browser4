@@ -1,0 +1,7 @@
+{
+  "name": "browser4-behavior-ghostcursor",
+  "version": "1.0.0",
+  "sdkVersion": "${parent.version}",
+  "description": "Alternative InteractionHumanizer using the ghost-cursor Bezier trajectory model. Selected only when browser.behavior.humanization.provider=ghostcursor.",
+  "dependsOn": ["browser4-behavior-api"]
+}

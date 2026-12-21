@@ -245,6 +245,61 @@ class BrowserTabToolExecutorTest {
     }
 
     @Test
+    fun `fill fallback fails when the page dropped the write`() {
+        runBlocking {
+            // The fallback gets the shared fill JS back with the element read-back.
+            // An editor that stayed empty after a non-empty write is the silent
+            // no-op this contract exists to catch (2026-12-03 run: a composer
+            // looked filled while the site posted nothing).
+            val driver = Mockito.mock(PulsarWebDriver::class.java)
+            Mockito.doAnswer { inv ->
+                val js = inv.getArgument<String>(1)
+                if (js == Browser4WebDriver.inputTargetProbeJs()) {
+                    mapOf("found" to true, "kind" to "input", "disabled" to false, "readOnly" to false, "text" to "")
+                } else {
+                    mapOf("ok" to true, "kind" to "input", "text" to "", "maxLength" to -1)
+                }
+            }.`when`(driver).evaluateValue(Mockito.anyString(), Mockito.anyString())
+
+            val result = executor.callFunctionOn(
+                ToolCall("tab", "fill", mutableMapOf<String, Any?>("selector" to "#composer", "text" to "hello")),
+                driver
+            )
+
+            val message = result.exception?.cause?.message
+            assertNotNull(message)
+            assertTrue(message!!.startsWith("fill: [#composer] is still empty after writing 5 character(s)"), message)
+        }
+    }
+
+    @Test
+    fun `fill fallback compares the read-back when verify is requested`() {
+        runBlocking {
+            val driver = Mockito.mock(PulsarWebDriver::class.java)
+            Mockito.doAnswer { inv ->
+                val js = inv.getArgument<String>(1)
+                if (js == Browser4WebDriver.inputTargetProbeJs()) {
+                    mapOf("found" to true, "kind" to "input", "disabled" to false, "readOnly" to false, "text" to "")
+                } else {
+                    mapOf("ok" to true, "kind" to "input", "text" to "hell", "maxLength" to -1)
+                }
+            }.`when`(driver).evaluateValue(Mockito.anyString(), Mockito.anyString())
+
+            val result = executor.callFunctionOn(
+                ToolCall(
+                    "tab", "fill",
+                    mutableMapOf<String, Any?>("selector" to "#composer", "text" to "hello", "verify" to true)
+                ),
+                driver
+            )
+
+            val message = result.exception?.cause?.message
+            assertNotNull(message)
+            assertTrue(message!!.startsWith("fill: verification failed"), message)
+        }
+    }
+
+    @Test
     fun `isEnabled routes selector through evaluateValue`() {
         runBlocking {
             val driver = Mockito.mock(WebDriver::class.java)
@@ -362,6 +417,24 @@ class BrowserTabToolExecutorTest {
 
             assertEquals("Browser4 CLI Other Fixture", result.value)
             verify(driver).evaluateValueDetail("document.title", awaitPromise = false, world = JsWorld.MAIN)
+        }
+    }
+
+    @Test
+    fun `eval honors a top-level return by wrapping the script in a function`() {
+        runBlocking {
+            val driver = Mockito.mock(WebDriver::class.java)
+            val wrapped = "(function() {\nreturn { ok: 1 }\n})()"
+            `when`(driver.evaluateValueDetail(wrapped, awaitPromise = false, world = JsWorld.MAIN))
+                .thenReturn(JsEvaluation(value = mapOf("ok" to 1), cdpType = "object"))
+
+            val result = executor.callFunctionOn(
+                ToolCall("tab", "eval", mutableMapOf<String, Any?>("expression" to "return { ok: 1 }")),
+                driver
+            )
+
+            assertEquals(mapOf("ok" to 1), result.value)
+            verify(driver).evaluateValueDetail(wrapped, awaitPromise = false, world = JsWorld.MAIN)
         }
     }
 
@@ -1695,6 +1768,20 @@ class BrowserTabToolExecutorTest {
     fun ariaSnapshotQuotesAndEscapesSelector() = runBlocking {
         val driver = Mockito.mock(WebDriver::class.java)
         val selector = "div[data-x='a b']"
+        `when`(
+            driver.ariaSnapshot(
+                AriaSnapshotOptions(
+                    interactive = false,
+                    urls = false,
+                    compact = true,
+                    maxDepth = -1,
+                    selector = selector,
+                    viewports = null,
+                    boxes = true,
+                    maxNodes = -1,
+                )
+            )
+        ).thenReturn("- generic [ref=e1]")
         val captured = mutableListOf<String>()
         `when`(driver.evaluateValue(Mockito.anyString())).thenAnswer { invocation ->
             captured += invocation.getArgument<String>(0)
@@ -1833,6 +1920,7 @@ class BrowserTabToolExecutorTest {
     @DisplayName("ariaSnapshot without a selector never probes the page")
     fun ariaSnapshotWithoutSelectorSkipsProbe() = runBlocking {
         val driver = Mockito.mock(WebDriver::class.java)
+        `when`(driver.ariaSnapshot(defaultAriaSnapshotOptions)).thenReturn("- generic [ref=e1]")
 
         val result = executor.callFunctionOn(
             ToolCall("tab", "ariaSnapshot", mutableMapOf<String, Any?>()),
@@ -1842,5 +1930,25 @@ class BrowserTabToolExecutorTest {
         assertTrue(result.success, "unscoped capture must still work: ${result.exception}")
         Mockito.verify(driver, Mockito.never()).evaluateValue(Mockito.anyString())
         Unit
+    }
+
+    @Test
+    @DisplayName("ariaSnapshot reports a browser without an accessibility tree instead of an empty snapshot")
+    fun ariaSnapshotReportsMissingAccessibilityTree() = runBlocking {
+        val driver = Mockito.mock(WebDriver::class.java)
+        // The shape an engine without AX support answers with: the viewport header, no nodes.
+        `when`(driver.ariaSnapshot(defaultAriaSnapshotOptions)).thenReturn(
+            "# Viewport State\n# - processingViewport: 0\n# - viewportHeight: 1080px\n#"
+        )
+
+        val result = executor.callFunctionOn(
+            ToolCall("tab", "ariaSnapshot", mutableMapOf<String, Any?>()),
+            driver
+        )
+
+        assertFalse(result.success, "an empty tree must not look like a successful capture")
+        val message = result.exception?.cause?.message.orEmpty()
+        assertTrue(message.contains("no accessibility tree"), message)
+        assertTrue(message.contains("CSS selector"), "the error must say how to continue: $message")
     }
 }

@@ -169,7 +169,9 @@ browser4-cli (Rust)                       browser4-rest (Kotlin)                
   执行的轨迹落盘 `~/.browser4/logs/agent/<start-time>/<agent-uuid>/`。
 - 主循环（`while turn < maxTurns`）：
   - `loop.generate(roundMessages)`：LLM 推理（`llmInferenceTimeoutMs`，requestTokenLimiter，
-    超量/溢出时 `overflowContinuationMessage` 续跑，避免重放已完成工具）；
+    超量/溢出时本轮 `finalMessages` 也整体续接（含工具调用与结果），只追加一条
+    `CLI_OVERFLOW_CONTINUE_NUDGE` directive 并删除旧副本；完整 digest 仅在
+    `carryRoundMessages=false` 时使用，避免同一段摘要在上下文里反复叠加）；
   - 模型产出工具调用，经 `ToolExecutionCoordinator` → `AgentToolManager.execute` 执行：
     - **`b4.run(args="...")`** → `B4CliToolExecutor`（`B4CliToolExecutor.kt:131`）：
       解析 `browser4-cli` 二进制（bundle / PATH / 自动安装）并启动子进程

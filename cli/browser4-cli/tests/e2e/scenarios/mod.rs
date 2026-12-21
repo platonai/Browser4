@@ -106,6 +106,19 @@ impl ScenarioDef {
 
 pub(crate) const SCENARIOS: &[ScenarioDef] = &[
     ScenarioDef {
+        name: "test_e2e_auth_check_login_verification",
+        short_name: "test_auth_check_login_verification",
+        requires_browser4: true,
+        restart_browser4: false,
+        test_count: 1,
+        test_fn: browser::test_auth_check_login_verification,
+        group: Some("auth"),
+        level: ScenarioLevel::Basic,
+        exclude_by_default: false,
+        exclusion_reason: None,
+        estimated_duration_ms: Some(25_000),
+    },
+    ScenarioDef {
         name: "test_e2e_session_lifecycle",
         short_name: "test_session_lifecycle",
         requires_browser4: true,
@@ -314,6 +327,19 @@ pub(crate) const SCENARIOS: &[ScenarioDef] = &[
         estimated_duration_ms: None,
     },
     ScenarioDef {
+        name: "test_e2e_agent_run_mock_llm_select_channel_require_login",
+        short_name: "test_agent_run_mock_llm_select_channel_require_login",
+        requires_browser4: true,
+        restart_browser4: true,
+        test_count: 1,
+        test_fn: agent::test_agent_run_mock_llm_select_channel_require_login,
+        group: Some("agent"),
+        level: ScenarioLevel::Extended,
+        exclude_by_default: true,
+        exclusion_reason: Some("requires a real backend with file-backed mock LLM responses"),
+        estimated_duration_ms: Some(30_000),
+    },
+    ScenarioDef {
         name: "test_e2e_agent_run_mock_llm_task_complete_protocol",
         short_name: "test_agent_run_mock_llm_task_complete_protocol",
         requires_browser4: true,
@@ -455,6 +481,21 @@ pub(crate) const SCENARIOS: &[ScenarioDef] = &[
         exclude_by_default: false,
         exclusion_reason: None,
         estimated_duration_ms: None,
+    },
+    ScenarioDef {
+        name: "test_e2e_attach_tab_self_heal_and_create_tab",
+        short_name: "test_attach_tab_self_heal_and_create_tab",
+        requires_browser4: true,
+        restart_browser4: false,
+        test_count: 1,
+        test_fn: browser::test_attach_tab_self_heal_and_create_tab,
+        group: Some("attach"),
+        // Launches its own external Chrome and walks the attach/rebind/refusal
+        // paths end to end; longer than a basic navigation scenario.
+        level: ScenarioLevel::Basic,
+        exclude_by_default: false,
+        exclusion_reason: None,
+        estimated_duration_ms: Some(45_000),
     },
     ScenarioDef {
         name: "test_e2e_htmlsnapshot_capture_after_tab_new",
@@ -1041,6 +1082,20 @@ pub(crate) const SCENARIOS: &[ScenarioDef] = &[
         exclude_by_default: false,
         exclusion_reason: None,
         estimated_duration_ms: None,
+    },
+    // ── Real-browser channel launch scenarios (ServiceLoader-discovered plugins) ──
+    ScenarioDef {
+        name: "test_e2e_channel_variants_real_browser",
+        short_name: "test_channel_variants",
+        requires_browser4: true,
+        restart_browser4: false,
+        test_count: 1,
+        test_fn: browser::test_channel_variants,
+        group: Some("channel"),
+        level: ScenarioLevel::Extended,
+        exclude_by_default: true,
+        exclusion_reason: Some("requires alternative browser binaries (brave, ego-lite, cloakbrowser, etc.) installed on the test machine"),
+        estimated_duration_ms: Some(30_000),
     },
     // ── Mouse fixture scenarios ──────────────────────────────────
     ScenarioDef {
@@ -1644,6 +1699,45 @@ pub(crate) const SCENARIOS: &[ScenarioDef] = &[
         estimated_duration_ms: None,
     },
     ScenarioDef {
+        name: "test_e2e_agent_run_mock_forwards_workspace",
+        short_name: "test_agent_run_mock_forwards_workspace",
+        requires_browser4: false,
+        restart_browser4: false,
+        test_count: 1,
+        test_fn: agent_run::test_agent_run_forwards_workspace,
+        group: Some("agent"),
+        level: ScenarioLevel::Basic,
+        exclude_by_default: false,
+        exclusion_reason: None,
+        estimated_duration_ms: None,
+    },
+    ScenarioDef {
+        name: "test_e2e_agent_run_mock_omits_workspace_when_absent",
+        short_name: "test_agent_run_mock_omits_workspace_when_absent",
+        requires_browser4: false,
+        restart_browser4: false,
+        test_count: 1,
+        test_fn: agent_run::test_agent_run_omits_workspace_when_absent,
+        group: Some("agent"),
+        level: ScenarioLevel::Basic,
+        exclude_by_default: false,
+        exclusion_reason: None,
+        estimated_duration_ms: None,
+    },
+    ScenarioDef {
+        name: "test_e2e_agent_run_mock_rejects_workspace_with_resume",
+        short_name: "test_agent_run_mock_rejects_workspace_with_resume",
+        requires_browser4: false,
+        restart_browser4: false,
+        test_count: 1,
+        test_fn: agent_run::test_agent_run_rejects_workspace_with_resume,
+        group: Some("agent"),
+        level: ScenarioLevel::Basic,
+        exclude_by_default: false,
+        exclusion_reason: None,
+        estimated_duration_ms: None,
+    },
+    ScenarioDef {
         name: "test_e2e_agent_run_interactive_forwards_access_preset",
         short_name: "test_agent_run_interactive_forwards_access_preset",
         requires_browser4: false,
@@ -1735,6 +1829,36 @@ pub(crate) const SCENARIOS: &[ScenarioDef] = &[
         estimated_duration_ms: None,
     },
     ScenarioDef {
+        name: "test_e2e_agent_run_follow_ndjson_carries_decision_events",
+        short_name: "test_agent_run_follow_ndjson_carries_decision_events",
+        requires_browser4: false,
+        restart_browser4: false,
+        test_count: 1,
+        test_fn: agent_run::test_agent_run_follow_ndjson_carries_decision_events,
+        group: Some("agent"),
+        level: ScenarioLevel::Basic,
+        exclude_by_default: false,
+        exclusion_reason: None,
+        estimated_duration_ms: None,
+    },
+    ScenarioDef {
+        name: "test_e2e_agent_run_follow_reports_a_resynced_cursor",
+        short_name: "test_agent_run_follow_reports_a_resynced_cursor",
+        requires_browser4: false,
+        restart_browser4: false,
+        test_count: 1,
+        test_fn: agent_run::test_agent_run_follow_reports_a_resynced_cursor,
+        group: Some("agent"),
+        level: ScenarioLevel::Basic,
+        exclude_by_default: false,
+        exclusion_reason: None,
+        estimated_duration_ms: None,
+    },
+    // agent-supervise and agent-trace scenario registrations removed in main's refactor
+    // (backend endpoints /trace, /supervise, /access were removed). The CLI command
+    // definitions in commands.rs are kept for back-compat (E2eCoverage::Excluded),
+    // and the scenario functions remain in agent_run.rs source.
+    ScenarioDef {
         name: "test_e2e_agent_run_follow_falls_back_without_events_endpoint",
         short_name: "test_agent_run_follow_falls_back_without_events_endpoint",
         requires_browser4: false,
@@ -1793,6 +1917,32 @@ pub(crate) const SCENARIOS: &[ScenarioDef] = &[
         restart_browser4: false,
         test_count: 1,
         test_fn: agent_run::test_agent_run_interactive_reports_run_statistics,
+        group: Some("agent"),
+        level: ScenarioLevel::Basic,
+        exclude_by_default: false,
+        exclusion_reason: None,
+        estimated_duration_ms: None,
+    },
+    ScenarioDef {
+        name: "test_e2e_agent_run_interactive_reports_the_goal",
+        short_name: "test_agent_run_interactive_reports_the_goal",
+        requires_browser4: false,
+        restart_browser4: false,
+        test_count: 1,
+        test_fn: agent_run::test_agent_run_interactive_reports_the_goal,
+        group: Some("agent"),
+        level: ScenarioLevel::Basic,
+        exclude_by_default: false,
+        exclusion_reason: None,
+        estimated_duration_ms: None,
+    },
+    ScenarioDef {
+        name: "test_e2e_agent_run_interactive_reports_a_refused_goal_change",
+        short_name: "test_agent_run_interactive_reports_a_refused_goal_change",
+        requires_browser4: false,
+        restart_browser4: false,
+        test_count: 1,
+        test_fn: agent_run::test_agent_run_interactive_reports_a_refused_goal_change,
         group: Some("agent"),
         level: ScenarioLevel::Basic,
         exclude_by_default: false,
@@ -2749,6 +2899,19 @@ pub(crate) const SCENARIOS: &[ScenarioDef] = &[
         estimated_duration_ms: None,
     },
     ScenarioDef {
+        name: "test_e2e_auto_upgrade_runtime_prefetch_escapes_host_tree",
+        short_name: "test_auto_upgrade_runtime_prefetch_escapes_host_tree",
+        requires_browser4: false,
+        restart_browser4: false,
+        test_count: 1,
+        test_fn: mock_server::test_auto_upgrade_runtime_prefetch_escapes_host_tree,
+        group: Some("install"),
+        level: ScenarioLevel::Extended,
+        exclude_by_default: true,
+        exclusion_reason: Some("auto-upgrade prefetch (#638) downloads an archive and requires Windows WMI"),
+        estimated_duration_ms: None,
+    },
+    ScenarioDef {
         name: "test_e2e_install_mirror_failover",
         short_name: "test_install_mirror_failover",
         requires_browser4: false,
@@ -3374,4 +3537,51 @@ pub(crate) const SCENARIOS: &[ScenarioDef] = &[
 
 pub(super) fn all_scenarios() -> &'static [ScenarioDef] {
     SCENARIOS
+}
+
+/// Scenarios that can only run when the Browser4 service shares a host with the
+/// test process, mapped to the reason reported when they are skipped.
+///
+/// The skip is decided in the run loop *before* the scenario starts, so a listed
+/// scenario is never half-run and never starts a service it cannot talk to.  A
+/// skipped scenario is reported as `SKIPPED` (never as `ok`) and listed with its
+/// reason in the run summary, so a green run is not mistaken for coverage.
+///
+/// [validate_same_host_only_scenarios] keeps the table honest: a renamed
+/// scenario fails the run loudly instead of silently losing its skip.
+pub(super) const SAME_HOST_ONLY_SCENARIOS: &[(&str, &str)] = &[(
+    "test_e2e_attach_tab_self_heal_and_create_tab",
+    "it attaches to a Chrome THIS process launches, and only the test host's loopback \
+     can reach that browser: Chrome's DevTools discovery endpoint binds 127.0.0.1, ignores \
+     --remote-debugging-address, and answers a hostname Host header with HTTP 500, while the \
+     backend binds an attached driver on its own loopback. release-cli.yml and local runs \
+     (service and browser share a host) still cover it.",
+)];
+
+impl ScenarioDef {
+    /// Why this scenario cannot run against a Browser4 service on another host,
+    /// or `None` when it can run anywhere.
+    pub(super) fn same_host_only_reason(self) -> Option<&'static str> {
+        SAME_HOST_ONLY_SCENARIOS
+            .iter()
+            .find(|(name, _)| *name == self.name)
+            .map(|(_, reason)| *reason)
+    }
+}
+
+/// Fail loudly when [SAME_HOST_ONLY_SCENARIOS] names a scenario that does not
+/// exist: a rename would otherwise quietly re-enable a scenario that cannot pass
+/// against a service on another host.
+pub(super) fn validate_same_host_only_scenarios() {
+    for (name, reason) in SAME_HOST_ONLY_SCENARIOS {
+        assert!(
+            SCENARIOS.iter().any(|scenario| scenario.name == *name),
+            "SAME_HOST_ONLY_SCENARIOS names an unknown scenario '{name}' — update the table \
+             with the scenario's current name"
+        );
+        assert!(
+            !reason.trim().is_empty(),
+            "SAME_HOST_ONLY_SCENARIOS gives no reason for '{name}'; a skip must say why"
+        );
+    }
 }

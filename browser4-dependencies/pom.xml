@@ -13,7 +13,7 @@
 
     <groupId>ai.platon.pulsar</groupId>
     <artifactId>browser4-dependencies</artifactId>
-    <version>4.16.11-SNAPSHOT</version>
+    <version>4.17.9-SNAPSHOT</version>
     <name>Browser4 Dependencies</name>
 
     <packaging>pom</packaging>
@@ -510,8 +510,14 @@
         <!-- NLP -->
         <lucene.version>7.3.1</lucene.version>
 
-        <!-- AI -->
-        <langchain4j.version>1.5.0</langchain4j.version>
+        <!-- AI
+             Must match the langchain4j version browser4-base is compiled against (see
+             <langchain4j.version> in the pulsar-bom, currently 1.18.0).  Base classes call
+             builders that older langchain4j releases do not have — e.g.
+             `OpenAiChatModelBuilder.reasoningEffort(String)` in `ChatModelFactory` /
+             `ChatGenerationSettings` — so pinning an older release here builds fine but
+             fails at runtime with `NoSuchMethodError` as soon as a chat model is created. -->
+        <langchain4j.version>1.18.0</langchain4j.version>
 
         <!--  Misc Dependencies  -->
         <autolink.version>0.11.0</autolink.version>
@@ -608,8 +614,24 @@
              token statistics in this repository (`AgentRunEvent` →
              `AgentTaskEvent` → `AgentTaskRunStats` → `GET /api/commands/{id}/stats`
              → CLI `/stats`) read those fields; 4.11.31 and older do not carry them.
-             Its pulsar-bom carries no dependency changes beyond the version element. -->
-        <browser4-base.version>4.11.32</browser4-base.version>
+             Its pulsar-bom carries no dependency changes beyond the version element.
+
+             4.11.33 and 4.11.34 (published 2026-11-27) carry incremental fixes and
+             improvements on top of 4.11.32; their pulsar-boms carry no dependency
+             changes beyond the version element. -->
+        <!-- 4.11.35 (published 2026-11-28) carries the Issue #18 fix (recoverUnmanagedPages
+             validates the per-target WebSocket before registering drivers) plus the
+             close-chain optimization and the pageTransport -> targetTransport rename.
+
+             4.11.36 (published 2026-12-08) makes an undecodable CDP event cost only that
+             event: a payload missing a schema-required field (moli 1.1.28 omits
+             `Network.Request.initialPriority`, which cdt-kotlin-client declares non-null) is
+             dropped and reported once per connection per minute instead of one full stack
+             trace per event (3282 in a single crawl session), and every drop is counted in
+             the `c.i.BasicDevTools.global.dropped_events` counter.  This repository consumes
+             4.11.35 in the same step; 4.11.36's pulsar-bom carries no dependency changes
+             beyond the version element. -->
+        <browser4-base.version>4.11.36</browser4-base.version>
         <cdt-kotlin-client.version>4.8.0</cdt-kotlin-client.version>
 
         <!-- Agent memory system: SQLite FTS derived index (design: docs-dev/copilot/robust-browser-agent-memory-system-design.md) -->

@@ -1,5 +1,16 @@
 package ai.platon.pulsar.chrome
 
+import ai.platon.browser4.behavior.BrowserBehavior
+import ai.platon.browser4.behavior.humanization.ClickPointRequest
+import ai.platon.browser4.behavior.humanization.DelaySource
+import ai.platon.browser4.behavior.humanization.DragRequest
+import ai.platon.browser4.behavior.humanization.IdleMoveRequest
+import ai.platon.browser4.behavior.humanization.InteractionHumanizer
+import ai.platon.browser4.behavior.humanization.PointerMovePlan
+import ai.platon.browser4.behavior.humanization.PointerMoveRequest
+import ai.platon.browser4.behavior.stealth.BrowserStealthProvider
+import ai.platon.browser4.behavior.stealth.StealthSessionContext
+import ai.platon.browser4.common.B4Constants
 import ai.platon.cdt.kt.protocol.events.log.EntryAdded
 import ai.platon.cdt.kt.protocol.support.types.EventListener
 import ai.platon.cdt.kt.protocol.types.console.ConsoleMessageSource
@@ -27,7 +38,6 @@ import ai.platon.pulsar.chrome.protocol.Mouse
 import ai.platon.pulsar.chrome.protocol.util.withNodeObjectId
 import ai.platon.pulsar.chrome.util.ChromeDriverException
 import ai.platon.pulsar.chrome.util.ChromeIOException
-import ai.platon.browser4.common.B4Constants
 import ai.platon.pulsar.common.getLogger
 import ai.platon.pulsar.common.math.geometric.RectD
 import ai.platon.pulsar.common.serialize.json.pulsarObjectMapper
@@ -44,6 +54,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlin.math.abs
@@ -54,6 +66,7 @@ import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlin.random.Random
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Browser4-specific extension of [PulsarWebDriver].
@@ -108,15 +121,17 @@ import java.util.concurrent.atomic.AtomicBoolean
  * [BrowserProtocol] decorator that suppresses the page-world stealth payload
  * when Browser4's stealth layer does not apply to the session.
  *
- * The layer does not apply when [B4Constants.STEALTH_ENABLED] is off **or** the
- * session runs on a fingerprint-browser channel ([B4Constants.BROWSER_CHANNEL_EGO_LITE]):
- * ego lite owns its fingerprint and its own anti-detection behaviour, so
- * Browser4 must not stack its patches on top.
+ * The decision is made by the active stealth provider
+ * ([BrowserStealthProvider.baselinePageWorldScriptsEnabled]): the default edition turns the
+ * layer off when [B4Constants.STEALTH_ENABLED] is off **or** the session runs on a
+ * fingerprint-browser channel ([B4Constants.BROWSER_CHANNEL_EGO_LITE] or
+ * [B4Constants.BROWSER_CHANNEL_CLOAK_BROWSER]) — those browsers own their fingerprint and
+ * their own anti-detection behaviour, so Browser4 must not stack its patches on top.
  *
  * The only production call site of
  * [BrowserProtocol.addScriptToEvaluateOnNewDocument] in the base library is the
  * registration of the page-world stealth bundle
- * (`PulsarWebDriver.registerPageWorldScript`). When stealth is disabled that
+ * (`PulsarWebDriver.registerPageWorldScript`). When the provider suppresses it, that
  * call is turned into a no-op returning a synthetic identifier — the base
  * stores it in `pageWorldScriptId` but never removes it, so any non-null
  * string is valid. Every other method (the isolated-world runtime injection
@@ -126,10 +141,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 internal class StealthAwareBrowserProtocol(
     private val delegate: BrowserProtocol,
-    private val stealthEnabled: Boolean,
+    private val baselinePageWorldScriptsEnabled: Boolean,
 ) : BrowserProtocol by delegate {
     override suspend fun addScriptToEvaluateOnNewDocument(script: String): String {
-        if (!stealthEnabled) {
+        if (!baselinePageWorldScriptsEnabled) {
             return STEALTH_DISABLED_SCRIPT_ID
         }
         return delegate.addScriptToEvaluateOnNewDocument(script)
@@ -150,10 +165,12 @@ open class Browser4WebDriver(
     chromeTab,
     StealthAwareBrowserProtocol(
         browserProtocol,
-        browser.settings.config.getBoolean(
-            B4Constants.STEALTH_ENABLED,
-            B4Constants.STEALTH_ENABLED_DEFAULT
-        ) && B4Constants.stealthAppliesTo(browser.settings.config[B4Constants.BROWSER_CHANNEL])
+        // The active stealth provider owns the baseline-payload decision (the default edition
+        // implements `browser.stealth.enabled` and the fingerprint-browser channel rule); this
+        // class only turns the answer into a protocol wrapper. Resolved here because the base
+        // driver registers the payload during construction.
+        BrowserBehavior.stealth(browser.settings.config)
+            .baselinePageWorldScriptsEnabled(StealthSessionContext(browser.settings))
     ),
     browser
 ) {
@@ -217,13 +234,40 @@ open class Browser4WebDriver(
     )
 
     companion object {
+        private const val IDLE_WANDER_POLL_MILLIS = 500L
+
         private val logger = getLogger(Browser4WebDriver::class)
 
         /** DOM-ready budget for the post-navigation body wait (see [waitForNavigationSettled]). */
         private const val NAVIGATION_DOM_READY_TIMEOUT_MS = 10_000L
 
-        /** Settle delay after the post-navigation body wait (see [waitForNavigationSettled]). */
-        private const val NAVIGATION_DOM_SETTLE_DELAY_MS = 1_000L
+        /** Poll interval of the post-navigation DOM-quiet wait (see [waitForDomQuiet]). */
+        private const val DOM_QUIET_POLL_MS = 120L
+
+        /**
+         * Budget for the post-navigation DOM-quiet wait (see [waitForDomQuiet]).
+         *
+         * This used to be a blind `delay(1_000)` after every navigation — the
+         * single largest fixed cost of a `goto`.  The wait now returns as soon as
+         * two consecutive samples of the page signature match, and this budget
+         * only caps pages that keep mutating (async rendering, polling
+         * dashboards).
+         *
+         * Override with `-Dbrowser.navigation.settle.ms` or
+         * `BROWSER4_NAVIGATION_SETTLE_MS` (`0` disables the wait).
+         */
+        private val NAVIGATION_DOM_SETTLE_CAP_MS: Long by lazy {
+            resolveSettleBudget(
+                System.getProperty("browser.navigation.settle.ms"),
+                System.getenv("BROWSER4_NAVIGATION_SETTLE_MS"),
+            )
+        }
+
+        /** Parsed [NAVIGATION_DOM_SETTLE_CAP_MS]; property wins over the environment. */
+        internal fun resolveSettleBudget(property: String?, env: String?): Long {
+            val configured = property?.trim()?.toLongOrNull() ?: env?.trim()?.toLongOrNull()
+            return configured?.takeIf { it >= 0 } ?: 1_000L
+        }
 
         /** Supported [typeAuto] insertion methods. */
         internal val TYPE_METHODS = setOf("auto", "chars", "exec")
@@ -315,6 +359,21 @@ open class Browser4WebDriver(
         probe: Any?,
     ): String? = Browser4WebDriverParsers.inputTargetError(action, selector, probe)
 
+    /**
+     * Interpret a completed fill's read-back; `null` when the write landed.
+     * See [Browser4WebDriverParsers.fillVerificationError].
+     *
+     * Public because the tool layer's non-Browser4 driver fallback performs the
+     * same read-back check (browser4-agentic is a different module, so
+     * `internal` would not be visible there).
+     */
+    fun fillVerificationError(
+        selector: String,
+        expected: String,
+        actual: String,
+        verify: Boolean,
+    ): String? = Browser4WebDriverParsers.fillVerificationError(selector, expected, actual, verify)
+
     internal fun pointerTargetError(
         action: String,
         selector: String,
@@ -353,23 +412,6 @@ open class Browser4WebDriver(
     ): Boolean = Browser4WebDriverParsers.isDocumentOriginReady(evaluatedOrigin, targetOrigin)
 
     internal fun parseDragCenter(value: Any?): DragCenter? = Browser4WebDriverParsers.parseDragCenter(value)
-
-    /**
-     * Step count for a pointer glide over [distance] pixels: roughly one step per
-     * 20 px, clamped to 3..30 so even a short hop is visibly multi-step and a
-     * viewport-crossing move stays within ~500 ms at the 8-16 ms per step the
-     * callers use.
-     */
-    internal fun pointerMoveSteps(distance: Double): Int = (distance / 20.0).roundToInt().coerceIn(3, 30)
-
-    internal fun jitteredPointerPosition(
-        x: Double,
-        y: Double,
-        width: Double,
-        height: Double,
-        jitter: Double = POINTER_JITTER_PX,
-    nextOffset: (Double) -> Double = { range -> Random.nextDouble(-range, range) },
-    ) = Browser4WebDriverParsers.jitteredPointerPosition(x, y, width, height, jitter, nextOffset)
 
     internal fun canClickWithTrustedInput(
         point: DragCenter?,
@@ -441,18 +483,12 @@ open class Browser4WebDriver(
 
 
         /**
-         * Maximum pointer jitter (CSS pixels) applied before a click-family pointer move.
-         *
-         * Landing on the element's exact center every single time is itself a fingerprint, so the
-         * pointer is nudged the same way the drag sequence already nudges its press/release points
-         * (±2 px). Explicit coordinates from `mouse-move` are never jittered — the caller asked for
-         * a specific point (an off-viewport one is snapped clear of the edge instead, see
-         * [glidePointerTo]).
+         * Step count for a pointer glide over [distance] pixels: roughly one step per
+         * 20 px, clamped to 3..30 so even a short hop is visibly multi-step and a
+         * viewport-crossing move stays within ~500 ms at the 8-16 ms per step the
+         * callers use.
          */
-        internal const val POINTER_JITTER_PX = 2.0
-
-        /** Keep a jittered pointer this far inside the element box. */
-        internal const val POINTER_JITTER_EDGE_INSET_PX = 1.0
+        internal fun pointerMoveSteps(distance: Double): Int = (distance / 20.0).roundToInt().coerceIn(3, 30)
 
         /**
          * How far outside the viewport an off-viewport pointer dispatch is pushed.
@@ -478,7 +514,7 @@ open class Browser4WebDriver(
          * @property reenter `true` when the pointer currently rests off-viewport, so
          *   the trail must be replaced by one single step back onto the page
          */
-        internal data class PointerMovePlan(
+        internal data class OffViewportPointerPlan(
             val trailX: Double,
             val trailY: Double,
             val exitX: Double?,
@@ -494,10 +530,12 @@ open class Browser4WebDriver(
          * off-viewport exit dispatch.
          *
          * Kept pure so the geometry is testable without a browser. The dispatch
-         * policy is: every point this class dispatches is either clearly inside the
-         * viewport or clearly outside it — never in the fractional band where
-         * Chrome's rounding turns "outside" into a negative in-page coordinate
-         * (see [OFF_VIEWPORT_MARGIN_PX]).
+         * policy is: the trail endpoint and the optional exit dispatch are each either
+         * clearly inside the viewport or clearly outside it — never in the fractional
+         * band where Chrome's rounding turns "outside" into a negative in-page
+         * coordinate (see [OFF_VIEWPORT_MARGIN_PX]). A humanizer's intermediate
+         * waypoints are dispatched verbatim and can still graze an edge, as
+         * [Browser4WebDriver.glidePointerTo] documents.
          *
          * @param requestedX the X the caller asked for, in viewport CSS pixels
          * @param requestedY the Y the caller asked for, in viewport CSS pixels
@@ -507,14 +545,14 @@ open class Browser4WebDriver(
          *   could not be read — only the lower bound is then enforced
          * @param viewportHeight viewport height in CSS pixels, or `null` as above
          */
-        internal fun pointerMovePlan(
+        internal fun offViewportPointerPlan(
             requestedX: Double,
             requestedY: Double,
             currentX: Double,
             currentY: Double,
             viewportWidth: Double?,
             viewportHeight: Double?,
-        ): PointerMovePlan {
+        ): OffViewportPointerPlan {
             // A point exactly on the last pixel is still in-page; `w - 1` keeps the
             // rounded event coordinate at `w - 1` instead of `w`.
             val maxX = viewportWidth?.let { (it - 1.0).coerceAtLeast(0.0) } ?: Double.MAX_VALUE
@@ -529,7 +567,7 @@ open class Browser4WebDriver(
             val insideY = requestedY >= 0.0 && requestedY < insideMaxY
             val reenter = currentX < 0.0 || currentY < 0.0 ||
                 currentX >= insideMaxX || currentY >= insideMaxY
-            return PointerMovePlan(
+            return OffViewportPointerPlan(
                 trailX = if (insideX) requestedX else requestedX.coerceIn(0.0, maxX),
                 trailY = if (insideY) requestedY else requestedY.coerceIn(0.0, maxY),
                 exitX = if (insideX) null else snapOffViewportCoordinate(requestedX, maxX),
@@ -1049,10 +1087,10 @@ internal enum class DragDropPosition(val key: String) {
             mouseMove(point.x, point.y)
             repeat(count) { i ->
                 mouseDown(button, i + 1)
-                delay(randomDelayMillis("click"))
+                delay(humanizer.pressHoldMillis(delaySource))
                 mouseUp(button, i + 1)
                 if (i + 1 < count) {
-                    delay(randomDelayMillis("click"))
+                    delay(humanizer.multiClickGapMillis(delaySource))
                 }
             }
         }
@@ -1075,6 +1113,7 @@ internal enum class DragDropPosition(val key: String) {
      */
     @Throws(WebDriverException::class)
     override suspend fun mouseWheel(deltaX: Double, deltaY: Double) {
+        noteInteraction()
         val m = page.mouse.takeIf { isActive }
             ?: throw IllegalWebDriverStateException("Mouse not available", driver = this)
         rpc.invokeOnPage("mouseWheel") {
@@ -1102,6 +1141,7 @@ internal enum class DragDropPosition(val key: String) {
      */
     @Throws(WebDriverException::class)
     override suspend fun mouseWheel(selector: String, deltaX: Double, deltaY: Double) {
+        noteInteraction()
         // Read outside `invokeOnElement` for the same reason as in [mouseMove].
         val viewport = pointerViewport()
         try {
@@ -1152,10 +1192,11 @@ internal enum class DragDropPosition(val key: String) {
      * The upstream move dispatches a single `mouseMoved` from wherever the
      * pointer rests to the target (`steps = 1`), so a click lands after exactly
      * one jump of possibly hundreds of pixels — a trail no human produces and
-     * a signal mouse-tracking bot detectors score directly.  Here the step
-     * count scales with the distance (see [pointerMoveSteps]) at a randomized
-     * 8-16 ms per step, so the pointer crosses the viewport in a human-like
-     * 100-500 ms and the page observes a realistic `mousemove` trail.
+     * a signal mouse-tracking bot detectors score directly. The trajectory is
+     * decided by the selected [InteractionHumanizer] (the default edition scales
+     * the step count with the distance at a randomized 8-16 ms per step, so the
+     * pointer crosses the viewport in a human-like 100-500 ms and the page
+     * observes a realistic `mousemove` trail).
      *
      * Unlike the upstream — which skips the move silently when the driver is
      * inactive, leaving the CLI to report a success that never happened — an
@@ -1167,16 +1208,41 @@ internal enum class DragDropPosition(val key: String) {
      */
     @Throws(WebDriverException::class)
     override suspend fun mouseMove(x: Double, y: Double) {
-        val m = page.mouse.takeIf { isActive }
-            ?: throw IllegalWebDriverStateException(
+        if (page.mouse.takeIf { isActive } == null) {
+            throw IllegalWebDriverStateException(
                 "Mouse not available: the driver is not active (session closed or page detached)",
                 driver = this
             )
+        }
+        movePointerTo(x, y)
+    }
+
+    /**
+     * Move the pointer to ([x], [y]) as a user-driven interaction: this resets the idle clock
+     * the wanderer watches.
+     *
+     * @param targetWidth the element width when the move is aimed at an element, so a humanizer
+     *   can widen the Fitts-law pacing for a small target; `0` for an explicit coordinate.
+     */
+    private suspend fun movePointerTo(x: Double, y: Double, targetWidth: Double = 0.0) {
+        noteInteraction()
+        dispatchPointerMove(x, y, targetWidth)
+    }
+
+    /**
+     * Dispatch a pointer move without resetting the idle clock.
+     *
+     * Split out of [movePointerTo] so the idle wander can reuse the exact same trajectory and
+     * dispatch path: a wander that reset the clock would keep its own threshold from ever
+     * firing, and it is not user-driven activity.
+     */
+    private suspend fun dispatchPointerMove(x: Double, y: Double, targetWidth: Double = 0.0) {
         // Read outside `invokeOnPage`: the plan needs the viewport before the
         // (retryable) dispatch block, and a read there would nest two retries.
         val viewport = pointerViewport()
         rpc.invokeOnPage("mouseMove") {
-            glidePointerTo(m, viewport, x, y)
+            val m = page.mouse.takeIf { isActive } ?: return@invokeOnPage
+            glidePointerTo(m, viewport, x, y, targetWidth)
         }
     }
 
@@ -1223,7 +1289,7 @@ internal enum class DragDropPosition(val key: String) {
         }
         // Read outside `invokeOnPage` for the same reason as in [mouseMove].
         val viewport = pointerViewport()
-        val plan = pointerMovePlan(
+        val plan = offViewportPointerPlan(
             point.first, point.second, m.currentX, m.currentY, viewport?.first, viewport?.second
         )
         if (!plan.leavesViewport && !plan.reenter) {
@@ -1233,7 +1299,10 @@ internal enum class DragDropPosition(val key: String) {
             return
         }
         rpc.invokeOnPage("mouseMoveAt") {
-            glidePointerTo(m, viewport, point.first, point.second, steps, durationMillis)
+            glidePointerTo(
+                m, viewport, point.first, point.second,
+                steps = steps, durationMillis = durationMillis,
+            )
         }
     }
 
@@ -1286,60 +1355,88 @@ internal enum class DragDropPosition(val key: String) {
 
     /**
      * Glide [m] to ([x], [y]) in short steps rather than teleporting, the single
-     * pointer-movement policy shared by [mouseMove] and the wheel-over-element
-     * path.
+     * pointer-movement policy shared by [mouseMove], the wheel-over-element path and the idle
+     * wander.
      *
-     * The step count follows the distance ([pointerMoveSteps]) and each step
-     * waits a randomized 8-16 ms; the base library bends the path itself into a
-     * distance-dependent Bézier curve from 4.11.30 on, so the trajectory is
-     * curved whenever it is long enough to matter.
+     * The selected [InteractionHumanizer] decides the trajectory. Two shapes are supported:
      *
-     * The trail may only end at a point inside the viewport, and a requested point
-     * outside the viewport is delivered as one extra, snapped dispatch (see
-     * [pointerMovePlan]). Without that split a 30-step glide to `(-20, -20)` passed
-     * through a fractional point just outside the left edge, which Chrome rounds
-     * and delivers — the page recorded `clientX = -1` while the requested point
-     * itself was never delivered (2026-11-20 nightly, reproduced 7/20 on headless
-     * Chrome; a single unambiguous off-viewport dispatch only reports the leave).
+     * - an explicit [PointerMovePlan.waypoints] list (the `ghostcursor` provider plans a bent
+     *   Bézier with overshoot and variable speed): each point is dispatched as a single-step
+     *   move after its own wait, so the page sees exactly that path;
+     * - an empty list (the community default): the step count and the per-step wait are handed
+     *   to `Mouse.moveTo`, whose base library bends the path itself from 4.11.30 on.
      *
-     * The base library's curve between two in-viewport endpoints is left alone; it
-     * can still graze an edge, but only across the ~1 px rounding band instead of
-     * the guaranteed crossing every off-viewport move used to produce.
+     * The trail may only end at a point inside the viewport, and a requested point outside the
+     * viewport is delivered as one extra, snapped dispatch (see [offViewportPointerPlan]).
+     * Without that split a human-like glide to `(-20, -20)` passed through a fractional point
+     * just outside the left edge, which Chrome rounds and delivers — the page recorded
+     * `clientX = -1` while the requested point itself was never delivered (2026-11-20 nightly,
+     * reproduced 7/20 on headless Chrome; a single unambiguous off-viewport dispatch only
+     * reports the leave).
      *
-     * [steps] and [durationMillis] are the explicit pace `mouseMoveAt` promises; the
-     * default `0`/`0` keeps the human-like pace this class uses everywhere else, so
-     * both entry points share one dispatch policy.
+     * Two cases bypass the humanizer, because it owns its own pacing and would override the
+     * caller: a step back onto the page from an off-viewport rest point (it must be a single
+     * dispatch, or the multi-step trail crosses the rounding band as well), and the explicit
+     * [steps] / [durationMillis] pace `mouseMoveAt` promises. Every other move keeps the
+     * human-like pace this class uses everywhere else, so all entry points share one dispatch
+     * policy.
+     *
+     * @param targetWidth the element width when the move is aimed at an element, so a
+     *   humanizer can widen the Fitts-law pacing for a small target; `0` when the move has no
+     *   element target.
+     * @param steps explicit step count; `0` derives one from the distance
+     * @param durationMillis total movement duration; `0` uses the humanizer's per-step wait
      */
     private suspend fun glidePointerTo(
         m: Mouse,
         viewport: Pair<Double, Double>?,
         x: Double,
         y: Double,
+        targetWidth: Double = 0.0,
         steps: Int = 0,
         durationMillis: Long = 0,
     ) {
-        val plan = pointerMovePlan(x, y, m.currentX, m.currentY, viewport?.first, viewport?.second)
+        val plan = offViewportPointerPlan(x, y, m.currentX, m.currentY, viewport?.first, viewport?.second)
         val explicitPace = steps > 0 || durationMillis > 0
-        val trailDistance = hypot(plan.trailX - m.currentX, plan.trailY - m.currentY)
-        val trailSteps = when {
-            // A step back onto the page is one dispatch no matter the requested pace:
-            // a multi-step trail from an off-viewport point crosses the band as well.
-            plan.reenter -> 1
-            !explicitPace -> pointerMoveSteps(trailDistance)
-            // A duration-only request derives its step count from the distance — the
-            // base's formula, so `--duration` keeps the cadence it always had.
-            steps > 0 -> steps
-            else -> max(1, min(30, (trailDistance / 20.0).toInt()))
-        }
-        val trailDelay = when {
-            explicitPace && durationMillis > 0 -> (durationMillis / trailSteps).coerceAtLeast(1)
-            explicitPace -> 50L
-            else -> Random.nextLong(8, 17)
-        }
-        if (plan.reenter) {
-            m.moveTo(plan.trailX, plan.trailY, steps = 1, delayMillis = trailDelay)
-        } else {
+        if (plan.reenter || explicitPace) {
+            val trailDistance = hypot(plan.trailX - m.currentX, plan.trailY - m.currentY)
+            val trailSteps = when {
+                // A step back onto the page is one dispatch no matter the requested pace:
+                // a multi-step trail from an off-viewport point crosses the band as well.
+                plan.reenter -> 1
+                steps > 0 -> steps
+                // A duration-only request derives its step count from the distance — the
+                // base's formula, so `--duration` keeps the cadence it always had.
+                else -> max(1, min(30, (trailDistance / 20.0).toInt()))
+            }
+            val trailDelay = when {
+                durationMillis > 0 -> (durationMillis / trailSteps).coerceAtLeast(1)
+                explicitPace -> 50L
+                else -> Random.nextLong(8, 17)
+            }
             m.moveTo(plan.trailX, plan.trailY, steps = trailSteps, delayMillis = trailDelay)
+        } else {
+            val humanized = humanizer.pointerMove(
+                PointerMoveRequest(
+                    fromX = m.currentX,
+                    fromY = m.currentY,
+                    toX = plan.trailX,
+                    toY = plan.trailY,
+                    targetWidth = targetWidth,
+                ),
+                delaySource,
+            )
+            when (val dispatch = pointerDispatchFor(plan.trailX, plan.trailY, humanized)) {
+                is PointerDispatch.Interpolate ->
+                    m.moveTo(dispatch.x, dispatch.y, steps = dispatch.steps, delayMillis = dispatch.delayMillis)
+
+                is PointerDispatch.Waypoints -> dispatch.points.forEach { waypoint ->
+                    if (waypoint.delayBeforeMillis > 0) {
+                        delay(waypoint.delayBeforeMillis)
+                    }
+                    m.moveTo(waypoint.x, waypoint.y, steps = 1, delayMillis = 0)
+                }
+            }
         }
         if (plan.leavesViewport) {
             m.moveTo(
@@ -1401,8 +1498,8 @@ internal enum class DragDropPosition(val key: String) {
      * persist across clicks and snapshots taken right after a click miss the
      * tooltip that a real user would see.
      *
-     * The point is jittered inside the element (see [jitteredPointerPosition]) rather than always
-     * being the exact center, which would repeat the same pixel on every request.
+     * The point is jittered inside the element (see [InteractionHumanizer.clickPoint]) rather
+     * than always being the exact center, which would repeat the same pixel on every request.
      *
      * Uses the drag-style instant scroll + visibility poll, so the resolved
      * center is stable before the pointer moves.  The pointer move itself stays
@@ -1453,15 +1550,20 @@ internal enum class DragDropPosition(val key: String) {
         }
 
         // Nudge the pointer inside the element instead of always hitting its exact center: identical
-        // coordinates on every request for the same element are a fingerprint. The offset is clamped
-        // to the element box so `:hover` still applies (see [jitteredPointerPosition]).
-        val (pointerX, pointerY) = jitteredPointerPosition(point.x, point.y, point.width, point.height)
-        mouseMove(pointerX, pointerY)
+        // coordinates on every request for the same element are a fingerprint. The offset and its
+        // clamp to the element box (so `:hover` still applies) belong to the selected
+        // [InteractionHumanizer]; the default edition keeps the historical ±2 px / 1 px inset.
+        val pointer = humanizer.clickPoint(
+            ClickPointRequest(point.x, point.y, point.width, point.height)
+        )
+        // The element width is handed to the humanizer so a Fitts-law trajectory can spend more
+        // events on a small target than on a large one.
+        movePointerTo(pointer.x, pointer.y, point.width)
 
         // `hit` describes the element's centre, which is not the point just hovered any more: the
         // caller re-tests the hit where the pointer actually is before pressing (see
         // [trustedClickPoint]).
-        return point.copy(x = pointerX, y = pointerY, hit = false)
+        return point.copy(x = pointer.x, y = pointer.y, hit = false)
     }
 
     /**
@@ -1692,9 +1794,9 @@ internal enum class DragDropPosition(val key: String) {
                 )
                 sent += 1
                 // Hold the button before releasing: a press released within the same
-                // millisecond is a bot fingerprint — real holds sit in the "click"
+                // millisecond is a bot fingerprint — the default humanizer uses the "click"
                 // delay bucket (90-180 ms by default).
-                delay(randomDelayMillis("click"))
+                delay(humanizer.pressHoldMillis(delaySource))
                 browserProtocol.executeCdpCommand(
                     "Input.dispatchMouseEvent", mouseEvent("mouseReleased", point, clickCount, buttons = 0, button)
                 )
@@ -1702,7 +1804,7 @@ internal enum class DragDropPosition(val key: String) {
                 if (index + 1 < count) {
                     // Pace multi-click rounds: a real double click has a human gap
                     // between rounds, not a 0 ms burst.
-                    delay(randomDelayMillis("click"))
+                    delay(humanizer.multiClickGapMillis(delaySource))
                 }
             }
         } catch (e: Exception) {
@@ -1900,7 +2002,7 @@ internal enum class DragDropPosition(val key: String) {
     override suspend fun press(key: String, selector: String?) {
         if (selector.isNullOrBlank()) {
             rpc.invokeOnPage("press") {
-                keyboard.press(key, randomDelayMillis("press"))
+                keyboard.press(key, humanizer.keyPressDelayMillis(delaySource))
                 if (key == "Enter") trySubmitFormOnEnter()
                 gap("press")
             }
@@ -1927,7 +2029,7 @@ internal enum class DragDropPosition(val key: String) {
                 }
             }
 
-            keyboard.press(key, randomDelayMillis("press"))
+            keyboard.press(key, humanizer.keyPressDelayMillis(delaySource))
             if (key == "Enter") trySubmitFormOnEnter()
             gap("press")
         }
@@ -1950,6 +2052,7 @@ internal enum class DragDropPosition(val key: String) {
      */
     @Throws(WebDriverException::class)
     suspend fun typeSafe(text: String, selector: String) {
+        noteInteraction()
         // Focus the element without repositioning the cursor.
         // The parent type(text, selector) always clicks the right edge +
         // setSelectionRange(99999,99999), which breaks chained operations
@@ -1966,12 +2069,12 @@ internal enum class DragDropPosition(val key: String) {
                     browserProtocol.insertText(charString)
                 }
 
-                if (charString.length > 1) {
-                    // Supplementary character — give the browser a little more time
-                    delay(randomDelayMillis("type") * 2)
-                } else {
-                    delay(randomDelayMillis("type"))
-                }
+                // The humanizer decides the inter-character pace: the default edition uses the
+                // "type" delay bucket and doubles it for a supplementary character, which gives
+                // the renderer time for the second UTF-16 unit. A 0 ms delay drops `input`
+                // events on some pages, so even a non-humanizing provider must return a usable
+                // value (see InteractionHumanizer.typeCharDelayMillis).
+                delay(humanizer.typeCharDelayMillis(charString, delaySource))
             }
         }
     }
@@ -2114,14 +2217,37 @@ internal enum class DragDropPosition(val key: String) {
      * JS cannot tell the difference from inside the page, and the CLI prints
      * "✓ Filled ..." for any successful call.
      *
+     * The write is then **read back** from the page.  An element that is still
+     * empty after a non-empty write always fails (the page dropped it), and
+     * [verify] additionally fails when the content does not match — a framework
+     * editor can truncate or rewrite what it was given, and "the JS ran" is not
+     * evidence that the site received the text.  See
+     * [Browser4WebDriverParsers.fillVerificationError] for the rules.
+     *
+     * @param verify fail when the read-back differs from the written text, not
+     *   only when the write vanished entirely
      * @throws IllegalArgumentException when the locator resolves to nothing, or
-     *   to an element whose user input is blocked (disabled / read-only).
+     *   to an element whose user input is blocked (disabled / read-only), or the
+     *   page rejects the write
+     * @throws IllegalStateException when the write did not land (see above)
      */
     @Throws(WebDriverException::class)
-    suspend fun fillSafe(selector: String, text: String) {
+    suspend fun fillSafe(selector: String, text: String, verify: Boolean = false) {
         inputTargetError("fill", selector, evaluateValue(selector, inputTargetProbeJs()))
             ?.let { throw IllegalArgumentException(it) }
-        evaluateValue(selector, fillValueJs(text))
+        val result = evaluateValue(selector, fillValueJs(text)) as? Map<*, *>
+            ?: throw IllegalStateException(
+                "fill: the page returned no result for [$selector] — the write cannot be confirmed. " +
+                    "Re-run `snapshot -v 0` to refresh the ref."
+            )
+        if (result["ok"] != true) {
+            val reason = result["reason"] as? String ?: "the page rejected the write"
+            throw IllegalArgumentException("fill: cannot write into [$selector]: $reason")
+        }
+        val maxLength = (result["maxLength"] as? Number)?.toInt() ?: -1
+        val expected = if (maxLength > 0) text.take(maxLength) else text
+        val actual = result["text"] as? String ?: ""
+        fillVerificationError(selector, expected, actual, verify)?.let { throw IllegalStateException(it) }
     }
 
     // ---------------------------------------------------------------------------
@@ -2168,7 +2294,7 @@ internal enum class DragDropPosition(val key: String) {
                 // Use a shorter timeout here since the navigation itself has already
                 // finished; we only need the new page's body element to appear.
                 waitForSelector("body", NAVIGATION_DOM_READY_TIMEOUT_MS)
-                delay(NAVIGATION_DOM_SETTLE_DELAY_MS)
+                waitForDomQuiet()
                 return
             }
 
@@ -2202,7 +2328,7 @@ internal enum class DragDropPosition(val key: String) {
                     // consumed that budget, and stacking another wait doubles
                     // the dead time when the body never appears.
                     waitForSelector("body", NAVIGATION_DOM_READY_TIMEOUT_MS)
-                    delay(NAVIGATION_DOM_SETTLE_DELAY_MS)
+                    waitForDomQuiet()
                 } else {
                     // The document never became ready — the navigation appears
                     // to have failed (e.g. the page context is wedged and evals
@@ -2232,6 +2358,40 @@ internal enum class DragDropPosition(val key: String) {
         } catch (e: Exception) {
             // Best-effort: navigation detection failures should not break the command
             logger.debug("waitForNavigationSettled: exception while checking navigation: {}", e.message)
+        }
+    }
+
+    /**
+     * Wait until the document stops changing, capped by [NAVIGATION_DOM_SETTLE_CAP_MS].
+     *
+     * Replaces the fixed one-second sleep that followed every navigation.  The
+     * signature combines `readyState`, the element count and the resource count,
+     * so it covers the two cases the fixed sleep was covering: (a) the immediate
+     * post-load DOM mutations of a static page, (b) a page that is still fetching
+     * sub-resources and will render more when they arrive.  Two identical
+     * consecutive samples mean "quiet enough"; a page that keeps mutating
+     * (dashboards, animations) is bounded by the budget.
+     *
+     * An evaluation failure ends the wait instead of throwing: the caller has
+     * already verified the body exists, and the old behaviour was a silent sleep.
+     */
+    private suspend fun waitForDomQuiet() {
+        val deadline = System.currentTimeMillis() + NAVIGATION_DOM_SETTLE_CAP_MS
+        var previous: String? = null
+        while (System.currentTimeMillis() < deadline) {
+            val signature = try {
+                evaluateValue(
+                    "document.readyState + '|' + document.querySelectorAll('*').length + '|' + " +
+                        "performance.getEntriesByType('resource').length"
+                ) as? String
+            } catch (e: Exception) {
+                return
+            } ?: return
+            if (signature == previous) {
+                return
+            }
+            previous = signature
+            delay(DOM_QUIET_POLL_MS)
         }
     }
 
@@ -2616,6 +2776,199 @@ internal enum class DragDropPosition(val key: String) {
     }
 
     // ---------------------------------------------------------------------------
+    // Replaceable browser behavior — browser stealth and interaction humanization are
+    // provided by the browser4-behavior-api SPI. The default (community) implementation
+    // lives in browser4-behavior-default and is discovered with ServiceLoader, so this
+    // module never references it: a professional or custom edition replaces it on the
+    // classpath, or outranks it by provider priority / by pinning its id in
+    // `browser.behavior.stealth.provider` and `browser.behavior.humanization.provider`.
+    //
+    // The seam keeps the mechanisms in this class on purpose: trusted CDP input, dialog
+    // handling, frame resolution and the DOM fallbacks are correctness, not pacing, so a
+    // humanizer only decides *when* and *where* an interaction happens. The baseline
+    // page-world gate is applied in the constructor (see StealthAwareBrowserProtocol).
+    // ---------------------------------------------------------------------------
+
+    /** The stealth provider selected for this browser's configuration. */
+    private val stealthProvider: BrowserStealthProvider by lazy {
+        BrowserBehavior.stealth(settings.config)
+    }
+
+    /** The interaction humanizer selected for this browser's configuration. */
+    private val humanizer: InteractionHumanizer by lazy {
+        BrowserBehavior.humanizer(settings.config)
+    }
+
+    /**
+     * The delay source handed to the humanizer: the base library's configured delay policy
+     * (bucket → `IntRange`, chosen by the operator's `delay.preset`), so an edition module can
+     * keep the deployment's pacing as its baseline instead of hard-coding milliseconds.
+     */
+    private val delaySource: DelaySource by lazy {
+        DelaySource { bucket -> randomDelayMillis(bucket) }
+    }
+
+    // ---------------------------------------------------------------------------
+    // Idle pointer wander (`browser.behavior.humanization.idle.enabled`, off by default).
+    //
+    // A session parked on a page presents a cursor frozen at one coordinate for minutes,
+    // which is itself a behavioural signal. When the operator enables it and the active
+    // humanizer plans idles (`InteractionHumanizer.idleMove`; the `ghostcursor` provider does,
+    // the community default returns null), a driver-scoped coroutine moves the pointer to a
+    // point of the page every so often. It reuses the normal trajectory, never runs while a
+    // real interaction is in flight (the idle clock is reset by every input entry point) and
+    // never touches the page once the driver is no longer active.
+    // ---------------------------------------------------------------------------
+
+    /** Wall-clock time of the last user-driven interaction, in milliseconds. */
+    private val lastInteractionAt = AtomicLong(System.currentTimeMillis())
+
+    /** Guards the one-time start of [idleWanderLoop]. */
+    private val idleWanderStarted = AtomicBoolean(false)
+
+    /** Driver-scoped scope for the idle wander; it exits on its own when the driver stops. */
+    private val idleWanderScope: CoroutineScope by lazy {
+        CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    }
+
+    /** Reset the idle clock; every input entry point calls this. */
+    private fun noteInteraction() {
+        lastInteractionAt.set(System.currentTimeMillis())
+        ensureIdleWanderer()
+    }
+
+    private val idleWanderEnabled: Boolean
+        get() = settings.config.getBoolean(
+            B4Constants.BEHAVIOR_HUMANIZATION_IDLE_ENABLED,
+            B4Constants.BEHAVIOR_HUMANIZATION_IDLE_ENABLED_DEFAULT,
+        )
+
+    private val idleThresholdMillis: Int
+        get() = settings.config.getInt(
+            B4Constants.BEHAVIOR_HUMANIZATION_IDLE_THRESHOLD_MS,
+            B4Constants.BEHAVIOR_HUMANIZATION_IDLE_THRESHOLD_MS_DEFAULT,
+        )
+
+    /** Start the wander loop once, when enabled. */
+    private fun ensureIdleWanderer() {
+        if (!idleWanderEnabled) {
+            return
+        }
+        if (!idleWanderStarted.compareAndSet(false, true)) {
+            return
+        }
+        idleWanderScope.launch { idleWanderLoop() }
+    }
+
+    /** Poll the idle clock and wander while the session stays idle. */
+    private suspend fun idleWanderLoop() {
+        while (currentCoroutineContext().isActive) {
+            try {
+                if (!this@Browser4WebDriver.isActive) {
+                    return
+                }
+                delay(IDLE_WANDER_POLL_MILLIS)
+                val idleFor = System.currentTimeMillis() - lastInteractionAt.get()
+                if (idleFor < idleThresholdMillis) {
+                    continue
+                }
+                if (!wanderOnce()) {
+                    // The active humanizer has no idle behaviour: stop polling entirely rather
+                    // than wake up every poll just to be told the same thing.
+                    return
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // A wander is cosmetic: a closed page or a failed RPC ends the loop quietly and
+                // must never surface as an interaction error.
+                logger.debug("Idle pointer wander stopped: {}", e.message)
+                return
+            }
+        }
+    }
+
+    /**
+     * Ask the humanizer where to wander and move there.
+     *
+     * @return `false` when the humanizer plans no idle movement, so the caller can stop.
+     */
+    private suspend fun wanderOnce(): Boolean {
+        val width = evaluateValue("window.innerWidth")?.toString()?.toDoubleOrNull() ?: 0.0
+        val height = evaluateValue("window.innerHeight")?.toString()?.toDoubleOrNull() ?: 0.0
+        val mouse = page.mouse
+        val plan = humanizer.idleMove(
+            IdleMoveRequest(
+                viewportWidth = width,
+                viewportHeight = height,
+                fromX = mouse.currentX,
+                fromY = mouse.currentY,
+            )
+        ) ?: return false
+        dispatchPointerMove(plan.x, plan.y)
+        if (plan.restMillis > 0) {
+            delay(plan.restMillis)
+        }
+        return true
+    }
+
+    /** Guards the one-time stealth setup below; see [ensureStealthApplied]. */
+    private val stealthApplied = AtomicBoolean(false)
+
+    /**
+     * Apply the selected [BrowserStealthProvider]'s driver-level layer, once per driver.
+     *
+     * The document-start scripts are registered through `Page.addScriptToEvaluateOnNewDocument`
+     * so they reach every document of this target before any page script, and
+     * [BrowserStealthProvider.onDriverReady] runs with the tab already attached — the two hooks
+     * that make a pro edition's CDP emulation (locale, timezone, UA metadata, device metrics)
+     * effective before the first page load. The baseline `js/stealth.js` payload is gated
+     * separately, in the constructor; this method only adds the provider's own layer.
+     *
+     * Called from the same two entry points as [ensureFocusEmulation] ([navigate] and
+     * [evaluate]), because every driver binding path — a new driver, a pooled tab, an attached
+     * session — arrives through one of them. A provider failure is logged and never fails the
+     * navigation: a browser without its extra stealth layer still works, a browser that refuses
+     * to navigate does not.
+     */
+    private suspend fun ensureStealthApplied() {
+        if (stealthApplied.get()) {
+            return
+        }
+        // Claim the slot before calling the provider: a hook that evaluates JS on this driver
+        // must not re-enter this method (see the `evaluate` override below).
+        if (!stealthApplied.compareAndSet(false, true)) {
+            return
+        }
+
+        val provider = stealthProvider
+        val context = StealthSessionContext(settings)
+
+        val scripts = runCatching { provider.documentStartScripts(context) }
+            .onFailure {
+                logger.warn(
+                    "Stealth provider [{}] could not compute its document-start scripts: {}",
+                    provider.id, it.message
+                )
+            }
+            .getOrDefault(emptyList())
+        for (script in scripts) {
+            runCatching { addInitScript(script.content) }
+                .onFailure {
+                    logger.warn(
+                        "Stealth script [{}] of provider [{}] could not be registered: {}",
+                        script.name, provider.id, it.message
+                    )
+                }
+        }
+
+        runCatching { provider.onDriverReady(this) }
+            .onFailure {
+                logger.warn("Stealth provider [{}] failed its driver-ready hook: {}", provider.id, it.message)
+            }
+    }
+
+    // ---------------------------------------------------------------------------
     // Focus emulation — see the field group above for why the driver needs it.
     // ---------------------------------------------------------------------------
 
@@ -2711,6 +3064,7 @@ internal enum class DragDropPosition(val key: String) {
      */
     @Throws(WebDriverException::class)
     override suspend fun navigate(entry: NavigateEntry) {
+        ensureStealthApplied()
         ensureFocusEmulation()
         clearFrameScopeBeforeNavigation("navigation")
         startConsoleCaptureIfEnabled()
@@ -2781,8 +3135,36 @@ internal enum class DragDropPosition(val key: String) {
      */
     @Throws(WebDriverException::class)
     override suspend fun evaluate(expression: String): Any? {
+        ensureStealthApplied()
         ensureFocusEmulation()
         return super.evaluate(expression)
+    }
+
+    /**
+     * Evaluate [expression] and wait for its promise, returning the by-value result.
+     *
+     * Used by the read-only login probe (L2) so a page-side `fetch` can finish without
+     * navigating. A page-side throw becomes a [WebDriverException]; the verifier maps it to
+     * `unknown` instead of treating it as "logged out".
+     */
+    suspend fun evaluateAwaitingPromise(expression: String): Any? {
+        val raw = executeCdpCommand(
+            "Runtime.evaluate",
+            mapOf(
+                "expression" to expression,
+                "awaitPromise" to true,
+                "returnByValue" to true,
+                "userGesture" to false,
+            ),
+        ) as? Map<*, *> ?: return null
+        if (raw["exceptionDetails"] != null) {
+            throw WebDriverException(
+                "Page evaluation failed: ${raw["exceptionDetails"]}",
+                driver = this@Browser4WebDriver,
+            )
+        }
+        val result = raw["result"] as? Map<*, *>
+        return result?.get("value") ?: raw["value"]
     }
 
     // ---------------------------------------------------------------------------
@@ -3259,6 +3641,30 @@ internal enum class DragDropPosition(val key: String) {
         }
 
     /**
+     * Cookie metadata for the login-state verifier, deliberately without cookie values.
+     *
+     * Uses the same raw-CDP read as [getCookies] (so extension-attached sessions work), but
+     * drops `value` while projecting: the verifier never needs it, and keeping it out of the
+     * type makes an accidental log/JSON leak impossible by construction.
+     */
+    suspend fun cookieFacts(): List<LoginCookieFact> = readAllCookiesViaCdp().mapNotNull { cookie ->
+        val name = cookie["name"]?.toString()?.trim().orEmpty()
+        val domain = cookie["domain"]?.toString()?.trim().orEmpty()
+        if (name.isEmpty() || domain.isEmpty()) {
+            null
+        } else {
+            LoginCookieFact(
+                name = name,
+                domain = domain,
+                expiresAtEpochSeconds = (cookie["expires"] as? Number)?.toLong()?.takeIf { it > 0 },
+                httpOnly = cookie["httpOnly"] as? Boolean ?: false,
+                secure = cookie["secure"] as? Boolean ?: false,
+                sameSite = cookie["sameSite"]?.toString(),
+            )
+        }
+    }
+
+    /**
      * Read the whole cookie jar through `Network.getAllCookies` and normalize
      * every entry into the canonical storage-state field set
      * ([normalizeStorageStateCookie]).
@@ -3466,6 +3872,7 @@ internal enum class DragDropPosition(val key: String) {
         targetSelector: String,
         position: String,
     ): String {
+        noteInteraction()
         // Phase 1 — resolve (retryable pieces are covered by their own RPC
         // layers; deterministic failures like a missing element must surface
         // directly instead of being wrapped by the outer retry machinery).
@@ -3501,28 +3908,32 @@ internal enum class DragDropPosition(val key: String) {
         val sourceNode = rpc.invokeOnPage("drag") { page.dom.queryLocator(sourceSelector) }
             ?: throw WebDriverException("Source element was not found: $sourceSelector", driver = this@Browser4WebDriver)
 
-        // Humanize the sequence: jitter the press/release points (±2px) and
-        // randomize inter-event delays (120-300ms, the same magnitude as the
-        // type() bucket).  Constant centers and fixed delays are a fingerprint
-        // for synthetic drags.  Positioned drops (top/bottom) pin their own
-        // point from the live rect inside the page script, so no jitter is
-        // applied here — ±2px around a center line is exactly what makes
-        // insert-before/insert-after a coin flip on child-index-based reorder
-        // lists, and a jittered point could drift outside the edge region.
+        // Humanize the sequence through the selected [InteractionHumanizer]: it jitters the
+        // press/release points (±2px in the default edition) and randomizes the inter-event
+        // delays (120-300ms), because constant centers and fixed delays are a fingerprint for
+        // synthetic drags. Positioned drops (top/bottom) pin their own point from the live rect
+        // inside the page script — ±2px around a center line is exactly what makes
+        // insert-before/insert-after a coin flip on child-index-based reorder lists — so the
+        // humanizer is told the drop is positioned and must not jitter the target.
         val positioned = position == DragDropPosition.TOP.key || position == DragDropPosition.BOTTOM.key
-        val sourcePoint = Pair(source.x + randomOffset(2.0), source.y + randomOffset(2.0))
-        val targetPoint = if (positioned) Pair(target.x, target.y) else Pair(target.x + randomOffset(2.0), target.y + randomOffset(2.0))
-        // Positioned drops add two intermediate dragover sweep events, so they
-        // pace six inter-event delays instead of four.
-        val delays = List(if (positioned) 6 else 4) { randomDragDelayMillis() }
+        val dragPlan = humanizer.dragPlan(
+            DragRequest(
+                sourceX = source.x,
+                sourceY = source.y,
+                targetX = target.x,
+                targetY = target.y,
+                positioned = positioned,
+            ),
+            delaySource,
+        )
 
         val script = buildDragSequenceScript(
             targetCssPath = target.cssPath,
-            sourceX = sourcePoint.first,
-            sourceY = sourcePoint.second,
-            targetX = targetPoint.first,
-            targetY = targetPoint.second,
-            delays = delays,
+            sourceX = dragPlan.sourceX,
+            sourceY = dragPlan.sourceY,
+            targetX = dragPlan.targetX,
+            targetY = dragPlan.targetY,
+            delays = dragPlan.delays,
             dropPosition = position,
         )
 
@@ -3675,12 +4086,6 @@ internal enum class DragDropPosition(val key: String) {
         }
         return last
     }
-
-    /** Uniform random offset in [-range, range], used to jitter drag points. */
-    private fun randomOffset(range: Double): Double = Random.nextDouble(-range, range)
-
-    /** Randomized inter-event delay for the drag sequence, 120-300 ms. */
-    private fun randomDragDelayMillis(): Long = Random.nextLong(120L, 301L)
 
     // ---------------------------------------------------------------------------
     // upload fix — the upstream pulsar-browser upload

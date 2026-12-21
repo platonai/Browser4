@@ -1,0 +1,8 @@
+{
+  "name": "browser4-document",
+  "version": "${project.version}",
+  "sdkVersion": "${parent.version}",
+  "description": "Parse PDF, Word, Excel, PowerPoint and other documents into text",
+  "dependsOn": ["browser4-skeleton", "browser4-agentic"],
+  "autoConfigurationClasses": ["ai.platon.pulsar.document.config.DocumentAutoConfiguration"]
+}

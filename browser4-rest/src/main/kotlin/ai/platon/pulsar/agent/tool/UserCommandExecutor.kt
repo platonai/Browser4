@@ -1,11 +1,16 @@
 package ai.platon.pulsar.agent.tool
 
 import ai.platon.pulsar.agentic.AgenticSession
+import ai.platon.pulsar.agentic.agents.AgentGoalStatus
 import ai.platon.pulsar.agentic.agents.BasicBrowserAgent
 import ai.platon.pulsar.agentic.tools.advanced.agent.AgentTaskEvent
 import ai.platon.pulsar.agentic.tools.advanced.agent.AgentTaskEventLog
+import ai.platon.pulsar.agentic.tools.advanced.agent.AgentTaskEventPage
 import ai.platon.pulsar.agentic.tools.advanced.agent.AgentTaskRunStats
+import ai.platon.pulsar.agentic.tools.advanced.agent.AgentTaskStatus
+import ai.platon.pulsar.agentic.tools.advanced.agent.AgentTraceIndex
 import ai.platon.pulsar.agentic.tools.advanced.agent.StatefulAgentRunner
+import ai.platon.pulsar.agentic.common.SecretRedactor
 import ai.platon.pulsar.agentic.tools.advanced.crawl.PageVisitRequest
 import ai.platon.pulsar.agentic.tools.advanced.crawl.PageVisitStatus
 import ai.platon.pulsar.agentic.tools.advanced.crawl.StatefulPageVisitor
@@ -21,6 +26,9 @@ import ai.platon.pulsar.common.ResourceStatus
 import ai.platon.pulsar.common.getLogger
 import ai.platon.pulsar.rest.api.entities.CommandResult
 import ai.platon.pulsar.rest.api.entities.CommandStatus
+import ai.platon.pulsar.rest.api.entities.CommandTraceFile
+import ai.platon.pulsar.rest.api.entities.CommandTraceFileResponse
+import ai.platon.pulsar.rest.api.entities.CommandTraceResponse
 import ai.platon.pulsar.rest.api.entities.refreshed
 import ai.platon.pulsar.rest.api.entities.toCommandStatus
 import ai.platon.pulsar.rest.config.CommandNormalizer
@@ -32,6 +40,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import java.io.Closeable
+import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
@@ -55,6 +64,29 @@ class UserCommandExecutor(
 ) : Closeable {
     companion object {
         const val FLOW_POLLING_INTERVAL = 1000L
+
+        /**
+         * The line-oriented audit streams (top level of a run dir).
+         *
+         * These are written with their credentials already redacted, so they are served by name.
+         */
+        private val TRACE_STREAM_NAME = Regex("^[A-Za-z0-9._-]+\\.jsonl$")
+
+        /**
+         * The per-round prompt dumps: `cli-prompt/<ts>.<seq>.request.json`.
+         *
+         * Served now that each message is redacted when the dump is written
+         * ([ai.platon.pulsar.agentic.agents.promptMessagePayload]). The pattern still pins them to
+         * that one directory, so the trace API cannot be pointed at the dev symlink or a rotated
+         * log sitting next to it.
+         */
+        private val TRACE_PROMPT_NAME = Regex("^cli-prompt/[0-9A-Za-z._-]+\\.request\\.json$")
+
+        /** Default page size of one trace stream. */
+        const val TRACE_PAGE_DEFAULT = 500
+
+        /** Upper bound of one trace page (a 500-line page of 240-char previews is ~120 KB). */
+        const val TRACE_PAGE_MAX = 2_000
 
         /**
          * How many commands may run at the same time.
@@ -199,6 +231,13 @@ class UserCommandExecutor(
         addDirs: List<Path> = emptyList(),
         unrestricted: Boolean? = null,
         rewindTaskId: String? = null,
+        workspace: Path? = null,
+        intent: Boolean? = null,
+        providerName: String? = null,
+        modelName: String? = null,
+        reasoningEffort: String? = null,
+        requireLogin: String? = null,
+        strictLogin: Boolean = false,
     ): CommandStatus {
         // A resume may omit the task text entirely: the instruction comes from the
         // interrupted task's checkpoint on the backend.
@@ -212,7 +251,10 @@ class UserCommandExecutor(
                 freshWorkspace = freshWorkspace, sharedWorkspace = sharedWorkspace,
                 access = access, unattended = unattended,
                 resumeTaskId = resumeTaskId, tokenBudget = tokenBudget, addDirs = addDirs,
-                unrestricted = unrestricted, rewindTaskId = rewindTaskId,
+                unrestricted = unrestricted, rewindTaskId = rewindTaskId, workspace = workspace,
+                intent = intent,
+                providerName = providerName, modelName = modelName, reasoningEffort = reasoningEffort,
+                requireLogin = requireLogin, strictLogin = strictLogin,
             )
             .toCommandStatus()
     }
@@ -242,6 +284,13 @@ class UserCommandExecutor(
         addDirs: List<Path> = emptyList(),
         unrestricted: Boolean? = null,
         rewindTaskId: String? = null,
+        workspace: Path? = null,
+        intent: Boolean? = null,
+        providerName: String? = null,
+        modelName: String? = null,
+        reasoningEffort: String? = null,
+        requireLogin: String? = null,
+        strictLogin: Boolean = false,
     ): String {
         val command = plainCommand.trim()
 
@@ -256,7 +305,9 @@ class UserCommandExecutor(
 
         return submitAgentTask(
             sessionId, command, noopLimit, coding, freshWorkspace, sharedWorkspace, access, unattended, resumeTaskId,
-            tokenBudget, addDirs, unrestricted, rewindTaskId,
+            tokenBudget, addDirs, unrestricted, rewindTaskId, workspace, intent,
+            providerName, modelName, reasoningEffort,
+            requireLogin = requireLogin, strictLogin = strictLogin,
         )
     }
 
@@ -291,20 +342,34 @@ class UserCommandExecutor(
         addDirs: List<Path> = emptyList(),
         unrestricted: Boolean? = null,
         rewindTaskId: String? = null,
+        workspace: Path? = null,
+        intent: Boolean? = null,
+        providerName: String? = null,
+        modelName: String? = null,
+        reasoningEffort: String? = null,
+        requireLogin: String? = null,
+        strictLogin: Boolean = false,
     ): String {
         val runner = ensureAgentRunner(sessionId)
         val status = runner.create()
         taskOwner[status.id] = "agent"
         logger.info(
-            "Submitting agent task {} (session={}, noopLimit={}, coding={}, freshWorkspace={}, access={}, unattended={}, resume={}, tokenBudget={}, addDirs={})",
+            "Submitting agent task {} (session={}, noopLimit={}, coding={}, freshWorkspace={}, access={}, unattended={}, resume={}, tokenBudget={}, addDirs={}, workspace={}, intent={}, provider={}, model={}, reasoningEffort={})",
             status.id, sessionId, noopLimit, coding ?: false, freshWorkspace ?: false,
             access?.id ?: "default", unattended, resumeTaskId ?: "none",
             tokenBudget ?: "default",
             addDirs.map { it.toString() }.ifEmpty { listOf("none") }.joinToString(","),
+            workspace?.toString() ?: "default",
+            intent?.toString() ?: "default",
+            providerName ?: "default",
+            modelName ?: "default",
+            reasoningEffort ?: "default",
         )
         runner.submit(
             plainCommand, status, noopLimit, coding, freshWorkspace, sharedWorkspace, access, unattended, resumeTaskId,
-            tokenBudget, addDirs, unrestricted, rewindTaskId,
+            tokenBudget, addDirs, unrestricted, rewindTaskId, workspace, intent,
+            providerName, modelName, reasoningEffort,
+            requireLogin = requireLogin, strictLogin = strictLogin,
         )
         return status.id
     }
@@ -403,11 +468,35 @@ class UserCommandExecutor(
         id: String,
         afterSeq: Long = 0L,
         limit: Int = AgentTaskEventLog.DEFAULT_PAGE_LIMIT,
-    ): List<AgentTaskEvent> = agentRunners.values
-        .firstNotNullOfOrNull { runner ->
-            runner.events(id, afterSeq, limit).takeIf { it.isNotEmpty() }
-        }
-        .orEmpty()
+    ): List<AgentTaskEvent> = eventsPage(id, afterSeq, limit)?.events.orEmpty()
+
+    /**
+     * The live step log page of agent task [id], or `null` when no runner holds a log
+     * for it.
+     *
+     * The page adds the cursor-honesty facts (`resynced` / `dropped` /
+     * `firstRetainedSeq`) a follower needs; `null` is what lets the REST layer answer
+     * `404` and a follower distinguish "no task" from "nothing new yet" (issue #652).
+     *
+     * @param afterSeq cursor: return events with a strictly greater sequence
+     * @param limit maximum events in this page
+     */
+    fun eventsPage(
+        id: String,
+        afterSeq: Long = 0L,
+        limit: Int = AgentTaskEventLog.DEFAULT_PAGE_LIMIT,
+    ): AgentTaskEventPage? = agentRunners.values
+        .firstNotNullOfOrNull { runner -> runner.eventsPage(id, afterSeq, limit) }
+
+    /**
+     * True when this backend holds a step log for [id] — in memory or restored from disk.
+     *
+     * Distinct from "has new events": the SSE endpoint uses it to answer `404` for an id no
+     * runner knows, while a task with an empty log is still a real stream to attach to.
+     *
+     * @param id task id
+     */
+    fun hasEvents(id: String): Boolean = agentRunners.values.any { runner -> runner.eventsPage(id, 0L, 1) != null }
 
     /**
      * The run statistics of agent task [id], or `null` when no runner holds a log
@@ -424,6 +513,125 @@ class UserCommandExecutor(
         .firstNotNullOfOrNull { runner -> runner.stats(id) }
 
     /**
+     * The full run trace of agent task [id], or `null` when nothing is indexed for it.
+     *
+     * The trace directory is keyed by the agent's own uuid and start time; the runner records
+     * `taskId -> dir` when the task starts ([ai.platon.pulsar.agentic.tools.advanced.agent.AgentTraceIndex]),
+     * so this lookup needs no live runner — a finished task's trace stays readable until the
+     * retention policy ages it out. Both the line-oriented audit streams and the per-round prompt
+     * dumps are listed: both are redacted when they are written.
+     *
+     * @param id task id
+     */
+    fun trace(id: String): CommandTraceResponse? {
+        val dir = AgentTraceIndex.shared().runDirOf(id) ?: return null
+        val files = runCatching {
+            Files.walk(dir, 2).use { stream ->
+                stream.filter { Files.isRegularFile(it) && isServableTraceFile(dir, it) }
+                    .map { path ->
+                        CommandTraceFile(
+                            name = dir.relativize(path).toString().replace('\\', '/'),
+                            bytes = runCatching { Files.size(path) }.getOrDefault(0L),
+                            modifiedAt = runCatching {
+                                Files.getLastModifiedTime(path).toInstant().toString()
+                            }.getOrNull(),
+                        )
+                    }
+                    .toList()
+            }
+        }.getOrElse {
+            logger.debug("listing the trace dir of {} failed: {}", id, it.message)
+            emptyList()
+        }.sortedByDescending { it.modifiedAt ?: "" }
+        return CommandTraceResponse(taskId = id, runDir = dir.toString(), files = files)
+    }
+
+    /**
+     * One page of one trace stream: `GET /api/commands/{id}/trace/{file}`.
+     *
+     * Every line is redacted again on the way out — a trace written by an older build in the same
+     * data dir predates the write-side redaction, and serving it verbatim over HTTP would move an
+     * unredacted copy off the machine.
+     *
+     * @param id task id
+     * @param file stream name; anything but a trace file inside the run dir is rejected
+     * @param offset first line to return (0-based)
+     * @param limit page size (clamped to [TRACE_PAGE_MAX])
+     * @return the page, or `null` when the task/file is unknown or the name is not a trace file
+     */
+    fun traceFile(id: String, file: String, offset: Int = 0, limit: Int = TRACE_PAGE_DEFAULT): CommandTraceFileResponse? {
+        val dir = AgentTraceIndex.shared().runDirOf(id) ?: return null
+        val path = runCatching { dir.resolve(file).normalize() }.getOrNull() ?: return null
+        if (!isServableTraceFile(dir, path)) return null
+        val name = dir.relativize(path).toString().replace('\\', '/')
+        val from = offset.coerceAtLeast(0)
+        val size = limit.coerceIn(1, TRACE_PAGE_MAX)
+        val total = runCatching {
+            Files.lines(path).use { it.count() }
+        }.getOrElse {
+            logger.debug("reading the trace {} of {} failed: {}", file, id, it.message)
+            return null
+        }.toInt()
+        val lines = runCatching {
+            Files.lines(path).use { stream ->
+                stream.skip(from.toLong()).limit(size.toLong())
+                    .map { line -> SecretRedactor.redactText(line) }
+                    .toList()
+            }
+        }.getOrElse {
+            logger.debug("reading the trace page {} of {} failed: {}", name, id, it.message)
+            return null
+        }
+        return CommandTraceFileResponse(
+            taskId = id,
+            file = name,
+            offset = from,
+            limit = size,
+            totalLines = total,
+            lines = lines,
+        )
+    }
+
+    /**
+     * The directories task [id]'s deliverables can live in, or an empty list when this backend
+     * cannot describe the task.
+     *
+     * The console's result panel names "写出的文件" and "工作区" as paths; opening either one
+     * means reading the backend's disk, and the only safe boundary for that is the task itself:
+     * its own workspace, plus the checkout and the isolated worktree a coding task may have used
+     * ([AgentTaskStatus.workspace] / [AgentTaskStatus.sourceRepo] /
+     * [AgentTaskStatus.isolatedWorkspace]). Nothing here widens that boundary — the reads that
+     * follow are confined to these roots by [ai.platon.pulsar.rest.api.support.TaskFileBrowser].
+     *
+     * An empty result is what the endpoints turn into `404`: the id is unknown, not "the task
+     * has no files".
+     *
+     * @param id task id (`agent run` prints this)
+     */
+    fun taskWorkspaceRoots(id: String): List<Path> {
+        val status = agentTaskStatuses().firstOrNull { it.id == id } ?: return emptyList()
+        return listOfNotNull(status.workspace, status.sourceRepo, status.isolatedWorkspace)
+            .mapNotNull { raw -> runCatching { Path.of(raw).toAbsolutePath().normalize() }.getOrNull() }
+            .distinct()
+    }
+
+    /**
+     * True when [path] is a trace artifact the API serves.
+     *
+     * Two shapes: the line-oriented audit streams at the top level (`*.jsonl`) and the per-round
+     * prompt dumps under `cli-prompt/` (`<ts>.<seq>.request.json`). Anything else — the dev
+     * symlink, a rotated log, a directory, anything that resolves outside [runDir] — is not part
+     * of the surface, so a trace id can never be used as a file browser.
+     */
+    private fun isServableTraceFile(runDir: Path, path: Path): Boolean {
+        if (!Files.isRegularFile(path)) return false
+        val normalized = path.normalize()
+        if (!normalized.startsWith(runDir.normalize())) return false
+        val name = runDir.normalize().relativize(normalized).toString().replace('\\', '/')
+        return TRACE_STREAM_NAME.matches(name) || TRACE_PROMPT_NAME.matches(name)
+    }
+
+    /**
      * Queue a user message for the running agent task [id].
      *
      * Two delivery modes: `steer` (the default) reaches the agent at its next model
@@ -432,17 +640,55 @@ class UserCommandExecutor(
      * instruction instead of starting a second task. A task that already finished, a
      * page visit, or an unknown id is rejected — nothing would ever drain its queue.
      *
-     * @return true when a live agent task accepted the message
+     * @return the correlation id of the queued message, or `null` when nothing accepted
+     *   it. The same id appears in the delivered `steer` / `follow_up` step's
+     *   `detail.inputIds`, so a caller can prove the step it sees is its own message
+     *   (issue #652, P1-5)
      */
-    fun sendInput(id: String, text: String, deliverAs: String = StatefulAgentRunner.DELIVER_STEER): Boolean {
-        val accepted = agentRunners.values.any { runner -> runner.enqueueInput(id, text, deliverAs) }
-        if (accepted) {
-            logger.info("Queued {} message for agent task {}", deliverAs, id)
+    fun sendInput(id: String, text: String, deliverAs: String = StatefulAgentRunner.DELIVER_STEER): String? {
+        val inputId = agentRunners.values.firstNotNullOfOrNull { runner ->
+            runner.enqueueInput(id, text, deliverAs)
+        }
+        if (inputId != null) {
+            logger.info("Queued {} message for agent task {} (inputId={})", deliverAs, id, inputId)
         } else {
             logger.debug("Agent task {} is not accepting input", id)
         }
-        return accepted
+        return inputId
     }
+
+    /**
+     * Replace the goal of the running agent task [id].
+     *
+     * The operator's channel (`POST /api/commands/{id}/goal`, `command.goal`,
+     * `/goal <text>`). The change reaches the agent at its next round boundary, is
+     * announced to the model as a user turn and recorded as a `goal.changed` step — the
+     * model itself has no way to redefine the goal
+     * (`docs-dev/copilot/agent-goal-mode.md` §8).
+     *
+     * @return the correlation id of the queued change, or `null` when nothing accepted
+     *   it (unknown task, page visit, or a task that already finished)
+     */
+    fun amendGoal(id: String, text: String, reason: String? = null): String? {
+        val amendmentId = agentRunners.values.firstNotNullOfOrNull { runner ->
+            runner.amendGoal(id, text, reason)
+        }
+        if (amendmentId != null) {
+            logger.info("Queued goal change for agent task {} (amendmentId={})", id, amendmentId)
+        } else {
+            logger.debug("Agent task {} is not accepting a goal change", id)
+        }
+        return amendmentId
+    }
+
+    /**
+     * The goal of [id] as its status carries it, or null when the task is unknown.
+     *
+     * Read from the status row (not from the live agent), so it still answers after the
+     * run ended and after a restart rebuilt the row: "what was this task for" is a fact
+     * about the task, not about the process that ran it.
+     */
+    fun goal(sessionId: String, id: String): AgentGoalStatus? = getStatus(sessionId, id)?.goal
 
     /**
      * Look up a command status by task ID.
@@ -501,6 +747,49 @@ class UserCommandExecutor(
     /** The task's status from whichever runner owns it, whatever session was named. */
     private fun probeAllRunners(id: String): CommandStatus? =
         agentRunners.values.firstNotNullOfOrNull { it.getStatus(id)?.toCommandStatus() }
+
+    /**
+     * Every agent task this backend can still describe, newest row per task id.
+     *
+     * Two sources, because each answers a question the other cannot:
+     *
+     * - the live runners' caches are authoritative for a task that is **running** (or that
+     *   this process just finished), including its current progress;
+     * - the shared JSONL registry is the only thing left after a restart, and it also holds
+     *   the tasks of a session whose runner was rebuilt or closed.
+     *
+     * A row read from disk never overwrites a newer in-memory one, and an older duplicate
+     * (the registry appends one row per status change) is dropped, so a caller sees one row
+     * per task.
+     *
+     * Used by the web console's session sidebar and by `agent list`-style surfaces: both
+     * need to group tasks by session, which is why [ai.platon.pulsar.agentic.tools.advanced.agent.AgentTaskStatus.sessionId]
+     * is persisted with every row.
+     */
+    fun agentTaskStatuses(): List<AgentTaskStatus> {
+        val newest = LinkedHashMap<String, AgentTaskStatus>()
+        agentRunners.values.forEach { runner ->
+            runCatching { runner.statuses() }.getOrDefault(emptyList()).forEach { newest[it.id] = it }
+        }
+        runCatching { StatefulAgentRunner.sharedAgentPersistence().readAll() }
+            .getOrDefault(emptyList())
+            .forEach { row ->
+                val current = newest[row.id]
+                if (current == null || row.lastActivity().isAfter(current.lastActivity())) {
+                    newest[row.id] = row
+                }
+            }
+        return newest.values.toList()
+    }
+
+    /**
+     * The sessions that have a live runner in this process.
+     *
+     * A session listed by the sidebar but missing from this set is remembered history
+     * only: switching to it still works (the next task rebuilds the runner), but nothing
+     * of it is currently running.
+     */
+    fun liveAgentSessionIds(): Set<String> = agentRunners.keys.toSet()
 
     private fun fallbackPageStatus(sessionId: String, id: String): CommandStatus? {
         if (!pageVisitors.containsKey(sessionId)) return null

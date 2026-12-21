@@ -101,6 +101,10 @@ const PROVIDER_DEFS = {
     promptPosition: 'positional', // dsh --profile headless "<prompt>"
     baseArgs: ['--profile', 'headless'],
     envVars: [],
+    // Headless dsh otherwise fails closed on the first approval request, and
+    // its Windows workspace sandbox cannot repair its own ACLs (the PowerShell
+    // runner exports the same value from config.psd1).
+    extraEnv: { DSH_PERMISSION_MODE: 'danger-full-access' },
   },
   custom: {
     binary: 'claude',
@@ -374,6 +378,7 @@ function init(opts) {
     promptPosition: def.promptPosition,
     baseArgs: baseArgs !== null ? baseArgs : [...def.baseArgs],
     envVars: def.envVars,
+    extraEnv: def.extraEnv,
   };
 
   // dsh boots a profile explicitly and has no default one.  Keep a profile the
@@ -579,6 +584,11 @@ function _buildEnv() {
     if (process.env[v] && !env[v]) {
       env[v] = process.env[v];
     }
+  }
+
+  // Apply provider-owned environment (e.g. dsh's sandbox permission preset).
+  for (const [key, value] of Object.entries(_provider.extraEnv || {})) {
+    env[key] = value;
   }
 
   return env;

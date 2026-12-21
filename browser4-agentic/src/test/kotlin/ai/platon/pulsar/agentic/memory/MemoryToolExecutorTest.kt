@@ -43,6 +43,26 @@ class MemoryToolExecutorTest {
     }
 
     @Test
+    @DisplayName("the fallback backend is created on first use, not at construction")
+    fun testFallbackBackendIsLazy() = runBlocking {
+        var created = 0
+        val lazyExecutor = MemoryToolExecutor(fallbackMemoryProvider = { created++; memory })
+
+        // Registration is all the start-up path does: specs only, no backend.
+        assertTrue(lazyExecutor.getToolCallSpecifications().isNotEmpty())
+        assertEquals(0, created, "wiring must not create the memory backend")
+
+        // An MCP-level call (receiver is not a MemoryToolTarget) resolves it once.
+        seed()
+        val result = lazyExecutor.callFunctionOn("memory", "search", mapOf("query" to "amazon"), Any()) as String
+        assertEquals(1, created)
+        assertTrue(result.contains("t1"))
+
+        lazyExecutor.callFunctionOn("memory", "read", mapOf("taskId" to "t1"), Any())
+        assertEquals(1, created, "the backend must be resolved once and reused")
+    }
+
+    @Test
     @DisplayName("search returns JSON with hits")
     fun testSearch() = runBlocking {
         seed()

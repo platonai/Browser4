@@ -12,6 +12,15 @@
 - Supports both portal (index) pages and item (detail) pages
 - Parameters are merged when multiple sources are provided
 
+> **How the options travel matters for `#`.** LoadOptions are parsed as argv, so a CSS id selector
+> such as `-requireNotBlank "#productTitle"` is a perfectly legal value.  The problem is the
+> **transport**: where the options are concatenated into one `<url> <options>` string (a legacy
+> REST payload, a crawl seed with trailing options, `swarm submit --load-options`), that string is
+> parsed as a url first and `#` starts the fragment — the option's value and every option after it
+> are dropped.  Those paths now fail loudly instead of silently losing the option; pass the
+> options through a structured field instead (`crawl --args`, `swarm query`, the MCP `args`
+> argument), or write the selector as `[id=productTitle]`.
+
 ---
 
 ## Quick Reference
@@ -207,6 +216,22 @@ Both ISO-8601 and Hadoop time duration formats are supported:
 - **Purpose**: Time between successive scrolls
 - **AI Note**: Longer intervals allow content to load, but increase crawl time
 - **Example**: `-scrollInterval 1s`
+
+#### waitAfterLoad
+- **Names**: `-wal`, `-waitAfterLoad`, `--wait-after-load`
+- **Type**: Duration
+- **Default**: `0` (no extra wait)
+- **Purpose**: Extra time to wait after the page is loaded and scrolled, before the document is captured
+- **AI Note**: Use for sites that render a final content burst (a review block, a recommendation rail) after the visible page reports ready. Pair it with `requireNotBlank` to poll a specific element instead of relying on a blind delay. The `requireNotBlank` poll is bounded by the smaller of `pageLoadTimeout` and `scriptTimeout`
+- **Example**: `-waitAfterLoad 2s`
+
+#### clickBeforeCapture
+- **Names**: `-cbc`, `-clickBeforeCapture`, `--click-before-capture`
+- **Type**: String (CSS selector)
+- **Default**: `""` (no click)
+- **Purpose**: Click a reveal control once after the page is loaded and scrolled, before capture
+- **AI Note**: Use for content gated behind an interaction (e.g. an "expand reviews" button) that scrolling alone does not reach. The click goes through trusted CDP input (the target is scrolled into view, and a missing or occluded target fails loudly). A click that navigates to a different path is refused. Pair it with `requireNotBlank` to wait for the block it reveals
+- **Example**: `-clickBeforeCapture "#show-reviews"`
 
 #### scriptTimeout
 - **Names**: `-stt`, `-scriptTimeout`, `--script-timeout`

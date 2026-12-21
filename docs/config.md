@@ -11,6 +11,26 @@ Properties can be set in two ways (in order of precedence):
 
 Property names use dots (e.g. `openrouter.api.key`). For environment variables, uppercase and replace dots with underscores: `OPENROUTER_API_KEY`.
 
+```bash
+# Linux / macOS — current shell
+export DEEPSEEK_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
+
+# Windows PowerShell — current session
+$env:DEEPSEEK_API_KEY = "sk-xxxxxxxxxxxxxxxxxxxxxxxx"
+
+# Windows PowerShell — persist for newly started processes (restart the backend afterwards)
+setx DEEPSEEK_API_KEY "sk-xxxxxxxxxxxxxxxxxxxxxxxx"
+```
+
+Inside a `.properties` file always write the dotted form (`deepseek.api.key=sk-...`). An
+environment-style line (`DEEPSEEK_API_KEY=sk-...`) is accepted too — the backend rewrites it
+to the dotted name at startup — but that rewrite is a compatibility path, not a shell: use the
+dotted form in files.
+
+There is no `browser4-cli config set` key for provider credentials: the `config` command covers
+CLI defaults (`server`, `timeout`, `proxy`, `session`) and the two agent token limits only.
+Set a key through the environment or the properties file.
+
 The backend reads these files at startup, so **restart the backend** after editing
 `~/.browser4/config/conf-enabled/application-private.properties`:
 `browser4-cli stop`, then any command (e.g. `browser4-cli open <url>`) starts it again with
@@ -20,7 +40,14 @@ the new configuration.
 `browser4-cli doctor --fix` writes a **commented template** there — every provider commented
 out, so it changes nothing until you uncomment one block and add a real key. The template
 ships inside the runtime; the `--fix` step only materializes and enables it, and it never
-overwrites a file you already edited.
+overwrites a file you already edited. When the file already exists (for example a half-filled
+copy from an earlier setup), `--fix` leaves it untouched — edit that file, or move it aside
+and re-run `doctor --fix` for a fresh template.
+
+> 🔐 Treat a provider key as a credential: never paste it into a chat, an issue, a commit or a
+> shared terminal transcript. `doctor` prints key **names** (`Selected key: DEEPSEEK_API_KEY`),
+> never values, and the backend log line reports the key variable the same way — but shell
+> history, a saved command or a pasted log can still leak the value itself.
 
 ## Which provider is used?
 
@@ -43,7 +70,32 @@ perplexity → fireworks → baichuan → yi → stepfun → (alias keys, e.g. K
 > The file is a full provider catalog, not just an order: a provider added to the base
 > library must be added here too, and a unit test fails when the two catalogs diverge.
 
-When more than one key is configured:
+### Model-level capabilities (reasoning, vision, protocol)
+
+In addition to provider order, `providers.json` also carries per-provider model capabilities
+that Browser4 can use when building LLM requests:
+
+| Field | Meaning | Values |
+|---|---|---|
+| `defaultModel` | Browser4 未显式指定时的默认模型名 | e.g. `gpt-6.1-sol`, `claude-sonnet-5.5` |
+| `defaultBaseUrl` | API 接入端点 | 完整 URL |
+| `apiProtocol` | 协议类型，决定请求体结构 | `OPENAI` / `ANTHROPIC` / `GEMINI` |
+| `supportVision` | 是否支持图片输入 | `true` / `false` |
+| `supportsReasoning` | 默认模型原生支持思考/推理模式 | `true` / `false`（省略 → 交给 API 默认） |
+| `defaultReasoningEffort` | 默认思考强度 | `off` / `low` / `medium` / `high`（省略 → API 默认） |
+| `reasoningParamName` | 协议层用于控制思考的参数名 | `reasoning_effort`（OpenAI 系）/ `thinking`（Anthropic）/ `thinking_level`（Gemini） |
+
+这些能力字段的真值源是
+[`cc-switch` 的 `src/config/piModelCatalog.ts`](https://github.com/platonai/cc-switch)，
+`bin/sync-llm-models.py` 每次同步会根据 catalog 的 `reasoning` / `reasoningEffort`
+元数据自动填充，无法匹配的 override 模型按命名规律启发式推断（flash/mini → off，
+opus/ultra/o-series → high，pro/sonnet/sol → medium）。
+
+> 注：当前 pulsar-common 4.11.35 的 `ProviderConfig` 只解析前 5 个字段，新增的
+> reasoning 字段会被宽松忽略（Jackson 默认 `@JsonIgnoreProperties(ignoreUnknown = true)`）。
+> 它们属于 Browser4 本地扩展，留给 base 库提供 provider-level 参数透传缝后消费。
+
+Consequences worth knowing:
 
 - `llm.provider=openai` — explicit selection, wins over the order above. Available since
   `browser4-base` 4.11.20 (Browser4 4.13.x pins it); in older Browser4 releases it is only
@@ -79,8 +131,9 @@ When nothing is configured yet, the same line names the file to create and how:
 ```
 
 `Selected key` + `Active model` are the authoritative answer to "where do my requests go?".
-The backend log line `Using LLM provider | provider=… model=… baseUrl=… apiKey=…` carries the
-same information (see `browser4-cli doctor --verbose`).
+The backend log line `Using LLM provider | provider=… model=… baseUrl=… apiKey=<key name>`
+carries the same information (see `browser4-cli doctor --verbose`). It reports the name of the
+winning key variable (e.g. `apiKey=DEEPSEEK_API_KEY`), never the secret value.
 
 ## Providers
 
@@ -88,29 +141,29 @@ same information (see `browser4-cli doctor --verbose`).
 
 ```properties
 openrouter.api.key=sk-or-v1-...
-openrouter.model.name=openai/gpt-5.4
+openrouter.model.name=openai/gpt-6.1-sol
 openrouter.base.url=https://openrouter.ai/api/v1/  # optional
 ```
 
 | Env var                 | Property                | Default |
 |-------------------------|-------------------------|---|
 | `OPENROUTER_API_KEY`    | `openrouter.api.key`    | — |
-| `OPENROUTER_MODEL_NAME` | `openrouter.model.name` | `bytedance-seed/seed-1.6` |
+| `OPENROUTER_MODEL_NAME` | `openrouter.model.name` | `openai/gpt-6.1-sol` |
 | `OPENROUTER_BASE_URL`   | `openrouter.base.url`   | `https://openrouter.ai/api/v1` |
 
-OpenRouter gives access to many models through one API. `model.name` defaults to a reasonable choice; override it to use any model available on OpenRouter (e.g. `bytedance-seed/seed-2.0-lite`).
+OpenRouter gives access to many models through one API. `model.name` defaults to a reasonable choice; override it to use any model available on OpenRouter (e.g. `anthropic/claude-sonnet-5.5`).
 
 ### DeepSeek
 
 ```properties
 deepseek.api.key=sk-...
-deepseek.model.name=deepseek-v4-flash
+deepseek.model.name=deepseek-flash
 ```
 
 | Env var               | Property              | Default |
 |-----------------------|-----------------------|---|
 | `DEEPSEEK_API_KEY`    | `deepseek.api.key`    | — |
-| `DEEPSEEK_MODEL_NAME` | `deepseek.model.name` | `deepseek-v4-flash` |
+| `DEEPSEEK_MODEL_NAME` | `deepseek.model.name` | `deepseek-flash` |
 | `DEEPSEEK_BASE_URL`   | `deepseek.base.url`   | `https://api.deepseek.com/v1` |
 
 
@@ -120,14 +173,14 @@ Uses DeepSeek's official API. Model defaults to DeepSeek's latest.
 
 ```properties
 openai.api.key=sk-...
-openai.model.name=gpt-5.4
+openai.model.name=gpt-6.1-sol
 openai.base.url=https://api.openai.com/v1       # optional
 ```
 
 | Env var | Property | Default |
 |---|---|---|
 | `OPENAI_API_KEY` | `openai.api.key` | — |
-| `OPENAI_MODEL_NAME` | `openai.model.name` | `gpt-5.6-sol` |
+| `OPENAI_MODEL_NAME` | `openai.model.name` | `gpt-6.1-sol` |
 | `OPENAI_BASE_URL` | `openai.base.url` | `https://api.openai.com/v1` |
 
 Works with any OpenAI-compatible API by changing `base.url`. For example, Aliyun Qwen (DashScope):
@@ -146,7 +199,7 @@ openai.base.url=https://dashscope.aliyuncs.com/compatible-mode/v1
 
 ```properties
 volcengine.api.key=...
-volcengine.model.name=doubao-seed-2-0-pro-260215
+volcengine.model.name=doubao-seed-2-1-pro-260915
 volcengine.base.url=https://ark.cn-beijing.volces.com/api/v3  # optional
 ```
 
@@ -179,10 +232,10 @@ $env:BROWSER_DISPLAY_MODE = "HEADLESS"
 
 ```properties
 anthropic.api.key=sk-ant-...
-anthropic.model.name=claude-sonnet-4-6
+anthropic.model.name=claude-sonnet-5.5
 ```
 
-Uses the native Anthropic Messages protocol (not OpenAI-compatible). Default model: `claude-sonnet-4-6`.
+Uses the native Anthropic Messages protocol (not OpenAI-compatible). Default model: `claude-sonnet-5.5`.
 
 ### Google Gemini
 
@@ -190,10 +243,10 @@ Uses the native Anthropic Messages protocol (not OpenAI-compatible). Default mod
 google.generative.ai.api.key=your-key   # primary key name
 # gemini.api.key=your-key               # alias
 # google.api.key=your-key               # alias
-gemini.model.name=gemini-3.1-flash-lite
+gemini.model.name=gemini-3.8-flash
 ```
 
-Uses the native Gemini protocol (not OpenAI-compatible). Default model: `gemini-3.1-flash-lite`.
+Uses the native Gemini protocol (not OpenAI-compatible). Default model: `gemini-3.8-flash`.
 
 ### xAI / Grok
 
@@ -207,7 +260,7 @@ xai.base.url=https://api.x.ai/v1        # optional
 
 ```properties
 groq.api.key=your-key
-groq.model.name=llama-3.3-70b-versatile
+groq.model.name=openai/gpt-oss-120b
 groq.base.url=https://api.groq.com/openai/v1   # optional
 ```
 
@@ -215,7 +268,7 @@ groq.base.url=https://api.groq.com/openai/v1   # optional
 
 ```properties
 together.api.key=your-key
-together.model.name=meta-llama/Llama-3.3-70B-Instruct-Turbo
+together.model.name=Qwen/Qwen3.7-Max
 together.base.url=https://api.together.xyz/v1  # optional
 ```
 
@@ -223,47 +276,23 @@ together.base.url=https://api.together.xyz/v1  # optional
 
 ```properties
 mistral.api.key=your-key
-mistral.model.name=mistral-large-latest
+mistral.model.name=mistral-large-4
 mistral.base.url=https://api.mistral.ai/v1     # optional
-```
-
-### Perplexity
-
-```properties
-perplexity.api.key=your-key
-perplexity.model.name=llama-3.1-sonar-large-128k-online
 ```
 
 ### Fireworks AI
 
 ```properties
 fireworks.api.key=your-key
-fireworks.model.name=accounts/fireworks/models/llama-v3p3-70b-instruct
+fireworks.model.name=accounts/fireworks/models/glm-5p3
 ```
 
-### Alibaba DashScope / Qwen (阿里云-百炼)
+### Perplexity
 
 ```properties
-dashscope.api.key=sk-...
-dashscope.model.name=qwen3.6-plus
-dashscope.base.url=https://dashscope.aliyuncs.com/compatible-mode/v1   # optional
-```
-
-### Zhipu AI / GLM (智谱AI)
-
-```properties
-zhipu.api.key=your-key
-zhipu.model.name=glm-5.1
-zhipu.base.url=https://open.bigmodel.cn/api/paas/v4/   # optional
-```
-
-### Moonshot / Kimi (月之暗面)
-
-```properties
-moonshot.api.key=your-key
-# kimi.api.key=your-key              # alias for moonshot
-moonshot.model.name=kimi-k2.6
-moonshot.base.url=https://api.moonshot.cn/v1   # optional
+perplexity.api.key=your-key
+perplexity.model.name=sonar
+perplexity.base.url=https://api.perplexity.ai   # optional
 ```
 
 ### Baichuan (百川智能)
@@ -277,17 +306,42 @@ baichuan.base.url=https://api.baichuan-ai.com/v1   # optional
 ### 01.AI / Yi (零一万物)
 
 ```properties
-yi.api.key=your-key
-# lingyi.api.key=your-key            # alias for yi
-yi.model.name=yi-large
-yi.base.url=https://api.lingyiwanwu.com/v1   # optional
+lingyi.api.key=your-key
+# yi.api.key=your-key               # alias for lingyi
+lingyi.model.name=yi-large
+lingyi.base.url=https://api.lingyiwanwu.com/v1   # optional
+```
+
+### Alibaba DashScope / Qwen (阿里云-百炼)
+
+```properties
+dashscope.api.key=sk-...
+dashscope.model.name=qwen3.8-max
+dashscope.base.url=https://dashscope.aliyuncs.com/compatible-mode/v1   # optional
+```
+
+### Zhipu AI / GLM (智谱AI)
+
+```properties
+zhipu.api.key=your-key
+zhipu.model.name=glm-5.3
+zhipu.base.url=https://open.bigmodel.cn/api/paas/v4/   # optional
+```
+
+### Moonshot / Kimi (月之暗面)
+
+```properties
+moonshot.api.key=your-key
+# kimi.api.key=your-key              # alias for moonshot
+moonshot.model.name=kimi-k3.1-pro
+moonshot.base.url=https://api.moonshot.cn/v1   # optional
 ```
 
 ### MiniMax / Hailuo (稀宇科技)
 
 ```properties
 minimax.api.key=your-key
-minimax.model.name=MiniMax-M3
+minimax.model.name=minimax-m3.1-flash
 ```
 
 Uses the Anthropic Messages protocol (not OpenAI-compatible).
@@ -296,7 +350,7 @@ Uses the Anthropic Messages protocol (not OpenAI-compatible).
 
 ```properties
 stepfun.api.key=your-key
-stepfun.model.name=step-3.5-flash
+stepfun.model.name=step-3.7-flash
 stepfun.base.url=https://api.stepfun.com/v1   # optional
 ```
 
@@ -305,7 +359,7 @@ stepfun.base.url=https://api.stepfun.com/v1   # optional
 ```properties
 hunyuan.api.key=your-key
 # tencent.api.key=your-key           # alias for hunyuan
-hunyuan.model.name=hunyuan-pro
+hunyuan.model.name=hy3
 hunyuan.base.url=https://api.lkeap.cloud.tencent.com/v1   # optional
 ```
 
@@ -314,7 +368,7 @@ hunyuan.base.url=https://api.lkeap.cloud.tencent.com/v1   # optional
 ```properties
 qianfan.api.key=your-key
 # baidu.api.key=your-key             # alias for qianfan
-qianfan.model.name=ernie-4.0-8k
+qianfan.model.name=deepseek-v4-flash
 qianfan.base.url=https://qianfan.baidubce.com/v2   # optional
 ```
 
@@ -399,6 +453,22 @@ docker run -d -p 18182:18182 `
 
   > For `DEFAULT`, `SYSTEM_DEFAULT`, and `PROTOTYPE` browser contexts, there is **no limit**.
 
+* **`browser.navigation.settle.ms`** *(default: `1000`; env var `BROWSER4_NAVIGATION_SETTLE_MS`)*
+  Ceiling on the post-navigation wait applied after `goto`, `open <url>`, `reload`, history
+  moves and interactions that navigate (a click that loads a new page).
+  The driver samples the page (readyState, element count, resource count) and returns as soon
+  as two consecutive samples match, so a normal page settles well under the budget; the value
+  only caps pages that never go quiet (async rendering, polling dashboards). `0` disables the
+  wait entirely, and the JVM property wins over the environment variable.
+
+  ```bash
+  # backend started by the CLI
+  BROWSER4_SERVER_OPTS="-Dbrowser.navigation.settle.ms=3000" browser4-cli open
+  ```
+
+  > This is a settle budget, not a content wait: a lazy-loading SPA can still render after it.
+  > Follow with `wait "<css>"` (or `eval --wait-selector`) for the element that carries the result.
+
 * **`mcp.http.enabled`** *(default: `false`)*
   Opt-in **MCP-over-HTTP** endpoint (`POST /mcp`, default port `8088`, standard Streamable HTTP) for MCP clients such as Claude Desktop or Cursor. The CLI does **not** need it — it talks to the REST dispatcher on `server.port`.
 
@@ -413,6 +483,48 @@ docker run -d -p 18182:18182 `
   ```
 
   Related keys: `mcp.http.port` (default `8088`), `mcp.http.host` (default `0.0.0.0`), `mcp.http.headless` (default `false`), `mcp.http.allowedHosts`, `mcp.http.dnsRebindingProtection`.
+
+### Storage: Data directory relocation (4.17+)
+
+Browser4 persists Chrome profiles, WebDB/H2, crawl checkpoints, agent task
+logs, knowledge store and rolling logs under a single root — `~/.browser4/`
+by default.  Every path is resolved by `DataDirResolver`.  Set one of these
+JVM properties to move all or part of the tree onto a different disk.
+
+**Property priority** (first set wins):
+
+1. **`browser4.data.root`** — **canonical root** (4.17). The value IS the root.
+2. `app.data.dir` — legacy AppContext root.
+3. `browser4.data.dir` — legacy scheme, treated as the **parent** of `.browser4/`.
+4. Default: `~/.browser4`.
+
+```bash
+# Move EVERYTHING onto another disk (most common)
+BROWSER4_SERVER_OPTS="-Dbrowser4.data.root=D:/Browser4-Data"
+
+# Move ONE subsystem independently
+BROWSER4_SERVER_OPTS="-Dbrowser4.data.crawl.dir=E:/BigDisk/crawl"
+
+# The CLI offers `relocate data` — the recommended end-to-end way to move
+# existing data (stops backend, platform-native copy with resume support,
+# persists env var, optional source deletion with safety gates).
+# Uses robocopy on Windows, rsync on Linux/macOS.
+browser4-cli relocate data --target D:/Browser4-Data --env-user
+```
+
+Per-subsystem overrides (all optional, default to `<root>/data/<name>` or
+`<root>/<name>`):
+
+| Property | What it relocates | Default derived path |
+|---|---|---|
+| `browser4.data.crawl.dir` | Crawl tasks + checkpoints | `<root>/data/crawl/` |
+| `browser4.data.agent.dir` | Agent tasks + event logs | `<root>/data/agent/` |
+| `browser4.data.swarm.dir` | Swarm responses | `<root>/data/swarm/` |
+| `browser4.data.knowledge.dir` | Knowledge store PEM | `<root>/knowledge/` |
+| `browser4.data.logs.dir` | Rolling logs | `<root>/logs/` |
+
+Use `browser4-cli doctor` (default output) to see every subsystem's resolved
+location and the effective property that won the priority chain.
 
 * **`browser.display.mode`** (`GUI` | `HEADLESS` | `SUPERVISED`)
   Controls how the browser is displayed:
@@ -453,6 +565,90 @@ docker run -d -p 18182:18182 `
   page-world payload is registered and its user agent is left untouched regardless of
   this switch — nothing needs to be configured for that case.
 
+### Browser channels
+
+Browser4 drives any Chromium-kernel browser through CDP. Which browser a session picks
+is controlled by `browser.channel` on the session capability. The built-in resolvers
+already wire Chrome, ego lite, Brave and CloakBrowser in code; every other Chromium
+variant (Edge, Vivaldi, custom builds) is enabled purely through configuration, no
+Kotlin code or rebuild is required.
+
+* **`browser.channels`** *(default: not set = fall back to built-in Chrome + ego lite)*
+  Comma-separated list of channel names to declare. Each entry must have a matching
+  `browser.channel.<name>.*` config block below (at least `.aliases`).
+  Example: `browser.channels=chrome, edge, brave, ego-lite`
+
+* **`browser.channel.<name>.aliases`** *(required when `<name>` is in `browser.channels`)*
+  Comma-separated channel aliases (matched case-insensitively). CLI `--channel` values
+  resolve against this list. The first alias typically equals `<name>` itself.
+
+* **`browser.channel.<name>.stealth.injectable`** *(default: `true`)*
+  Whether Browser4's stealth layer (page-world `stealth.js` + launch-time UA rewrite)
+  applies to this browser. Fingerprint browsers that own their own anti-detection
+  behaviour should set `false`. Built-in examples: Chrome = `true`, ego lite = `false`.
+
+* **`browser.channel.<name>.binary.path`** *(default: empty)*
+  Explicit path to the browser executable, highest priority. Supports `${VAR}`
+  placeholders resolved from config → JVM system property → environment variable,
+  plus `${VAR:-default}` fallback syntax. Empty means "let the default lookup handle it"
+  (Chrome = `Browsers.searchChromeBinary()`; other browsers fall through to
+  `binary.install-dirs`).
+
+* **`browser.channel.<name>.binary.install-dirs`** *(default: empty)*
+  Comma-separated list of candidate install paths, evaluated in order. Supports the
+  same `${VAR}` placeholder expansion. Example (Windows):
+  ```
+  browser.channel.edge.binary.install-dirs=${ProgramFiles}\Microsoft\Edge\Application\msedge.exe, ${LOCALAPPDATA}\Microsoft\Edge\Application\msedge.exe
+  ```
+
+* **`browser.channel.<name>.post-launch.action`** *(default: `none`)*
+  Optional profile-hardening hook run once before the browser process starts.
+  Supported values:
+  - `none` — no hook (Chrome, Edge, Brave default)
+  - `webrtc_policy` — writes `webrtc.ip_handling_policy` to `Default/Preferences`,
+    controlled by `browser.channel.<name>.post-launch.webrtc.policy`
+  - `write_json_key` — generic JSON key/value write, controlled by
+    `browser.channel.<name>.post-launch.json-path` and `.json-value`
+
+* **`browser.channel.<name>.post-launch.webrtc.policy`** *(only used with `action=webrtc_policy`)*
+  WebRTC IP handling policy string. Defaults to `disable_non_proxied_udp` if unset.
+
+* **`browser.channel.<name>.post-launch.json-path`** / **`.json-value`** *(only used with `action=write_json_key`)*
+  Arbitrary dotted JSON path (e.g. `profile.default_content_setting_values.notifications`)
+  and value to write into `Default/Preferences`. Existing keys are never overwritten —
+  only absent keys are filled in.
+
+* **`cloakbrowser.path`** *(default: auto-discovered)*
+  Explicit path to the CloakBrowser executable used by the built-in `cloakbrowser`
+  channel (`open --channel cloakbrowser`). When unset the resolver tries
+  `CLOAKBROWSER_BINARY_PATH`, then the newest `chromium-<version>` directory under
+  `CLOAKBROWSER_HOME` (default `~/.cloakbrowser`). The binary is CloakHQ-proprietary:
+  Browser4 never downloads or redistributes it, and newer releases need
+  `CLOAKBROWSER_LICENSE_KEY` in the backend's own environment. A missing binary fails
+  the launch loudly instead of falling back to system Chrome.
+
+All placeholders resolve in the order: config value → JVM `-Dproperty` → environment
+variable (both `NAME` and `name` are tried, on Windows env vars are case-insensitive).
+
+Complete example (see the commented block at the top of `application.properties` for
+the full cross-platform reference):
+
+```properties
+browser.channels=chrome, edge, brave, ego-lite
+
+browser.channel.edge.aliases=edge, msedge, microsoft-edge
+browser.channel.edge.stealth.injectable=true
+browser.channel.edge.binary.install-dirs=${ProgramFiles}\Microsoft\Edge\Application\msedge.exe, ${LOCALAPPDATA}\Microsoft\Edge\Application\msedge.exe
+browser.channel.edge.post-launch.action=none
+
+browser.channel.ego-lite.aliases=ego-lite, egolite, ego lite, ego
+browser.channel.ego-lite.stealth.injectable=false
+browser.channel.ego-lite.binary.path=${ego.path}
+browser.channel.ego-lite.binary.install-dirs=${ProgramFiles}\Citro Labs\ego lite\Application\ego.exe, ${LOCALAPPDATA}\Citro Labs\ego lite\Application\ego.exe
+browser.channel.ego-lite.post-launch.action=webrtc_policy
+browser.channel.ego-lite.post-launch.webrtc.policy=disable_non_proxied_udp
+```
+
 * **Lazy browser launch (session behaviour, no key to set)**
   Creating a session — including the agent session created for `agent run`, `open`
   or `chat` — does **not** launch a browser. The browser is started by the first
@@ -465,6 +661,43 @@ docker run -d -p 18182:18182 `
   carry `browser.launch.policy=attached` and never launch a browser of their own:
   while the attached browser is not connected, a page tool fails with an actionable
   error instead of silently starting a second Chrome. Re-attach to recover.
+
+* **`browser.behavior.stealth.provider`** / **`browser.behavior.humanization.provider`** *(default: empty = highest priority)*
+  Selects which installed browser-behavior module handles **stealth** (launch hardening,
+  document-start scripts, CDP emulation) and **interaction humanization** (pointer trajectory,
+  click jitter, button-hold and typing pace), by provider id (case-insensitive).
+
+  Browser4 ships the current behavior as the default (community) implementation in
+  `browser4-behavior-default` (ids: `default`). A professional or custom edition is a separate
+  module that implements the same SPI with its own id and a higher `priority`; installing it as
+  the only behavior module (excluding the default one) needs no configuration at all. The
+  optional `browser4-behavior-ghostcursor` module adds the id `ghostcursor` (ghost-cursor
+  trajectory model) at `priority = 0`, so it is only selected when pinned here.
+
+  ```properties
+  browser.behavior.stealth.provider=
+  browser.behavior.humanization.provider=
+  ```
+
+  An unknown id is not fatal: the highest-priority installed provider is used and one warning
+  names the configured and the effective id. The active implementation is logged once at first
+  use (`Browser behavior: stealth=default [default], humanization=default [default]`).
+  See [Browser behavior modules](browser-behavior-modules.md).
+
+* **`browser.behavior.humanization.idle.enabled`** *(default: `false`)*
+  Whether the driver may drift the pointer on its own after a period without input. Only has an
+  effect when the active humanizer plans idles (`InteractionHumanizer.idleMove`; the `ghostcursor`
+  provider does, the community default returns `null`). Off by default: a pointer that moves
+  without a command is observable behaviour.
+
+* **`browser.behavior.humanization.idle.threshold.ms`** *(default: `3000`)*
+  How long the session must go without any input before the first idle drift. The idle clock is
+  reset by every pointer, wheel, key and drag entry point, and the driver re-checks it every 500 ms.
+
+  ```properties
+  browser.behavior.humanization.idle.enabled=false
+  browser.behavior.humanization.idle.threshold.ms=3000
+  ```
 
 * **`crawl.autoResume`** *(default: `false`)*
   Whether a crawl that was **running when the backend process died** is resumed
@@ -731,6 +964,12 @@ docker run -d -p 18182:18182 `
   pre-2026-11 in-place/mirror behaviour). The older `coding.devTask` path uses the same
   switch and merges only on success.
 
+  Not the same as the CLI's `agent run --workspace <dir>`: that one names **one task's**
+  directory and runs it in place (no worktree, no merge, nothing archived), while this
+  property names the checkout every coding task mirrors/worktrees from. A `--coding` task
+  may not point `--workspace` at this checkout — it would bypass the worktree and its
+  verify-gated merge.
+
 * **`browser4.agent.isolation.requireVerify`** *(default: `true`)*
   A coding run that changed code is merged back only when `coding.verify` produced a
   **passing** verdict covering the changed modules. Documentation-only changes need no
@@ -756,6 +995,63 @@ docker run -d -p 18182:18182 `
   `coding.shell` refuses `b4w build|stop|install|upgrade|uninstall|recover` and the
   bootstrap build/recovery scripts — rebuilding the runtime that executes the task is
   operator work. `coding.mvnBuild` / `coding.verify` are unaffected.
+
+* **`browser4.agent.trace.retentionDays`** *(default: `7`)*
+  Every agent run writes its trace under `<data>/logs/agent/<time>/<uuid>/` — the exact
+  prompt the model saw, complete tool arguments and outputs, the page timeline. It is the
+  full audit trail of a run, which is why it cannot live forever: the periodic compaction
+  deletes run dirs whose last activity is older than this, and empties the date dirs they
+  lived in. `0` keeps everything (the backend logs a reminder that disk use is then
+  unbounded). Credential-bearing tool arguments, results and URL query parameters are
+  redacted **when the trace is written**, so a password typed into a form never reaches
+  the file in the first place. The per-round prompt dumps (`cli-prompt/…request.json`, the exact
+  messages the model saw) are redacted **per message** for the same reason. A task's trace is
+  reachable by the id a caller knows: `GET /api/commands/{id}/trace` lists the artifacts and
+  `GET /api/commands/{id}/trace/{file}?offset=&limit=` pages one (every line is redacted again
+  on the way out, which also covers a trace an older build wrote).
+
+* **`browser4.agent.goal.mode`** *(default: `pinned`)*,
+  **`browser4.agent.goal.maxChars`** *(default: `800`)*,
+  **`browser4.agent.goal.maxSteps`** *(default: `12`)*,
+  **`browser4.agent.goal.reassertEveryRounds`** *(default: `6`)* and
+  **`browser4.agent.finish.planCheck`** *(default: `reject`)*
+  Every agent task — `agent run "<task>"`, a task submitted over MCP, an `-i` session —
+  runs under a **goal**: the instruction it was submitted with. The goal is engine state,
+  not part of the conversation, so it is re-rendered into **every** model request (the
+  `## Goal (pinned by the engine …)` block at the tail). That is the point: a long run is
+  compacted, repaired and nudged, and the original instruction is the first thing
+  compaction removes, so a 40-round run used to be able to forget what it was asked to do.
+  The block also carries the plan the run committed to (`goal.plan`) and its progress, so
+  the target and the work stay in view together.
+
+  The goal is **immutable from inside the run**: no tool the model can call changes it. A
+  run that cannot meet it reports that (`problems` in `system.taskComplete`) or marks the
+  plan step `dropped` with a reason. Only the operator can move it —
+  `POST /api/commands/{id}/goal`, the MCP tool `command.goal(id, text)`, or `/goal <text>`
+  in an interactive session — and every change becomes a `goal.changed` step carrying the
+  previous goal, the reason and the new revision, plus a user turn that tells the model.
+  A one-shot task has nobody typing at it, and no tool reaches this channel from inside the
+  run either: its goal moves only when an operator explicitly replaces it over the API
+  (`POST /api/commands/{id}/goal`, `command.goal`), and an unknown or finished task is
+  refused with `accepted=false` and the reason.
+
+  `browser4.agent.goal.mode=off` restores the pre-goal-mode engine (no pinning, no plan
+  gate). `maxChars` bounds the goal text kept verbatim; `maxSteps` bounds the plan (a model
+  that writes 500 steps must not push real work out of the context window).
+  `reassertEveryRounds` adds an explicit "restate the goal, name your step" line every N
+  rounds — a model stops acting on a paragraph it has read 30 times — and `0` disables it.
+
+  `browser4.agent.finish.planCheck` decides what happens when the declared plan still has
+  open steps at completion: `reject` (default) sends the pending steps back for up to
+  `browser4.agent.repair.maxRounds` rounds — finish them, or drop them with a reason — and
+  otherwise fails the task with those steps as evidence; `warn` logs the gap and accepts
+  the completion. A step is **open** when it is `pending`, or `dropped` without a reason: a
+  bare "dropped" is indistinguishable from forgetting it.
+
+  What the gate cannot do is judge whether the plan *serves* the goal — that is semantic.
+  It guarantees the goal stays visible, only an operator can move it, and the work the run
+  promised is either done or honestly dropped; the rest is what `/goal`, `agent supervise`
+  and the `goal.*` steps are for.
 
 * **`browser4.agent.session.contextEnabled`** *(default: `true`)*,
   **`browser4.agent.session.contextTokens`** *(default: `24000`)*,
@@ -881,6 +1177,66 @@ docker run -d -p 18182:18182 `
   round to the digest + nudge form (the pre-2026-11-21 behaviour). Neither changes the
   per-task token budget or the model's output cap.
 
+  An **overflowed** round (the inner loop hit its iteration cap) is carried the same way:
+  its tool calls and results stay in the conversation, closed by one short directive.
+  The old multi-KB continuation digest is only used when `carryRoundMessages=false`, and
+  the directive is replaced rather than appended on every cut, so repeated overflows no
+  longer stack copies of the same text in the context.
+
+* **`browser4.agent.intent.enabled`** *(default: `true`)*
+  Ask the model to state the purpose of each next step, and report that line as a
+  `model.intent` step in the task's event log. The line accompanies the tool call the model
+  is about to make (`Intent: <what> — <why>`, at most 25 words), so `agent run --follow`,
+  `agent run -i` and the web console can show *why* a tool is running instead of only which
+  one — the text next to a tool-calling response used to be dropped.
+
+  One switch covers both halves: `false` removes the prompt section too, so nothing is paid
+  for a line nobody renders. It can be overridden per task — `command.run(intent=false)`,
+  `POST /api/commands/plain?intent=false` (what the web console's «下一步意图» switch sends),
+  `agent run -i`'s `/intent off` — and the override is reset when the task ends, like the
+  other per-task flags.
+
+* **`browser4.agent.title.enabled`** *(default: `true`)*
+  Give each agent task a short, model-written title. Shortly after a task starts the runner sends
+  one small request of its own («name this task in at most 16 CJK characters / 8 words, same
+  language as the task») and publishes the answer as a `task.titled` step and as `title` on the
+  status envelope (`GET /api/commands/{id}/status`) and on the session's task rows
+  (`GET /api/agent/sessions`). The web console (`agent run -i`) shows it as the task panel's
+  heading and in the session list, in place of the often long instruction.
+
+  It never blocks or fails the task: the request runs beside it, gives up after 20 seconds, and
+  is logged at debug when the model is unavailable or answers nothing usable — the run then
+  simply stays unnamed and the views fall back to the instruction. Set `false` to skip the
+  request altogether.
+
+  ```bash
+  BROWSER4_SERVER_OPTS="-Dbrowser4.agent.title.enabled=false" browser4-cli open
+  ```
+
+* **`browser4.agent.channelSelection.enabled`** *(default: `true`)*
+  Make every browsing agent task choose the browser channel it drives before it drives anything.
+  Before the first model round the backend runs `browser4-cli discover` and puts the listing into
+  the system prompt; the model then picks the channel with `b4.selectChannel(command, reason)`
+  (`reuse`, `attach …` or `open …`). Until that call succeeds, `b4.run` and `b4.batch` answer
+  `PERMISSION_DENIED | code=CHANNEL_NOT_SELECTED` for everything except read-only probes
+  (`discover`, `attach --list`, `list`, `status`, `version`, `help`, any `--help` / `-h`) and
+  `close`; `attach` and
+  `open` are reachable only through `b4.selectChannel`, for the first choice and for every later
+  switch, each with its reason. `--coding` tasks are exempt. Each browsing task ensures a
+  `discover` listing — its own 30 s deadline (killed at 45 s, partial output kept), whose
+  managed-sessions probe is bounded to 3 s (`BROWSER4_CLI_DISCOVER_SESSIONS_TIMEOUT_SECS`,
+  1–30) so a slow backend cannot consume that deadline, and
+  the CLI never starts or restarts a backend for it; a successful listing is cached for 30 s in
+  the session (invalidated by `attach`/`open`/`close`) so consecutive tasks reuse it, and the
+  preflight asks for `--no-recommend` because the prompt already carries the decision order;
+  listing cut to 6,000 characters for the prompt; a failed or timed-out listing becomes an
+  `environment unavailable: …` line and never fails the task. Set `false` to restore the old
+  behaviour, where the first `goto` launched a fresh headless Chrome on the unnamed session slot.
+
+  ```bash
+  BROWSER4_SERVER_OPTS="-Dbrowser4.agent.channelSelection.enabled=false" browser4-cli open
+  ```
+
 * **`browser4.agent.copyTaskInputs`** *(default: `true`)*
   Before a task runs, copy the files its instruction references but that live outside the agent
   workspace into `<workspace>/.b4inputs/`, and tell the model the workspace-relative paths in the
@@ -909,6 +1265,88 @@ docker run -d -p 18182:18182 `
   is what a process cannot cross. Set `off` only for a local workflow that genuinely needs
   to pass an absolute external path.
 
+### Auto-generated skill summaries (agent skill auto-summary)
+
+After a successful agent task, the backend can distill the run into a reusable
+`SKILL.md` draft under `<app data>/agent/skills-drafts/`. The whole mechanism is
+**off by default** and is a best-effort post-success side effect: any failure is
+logged and swallowed, never changing the task's success status or verdict. Drafts
+are reviewed and promoted manually through `GET /api/skills/drafts` and
+`POST /api/skills/drafts/{id}/promote`, or auto-registered only when
+`registerMode=auto`. Repeated similar runs append a new `## Examples` entry to the
+existing skill and bump its patch version instead of creating duplicates.
+
+All are JVM system properties (set with `BROWSER4_SERVER_OPTS` or `-D…` when you
+start the backend). They are **not** read from `application.properties` — the
+entries there are documentation comments only.
+
+Except for `draftsDir`, every key above is also a runtime override: change it at
+`/config.html` (linked from the agent console settings, grouped under **Skills**)
+or through `PUT /api/config/{key}`. The override lives in backend memory, takes
+effect on the next task, and is cleared on restart. `draftsDir` is resolved when
+the backend starts and stays a JVM property only.
+
+The config page also renders a read-only block fed by `GET /api/system/config`,
+grouped into **Service / Browser / Agent / Storage / Runtime**:
+
+- **Service** — listening port, servlet context path, the async request timeout,
+  and whether the opt-in MCP-over-HTTP endpoint is enabled.
+- **Browser** — server-wide display/profile defaults, the stealth injection switch,
+  every channel the resolver registry would accept (built-in and ServiceLoader
+  resolvers included), and the *effective* stealth / humanization provider id.
+- **Agent** — the sandbox backend, workspace isolation mode, and the default access
+  preset. These are JVM system properties, so the page shows the values the running
+  process actually uses.
+- **Storage** — the resolved data directory. `GET /api/doctor/data-paths` lists the
+  per-subsystem locations and which property won the priority chain.
+- **Runtime** — Java version, OS, JVM max heap, CPU count, and the default file encoding.
+
+Those values describe the running process, so they are displayed for diagnostics
+and cannot be overridden from the page.
+
+* **`browser4.agent.skill.summary.enabled`** *(default: `false`)* — master switch.
+  `false` (the default) makes every downstream step a no-op, so there is zero
+  behaviour change unless explicitly enabled.
+* **`browser4.agent.skill.summary.registerMode`** *(default: `draft`)* — one of
+  `draft` (write the draft only, never register — the most conservative usable
+  value), `auto` (register a validated draft into the runtime registry), or `off`
+  (disable even when `enabled=true`). `auto` never replaces a skill it did not
+  deploy itself, or one whose deployed `SKILL.md` was edited afterwards: a taken
+  name gets a `-2`, `-3`, … suffix, and an append that would overwrite such a
+  skill is refused and kept in the draft.
+* **`browser4.agent.skill.summary.minRounds`** *(default: `1`)* — minimum agent
+  rounds a task must reach before a summary is considered. Browse and research
+  tasks complete in a single round regardless of how many tools they call, so the
+  work bar is carried by `minToolCalls`; raise this only if you want multi-round
+  (plan → act → verify) runs exclusively.
+* **`browser4.agent.skill.summary.minToolCalls`** *(default: `5`)* — minimum tool
+  calls a task must make before a summary is considered.
+* **`browser4.agent.skill.summary.browseScoreGate`** *(default: `true`)* — whether
+  a run **without** file mutations (browse/research) must pass the reuse score
+  below. On by default; runs that did change files skip this bar. Set it to `false`
+  to let every no-mutation successful run generate a draft (debug only — the only
+  quality bar for those runs then disappears).
+* **`browser4.agent.skill.summary.browseMinScore`** *(default: `6`)* — reuse-score
+  bar for runs without file mutations (browse/research). The score is
+  `toolKinds + 3 × strategySwitches − 2 × verbatimRetries`, where a strategy switch
+  is a failed call followed **later** by a successful different approach for the
+  same tool, and a verbatim retry is the same tool called again with identical
+  arguments. Read-back tools (snapshot/summary/scrape/extract/read/verify/diff/
+  taskComplete) are excluded from the pairing, so the "act then read back" pattern
+  does not count as a correction. A single-pass simple run scores low and is
+  skipped; a multi-round run that corrected itself scores high.
+* **`browser4.agent.skill.summary.dedupSimilarity`** *(default: `0.85`)* — Jaccard
+  similarity threshold (`0.0`–`1.0`) over prompt tokens; a hit at or above this
+  routes the run to the existing skill's append path instead of creating a new draft.
+* **`browser4.agent.skill.summary.cooldownHours`** *(default: `6`)* — hours before
+  the same fingerprint can be appended to again; within the window the run is skipped.
+* **`browser4.agent.skill.summary.draftsDir`** *(default: `<app data>/agent/skills-drafts`)*
+  — override the directory where generated drafts and the dedup `index.json` are stored.
+
+```bash
+BROWSER4_SERVER_OPTS="-Dbrowser4.agent.skill.summary.enabled=true -Dbrowser4.agent.skill.summary.registerMode=auto" browser4-cli open
+```
+
 ### Agent permission switches at a glance
 
 All are JVM system properties (set with `BROWSER4_SERVER_OPTS` or `-D…` when you start the backend).
@@ -934,6 +1372,11 @@ All are JVM system properties (set with `BROWSER4_SERVER_OPTS` or `-D…` when y
 | `browser4.agent.access.unattended` | unset (`full` + network) | Preset derived for a task with no TTY. `deny` removes workspace power entirely; explicit `--access` wins; the derivation is audited `ACCESS_APPROVED(source=default)`. Unknown value warns once and stays `full`. |
 | `browser4.agent.allowTaskWorkspaceWrites` | `true` | A run may also write other tasks' workspaces (`<app data>/agent/<yyyy>/<MM>/<dd>/<agent-uuid>/workspace[.<task-id>]`), inside the `taskWorkspaceWriteDays` window and at most 64 roots; `workspace.archive`, `<app data>/agent/skills` and isolated worktrees stay out, the preset still bounds it. The default costs attribution — `filesChanged` then means "written by this run", not "produced by it"; `false` restores the workspace-only boundary and that guarantee. |
 | `browser4.agent.taskWorkspaceWriteDays` | `7` | Day directories the task-workspace scan looks at, clamped to `1..400` (the root cap stays `TaskWorkspaces.MAX_ROOTS` = 64). |
+| `browser4.agent.goal.mode` | `pinned` | Pin the task's goal into every model request and gate the plan at finish. `off` restores the pre-goal-mode engine (no pinning, no plan gate). |
+| `browser4.agent.goal.maxChars` | `800` | Goal text kept verbatim in the pinned block; longer instructions are truncated with a marker. |
+| `browser4.agent.goal.maxSteps` | `12` | Plan steps kept (`goal.plan`); bounds what the pinned block can spend on the plan. |
+| `browser4.agent.goal.reassertEveryRounds` | `6` | Rounds between two "restate the goal, name your step" reminders; `0` disables them. |
+| `browser4.agent.finish.planCheck` | `reject` | What to do when the declared plan still has open steps at completion: `reject` (repair rounds, then fail with the pending steps as evidence) or `warn` (log only). A step dropped without a reason counts as open. |
 | `browser4.agent.shell.workspaceBoundary` | `on` | Advisory fast-fail: refuses literal absolute paths outside the workspace. Not an enforcement layer; the sandbox is. |
 | `browser4.agent.shell.forbidBootstrap` | `on` | Refuses `b4w build\|stop\|install\|upgrade\|uninstall\|recover` and the bootstrap build/recovery scripts: a task must not rebuild the runtime executing it. Builds via `coding.mvnBuild`/`coding.verify` stay allowed. |
 | `browser4.agent.shell.pathGuard` | `on` | **Deprecated**, advisory: refuses command arguments naming credential locations. Does not relax protected subtrees; sandbox still enforces. |
@@ -1140,6 +1583,21 @@ enough for the download phase (for example `--timeout 300`), or lower
 `pptx.download.total-timeout.seconds` to bound the backend instead.
 
 ---
+
+## 🔐 Login Verification (`auth check`)
+
+`auth check` is read-only: L0 scans the open page, L1 reads cookie metadata, and L2 performs
+one opt-in same-origin `GET` only when `--probe-url` is given. These properties tune the L2
+probe; none of them turns L2 on by itself.
+
+| Property | Default | Meaning |
+|---|---|---|
+| `browser.login.probe.enabled` | `true` | Server-side kill switch for active probes. `false` returns `unknown` with a `probe-disabled` note. |
+| `browser.login.probe.timeoutMs` | `3000` | Page-side `fetch` timeout (clamped to 250–30000 ms). |
+| `browser.login.probe.minIntervalSeconds` | `30` | Per-host cool-down shared by requests; `0` disables it. A limited probe returns `unknown` with `probe-rate-limited`, never `absent`. |
+
+The result cache is separate: a fresh measurement is reused for its TTL, and `--refresh`
+bypasses it. A rate-limited result has TTL 0, so it is not cached as if it were a measurement.
 
 ## 🔎 Troubleshooting
 

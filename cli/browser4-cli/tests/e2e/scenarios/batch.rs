@@ -12,7 +12,7 @@ pub(super) fn test_batch_commands(ctx: &mut E2ECtx) {
     let type_command = "type 'hello batch' #type-target".to_string();
     let click_command = "click #click-target".to_string();
 
-    run_command(
+    let batch_result = run_command(
         ctx,
         &[
             "batch",
@@ -20,6 +20,19 @@ pub(super) fn test_batch_commands(ctx: &mut E2ECtx) {
             type_command.as_str(),
             click_command.as_str(),
         ],
+    );
+    // `batch` is deprecated: it still runs, but every invocation says so on stderr, and the
+    // replacement (a script) is named there. stdout stays untouched so `--json` consumers and
+    // the steps' own output are unaffected.
+    assert!(
+        batch_result.stderr.contains("deprecated"),
+        "a deprecated command must announce itself on stderr:\n{}",
+        batch_result.stderr
+    );
+    assert!(
+        batch_result.stderr.contains("script"),
+        "the deprecation notice must name the replacement:\n{}",
+        batch_result.stderr
     );
     wait_for_state_or_abort(
         ctx,

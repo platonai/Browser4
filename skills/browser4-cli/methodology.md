@@ -2,7 +2,7 @@
 title: "SKILL Document Methodology"
 description: "Use when creating, editing, or reviewing any document under skills/: read this first to learn the governing principles, document tiers and templates, frontmatter schema, and conformance rules."
 tier: decision
-version: 2.3
+version: 2.5
 x-exempt: P4
 ---
 
@@ -50,8 +50,8 @@ Every document is classified into exactly one tier, signaled by `tier:` in its f
 
 | Tier | Purpose | Target Length | Example |
 |------|---------|---------------|---------|
-| **decision** | Comparison tables, decision trees, trade-off analysis. Answers "which approach should I use?" | ≤ 500 lines, no minimum (SKILL.md shares this cap) | SKILL.md, scenario comparison docs |
-| **procedure** | End-to-end workflows. Answers "I want to do X, show me the steps." | ≤ 500 lines, no minimum | Operation walkthroughs, how-to guides |
+| **decision** | Comparison tables, decision trees, trade-off analysis. Answers "which approach should I use?" | target ≤ 500, no minimum (SKILL.md is a hard 500; a reference is advisory to 700) | SKILL.md, scenario comparison docs |
+| **procedure** | End-to-end workflows. Answers "I want to do X, show me the steps." | target ≤ 500, no minimum (advisory to 700) | Operation walkthroughs, how-to guides |
 | **catalog** | Exhaustive reference listings. Answers "what are all the options for Y?" Only consulted on demand. | Any length | API references, flag listings, function catalogs |
 
 **Critical rule:** a decision document never contains a complete flag listing; a procedure document never contains an exhaustive function catalog; a catalog never contains a decision tree.
@@ -155,6 +155,94 @@ An agent should answer **80% of questions** using SKILL.md plus **at most one re
 
 **Test P6:** all four checks above pass.
 
+### Principle 7: Minimize User Disturbance
+
+When a skill provides resources that can disturb the user — browsers, processes, visible windows, notifications, new files on disk — the **lowest-disturbance option that works is always the first branch in every decision tree**, before any path that starts something new. This is not an optimization; it is a hard constraint on agent behavior.
+
+**Scope:** applies to any skill that can launch, create, or start something the user did not explicitly ask to be started. Browser automation is the canonical case (see SKILL.md §1 Core Loop and §2 Browser Source & Connection), but the principle generalizes to: background processes, visible UI elements, system-wide file writes, network daemons, and any other resource the user must later clean up or acknowledge.
+
+**Two independent disturbance dimensions, combined by a precedence order — never by a maximum score:**
+
+#### Dimension A: Resource Creation
+
+What does the agent **create or spawn**? Lower = better.
+
+| Tier | Meaning |
+|------|---------|
+| 🟢 Zero | No new process, no new window, no new file. Uses something already running. |
+| 🟡 Low | Reuses a process/window that was created for automation; avoids spawning a second one. |
+| 🔴 Medium+ | Creates something new the user must later handle (new browser process, visible window, new daemon). |
+
+#### Dimension B: Authorization & Ownership
+
+Who did the user **explicitly authorize** the agent to touch? The agent must never hijack resources that belong to the user's daily workflow — even if those resources are already running and reusable.
+
+| Tier | Meaning |
+|------|---------|
+| 🟢 Authorized | The resource exists for automation: a dedicated CDP browser (`--user-data-dir=automation-profile`), a Browser4-managed session, a cloud browser, an Electron app. The user knows it exists. |
+| 🟡 Risky | The resource is the user's daily-use tool (their default Chrome/Edge profile, their normal terminal, their personal desktop). The user did **not** authorize the agent to observe or control it. Touching it creates behavioral disturbance: new tabs open, existing pages scroll, screenshots of unrelated content, relay artifacts the user later cleans up. |
+
+#### Precedence order, not a combined score
+
+The two dimensions are **not** added or averaged. Flattening them into one "effective tier" makes a
+zero-cost hijack and a new dedicated process look equally acceptable, which is how wrong picks get
+justified. They are applied as an ordered list instead — a later rule never overrides an earlier one:
+
+| # | Rule |
+|---|---|
+| 1 | The resource the user explicitly named — use it, or report why it failed |
+| 2 | Authorization: never touch a resource that belongs to the user's daily workflow unless the task needs what only it holds |
+| 3 | Task requirements: existing login state, page state that must survive, isolation, capability |
+| 4 | Resource reuse: something authorized that already satisfies 1–3 |
+| 5 | Cost: processes, windows, files — only once 1–4 are satisfied |
+
+| Example | Resource A | Auth B | Where it sits |
+|---------|-----------|--------|-----------|
+| `attach --cdp` on a browser started with a dedicated `--user-data-dir` | 🟢 Zero | 🟢 Authorized | Rule 4 — the default reuse choice |
+| `goto` on an existing Browser4 session | 🟡 Low | 🟢 Authorized | Rule 4 — reuse the session that already has the cookies |
+| `open --headless` (new invisible browser) | 🔴 Medium+ | 🟢 Authorized (creating for automation) | Rule 5 — the acceptable cost when nothing is reusable |
+| `attach --extension` on the user's daily Chrome/Edge | 🟢 Zero | 🟡 Risky (hijacks daily browser) | Rule 3 only — **and only when the task requires the user's logged-in state**; rule 2 forbids it otherwise |
+| `open --headed` (new visible window) | 🔴 Medium+ | 🟢 Authorized | Rule 5 — only when the user asks or a human must act |
+
+**This table resolves the apparent contradiction:** `attach --extension` looks 🟢 on the resource
+dimension (no new process) but drives a user-owned resource, so it is a rule-3 decision and cannot
+be reachable for a task that needs no login. For such a task `open --headless` is the right pick: a
+new process with a zero behavioral footprint, rather than a zero-cost process that disturbs the
+user's browser.
+
+**Decision rule:** walk rules 1 → 5 and take the first path that satisfies every earlier rule and all
+task requirements. Resource savings never compensate an authorization cost, and "the task might need
+a login" never promotes a user-owned resource — verify the login first, then decide.
+
+**Task requirements that raise the floor:**
+
+| Requirement | Why the floor rises |
+|-------------|------------------------------|
+| User's logged-in state needed | Only `attach --extension` gives the default profile; that is what makes rule 3 reachable instead of rule 4 |
+| Human must act (login/CAPTCHA/QR) | Requires visible window → `--headed` (rule 5, with a stated reason) |
+| Anti-detection / fingerprint isolation | May require a dedicated browser (`ego-lite`) — new process, justified under rule 3 |
+
+If no path satisfies the earlier rules and all requirements, the agent must escalate to the next rule and **tell the user why**.
+
+**Mandatory implementation in SKILL.md:**
+
+1. **The top of §1 Core Loop** must declare this as the first principle in its "Keep these in mind" block, before any other rule (headless default, backend behavior, etc.). The declaration must use the word **"disturbance"** or **"disturb"**.
+2. **The §0 DISCOVER step** (or its equivalent) must carry a one-line PURPOSE comment that explicitly ties it to minimizing disturbance — DISCOVER exists so the agent knows what is already there before it launches anything new.
+3. **The connection/source decision table** (in §2 Key Concepts or §4 Decision Trees) must have a **disturbance dimension** that covers **both** resource creation **and** authorization risk (two separate columns, or one column that names both tiers).
+4. **The decision tree root** must branch on the rule order and **explicitly differentiate** between "attach to user's daily browser (authorization 🟡, rule 3)" and "attach to a dedicated automation browser (authorization 🟢, rule 4)".
+5. **§5 Critical Warnings** must carry at least two rows: one for "launching when something already exists" (resource dimension), and one for "hijacking user's daily browser when a dedicated one would work" (authorization dimension). Both rows must name the specific disturbance consequence.
+
+**Anti-patterns this principle rules out:**
+
+- Skipping DISCOVER and going straight to `open` (resource 🔴 when 🟢 or 🟡 existed)
+- `close` + `open` when `goto` on an existing session would have worked (resource 🔴 when 🟡 existed)
+- `attach --extension` to the user's daily Chrome when the task does **not** need login state (authorization 🟡 risk for zero benefit — should have used `attach --cdp` on a dedicated browser or `open --headless`)
+- `attach --cdp` on a browser that has its own isolated profile when the task **does** need the user's logged-in state (it satisfies rule 4 but fails a rule-3 requirement — should have used `attach --extension`)
+- Launching `--headed` when `--headless` works (visible window = resource 🔴 when 🟡 is achievable)
+- Treating attach and goto as "equivalent to 🟢" without checking whether the target is dedicated for automation
+
+**Test P7 (machine):** in every SKILL.md that provides disturbance-capable resources, all five mandatory implementation items above are present. Detect by grepping for the required keywords in the required sections (section heading anchors are machine-checkable); failure on any item is non-conformant. The authorization-dimension check (item 3 + item 5 second row) is the key differentiator from a one-tier model.
+
 ## Document Frontmatter
 
 Every file must have YAML frontmatter. `title`, `description`, and `tier` are required in all documents; other fields depend on the document's role.
@@ -223,9 +311,10 @@ An exemption must name the rule it breaks, and is itself reviewed under Conforma
 - M3. `name` in SKILL.md manifests matches the directory name (Frontmatter)
 - M4. Required template sections present in order (P4)
 - M5. Tier-content rules: no 20+ row flag tables in decision files, no `## Decision Tree` in catalogs, no function catalogs in procedures (P3)
-- M6. Every document that loads in full is ≤ 500 lines — SKILL.md, `decision`, `procedure`; no minimum; `catalog` documents are unbounded (P1, P3)
+- M6. Line budget — SKILL.md is a **hard gate** at ≤ 500 lines (it loads in full on every activation; P1). A `decision`/`procedure` *reference* is read on demand, so its 500-line target is **advisory** to 700 lines and a **hard failure** past 700 — that is a split candidate, not a style nit. No minimum; `catalog` documents are unbounded (P1, P3)
 - M7. All relative links resolve; no dead links; no index links in SKILL.md (Style, P6)
 - M8. Callout lines contain no emoji; warning text unique outside SKILL.md §5 (P5)
+- M9. In disturbance-capable SKILL.md (browser, process, UI resource skills), all five P7 mandatory implementation items present: §1 Core Loop opens with disturbance-as-top-rule, DISCOVER carries disturbance PURPOSE comment, connection/source decision table covers both resource creation AND authorization risk, decision tree explicitly differentiates user's daily vs dedicated automation resources, §5 Critical Warnings has both a "launching when something exists" row (resource dim) AND a "hijacking user's daily browser" row (authorization dim) (P7)
 
 ### Human review (part of every document review)
 

@@ -106,6 +106,50 @@ class AgentTaskEventSanitizerTest {
     }
 
     @Test
+    @DisplayName("upper-case credential keys in a non-JSON blob are redacted")
+    fun redactsUpperCaseKeysInNonJsonBlobs() {
+        for (key in listOf("APIKEY", "API_KEY", "AUTHORIZATION", "COOKIE")) {
+            val redacted = AgentTaskEventSanitizer.arguments(
+                "coding.shell",
+                "not json {\"$key\":\"super-secret-value\"}",
+            )!!
+            assertFalse(redacted.contains("super-secret-value"), "$key was not redacted: $redacted")
+            assertTrue(
+                redacted.contains("\"$key\":\"***\""),
+                "$key was not replaced by the marker: $redacted",
+            )
+        }
+    }
+
+    @Test
+    @DisplayName("a half-escaped credential pair is still redacted")
+    fun redactsHalfEscapedCredentialPair() {
+        // The old regex attempted a match at every `"`, so a credential pair whose key opening
+        // quote is escaped was still redacted. Skipping escaped opening quotes would leak it.
+        val redacted = AgentTaskEventSanitizer.arguments(
+            "coding.shell",
+            """not json \"password": "hunter2"""",
+        )!!
+        assertFalse(redacted.contains("hunter2"), redacted)
+        assertTrue(redacted.contains("\"***\""), "the value was not replaced by the marker: $redacted")
+    }
+
+    @Test
+    @DisplayName("an escape-heavy unterminated blob stays linear")
+    fun unterminatedEscapedBlobStaysLinear() {
+        // Regression: advancing one character when no closing quote exists rescanned the whole tail
+        // per quote, making this shape quadratic — ~210 ms at 32k repeats, ~8 s at 200k. The size
+        // below is chosen so a quadratic scan exceeds the timeout while a linear one takes ~10 ms.
+        val payload = "not json " + "\"\\".repeat(200_000)
+
+        val redacted = assertTimeout(Duration.ofSeconds(5), ThrowingSupplier {
+            AgentTaskEventSanitizer.arguments("coding.shell", payload)!!
+        })
+
+        assertTrue(redacted.isNotEmpty())
+    }
+
+    @Test
     @DisplayName("a multi-kilobyte credential value must not overflow the sanitizer")
     fun longCredentialValuesDoNotOverflow() {
         // Regression: the old inline rule's value body `(?:[^"\\]|\\.)*` makes Java's
@@ -240,6 +284,159 @@ class AgentTaskEventSanitizerTest {
         assertTrue(AgentTaskEventSanitizer.isSensitiveKey("access-token"))
         assertFalse(AgentTaskEventSanitizer.isSensitiveKey("text"))
         assertFalse(AgentTaskEventSanitizer.isSensitiveKey("selector"))
+    }
+
+    // ---- decision payloads (`detail`, issue #652) ----------------------------
+
+    @Test
+    @DisplayName("a decision payload keeps primitives and nested check records")
+    fun detailKeepsStructuredPayload() {
+        val detail = AgentTaskEventSanitizer.detail(
+            mapOf(
+                "passed" to false,
+                "module" to "browser4-browser",
+                "exitCode" to 1,
+                "checks" to listOf(
+                    mapOf("name" to "compile", "ran" to true, "ok" to false, "exitCode" to 1),
+                    mapOf("name" to "test", "ran" to true, "ok" to true, "exitCode" to 0),
+                ),
+            ),
+        )!!
+
+        assertEquals(false, detail["passed"])
+        assertEquals("browser4-browser", detail["module"])
+        assertEquals(1, detail["exitCode"], "numbers stay numbers for a machine reader")
+        @Suppress("UNCHECKED_CAST")
+        val checks = detail["checks"] as List<Map<String, Any?>>
+        assertEquals(listOf("compile", "test"), checks.map { it["name"] })
+        assertEquals(false, checks[0]["ok"])
+        assertFalse(detail.containsKey(AgentTaskEventSanitizer.DETAIL_TRUNCATED), "nothing was cut")
+    }
+
+    @Test
+    @DisplayName("credential keys inside a decision payload are redacted")
+    fun detailRedactsCredentialKeys() {
+        val detail = AgentTaskEventSanitizer.detail(
+            mapOf("reason" to "auth failed", "apiKey" to "sk-live-123", "nested" to mapOf("token" to "abc")),
+        )!!
+
+        assertEquals(AgentTaskEventSanitizer.REDACTED, detail["apiKey"])
+        @Suppress("UNCHECKED_CAST")
+        val nested = detail["nested"] as Map<String, Any?>
+        assertEquals(AgentTaskEventSanitizer.REDACTED, nested["token"])
+    }
+
+    @Test
+    @DisplayName("decision payload strings are collapsed and truncated like every other preview")
+    fun detailPreviewsStrings() {
+        val long = "line one\nline two " + "z".repeat(500)
+        val detail = AgentTaskEventSanitizer.detail(mapOf("detail" to long))!!
+
+        val preview = detail["detail"] as String
+        assertTrue(preview.length <= AgentTaskEventSanitizer.MAX_PREVIEW_CHARS + 1, "${preview.length}")
+        assertTrue(preview.endsWith("…"), preview)
+        assertFalse(preview.contains("\n"), "a payload string must stay one line: $preview")
+    }
+
+    @Test
+    @DisplayName("an oversized decision payload is trimmed and says so")
+    fun detailIsBoundedAndMarkedTruncated() {
+        // 20 items x ~240-char previews is the worst structural case (~5 KB): it fits the
+        // per-collection limits and still blows the 4 KB wire budget, so the size bound
+        // has to degrade the payload — halving the array rather than discarding it.
+        val detail = AgentTaskEventSanitizer.detail(
+            mapOf("violations" to (1..AgentTaskEventSanitizer.MAX_DETAIL_ITEMS).map { "v".repeat(300) + " #$it" }),
+        )!!
+
+        assertEquals(true, detail[AgentTaskEventSanitizer.DETAIL_TRUNCATED], "a cut must be visible")
+        @Suppress("UNCHECKED_CAST")
+        val kept = detail["violations"] as List<Any?>
+        assertTrue(kept.isNotEmpty(), "degradation drops volume, not the whole payload")
+        assertTrue(kept.size < AgentTaskEventSanitizer.MAX_DETAIL_ITEMS, "the array had to shrink: ${kept.size}")
+        val size = ai.platon.pulsar.common.serialize.json.pulsarObjectMapper()
+            .writeValueAsBytes(detail).size
+        assertTrue(
+            size <= AgentTaskEventSanitizer.MAX_DETAIL_BYTES,
+            "a decision payload must stay bounded, got $size bytes",
+        )
+    }
+
+    @Test
+    @DisplayName("more keys/items than the ceiling are cut, and the cut is marked")
+    fun detailDropsTheTailOfOversizedCollections() {
+        val keys = (1..AgentTaskEventSanitizer.MAX_DETAIL_KEYS + 5).associate { "k$it" to "v" }
+        val items = (1..AgentTaskEventSanitizer.MAX_DETAIL_ITEMS + 5).map { "item$it" }
+
+        val byKeys = AgentTaskEventSanitizer.detail(keys)!!
+        assertEquals(
+            AgentTaskEventSanitizer.MAX_DETAIL_KEYS + 1,
+            byKeys.size,
+            "12 keys plus the truncation marker",
+        )
+        assertEquals(true, byKeys[AgentTaskEventSanitizer.DETAIL_TRUNCATED])
+
+        val byItems = AgentTaskEventSanitizer.detail(mapOf("items" to items))!!
+        @Suppress("UNCHECKED_CAST")
+        val kept = byItems["items"] as List<Any?>
+        assertEquals(AgentTaskEventSanitizer.MAX_DETAIL_ITEMS, kept.size)
+        assertEquals(true, byItems[AgentTaskEventSanitizer.DETAIL_TRUNCATED])
+    }
+
+    @Test
+    @DisplayName("an empty or nested-too-deep payload never crashes the log")
+    fun detailHandlesEmptyAndDeepPayloads() {
+        assertNull(AgentTaskEventSanitizer.detail(null))
+        assertNull(AgentTaskEventSanitizer.detail(emptyMap<String, Any?>()))
+
+        // Nested beyond the depth ceiling: the deepest collection is dropped and the cut
+        // is reported instead of throwing or serializing an unbounded tree.
+        val deep = mapOf(
+            "a" to mapOf(
+                "b" to mapOf(
+                    "c" to mapOf("d" to "too deep"),
+                ),
+            ),
+        )
+        val detail = AgentTaskEventSanitizer.detail(deep)!!
+        assertEquals(true, detail[AgentTaskEventSanitizer.DETAIL_TRUNCATED])
+    }
+
+    @Test
+    @DisplayName("a tail-preserving preview keeps the failing lines at the end")
+    fun previewKeepingTailKeepsTheVerdict() {
+        // A coding tool result is read for its verdict: the compiler error and the
+        // `Tests run:` line are at the END, the head is a session banner. The head-only
+        // preview cut away exactly what a supervisor needed (issue #652, P1-1).
+        val banner = "Session: devshell-3 · cwd=/w · " + "x".repeat(400)
+        val diagnostic = "[ERROR] Foo.kt:42: unresolved reference: bar"
+        val summary = "Tests run: 12, Failures: 1"
+
+        val preview = AgentTaskEventSanitizer.previewKeepingTail("$banner $diagnostic $summary")!!
+
+        assertTrue(preview.startsWith("Session: devshell-3"), "the head still gives context: $preview")
+        assertTrue(preview.contains("…"), "the cut is visible: $preview")
+        assertTrue(
+            preview.endsWith(summary),
+            "the verdict line at the tail must survive: $preview",
+        )
+        assertTrue(
+            preview.length <= AgentTaskEventSanitizer.MAX_PREVIEW_CHARS,
+            "the budget is shared, not exceeded: ${preview.length}",
+        )
+    }
+
+    @Test
+    @DisplayName("a tail-preserving preview never splits a surrogate pair and leaves short text alone")
+    fun previewKeepingTailHandlesEdges() {
+        assertEquals("a b c", AgentTaskEventSanitizer.previewKeepingTail("  a\n\n b\tc  "))
+        assertNull(AgentTaskEventSanitizer.previewKeepingTail("   "))
+        assertNull(AgentTaskEventSanitizer.previewKeepingTail(null))
+
+        val grin = "\uD83D\uDE00"
+        val long = "x".repeat(200) + grin + "y".repeat(200)
+        val preview = AgentTaskEventSanitizer.previewKeepingTail(long, maxChars = 100)!!
+        assertNoUnpairedSurrogate(preview)
+        assertTrue(preview.length <= 100, "${preview.length}")
     }
 
     /** A code unit that is half of a surrogate pair cannot be represented in JSON. */

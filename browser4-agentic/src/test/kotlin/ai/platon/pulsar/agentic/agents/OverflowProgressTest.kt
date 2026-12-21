@@ -2,6 +2,7 @@ package ai.platon.pulsar.agentic.agents
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 
@@ -45,5 +46,36 @@ class OverflowProgressTest {
             progressDigestFromSummary(longLine).length <= 1_200,
             "character cap: ${progressDigestFromSummary(longLine).length}",
         )
+    }
+
+    @Test
+    @DisplayName("the collected-item tail rides along, so a cut needs no re-read")
+    fun collectedItemsRideAlong() {
+        // Naming progress.txt cost a re-read per cut in the 2026-12-03 run (8 cuts,
+        // ~13% of its tool calls spent re-orienting). The newest items are what the
+        // continuation needs first; the file keeps the full list.
+        val content = "asin-OLD-SENTINEL\n" + (1..30).joinToString("\n") { "asin-B0$it" }
+
+        val digest = progressFileDigest(content)!!
+
+        assertTrue(digest.contains("Collected work already on disk"), digest)
+        assertTrue(digest.contains("asin-B030"), "the newest item must be inline: $digest")
+        assertTrue(!digest.contains("asin-OLD-SENTINEL"), "older lines are bounded out: $digest")
+        assertTrue(digest.lines().size <= 14, "header + 12 item lines: ${digest.lines().size}")
+    }
+
+    @Test
+    @DisplayName("no progress file adds nothing to the continuation")
+    fun blankProgressFileAddsNothing() {
+        assertNull(progressFileDigest(null))
+        assertNull(progressFileDigest("   \n\n\t\n"))
+    }
+
+    @Test
+    @DisplayName("a very long item line is truncated")
+    fun longItemLineIsTruncated() {
+        val digest = progressFileDigest("x".repeat(5_000))!!
+
+        assertTrue(digest.length <= 800 + 120, "character cap: ${digest.length}")
     }
 }

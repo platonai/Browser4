@@ -44,6 +44,30 @@ The server-side batch endpoint (`MCPToolController.handleCommandBatch()` →
 - **Cursor positioning:** `DOM.focus()` + `Input.dispatchMouseEvent` (click) may leave cursor at 0. Fix: `setSelectionRange(99999, 99999)` after focus+click.
 - **`Input.insertText` racing:** 0ms delay between chars drops `input` events. Fix: use same inter-char delay as `type()` via `randomDelayMillis("type")` (90-240ms).
 
+### Windows background children: one entry point
+
+Any child process that must outlive the command (`__update-agent`, `loop`
+workers, the backend) goes through `daemon::spawn_outside_host_tree`
+(`cli/browser4-cli/src/daemon.rs`). It picks `Win32_Process.Create` on hosts
+that reap descendants by `ParentProcessId` (detected via `TOOLHOST_IPC_NAME` /
+`TOOLHOST_RUNTIME_MODE`, overridable with `BROWSER4_WINDOWS_BACKEND_SPAWN=wmi|spawn`),
+and a plain `spawn()` everywhere else.
+
+`DETACHED_PROCESS` / `CREATE_NO_WINDOW` / `CREATE_NEW_PROCESS_GROUP` only detach
+the **console** — the parent pointer still belongs to the CLI, so such a child is
+killed with the caller's tree. That misconception already produced two separate
+defects (#632 backend, #638 auto-update prefetch, plus the `loop` workers on the
+same path); do not add a third spawn site that re-implements it. Notes:
+
+- `Win32_Process.Create` inherits the provider's environment, so behavioural env
+  (proxy, mirrors, runtime dir) must be forwarded explicitly — see
+  `spawn_update_agent` and its `--env` arguments.
+- It also inherits no std handles: pass a log path to
+  `spawn_outside_host_tree` and the redirect is rebuilt as `cmd /c … >> log 2>&1`.
+- Regression coverage lives in `daemon.rs` / `main.rs` tests behind
+  `#[cfg(windows)]` (`wmi_spawned_*`, `spawn_detached_creates_*`); keep them
+  passing or the behaviour is untested.
+
 ### Direct CDP methods: mandatory review gates
 
 Any method that implements behavior by calling CDP directly (or by evaluating
@@ -93,7 +117,10 @@ sufficient; each gate below has burned this project before.
 
 | Module | Description |
 |---|---|
-| `browser4-core` | Core engine: sessions, scheduling, DOM, browser control |
+| `browser4-core` | Core engine: sessions, scheduling, DOM, browser control. 浏览器二进制 resolver 接口（`BrowserBinaryResolver`）在 `browser4-protocol`，各浏览器实现拆成独立子模块（`browser4-browser-*`），通过 `ServiceLoader` 发现，不硬编码在核心里 |
+| `browser4-core/browser4-behavior-api` | Replaceable browser stealth / interaction-humanization SPI (contracts + provider registry, no implementation) |
+| `browser4-core/browser4-behavior-default` | Default (community) stealth and interaction-humanization implementation |
+| `browser4-plugins/browser4-behavior-ghostcursor` | Optional `ghostcursor` humanizer (ghost-cursor Bézier trajectory / overshoot / idle drift); `priority = 0`, so it runs only when `browser.behavior.humanization.provider=ghostcursor` |
 | `browser4-dependencies` | BOM and dependency alignment |
 | `browser4-tools` | Operational tools and launch helpers |
 | `browser4-agentic` | AI agents, MCP, skill registration |
@@ -291,6 +318,8 @@ logger.info("Task {} finished in {} ms", taskId, cost)  // placeholders, never c
 
 **Default policy:** Don't run full suites. Compile with tests skipped, run smallest relevant scope. Upgrade scope when risk increases (cross-module, public API/DTO/serialization, Spring wiring, dependency bumps, concurrency/I/O, browser lifecycle).
 
+**Test sites & examples:** For scraping/crawl/e2e/benchmark tests and any new showcase or demo case, pick the target site from the verified list in [docs-dev/test-scraping-sites.md](docs-dev/test-scraping-sites.md) first, matching the level to the capability under test (L1 static HTML, L2 list+detail/price, L3 JS rendering/login/Shadow DOM, L4 cross-site concurrency/API). Reuse the DOM selectors already recorded there instead of inventing new ones; add a new site (with verified selectors) to that file only when no listed site covers the scenario, and update its "最后更新" date.
+
 **Tag-driven scheduling** — use tags from `docs/TESTING.md`:
 - Scope: `Unit`, `Integration`, `E2E`, `SDK`
 - Speed: `Fast` (<5s), `Slow` (5–30s), `Heavy` (>30s)
@@ -324,6 +353,35 @@ See [CI stabilization notes](docs-dev/copilot/ci-stabilization-4.13.x.md) before
 - LLM provider **priority belongs to Browser4**, not to `browser4-base`: `browser4-core/browser4-resources/src/main/resources/config/llm/providers.json` is materialized at startup to `<app data>/config/providers.json` and used via `llm.provider.config.path` (`Browser4ProviderRegistry.install()`, called from the bundle/standalone/rest mains). A base upgrade cannot reorder providers; override with `-Dllm.provider.config.path=…`. Adding a provider to the base catalog requires adding it here too (`Browser4ProviderRegistryTest` fails otherwise)
 
 ## Development Patterns
+
+### Browser-specific compatibility code: `ai.platon.pulsar.browser.compat.patch` only
+
+A **standard browser** is any Chromium-based browser (Chrome, Edge, Brave,
+PulsarChrome, …). Every other engine (lightpanda, moli, obscura, …) is
+**non-standard**. Binary discovery and launch stay in that engine's
+`browser4-plugins/browser4-browser-<engine>` resolver; behaviour adaptation goes
+to the compat layer below.
+
+1. **Chromium semantics come first.** Do not change Browser4 core behaviour or
+   semantics on behalf of a non-standard engine without separate approval. An
+   approval request must state the engine, the failing behaviour, why the compat
+   layer cannot absorb it, and the proposed generic change, and the approval link
+   is recorded in the PR — do not ship the core change first. When the engine
+   cannot provide something Chromium provides (HTTP status codes, accessibility
+   tree, page-socket transport, …), leave the core as it is and deal with it in
+   the compatibility code, in documentation, or in the caller's own assertions.
+2. **Everything compatibility-related lives under `ai.platon.pulsar.browser.compat.patch`.**
+   All browser-specific compatibility patches, workarounds, protocol
+   adaptations, and behavioural overrides MUST reside under that package — one
+   sub-package per engine, e.g. `ai.platon.pulsar.browser.compat.patch.lightpanda`.
+   This includes transport shims, target/session-id remapping, discovery
+   fallbacks, capability degradation and event synthesis.
+3. **Core stays clean.** Browser core, the CDP driver, and agent
+   implementations MUST NOT contain browser-specific compatibility hacks: no
+   `if (browser is Lightpanda)` branches, no engine-specific parsing, retries or
+   fallbacks inline. They may only expose one generic extension point that the
+   `compat.patch` implementation registers into (and whose default is a `null` /
+   no-op result, so a standard browser is unaffected).
 
 ### CLI command naming: spaced form preferred
 
@@ -467,6 +525,7 @@ When adding a new CLI option or changing command behavior, always check these lo
 - [Testing Taxonomy](docs/TESTING.md)
 - [Build from Source](docs/build-from-source.md)
 - [Configuration Guide](docs/config.md)
+- [Browser Behavior Modules](docs/browser-behavior-modules.md)
 - [IP Proxy & Egress IP](docs/ip-proxy.md) / [IP 代理与出口 IP](docs/ip-proxy.zh.md)
 - [CLI Skill Guide](skills/browser4-cli/SKILL.md)
 - [ARIA Snapshots](docs/aria-snapshots.md)
@@ -480,4 +539,4 @@ When adding a new CLI option or changing command behavior, always check these lo
 
 ---
 
-*Last updated: 2026-08-25*
+*Last updated: 2026-12-10*

@@ -1,6 +1,6 @@
 //! Help text generation for the Browser4 CLI.
 
-use crate::commands::{all_commands, CommandDef};
+use crate::commands::{all_commands, deprecation_notice, is_deprecated, CommandDef};
 
 /// CLI version, set at build time from git tags or Cargo.toml.
 const VERSION: &str = env!("BROWSER4_CLI_VERSION");
@@ -94,10 +94,13 @@ fn char_width(c: char) -> usize {
 
 pub fn public_command_name(name: &str) -> &str {
     match name {
+        "auth-check" => "auth check",
         "agent-run" => "agent run",
         "agent-status" => "agent status",
         "agent-result" => "agent result",
         "agent-list" => "agent list",
+        "agent-channels" => "agent channels",
+        "session-info" => "session info",
         "swarm-create" => "swarm create",
         "swarm-submit" => "swarm submit",
         "swarm-query" => "swarm query",
@@ -151,10 +154,13 @@ pub fn public_command_name(name: &str) -> &str {
         "webminer-all" => "webminer all",
         "webminer-views" => "webminer views",
         "agent-cancel" => "agent cancel",
+        "agent-supervise" => "agent supervise",
+        "agent-trace" => "agent trace",
         "tool-call" => "tool call",
         "tool-list" => "tool list",
         "chat-result" => "chat result",
         "doctor-status" => "doctor status",
+        "relocate-data" => "relocate data",
         "skills-list" => "skills list",
         "skills-get" => "skills get",
         "skills-path" => "skills path",
@@ -333,13 +339,13 @@ pub const GLOBAL_OPTIONS: &[GlobalOption] = &[
         flags: "-s, --session <name>",
         json_key: "-s, --session",
         json_type: "string",
-        description: "Named session label — a GLOBAL flag: place it BEFORE the command (`browser4-cli -s job-42 snapshot`); after the command it is rejected as a positional argument",
+        description: "Named session label — a GLOBAL flag: place it BEFORE the command (`browser4-cli -s job-42 snapshot`); after the command it is rejected as a positional argument. Parallel runs must each pass their own name: invocations without `-s` share the unnamed DEFAULT session (last writer wins) and navigate each other's pages",
     },
     GlobalOption {
         flags: "--json",
         json_key: "--json",
         json_type: "bool",
-        description: "Emit JSON to stdout only (suppresses tips, hints, and human-readable text); after a command it belongs to that command (`batch --json` reads stdin)",
+        description: "Emit JSON to stdout only (suppresses tips, hints, and human-readable text); after a command it belongs to that command",
     },
     GlobalOption {
         flags: "-q, --quiet",
@@ -430,7 +436,7 @@ const ENVIRONMENT_VARIABLES: &[EnvVarDef] = &[
     EnvVarDef {
         name: "BROWSER4_RUNTIME_DIR",
         json_type: "string",
-        description: "Override Browser4 runtime data directory (JRE, JARs, launchers)",
+        description: "Override Browser4 runtime data directory (JRE, JARs, launchers); when the JVM cannot write its logs there, `open`/`goto` hang until the startup timeout with `Access denied` — point it at a writable directory",
     },
     EnvVarDef {
         name: "BROWSER4_CLI_SESSION",
@@ -466,6 +472,11 @@ const ENVIRONMENT_VARIABLES: &[EnvVarDef] = &[
         name: "BROWSER4_CLI_AGENT_WAIT_TIMEOUT_SECS",
         json_type: "int",
         description: "Default wait timeout in seconds for async agent tasks (default: 600)",
+    },
+    EnvVarDef {
+        name: "BROWSER4_CLI_DISCOVER_SESSIONS_TIMEOUT_SECS",
+        json_type: "int",
+        description: "Budget in seconds for `discover`'s managed-sessions probe, 1-30 (default: 3); the probe is a bounded convenience, not a hard dependency",
     },
     EnvVarDef {
         name: "BROWSER4_CLI_FORCE_REMOTE_BUNDLE",
@@ -544,15 +555,24 @@ fn listing_sort_key(cmd: &CommandDef) -> (bool, String) {
     )
 }
 
-/// Return all non-hidden commands belonging to a category, in listing order.
+/// Return all advertised commands belonging to a category, in listing order.
+///
+/// "Advertised" excludes hidden commands and deprecated ones: a deprecated command still
+/// runs, but it must not appear in any discovery surface (see
+/// [`crate::commands::DEPRECATED_COMMANDS`]).
 pub fn commands_in_category(category_name: &str) -> Vec<CommandDef> {
     let cmds = all_commands();
     let mut matching: Vec<CommandDef> = cmds
         .into_iter()
-        .filter(|c| !c.hidden && c.category.as_str() == category_name)
+        .filter(|c| is_advertised(c) && c.category.as_str() == category_name)
         .collect();
     matching.sort_by_key(listing_sort_key);
     matching
+}
+
+/// True when [cmd] belongs in a discovery surface (not hidden, not deprecated).
+fn is_advertised(cmd: &CommandDef) -> bool {
+    !cmd.hidden && !is_deprecated(cmd.name)
 }
 
 /// One row of the Quick Start box: `║` + content padded to the box width + `║`.
@@ -855,7 +875,7 @@ pub fn generate_help() -> String {
     for (cat_name, cat_title) in CATEGORY_TITLES {
         let mut cat_cmds: Vec<&CommandDef> = cmds
             .iter()
-            .filter(|c| !c.hidden && c.category.as_str() == *cat_name)
+            .filter(|c| is_advertised(c) && c.category.as_str() == *cat_name)
             .collect();
         if cat_cmds.is_empty() {
             continue;
@@ -1175,7 +1195,6 @@ pub fn generate_quick_reference() -> String {
     // ── Automation ──
     lines.push(String::new());
     lines.push("── Automation ──────────────────────────────────────────────────────".to_string());
-    lines.push(fmt_cmd("batch \"cmd1\" \"cmd2\"", "Execute multiple commands in one call"));
     lines.push(fmt_cmd("agent run \"<task>\"", "Run autonomous AI agent task"));
     lines.push(fmt_cmd("swarm create|submit", "Create swarm session or submit scrape jobs"));
     lines.push(fmt_cmd("loop \"<task>\"", "Execute a task repeatedly on an interval"));
@@ -1265,7 +1284,7 @@ pub fn generate_help_json(sub_command: Option<&str>) -> String {
     for (cat_name, cat_title) in CATEGORY_TITLES {
         let cat_cmds: Vec<&CommandDef> = cmds
             .iter()
-            .filter(|c| !c.hidden && c.category.as_str() == *cat_name)
+            .filter(|c| is_advertised(c) && c.category.as_str() == *cat_name)
             .collect();
         if cat_cmds.is_empty() {
             continue;
@@ -1402,6 +1421,13 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
         wrap_text(cmd.description, "", 0),
         String::new(),
     ];
+
+    // A deprecated command's page is reachable only when someone already knows the name,
+    // so the banner is the one place that must say "use this instead".
+    if let Some(notice) = deprecation_notice(cmd.name) {
+        lines.push(wrap_text(&format!("DEPRECATED: {notice}."), "", 0));
+        lines.push(String::new());
+    }
 
     if !cmd.args.is_empty() {
         lines.push("Arguments:".to_string());
@@ -1748,6 +1774,14 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
                 .to_string(),
         );
         lines.push(
+            "  - Selectors describe today's markup: a site redesign breaks them, so re-run"
+                .to_string(),
+        );
+        lines.push(
+            "    inspect instead of reusing an old selector; scenario docs are patterns, not recipes."
+                .to_string(),
+        );
+        lines.push(
             "  - Suggested selectors are ranked by quality (★ = high, reliable for extraction)."
                 .to_string(),
         );
@@ -1983,12 +2017,12 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
             4,
         ));
         lines.push(wrap_text(
-            "--submit presses Enter once the text is in place — that is how a search box is normally driven. --verify reads the value back afterwards and reports a mismatch on stderr.",
+            "--submit presses Enter once the text is in place — that is how a search box is normally driven. A write the page drops entirely (read-only widget, re-render, wrong element) fails even without --verify; --verify also fails when the editor content does not match the text.",
             "  - ",
             4,
         ));
         lines.push(wrap_text(
-            "For long or multi-line text, `type --method exec` inserts the whole value in one step; `fill` writes the value as one field update.",
+            "Replaces the existing content and works on framework-controlled inputs (React/Vue value trackers) and rich-text composers (Draft.js/ProseMirror/Lexical) — use it for a long post; `type` inserts at the caret and appends.",
             "  - ",
             4,
         ));
@@ -2349,10 +2383,17 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
                 .to_string(),
         );
         lines.push(
-            "    /dirs [clear] lists or drops those grants; /coding, /quiet, /verbose and"
+            "    /dirs [clear] lists or drops those grants; /coding, /quiet, /verbose, /intent,"
                 .to_string(),
         );
-        lines.push("    /noop-limit tune the other knobs live.".to_string());
+        lines.push("    /tools and /noop-limit tune the other knobs live.".to_string());
+        lines.push(
+            "    The session banner prints a browser URL (…/agent.html?session=…) bound to the".to_string(),
+        );
+        lines.push(
+            "    same session, where the same tasks can be submitted, watched, steered and stopped."
+                .to_string(),
+        );
         lines.push(
             "    A bare line while a task runs steers it at the next model round; /followup <text>".to_string(),
         );
@@ -2439,6 +2480,13 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
         lines.push(
             "    /verbose [on|off] adds round markers and fast successful tools.".to_string(),
         );
+        lines.push(
+            "  - In the session, /intent [on|off] shows the purpose the model states for each".to_string(),
+        );
+        lines.push(
+            "    next step (off also stops asking for it, so the line costs no tokens), and".to_string(),
+        );
+        lines.push("    /tools [on|off] shows the tool call/result lines.".to_string());
         lines.push(
             "  - In the session, /stats reports the run's LLM rounds and requests, token usage"
                 .to_string(),
@@ -2558,6 +2606,42 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
             "    (--access read keeps it read-only); coding.permissions lists the folders in effect."
                 .to_string(),
         );
+        lines.push(
+            "  - --workspace <dir> runs this task IN PLACE in an existing directory instead of a"
+                .to_string(),
+        );
+        lines.push(
+            "    per-task workspace: the agent reads and writes there directly, nothing is copied in"
+                .to_string(),
+        );
+        lines.push(
+            "    or merged out, and Browser4 never creates, archives or sweeps the folder. A relative"
+                .to_string(),
+        );
+        lines.push(
+            "    path resolves against your shell directory and a leading ~ is your home directory."
+                .to_string(),
+        );
+        lines.push(
+            "    With --coding the run is still in place (no worktree, no merge), which is the point"
+                .to_string(),
+        );
+        lines.push(
+            "    for a non-git corpus; the backend's own coding checkout is refused there, because an"
+                .to_string(),
+        );
+        lines.push(
+            "    in-place run would bypass the isolated worktree and its verify-gated merge. Cannot"
+                .to_string(),
+        );
+        lines.push(
+            "    be combined with --resume or --shared-workspace. Distinct from the backend-wide"
+                .to_string(),
+        );
+        lines.push(
+            "    -Dbrowser4.agent.workspace=<checkout>, which names the checkout coding tasks mirror."
+                .to_string(),
+        );
         lines.push(String::new());
         lines.push("Examples:".to_string());
         lines.push(
@@ -2581,6 +2665,9 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
                 .to_string(),
         );
         lines.push(
+            "  browser4-cli agent run \"Summarize every file here\" --workspace D:/corpus".to_string(),
+        );
+        lines.push(
             "  browser4-cli agent run \"Collect the top 5 products\" --follow".to_string(),
         );
         lines.push(
@@ -2600,6 +2687,80 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
         lines.push("  browser4-cli agent status agent-task-1".to_string());
     }
 
+    if cmd.name == "agent-supervise" {
+        lines.push("Notes:".to_string());
+        lines.push("  - Accepts the task ID returned by `agent run`.".to_string());
+        lines.push(
+            "  - One read-only view of the run: counters next to the file mutations (is it converging?),"
+                .to_string(),
+        );
+        lines.push(
+            "    the finish gate / coding.verify verdicts, repair rounds, pending approvals, and the"
+                .to_string(),
+        );
+        lines.push(
+            "    cursor window of the step log. `agent status` answers \"is it alive\", `agent result`"
+                .to_string(),
+        );
+        lines.push("    answers \"what did it produce\"; this answers \"will it be judged done\".".to_string());
+        lines.push(
+            "  - Works on a running and a finished task, and keeps working when the run log expired:"
+                .to_string(),
+        );
+        lines.push(
+            "    the failure evidence travels on the status envelope, so it survives a restart."
+                .to_string(),
+        );
+        lines.push(String::new());
+        lines.push("Examples:".to_string());
+        lines.push("  browser4-cli agent supervise agent-task-1".to_string());
+        lines.push("  browser4-cli agent supervise agent-task-1 --json".to_string());
+    }
+
+    if cmd.name == "agent-trace" {
+        lines.push("Notes:".to_string());
+        lines.push("  - Accepts the task ID returned by `agent run`.".to_string());
+        lines.push(
+            "  - The step log (`agent events`) is the live summary; the trace is the audit trail the"
+                .to_string(),
+        );
+        lines.push(
+            "    run wrote: the exact prompt per round, every tool's complete arguments and output,"
+                .to_string(),
+        );
+        lines.push("    provider usage per request, and the page timeline.".to_string());
+        lines.push(
+            "  - Without --file it lists the artifacts (name, size, last write). With --file it pages"
+                .to_string(),
+        );
+        lines.push(
+            "    one artifact by line: --offset continues where a page stopped, --limit sizes it"
+                .to_string(),
+        );
+        lines.push("    (default 200).".to_string());
+        lines.push(
+            "  - Credentials are redacted when the trace is written and again when it is read, so a"
+                .to_string(),
+        );
+        lines.push(
+            "    password typed into a form never appears in the output. A missing trace means tracing"
+                .to_string(),
+        );
+        lines.push(
+            "    was off for that run or the retention policy (browser4.agent.trace.retentionDays)"
+                .to_string(),
+        );
+        lines.push("    already removed it.".to_string());
+        lines.push(String::new());
+        lines.push("Examples:".to_string());
+        lines.push("  browser4-cli agent trace agent-task-1".to_string());
+        lines.push("  browser4-cli agent trace agent-task-1 --file cli-tool-trace.jsonl".to_string());
+        lines.push(
+            "  browser4-cli agent trace agent-task-1 --file cli-tool-trace.jsonl --offset 200"
+                .to_string(),
+        );
+        lines.push("  browser4-cli agent trace agent-task-1 --json".to_string());
+    }
     if cmd.name == "agent-result" {
         lines.push("Notes:".to_string());
         lines.push("  - Accepts the task ID returned by `agent run`.".to_string());
@@ -2630,6 +2791,26 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
     }
 
 
+    if cmd.name == "session-info" {
+        lines.push("Notes:".to_string());
+        lines.push("  - Read-only probe: it reports whether the active session already has a browser.".to_string());
+        lines.push("  - It never creates or launches a browser.".to_string());
+        lines.push(String::new());
+        lines.push("Examples:".to_string());
+        lines.push("  browser4-cli session info".to_string());
+    }
+
+    if cmd.name == "agent-channels" {
+        lines.push("Notes:".to_string());
+        lines.push("  - Read-only aggregate of `browser.channel.selected` steps across tracked tasks.".to_string());
+        lines.push("  - Groups by action and target, with login verdicts and measured durations.".to_string());
+        lines.push("  - Reads the persisted step shards; it needs no bound browser and launches none.".to_string());
+        lines.push(String::new());
+        lines.push("Examples:".to_string());
+        lines.push("  browser4-cli agent channels".to_string());
+    }
+
+
     if cmd.name == "attach" {
         lines.push("Notes:".to_string());
         lines.push(
@@ -2645,7 +2826,11 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
                 .to_string(),
         );
         lines.push(
-            "                        msedge, msedge-beta, msedge-dev, msedge-canary, ego-lite"
+            "                        msedge, msedge-beta, msedge-dev, msedge-canary,"
+                .to_string(),
+        );
+        lines.push(
+            "                        brave, brave-beta, ego-lite"
                 .to_string(),
         );
         lines.push(
@@ -2674,6 +2859,11 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
             "    socket — this is what Chrome's chrome://inspect/#remote-debugging toggle publishes."
                 .to_string(),
         );
+        lines.push(wrap_text(
+            "  - --cdp-format browser|page|auto overrides how a WebSocket --cdp value is classified when its path does not look like Chrome's. A hosted provider hands out a browser-level socket under its own route (wss://provider/browser-run?token=...); by path it is read as a page-level socket and reduced to its host:port, so the attach times out. --cdp-format browser drives that URL verbatim, path and query preserved (the backend receives cdpFormat=browser).",
+            "  ",
+            4,
+        ));
         lines.push(wrap_text(
             "- For chrome://inspect/#remote-debugging mode, attach --extension is the supported path; a channel name reaches it only while the published port is live.",
             "  ",
@@ -2723,6 +2913,16 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
             4,
         ));
         lines.push(wrap_text(
+            "  - A browser on another machine: pass it by IP (`--cdp http://<ip>:9222`), and the session is driven over the browser-level WebSocket `/json/version` advertises — the transport that carries that host. A HOSTNAME is refused by DevTools itself (its DNS-rebinding protection answers a name Host header with HTTP 500, reported as such), and a remote endpoint that advertises no `webSocketDebuggerUrl` is refused with ENDPOINT_NOT_CDP instead of being driven through the server's own loopback.",
+            "  ",
+            4,
+        ));
+        lines.push(wrap_text(
+            "  - Zero-page endpoint: `--create-tab` opens exactly one blank tab in a reachable `--cdp` endpoint that advertises no page target, then attaches (the response reports `createdTab: true`). It is opt-in because it changes a browser Browser4 does not own; without it the attach is refused with ENDPOINT_NO_PAGE_TARGETS. `--extension` already opens its own session tab, so the flag is rejected there.",
+            "  ",
+            4,
+        ));
+        lines.push(wrap_text(
             "  - After binding, the browser's product is re-read and compared with the probe: if the debugging port changed hands (another instance grabbed it) the attach fails naming both products and every observed page target, instead of silently driving a different browser.",
             "  ",
             4,
@@ -2738,7 +2938,7 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
             4,
         ));
         lines.push(wrap_text(
-            "  - One unnamed session at a time: if the unnamed slot already drives a browser, attach refuses (for --cdp, --endpoint and --extension alike) and asks for `-s <name>`. Use `-s <name>` to attach a second browser under its own session name; closing one name never tears down another.",
+            "  - One unnamed session at a time: if the unnamed slot already drives a browser, attach refuses (for --cdp, --endpoint and --extension alike) and asks for `-s <name>`. For --cdp it also refuses when that endpoint is already attached under a named session, and names the session(s) with the exact `-s <name> attach --cdp <endpoint>` command — re-attaching that name also recovers a tab lost to ENDPOINT_NO_PAGE_TARGETS. Use `-s <name>` to attach a second browser under its own session name; closing one name never tears down another.",
             "  ",
             4,
         ));
@@ -2759,7 +2959,11 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
         lines.push(String::new());
         lines.push("  # Failure example — a reachable endpoint with no page target".to_string());
         lines.push("  #   Error: [ENDPOINT_NO_PAGE_TARGETS] attach_browser failed: ... has no page target".to_string());
-        lines.push("  #   Fix: open a tab in that browser (or use --cdp <url> naming the right instance)".to_string());
+        lines.push("  #   Fix: open a tab in that browser, or let Browser4 open one:".to_string());
+        lines.push("  browser4-cli attach --cdp http://localhost:9222 --create-tab".to_string());
+        lines.push(String::new());
+        lines.push("  # A hosted provider's browser-level socket (no /devtools/browser path)".to_string());
+        lines.push("  browser4-cli attach --cdp 'wss://provider/browser-run?token=...' --cdp-format browser".to_string());
     }
 
     if cmd.name == "open" {
@@ -2787,7 +2991,7 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
             4,
         ));
         lines.push(wrap_text(
-            "`--channel chrome|ego-lite` picks which browser the backend launches and manages: Chrome (the default) or an installed ego lite. Like the display mode, the channel is fixed when the session is created — reconnecting ignores it; use `close` or `--fresh` to switch. When ego lite is not in its standard install location, point the backend at the binary with the `ego.path` system property.",
+            "`--channel chrome|brave|ego-lite|cloakbrowser` picks which browser the backend launches and manages: Chrome (the default), an installed Brave Browser, ego lite, or CloakBrowser (a stealth Chromium you install yourself — its binary is proprietary and is never downloaded by Browser4). Like the display mode, the channel is fixed when the session is created — reconnecting ignores it; use `close` or `--fresh` to switch. When Brave, ego lite, or CloakBrowser are not in their standard locations, point the backend at the binary with the `brave.path`, `ego.path`, or `cloakbrowser.path` system property respectively (CloakBrowser is also discovered under `~/.cloakbrowser/chromium-*`).",
             "  - ",
             4,
         ));
@@ -2839,6 +3043,8 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
         lines.push("  browser4-cli open --headless https://browser4.io            # explicit headless".to_string());
         lines.push("  browser4-cli open --display-mode GUI https://browser4.io    # same axis, backend spelling".to_string());
         lines.push("  browser4-cli open --channel ego-lite https://browser4.io    # launch ego lite instead of Chrome".to_string());
+        lines.push("  browser4-cli open --channel brave https://browser4.io      # launch Brave Browser instead of Chrome".to_string());
+        lines.push("  browser4-cli open --channel cloakbrowser https://browser4.io   # launch a user-installed CloakBrowser".to_string());
         lines.push("  browser4-cli open --max-open-tabs 4 https://browser4.io    # cap the tab count".to_string());
         lines.push("  browser4-cli open --expect-url \"https://x.com/home\" https://x.com/home   # warn on a redirect".to_string());
         lines.push("  browser4-cli open --fresh --headless https://browser4.io    # new session, not a reconnect".to_string());
@@ -2952,9 +3158,60 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
         lines.push("  browser4-cli uninstall --dry-run".to_string());
     }
 
-    if cmd.name == "list" {
+    if cmd.name == "discover" {
         lines.push("Notes:".to_string());
+        lines.push(wrap_text(
+            "The output has four sections. The first two (CDP browsers, browser-family inventory) are pure client-side probes — no backend is required and they return in under two seconds. The third section (managed sessions) hits the backend; it is bounded to 3 seconds by default (override with BROWSER4_CLI_DISCOVER_SESSIONS_TIMEOUT_SECS, 1-30) and prints a one-line skip message when the backend is down or too slow, and the command never starts or restarts a backend for it. The fourth section (two-dimension recommendation) picks paths by effective tier (resource creation × authorization) rather than by which browser is listed first, so it can tell you when attach --extension would be hijacking the user's daily browser for zero benefit.",
+            "  - ",
+            4,
+        ));
+        lines.push(wrap_text(
+            "Use the three sections as a decision table. Each CDP browser reports PROFILE, an AUTH tier and the SESSION(s) already bound to its port: PROFILE says whether the endpoint runs the user's default profile (default profile) or a dedicated automation profile (dedicated (custom)); AUTH is '🟢 ok' for a dedicated automation resource, '🟡 risky' or '🟡 unknown' when it is the user's browser or unmeasured; SESSION names the CLI session(s) already bound to that port, to re-attach rather than create a second session for the same browser. For a task that needs no login, an AUTH='🟢 ok' row is the one to reuse; a '🟡' row takes over the user's daily browser for a page that did not need it. For a task that needs logins, the recommendation prints every place the login might already live (dedicated CDP browser, warm managed session, state file, the user's daily browser) and only suggests attach --extension when no other source exists.",
+            "  - ",
+            4,
+        ));
+        lines.push(wrap_text(
+            "--no-recommend skips section 4 entirely when the caller already has a policy in place — e.g. when you wrap discover inside a larger agent framework that enforces its own rules about which resources to touch.",
+            "  - ",
+            4,
+        ));
+        lines.push(String::new());
+        lines.push("Examples:".to_string());
+        lines.push("  browser4-cli discover".to_string());
+        lines.push("  browser4-cli discover --no-recommend".to_string());
         lines.push(
+            "  browser4-cli discover  # then pick the 🟢 or lowest 🟡 path from the recommendation"
+                .to_string(),
+        );
+    }
+
+    if cmd.name == "auth-check" {
+        lines.push("Notes:".to_string());
+        lines.push(wrap_text(
+            "Read-only login-state probe for the session's ALREADY-BOUND browser. L0 reads the open page (a visible password form / login-wall URL is absent; a logout affordance is verified); L1 reads cookie metadata for the target host; L2 (opt-in, --probe-url) sends one same-origin read-only GET. It never navigates, reloads, clicks, submits a form, or prints a cookie value.",
+            "  - ",
+            4,
+        ));
+        lines.push(wrap_text(
+            "Verdict: verified | absent | unknown, with confidence high/medium/low and the levels actually run. L0/L1 cap at medium; unknown is not 'logged out'. L2 is only enabled by --probe-url (or --level l2 with one) and can reach high.",
+            "  - ",
+            4,
+        ));
+        lines.push(wrap_text(
+            "A session with no bound browser answers unknown / no-browser-bound without launching one; select a channel (or probe an existing session with -s) first.",
+            "  - ",
+            4,
+        ));
+        lines.push(String::new());
+        lines.push("Examples:".to_string());
+        lines.push("  browser4-cli auth check --url https://example.com/account".to_string());
+        lines.push("  browser4-cli auth check --url https://example.com/account --level l0".to_string());
+        lines.push("  browser4-cli auth check --url https://example.com/account --probe-url /api/me".to_string());
+        lines.push("  browser4-cli -s work auth check --url https://example.com/account --refresh".to_string());
+    }
+
+    if cmd.name == "list" {
+        lines.push("Notes:".to_string());        lines.push(
             "  - Status shows whether the backend currently reports the saved session as Active, Stale, or Unknown."
                 .to_string(),
         );
@@ -3001,6 +3258,11 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
             "  - If the backend had been stopped, `goto` starts or reconnects through the current slot before navigating."
                 .to_string(),
         );
+        lines.push(wrap_text(
+            "Navigation returns once the page stops changing (two matching DOM samples), capped by `browser.navigation.settle.ms` (default 1000; env `BROWSER4_NAVIGATION_SETTLE_MS`; 0 disables). A lazy-loading SPA may still render after it — follow with `wait \"<css>\"`.",
+            "  - ",
+            4,
+        ));
         lines.push(String::new());
         lines.push("Examples:".to_string());
         lines.push("  browser4-cli goto https://browser4.io".to_string());
@@ -4209,10 +4471,9 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
         lines.push("  # Browser4 CLI subcommand: everything after -- is one CLI invocation".to_string());
         lines.push("  browser4-cli loop -- eval \"document.title\" -i 300".to_string());
         lines.push("  browser4-cli loop --count 5 --interval 10 -- status".to_string());
-        lines.push("  # Multi-token subcommand, e.g. batch a sequence of browser operations".to_string());
+        lines.push("  # Multi-token subcommand: everything after -- is one CLI invocation".to_string());
         lines.push(
-            "  browser4-cli loop --count 3 --interval 30 -- batch \"goto https://example.com\" snapshot status"
-                .to_string(),
+            "  browser4-cli loop --count 3 --interval 30 -- snapshot -v 0".to_string(),
         );
         lines.push("  # Start a loop in paused state, then resume and stop it".to_string());
         lines.push("  browser4-cli loop --pause --shell \"echo hi\" -i 60".to_string());
@@ -5637,6 +5898,15 @@ const CLI_EXAMPLES: &[(&str, &[&str])] = &[
             "browser4-cli star --check",
         ],
     ),
+    (
+        "relocate-data",
+        &[
+            "browser4-cli relocate data --target D:/Browser4-Data --dry-run",
+            "browser4-cli relocate data --target D:/Browser4-Data --env-user",
+            "browser4-cli relocate data --target D:/Browser4-Data --source C:/Users/me/.browser4",
+            "browser4-cli relocate data --target E:/BigDisk --env-user --yes",
+        ],
+    ),
 ];
 
 /// The bundled examples for a command, or `None` when it has no static list.
@@ -5686,6 +5956,7 @@ const COMMAND_REFERENCES: &[(&str, &[&str])] = &[
     ("crawl", &["crawl.md", "load-options-guide.md"]),
     ("swarm", &["swarm.md"]),
     ("attach", &["attach.md", "browser-modes.md", "browser-state-import.md"]),
+    ("auth-check", &["auth-check.md"]),
     ("open", &["browser-modes.md", "browser-state-import.md"]),
     ("set", &["emulation.md"]),
     ("loop", &["loop.md"]),
@@ -5708,7 +5979,6 @@ const COMMAND_REFERENCES: &[(&str, &[&str])] = &[
     ("experience", &["agent.md"]),
     ("eval", &["eval.md", "power-dom.md", "shell-quoting.md"]),
     ("type", &["shell-quoting.md", "quick-patterns.md"]),
-    ("batch", &["shell-quoting.md"]),
     ("goto", &["quick-patterns.md"]),
     ("fill", &["quick-patterns.md"]),
     ("click", &["quick-patterns.md", "css-selector-bridge.md"]),
@@ -6248,7 +6518,8 @@ mod tests {
         assert!(help.contains("ArrowLeft"));
         assert!(help.contains("Evaluate JavaScript expression on page or element"));
         assert!(help.contains("[Core]"));
-        assert!(help.contains("batch"));
+        // `batch` is deprecated: it still runs, but no listing may advertise it.
+        assert!(!help.contains("batch"), "deprecated command must stay out of help");
         assert!(help.contains("console"));
         assert!(help.contains("extract"));
         assert!(help.contains("summarize"));
@@ -6270,6 +6541,68 @@ mod tests {
         assert!(help.contains("Environment variables"));
         assert!(help.contains("BROWSER4_CLI_STATE_DIR"));
         assert!(help.contains("BROWSER4_RUNTIME_DIR"));
+    }
+
+    /// A deprecated command keeps working but is no longer advertised anywhere; its own
+    /// `--help <command>` page is the only surface that still describes it, and that page
+    /// must say what to use instead.
+    #[test]
+    fn test_deprecated_command_is_hidden_from_discovery_but_still_documented() {
+        let help = generate_help();
+        let quick_reference = generate_quick_reference();
+        let core = commands_in_category("core");
+
+        for (surface, text) in [
+            ("generate_help", &help),
+            ("generate_quick_reference", &quick_reference),
+        ] {
+            assert!(
+                !text.contains("batch"),
+                "{surface} must not advertise the deprecated `batch` command"
+            );
+        }
+        assert!(
+            !core.iter().any(|c| c.name == "batch"),
+            "the category listing must not contain `batch`"
+        );
+
+        // `--help-json` is a machine-readable surface too: the command name must not appear in
+        // the categories (the per-command `batch_supported` capability flag is unrelated).
+        let catalog: serde_json::Value = serde_json::from_str(&generate_help_json(None)).unwrap();
+        let listed_names: Vec<String> = catalog["categories"]
+            .as_array()
+            .expect("categories array")
+            .iter()
+            .flat_map(|category| category["commands"].as_array().cloned().unwrap_or_default())
+            .filter_map(|command| command["name"].as_str().map(str::to_string))
+            .chain(
+                catalog["hidden_commands"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|command| command["name"].as_str().map(str::to_string)),
+            )
+            .collect();
+        assert!(
+            !listed_names.iter().any(|name| name == "batch"),
+            "--help-json must not list the deprecated `batch` command: {listed_names:?}"
+        );
+
+        // Still reachable by name (alias resolution and the per-command page keep working),
+        // because "deprecated" means "keep running", not "removed".
+        assert_eq!(resolve_command_name("batch"), Some("batch"));
+        let spec = all_commands().into_iter().find(|c| c.name == "batch").unwrap();
+        let page = generate_command_help(&spec);
+        assert!(page.contains("DEPRECATED"), "{page}");
+        assert!(page.contains("write a script"), "{page}");
+
+        // And the notice names the replacement, so a caller can act on the warning alone.
+        let notice = deprecation_notice("batch").unwrap();
+        assert!(notice.contains("deprecated"), "{notice}");
+        assert!(notice.contains("script"), "{notice}");
+        assert!(!crate::commands::is_deprecated("goto"));
+        assert!(deprecation_notice("goto").is_none());
     }
 
     /// Column (0-based, in display columns) where a listing row's description
@@ -6319,10 +6652,12 @@ mod tests {
             .expect("starred snapshot row");
         assert_eq!(description_column(snapshot_row), Some(32));
 
+        // A plain (unstarred) short row must land on the same gutter. `loop` stands in for
+        // the old `batch` row, which is no longer listed (deprecated).
         let plain_row = help
             .lines()
-            .find(|l| l.starts_with("  batch "))
-            .expect("plain batch row");
+            .find(|l| l.starts_with("  loop "))
+            .expect("plain loop row");
         assert_eq!(description_column(plain_row), Some(32));
     }
 
@@ -7731,6 +8066,10 @@ mod tests {
         let help = generate_command_help(batch);
         assert!(help.contains("browser4-cli batch [command...]"));
         assert!(help.contains("Execute multiple commands in one invocation"));
+        // The page is reachable only by name now, so it has to say the command is going away
+        // and what to write instead.
+        assert!(help.contains("DEPRECATED"), "{}", help);
+        assert!(help.contains("write a script"), "{}", help);
         assert!(help.contains("--bail"));
         assert!(help.contains("--json"));
         assert!(help.contains("Quote each subcommand"));
@@ -7802,6 +8141,11 @@ mod tests {
         assert!(help.contains("autonomous agent task"));
         assert!(help.contains("browser4-cli agent run"));
         assert!(help.contains("/stats reports the run's LLM rounds"), "{help}");
+        // `--workspace` must be discoverable from the help alone: it changes where the
+        // task writes, and an undocumented `--coding` in-place run would be a surprise.
+        assert!(help.contains("--workspace <dir>"), "{help}");
+        assert!(help.contains("--shared-workspace"), "{help}");
+        assert!(help.contains("workspace.isolation=off"), "{help}");
         assert!(!help.contains("browser4-cli agent-run"));
     }
 
@@ -7957,6 +8301,7 @@ mod tests {
             "re-read and compared",
             "ownedBySessionId",
             "One unnamed session at a time",
+            "already attached under a named session",
         ] {
             assert!(attach.contains(needle), "attach help lacks '{needle}':\n{attach}");
         }
@@ -8516,7 +8861,8 @@ mod tests {
         assert!(qr.contains("close"));
         assert!(qr.contains("attach"));
         // Automation
-        assert!(qr.contains("batch"));
+        // `batch` is deprecated: the quick reference must not advertise it.
+        assert!(!qr.contains("batch"), "deprecated command must stay out of the quick reference");
         assert!(qr.contains("agent run"));
         assert!(qr.contains("swarm create|submit"));
         // Global flags

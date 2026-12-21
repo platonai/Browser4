@@ -21,6 +21,12 @@
     风险提示：CloakBrowser 二进制为 CloakHQ 专有许可（禁止再分发），本脚本只下载
     到本机用户目录（默认 ~/.cloakbrowser/），不打包进任何发行物。
 
+    产品级用法（无需重启服务器、无需 -Dchrome.path）：下载后直接
+        browser4-cli open --channel cloakbrowser <url>
+    resolver 会从 cloakbrowser.path / CLOAKBROWSER_BINARY_PATH / 最新的
+    ~/.cloakbrowser/chromium-* 解析二进制。本脚本的 -Dchrome.path 路径仅用于
+    隔离的 POC 验证。
+
     未来 skill 层支持时，可直接复用本脚本的下载/校验/定位逻辑（-DownloadOnly 模式）。
 
 .EXAMPLE

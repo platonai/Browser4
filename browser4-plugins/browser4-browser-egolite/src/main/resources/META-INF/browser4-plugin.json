@@ -1,0 +1,7 @@
+{
+  "name": "browser4-browser-egolite",
+  "version": "1.0.0",
+  "sdkVersion": "${parent.version}",
+  "description": "EgoLite fingerprint-browser resolver. ServiceLoader-registered; enables the ego-lite channel.",
+  "dependsOn": ["browser4-protocol"]
+}

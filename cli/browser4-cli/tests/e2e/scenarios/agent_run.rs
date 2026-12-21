@@ -179,6 +179,189 @@ pub(super) fn test_agent_run_follow_ndjson_stays_json_in_fallback(ctx: &mut E2EC
     );
 }
 
+/// The scripted step log of a supervised run: a verification verdict, a finish-gate
+/// rejection with its evidence, a round carrying the progress gauges, and a tool pair
+/// that shares one call id (issue #652).
+fn scripted_decision_events() -> Vec<serde_json::Value> {
+    vec![
+        serde_json::json!({"seq": 1, "type": "task.created", "epochMillis": 1}),
+        serde_json::json!({"seq": 2, "type": "task.started", "epochMillis": 2, "text": "fix the test"}),
+        serde_json::json!({
+            "seq": 3,
+            "type": "tool.call",
+            "epochMillis": 3,
+            "tool": "coding.write",
+            "arguments": "{\"path\":\"ev.js\"}",
+            "turn": 1,
+            "callId": "call_a1"
+        }),
+        serde_json::json!({
+            "seq": 4,
+            "type": "tool.result",
+            "epochMillis": 4,
+            "tool": "coding.write",
+            "ok": true,
+            "durationMs": 40,
+            "text": "written",
+            "turn": 1,
+            "callId": "call_a1"
+        }),
+        serde_json::json!({
+            "seq": 5,
+            "type": "round.start",
+            "epochMillis": 5,
+            "turn": 2,
+            "mutations": 3,
+            "readOnlyRounds": 0,
+            "schemaVersion": 1
+        }),
+        serde_json::json!({
+            "seq": 6,
+            "type": "verify.verdict",
+            "epochMillis": 6,
+            "schemaVersion": 1,
+            "detail": {
+                "passed": false,
+                "module": "browser4-browser",
+                "checks": [{"name": "compile", "ran": true, "ok": false, "exitCode": 1}]
+            }
+        }),
+        serde_json::json!({
+            "seq": 7,
+            "type": "gate.evaluated",
+            "epochMillis": 7,
+            "schemaVersion": 1,
+            "detail": {
+                "passed": false,
+                "strict": true,
+                "violations": ["filesChanged lists 1 file(s) neither git nor this run's file trace shows: ghost.js"],
+                "unlistedFiles": ["ghost.js"]
+            }
+        }),
+        serde_json::json!({"seq": 8, "type": "task.done", "epochMillis": 8, "text": "done"}),
+    ]
+}
+
+/// `--ndjson` forwards the supervision surface unchanged: the decision payload, the
+/// tool pairing id and the progress gauges (issue #652). A machine follower that only
+/// saw tool names and counters could not judge a run; this is the contract it reads.
+pub(super) fn test_agent_run_follow_ndjson_carries_decision_events(ctx: &mut E2ECtx) {
+    reset_cli_artifacts(ctx);
+    let started_at = Instant::now();
+    let mock_server = MockBrowser4Server::start();
+    ctx.record_step("mock Browser4 server start", started_at.elapsed());
+    ctx.browser4_base_url = mock_server.base_url();
+
+    let task = "Fix the failing test";
+    mock_server.set_command_events("agent-task-1", scripted_decision_events());
+    mock_server.set_command_result_response("agent-task-1", r#"{"summary":"test fixed"}"#);
+
+    let run_result = run_command(ctx, &["agent", "run", task, "--follow", "--ndjson"]);
+
+    let mut verdict = None;
+    let mut gate = None;
+    let mut round = None;
+    let mut call = None;
+    let mut result = None;
+    for line in run_result.stdout.lines().filter(|line| !line.trim().is_empty()) {
+        let value: serde_json::Value = serde_json::from_str(line).unwrap_or_else(|error| {
+            panic!("NDJSON mode emitted a non-JSON line ({error}): {line}")
+        });
+        match value.get("type").and_then(|v| v.as_str()) {
+            Some("verify.verdict") => verdict = Some(value),
+            Some("gate.evaluated") => gate = Some(value),
+            Some("round.start") => round = Some(value),
+            Some("tool.call") => call = Some(value),
+            Some("tool.result") => result = Some(value),
+            _ => {}
+        }
+    }
+
+    let verdict = verdict.expect("the verification verdict must reach --ndjson");
+    assert_eq!(verdict["schemaVersion"], 1, "the event model version rides along");
+    assert_eq!(verdict["detail"]["passed"], false);
+    assert_eq!(
+        verdict["detail"]["checks"][0]["name"], "compile",
+        "the failing check must be readable: {verdict}"
+    );
+
+    let gate = gate.expect("the finish-gate verdict must reach --ndjson");
+    assert_eq!(gate["detail"]["passed"], false);
+    assert_eq!(
+        gate["detail"]["unlistedFiles"][0], "ghost.js",
+        "the files the report omitted must be readable: {gate}"
+    );
+
+    let round = round.expect("the round step must reach --ndjson");
+    assert_eq!(round["mutations"], 3, "the progress gauge must be exported");
+    assert_eq!(round["readOnlyRounds"], 0);
+
+    let call = call.expect("the tool call must reach --ndjson");
+    let result = result.expect("the tool result must reach --ndjson");
+    assert_eq!(call["callId"], "call_a1", "the call id is the pairing key");
+    assert_eq!(
+        result["callId"], "call_a1",
+        "call and result share the id instead of a name heuristic"
+    );
+}
+
+/// A follower that fell behind the backend's retained step window is told so, on the
+/// human view and in `--ndjson` — it never silently loses a stretch of the run.
+pub(super) fn test_agent_run_follow_reports_a_resynced_cursor(ctx: &mut E2ECtx) {
+    reset_cli_artifacts(ctx);
+    let started_at = Instant::now();
+    let mock_server = MockBrowser4Server::start();
+    ctx.record_step("mock Browser4 server start", started_at.elapsed());
+    ctx.browser4_base_url = mock_server.base_url();
+
+    let task = "Report the release notes";
+    // Two runs against one mock server ⇒ two task ids: script BOTH, or the second run
+    // sees no scripted steps at all (the mock numbers tasks per server).
+    for task_id in ["agent-task-1", "agent-task-2"] {
+        mock_server.set_command_events(task_id, scripted_follow_events(task));
+        // The ring already evicted 400 steps and the cursor started before the window —
+        // the backend answer a sleeping supervisor gets (issue #652, P0-D).
+        mock_server.set_command_events_window(task_id, 401, 400, true);
+        mock_server.set_command_result_response(task_id, r#"{"summary":"Release notes extracted"}"#);
+    }
+
+    let human = run_command(ctx, &["agent", "run", task, "--follow"]);
+    assert!(
+        human
+            .stdout
+            .contains("fell behind the retained step window"),
+        "the human view must report the gap:\n{}",
+        human.stdout
+    );
+    assert!(
+        human.stdout.contains("400 step(s) dropped"),
+        "the notice must name how many steps were lost:\n{}",
+        human.stdout
+    );
+
+    // The same fact in `--ndjson`, as a step-shaped record: a prose warning would make
+    // the stream unparseable, and silence would misreport a gap as "nothing happened".
+    reset_cli_artifacts(ctx);
+    let json_run = run_command(ctx, &["agent", "run", task, "--follow", "--ndjson"]);
+    let mut marker = None;
+    for line in json_run.stdout.lines().filter(|line| !line.trim().is_empty()) {
+        let value: serde_json::Value = serde_json::from_str(line)
+            .unwrap_or_else(|error| panic!("NDJSON emitted a non-JSON line ({error}): {line}"));
+        if value.get("type").and_then(|v| v.as_str()) == Some("events.resynced") {
+            marker = Some(value);
+        }
+    }
+    let marker = marker.unwrap_or_else(|| {
+        panic!(
+            "the resync gap must be visible in --ndjson:\n{}",
+            json_run.stdout
+        )
+    });
+    assert_eq!(marker["dropped"], 400);
+    assert_eq!(marker["firstRetainedSeq"], 401);
+    assert_eq!(marker["taskId"], "agent-task-2");
+}
+
 /// `agent run --follow` falls back to status polling when the backend predates
 /// the events endpoint (404), instead of failing the command.
 pub(super) fn test_agent_run_follow_falls_back_without_events_endpoint(ctx: &mut E2ECtx) {
@@ -428,6 +611,151 @@ pub(super) fn test_agent_run_interactive_reports_run_statistics(ctx: &mut E2ECtx
         stats_calls.len() >= 2 && stats_calls.iter().all(|id| id == "agent-task-1"),
         "both the completion line and /stats must query the stats endpoint for \
          agent-task-1, got {stats_calls:?}"
+    );
+}
+
+/// `/goal` answers "what is this run for, and what does it still owe?" from the goal the
+/// backend serves — the instruction, the plan the run committed to and its open steps —
+/// and `/goal <text>` is the operator's only way to move that target
+/// (`docs-dev/copilot/agent-goal-mode.md`).
+pub(super) fn test_agent_run_interactive_reports_the_goal(ctx: &mut E2ECtx) {
+    reset_cli_artifacts(ctx);
+    let started_at = Instant::now();
+    let mock_server = MockBrowser4Server::start();
+    ctx.record_step("mock Browser4 server start", started_at.elapsed());
+    ctx.browser4_base_url = mock_server.base_url();
+    mock_server.set_command_result_response("agent-task-1", "goal result");
+    // A goal that was replaced once, with a plan two steps in: one dropped with a reason
+    // (closed) and one still pending (the run owes an outcome).
+    mock_server.set_command_goal(
+        "agent-task-1",
+        serde_json::json!({
+            "text": "only the three cheapest offers",
+            "source": "operator",
+            "revision": 2,
+            "changedReason": "operator: /goal",
+            "steps": [
+                {"text": "open the offers page", "status": "done"},
+                {"text": "read the prices", "status": "done"},
+                {"text": "export csv", "status": "dropped", "reason": "no csv writer"},
+                {"text": "answer with the list", "status": "pending"}
+            ],
+            "doneWhen": ["the three prices are in the answer"],
+            "pending": 1,
+            "done": 2,
+            "dropped": 1,
+            "round": 7
+        }),
+    );
+
+    let run_result = run_command_with_stdin(
+        ctx,
+        &["agent", "run", "-i"],
+        "Summarize the page\n/goal\n/goal only the four cheapest offers\n/quit\n",
+    );
+
+    let stdout = &run_result.stdout;
+    assert!(
+        stdout.contains("task agent-task-1 · goal r2 · replaced by the operator · round 7"),
+        "/goal must head the report with the task, the goal revision, who moved it and the round:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("  only the three cheapest offers"),
+        "/goal must print the goal itself — the target a step log cannot show:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("  reason: operator: /goal"),
+        "a replaced goal must say why it moved:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("  plan 2/4 done, 1 dropped, 1 pending"),
+        "/goal must report the plan's progress:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("    ✔ 1. open the offers page"),
+        "a done step must be marked done:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("    ✖ 3. export csv — no csv writer"),
+        "a dropped step must carry the reason that closes it:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("    ▢ 4. answer with the list"),
+        "a pending step is what the run still owes:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("  done when:"),
+        "/goal must print the acceptance items the run declared:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("  ⚠ 1 step(s) pending"),
+        "a plan with open steps must be called out:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("/goal <text> replaces it"),
+        "/goal must say how the operator moves the target:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("task agent-task-1 · goal changed · now r3"),
+        "/goal <text> must report the accepted change and the new revision:\n{stdout}"
+    );
+
+    assert_eq!(
+        mock_server.command_goal_calls(),
+        vec!["agent-task-1".to_string()],
+        "reading the goal must query GET /api/commands/{{id}}/goal for the task"
+    );
+    assert_eq!(
+        mock_server.command_goal_changes(),
+        vec![(
+            "agent-task-1".to_string(),
+            "only the four cheapest offers".to_string()
+        )],
+        "the replacement text must reach POST /api/commands/{{id}}/goal"
+    );
+}
+
+/// A goal change for a task that is no longer running is answered inline, not as an
+/// HTTP error: the operator sees "not accepted" and the reason, and the run's goal is
+/// left alone.
+pub(super) fn test_agent_run_interactive_reports_a_refused_goal_change(ctx: &mut E2ECtx) {
+    reset_cli_artifacts(ctx);
+    let started_at = Instant::now();
+    let mock_server = MockBrowser4Server::start();
+    ctx.record_step("mock Browser4 server start", started_at.elapsed());
+    ctx.browser4_base_url = mock_server.base_url();
+    mock_server.set_command_result_response("agent-task-1", "goal result");
+    mock_server.set_command_goal(
+        "agent-task-1",
+        serde_json::json!({
+            "text": "extract the price",
+            "revision": 1,
+            "pending": 0,
+            "done": 0,
+            "dropped": 0,
+            "steps": []
+        }),
+    );
+    mock_server.refuse_command_goal_changes();
+
+    let run_result = run_command_with_stdin(
+        ctx,
+        &["agent", "run", "-i"],
+        "Summarize the page\n/goal only the title\n/quit\n",
+    );
+
+    let stdout = &run_result.stdout;
+    assert!(
+        stdout.contains("task agent-task-1 · goal change NOT accepted"),
+        "a refused change must say so instead of pretending it landed:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("task is not running or has no goal channel"),
+        "a refused change must carry the backend's reason:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("now r1"),
+        "the answer reports the revision the goal still has:\n{stdout}"
     );
 }
 
@@ -1578,6 +1906,140 @@ pub(super) fn test_agent_run_omits_add_dir_when_absent(ctx: &mut E2ECtx) {
     );
 }
 
+/// `--workspace <dir>` names the task's directory and must reach `command_run` as an
+/// **absolute** path: the backend runs in the runtime bundle, so a path relative to the
+/// user's shell directory would name a different place there. The CLI also says out loud
+/// that the task works in place, because nothing is isolated or merged in that mode.
+pub(super) fn test_agent_run_forwards_workspace(ctx: &mut E2ECtx) {
+    reset_cli_artifacts(ctx);
+    let started_at = Instant::now();
+    let mock_server = MockBrowser4Server::start();
+    ctx.record_step("mock Browser4 server start", started_at.elapsed());
+    ctx.browser4_base_url = mock_server.base_url();
+
+    let task = "Summarize every file in the corpus";
+    mock_server.set_command_status_response(
+        "agent-task-1",
+        completed_status("agent-task-1", task, "done"),
+    );
+
+    let corpus = ctx.workspace_dir.join("in-place-corpus");
+    std::fs::create_dir_all(&corpus).expect("create the workspace folder");
+    let corpus_arg = corpus.to_string_lossy().to_string();
+
+    let run_result = run_command(
+        ctx,
+        &["agent", "run", task, "--coding", "--workspace", corpus_arg.as_str()],
+    );
+    assert!(
+        run_result.stdout.contains("Task submitted: agent-task-1"),
+        "expected task submission in:\n{}",
+        run_result.stdout
+    );
+    assert!(
+        run_result.stdout.contains(&format!("Workspace: {corpus_arg} (in place;")),
+        "a coding task in an explicit workspace must say the change is not merged:\n{}",
+        run_result.stdout
+    );
+
+    let snapshot = mock_server.snapshot();
+    let command_call = snapshot
+        .tool_calls
+        .iter()
+        .find(|call| call.tool == "command_run")
+        .expect("expected command_run MCP tool call");
+    assert_eq!(
+        command_call.arguments["workspace"],
+        serde_json::json!(corpus_arg),
+        "command_run payload should forward --workspace as an absolute path: {:?}",
+        command_call.arguments
+    );
+}
+
+/// Without `--workspace` the payload carries no `workspace` key at all, so the task keeps
+/// its per-task workspace (an empty string would be a directory nobody named).
+pub(super) fn test_agent_run_omits_workspace_when_absent(ctx: &mut E2ECtx) {
+    reset_cli_artifacts(ctx);
+    let started_at = Instant::now();
+    let mock_server = MockBrowser4Server::start();
+    ctx.record_step("mock Browser4 server start", started_at.elapsed());
+    ctx.browser4_base_url = mock_server.base_url();
+
+    let task = "Read the changelog";
+    mock_server.set_command_status_response(
+        "agent-task-1",
+        completed_status("agent-task-1", task, "done"),
+    );
+
+    let run_result = run_command(ctx, &["agent", "run", task, "--coding"]);
+    assert!(
+        run_result.stdout.contains("Task submitted: agent-task-1"),
+        "expected task submission in:\n{}",
+        run_result.stdout
+    );
+    assert!(
+        !run_result.stdout.contains("Workspace: "),
+        "an omitted --workspace must not be announced:\n{}",
+        run_result.stdout
+    );
+
+    let snapshot = mock_server.snapshot();
+    let command_call = snapshot
+        .tool_calls
+        .iter()
+        .find(|call| call.tool == "command_run")
+        .expect("expected command_run MCP tool call");
+    assert!(
+        command_call.arguments.get("workspace").is_none(),
+        "an omitted --workspace must not appear in the payload: {:?}",
+        command_call.arguments
+    );
+}
+
+/// `--workspace` and `--resume` both name the workspace, so the CLI refuses the pair
+/// **before** submitting: accepting it and then running somewhere the caller did not name
+/// (or dropping the checkpoint) are both worse than an actionable error.
+pub(super) fn test_agent_run_rejects_workspace_with_resume(ctx: &mut E2ECtx) {
+    reset_cli_artifacts(ctx);
+    let started_at = Instant::now();
+    let mock_server = MockBrowser4Server::start();
+    ctx.record_step("mock Browser4 server start", started_at.elapsed());
+    ctx.browser4_base_url = mock_server.base_url();
+
+    let corpus = ctx.workspace_dir.join("conflicting-corpus");
+    std::fs::create_dir_all(&corpus).expect("create the workspace folder");
+    let corpus_arg = corpus.to_string_lossy().to_string();
+
+    let failure = run_command_expecting_failure(
+        ctx,
+        &[
+            "agent",
+            "run",
+            "--workspace",
+            corpus_arg.as_str(),
+            "--resume",
+            "agent-task-1",
+        ],
+        "--workspace cannot be combined with --resume",
+    );
+    let combined = format!("{}\n{}", failure.stdout, failure.stderr);
+    assert!(
+        combined.contains("--workspace cannot be combined with --resume"),
+        "expected the conflicting flags to be named in:\n{combined}"
+    );
+    assert!(
+        !combined.contains("Task submitted:"),
+        "a refused submission must not create a task:\n{combined}"
+    );
+
+    let snapshot = mock_server.snapshot();
+    assert!(
+        snapshot.tool_calls.iter().all(|call| call.tool != "command_run"),
+        "the refused payload must never reach the backend: {:?}",
+        snapshot.tool_calls
+    );
+}
+
 /// In an interactive session the preset applies to the tasks typed later, not
 /// just to the invocation — the same grant, one payload each.
 pub(super) fn test_agent_run_interactive_forwards_access_preset(ctx: &mut E2ECtx) {
@@ -1732,4 +2194,292 @@ pub(super) fn test_agent_run_interactive_marks_unattended(ctx: &mut E2ECtx) {
         "piped stdin is not a TTY, so the session must mark tasks unattended: {:?}",
         command_call.arguments
     );
+}
+
+/// `agent trace <id>` reads the audit trail behind a task by the id a caller knows: the
+/// listing (artifact, size, last write), one artifact paged by line, and the same facts as
+/// JSON — the surface the backend gained in issue #652's last gap.
+pub(super) fn test_agent_trace_lists_and_pages_artifacts(ctx: &mut E2ECtx) {
+    reset_cli_artifacts(ctx);
+    let started_at = Instant::now();
+    let mock_server = MockBrowser4Server::start();
+    ctx.record_step("mock Browser4 server start", started_at.elapsed());
+    ctx.browser4_base_url = mock_server.base_url();
+
+    let task_id = "agent-task-1";
+    mock_server.set_command_trace(
+        task_id,
+        serde_json::json!({
+            "taskId": task_id,
+            "runDir": "/data/logs/agent/2026-11-22/aaaa",
+            "files": [
+                {"name": "cli-tool-trace.jsonl", "bytes": 12_697, "modifiedAt": "2026-11-22T04:12:31.123Z"},
+                {"name": "cli-prompt/1.request.json", "bytes": 512, "modifiedAt": "2026-11-22T04:12:29.000Z"},
+            ],
+        }),
+    );
+    mock_server.set_command_trace_file(
+        task_id,
+        "cli-tool-trace.jsonl",
+        vec![
+            r#"{"seq":1,"tool":"coding.read","arguments":"{\"path\":\"a.kt\"}"}"#.to_string(),
+            r#"{"seq":2,"tool":"coding.shell","arguments":"{\"command\":\"mvnw test\"}"}"#.to_string(),
+            r#"{"seq":3,"tool":"coding.verify"}"#.to_string(),
+        ],
+    );
+
+    // The listing: what the run left behind, and where it lives.
+    let listing = run_command(ctx, &["agent", "trace", task_id]);
+    let stdout = &listing.stdout;
+    assert!(
+        stdout.contains("agent-task-1"),
+        "the panel names the task:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("/data/logs/agent/2026-11-22/aaaa"),
+        "the run dir is part of the answer (a local operator opens it, retention ages it out):\n{stdout}"
+    );
+    assert!(
+        stdout.contains("cli-tool-trace.jsonl") && stdout.contains("12.4 KB"),
+        "each artifact is listed with its size:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("cli-prompt/1.request.json"),
+        "prompt dumps are part of the served surface:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("2026-11-22 04:12:31"),
+        "the last write tells a finished run from a live one:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("--file"),
+        "the panel says how to read one:\n{stdout}"
+    );
+
+    // One page of one artifact, verbatim.
+    let page = run_command(
+        ctx,
+        &["agent", "trace", task_id, "--file", "cli-tool-trace.jsonl", "--limit", "2"],
+    );
+    let stdout = &page.stdout;
+    assert!(
+        stdout.contains("cli-tool-trace.jsonl  lines 1-2 of 3"),
+        "the page says where it sits:\n{stdout}"
+    );
+    assert!(
+        stdout.contains(r#""seq":1"#) && stdout.contains(r#""seq":2"#),
+        "the payload is printed verbatim:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains(r#""seq":3"#),
+        "the page respects --limit:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("--offset 2"),
+        "a partial page says how to continue:\n{stdout}"
+    );
+
+    // The continuation reads the rest, without suggesting another one.
+    let rest = run_command(
+        ctx,
+        &["agent", "trace", task_id, "--file", "cli-tool-trace.jsonl", "--offset", "2"],
+    );
+    let stdout = &rest.stdout;
+    assert!(
+        stdout.contains(r#""seq":3"#),
+        "--offset continues where the page stopped:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("--offset"),
+        "the last page has nothing left to suggest:\n{stdout}"
+    );
+
+    // `--json` is the served envelope, so a script never parses the table.
+    let json_page = run_command(
+        ctx,
+        &["agent", "trace", task_id, "--file", "cli-tool-trace.jsonl", "--json"],
+    );
+    let envelope: serde_json::Value =
+        serde_json::from_str(strip_snapshot_output(&json_page.stdout).trim())
+            .unwrap_or_else(|error| panic!("--json must emit one envelope ({error}): {}", json_page.stdout));
+    assert_eq!(envelope["output"]["raw"]["taskId"], task_id);
+    assert_eq!(envelope["output"]["raw"]["totalLines"], 3);
+    assert_eq!(envelope["output"]["raw"]["lines"][0].as_str().unwrap().contains(r#""seq":1"#), true);
+
+    // The endpoint is actually what was asked: one listing call, then page calls.
+    let calls = mock_server.command_trace_calls();
+    assert!(
+        calls.contains(&format!("{task_id}|")),
+        "the listing must hit /trace: {calls:?}"
+    );
+    assert!(
+        calls.contains(&format!("{task_id}|cli-tool-trace.jsonl")),
+        "the page must hit /trace/file with the artifact name: {calls:?}"
+    );
+}
+
+/// A task the backend has no trace for fails loudly with the two causes, instead of
+/// rendering an empty panel that could be mistaken for "the run did nothing".
+pub(super) fn test_agent_trace_reports_a_missing_trace(ctx: &mut E2ECtx) {
+    reset_cli_artifacts(ctx);
+    let started_at = Instant::now();
+    let mock_server = MockBrowser4Server::start();
+    ctx.record_step("mock Browser4 server start", started_at.elapsed());
+    ctx.browser4_base_url = mock_server.base_url();
+
+    let result = run_command_expecting_failure(
+        ctx,
+        &["agent", "trace", "agent-task-missing"],
+        "No trace is indexed",
+    );
+    let combined = format!("{}{}", result.stdout, result.stderr);
+    assert!(
+        combined.contains("No trace is indexed for task 'agent-task-missing'"),
+        "the error names the task:\n{combined}"
+    );
+    assert!(
+        combined.contains("Tracing may be off"),
+        "the error names the first cause:\n{combined}"
+    );
+    assert!(
+        combined.contains("retention"),
+        "the error names the second cause:\n{combined}"
+    );
+}
+/// `agent supervise <id>` answers "is it converging, and will it be judged done?" in one
+/// panel: the counters next to the file mutations, the finish gate's verdict, the failing
+/// verification checks, the repair round and any pending approval (issue #652).
+pub(super) fn test_agent_supervise_reports_progress_and_verdicts(ctx: &mut E2ECtx) {
+    reset_cli_artifacts(ctx);
+    let started_at = Instant::now();
+    let mock_server = MockBrowser4Server::start();
+    ctx.record_step("mock Browser4 server start", started_at.elapsed());
+    ctx.browser4_base_url = mock_server.base_url();
+
+    let task_id = "agent-task-1";
+    mock_server.set_command_status_response(
+        task_id,
+        serde_json::json!({
+            "taskId": task_id,
+            "status": "running",
+            "statusCode": 200,
+            "elapsedMs": 252_000,
+            "mutations": 0,
+            "readOnlyRounds": 6,
+            "statusTool": "command_status",
+            // The goal rides the status envelope, so the panel answers "what is this run
+            // for" from the same poll (goal mode, `/goal` is the expanded form).
+            "goal": {
+                "text": "make the build green on Windows",
+                "source": "instruction",
+                "revision": 1,
+                "steps": [
+                    {"text": "reproduce the failure", "status": "done"},
+                    {"text": "fix the sandbox path handling", "status": "pending"}
+                ],
+                "pending": 1,
+                "done": 1,
+                "dropped": 0,
+                "round": 6
+            },
+        }),
+    );
+    // A live run: the same decision steps as the follow scenario, minus the terminal one,
+    // plus what a rejected verdict produces — a repair round and an engine nudge.
+    let mut events = scripted_decision_events();
+    events.retain(|event| event.get("type").and_then(|v| v.as_str()) != Some("task.done"));
+    events.push(serde_json::json!({
+        "seq": 8,
+        "type": "repair.round",
+        "detail": {"round": 1, "maxRounds": 3, "reason": "compile browser4-browser failed (exit 1)"}
+    }));
+    events.push(serde_json::json!({
+        "seq": 9,
+        "type": "nudge",
+        "detail": {"kind": "coding", "readOnlyRounds": 6, "mutations": 0}
+    }));
+    mock_server.set_command_events(task_id, events);
+    mock_server.set_command_stats(
+        task_id,
+        serde_json::json!({
+            "rounds": 9,
+            "modelRequests": 41,
+            "toolCalls": 175,
+            "toolFailures": 3,
+            "inputTokens": 48_231,
+            "outputTokens": 6_120,
+            "totalTokens": 54_351,
+            "cachedInputTokens": 38_585,
+            "cacheReported": true,
+            "events": 8,
+            "droppedEvents": 0,
+            "mutations": 0,
+            "readOnlyRounds": 6,
+            "toolCounts": {"b4.run": 120, "coding.read": 40},
+        }),
+    );
+
+    let run_result = run_command(ctx, &["agent", "supervise", task_id]);
+    let stdout = &run_result.stdout;
+
+    assert!(
+        stdout.contains("agent-task-1 · running"),
+        "the header names the task and its status:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("175 call(s) · 3 failed (b4.run 120, coding.read 40)"),
+        "the tool counters must come from /stats:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("files    0 changed"),
+        "tool calls next to file mutations is the convergence signal:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("not converging"),
+        "a run with tools but no writes must be called out:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("goal     make the build green on Windows · plan 1/2 done, 1 pending"),
+        "what the run is for and how far its plan got must head the panel:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("▢ fix the sandbox path handling"),
+        "the steps a run still owes are the drift signal a plan gives:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("gate     ✗ rejected"),
+        "the finish gate's verdict must be visible:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("verify   ✗ failed browser4-browser"),
+        "the failing verification check must be visible:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("repair   round 1/3"),
+        "the repair round must be visible:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("access   ⏸ 1 pending"),
+        "a blocked approval must not look like work:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("next     agent result agent-task-1"),
+        "the panel says what to do next:\n{stdout}"
+    );
+
+    // `--json` is the same facts for a machine: the panel is not printed beside it.
+    let json_run = run_command(ctx, &["agent", "supervise", task_id, "--json"]);
+    let envelope: serde_json::Value = serde_json::from_str(strip_snapshot_output(&json_run.stdout).trim())
+        .unwrap_or_else(|error| panic!("--json must emit one envelope ({error}): {}", json_run.stdout));
+    let raw = &envelope["output"]["raw"];
+    assert_eq!(raw["taskId"], task_id);
+    assert_eq!(raw["stats"]["toolCalls"], 175);
+    assert_eq!(raw["stats"]["mutations"], 0);
+    assert_eq!(raw["gate"]["passed"], false);
+    assert_eq!(raw["verdict"]["passed"], false);
+    assert_eq!(raw["repair"]["round"], 1);
+    assert_eq!(raw["access"]["pending"][0]["requestId"], "req-1");
+    assert_eq!(raw["goal"]["text"], "make the build green on Windows");
+    assert_eq!(raw["goal"]["progress"], "1/2 done, 1 pending");
+    assert_eq!(raw["goal"]["pending"], 1);
 }

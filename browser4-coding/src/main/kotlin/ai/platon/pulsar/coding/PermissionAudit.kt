@@ -66,6 +66,35 @@ object PermissionAudit {
     /** The command is not in the tier this shell runs at. */
     const val CODE_COMMAND_NOT_ALLOWED = "COMMAND_NOT_ALLOWED"
 
+    /**
+     * A `b4` command was refused because the task has not selected its browser channel yet.
+     *
+     * A browsing task picks the browser channel with `b4.selectChannel` before `b4.run`
+     * (including a `batch --json` payload on its stdin) may drive one; until that call
+     * succeeds everything but read-only probes is refused under this code.
+     */
+    const val CODE_CHANNEL_NOT_SELECTED = "CHANNEL_NOT_SELECTED"
+
+    /**
+     * `reuse` was selected, but the session has no bound browser.
+     *
+     * A browser command would lazily launch headless Chrome, which is exactly what `reuse`
+     * promises not to do. The command is refused until the model selects `open …` or
+     * `attach …`; browser-free work and read-only probes still run.
+     */
+    const val CODE_NO_BROWSER_REUSE = "NO_BROWSER_REUSE"
+
+    /**
+     * A login was required, but the selected browser's login state could not be verified.
+     *
+     * A warning, not a denial: `unknown` is not "logged out", and the selection stays bound.
+     * The caller must not claim the browser is authenticated without further evidence.
+     */
+    const val CODE_AUTH_UNVERIFIED = "AUTH_UNVERIFIED"
+
+    /** A login was required and the selected browser is confirmed not logged in (absent/high). */
+    const val CODE_AUTH_INSUFFICIENT = "AUTH_INSUFFICIENT"
+
     /** An argument of the command names a credential location. */
     const val CODE_COMMAND_PATH_DENIED = "COMMAND_PATH_DENIED"
 

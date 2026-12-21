@@ -1,6 +1,8 @@
 package ai.platon.pulsar.rest.mcp.controller
 
 import ai.platon.pulsar.agentic.agents.BasicBrowserAgent
+import ai.platon.pulsar.agentic.tools.advanced.agent.ChannelSelectionStatsReader
+import ai.platon.pulsar.agentic.tools.advanced.agent.StatefulAgentRunner
 import ai.platon.pulsar.agentic.mcp.CatalogSource
 import ai.platon.pulsar.agentic.mcp.ExecutorGroup
 import ai.platon.pulsar.agentic.mcp.McpToolNames
@@ -26,18 +28,22 @@ import ai.platon.pulsar.agentic.tools.builtin.ToolExecutor
 import ai.platon.pulsar.agentic.tools.builtin.CodingToolExecutor
 import ai.platon.pulsar.coding.CodingWorkspace
 import ai.platon.pulsar.chrome.Browser4WebDriver
+import ai.platon.pulsar.chrome.LoginCheckRequest
 import ai.platon.pulsar.chrome.window.SessionWindowProbe
 import ai.platon.pulsar.chrome.window.WindowObservation
 import ai.platon.pulsar.chrome.window.WindowVisibilityPolicy
 import ai.platon.pulsar.chrome.window.WindowVisibilityReport
 import ai.platon.pulsar.rest.session.ManagedSession
+import ai.platon.pulsar.rest.session.AuthCheckService
 import ai.platon.pulsar.rest.session.PulsarSessionManager
 import ai.platon.pulsar.rest.session.SessionCloseReport
+import ai.platon.pulsar.rest.session.SessionKind
 import ai.platon.pulsar.rest.session.SessionStatus
 import ai.platon.pulsar.common.brief
 import ai.platon.pulsar.common.serialize.json.pulsarObjectMapper
 import ai.platon.pulsar.dom.FeaturedDocument
 import ai.platon.pulsar.skeleton.PulsarSettings
+import ai.platon.browser4.common.B4Constants.SWARM_SESSION_ID
 import ai.platon.browser4.common.model.Box
 import ai.platon.browser4.common.model.BoxContract
 import ai.platon.browser4.common.model.BoxSpace
@@ -53,6 +59,7 @@ import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean
 import org.springframework.context.ApplicationContext
+import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.*
@@ -194,6 +201,12 @@ class MCPToolController(
     private val windowProbe = SessionWindowProbe()
 
     /**
+     * Read-only login-state checks. Resolves the session's already-bound driver only, so a
+     * probe never launches a browser (see [AuthCheckService]).
+     */
+    private val authCheckService = AuthCheckService({ sessionId -> sessionManager.getSession(sessionId) })
+
+    /**
      * Shared receiver resolution — the very same helper backs the standard MCP
      * server, so a custom-domain tool cannot behave differently per channel.
      */
@@ -312,6 +325,9 @@ class MCPToolController(
             "browser_pdf_save" to "pdf",
             "browser_save_storage_state" to "save_storage_state",
             "browser_load_storage_state" to "load_storage_state",
+            // Login state is a session-scoped, read-only probe with no tab method behind it;
+            // the dispatcher handles it before generic resolution (see handleAuthCheck).
+            "browser_auth_check" to "auth_check",
             "browser_console_messages" to "consoleMessages",
             "browser_console_clear" to "consoleClear",
             "browser_focus" to "focus",
@@ -626,6 +642,12 @@ class MCPToolController(
                 // applied *after* this switch (inside dispatchToToolExecutor), so an
                 // inline tool has to accept the name the client actually sends.
                 "window_state", "browser_window_state" -> handleWindowState(request)
+                // Login state is not the `AUTH` (ownership) column of `discover`: this probe
+                // answers whether the bound browser appears logged in on the target host.
+                "auth_check", "browser_auth_check" -> handleAuthCheck(request)
+                "channel_stats", "browser_channel_stats" -> handleChannelStats()
+                // Read-only session/browser binding probe used by `b4.selectChannel(reuse)`.
+                "session_info", "browser_session_info" -> handleSessionInfo(request)
                 "command_batch" -> handleCommandBatch(request)
                 // All other tools → dynamic dispatch through CustomToolRegistry or AgentToolManager
                 else -> dispatchToToolExecutor(request)
@@ -684,6 +706,31 @@ class MCPToolController(
         tools.addAll(staticToolNames())
         tools.addAll(sessionToolNames())
         return ResponseEntity.ok(mapOf("tools" to tools.toList()))
+    }
+
+    /**
+     * Cheap readiness signal for the CLI's cold-start probe.
+     *
+     * `/mcp/tools` is the authoritative list, but building it enumerates every
+     * executor class — a ~1.3 s first call on a cold JVM — and it is the first
+     * request a starting CLI makes.  That enumeration was therefore part of the
+     * cold-start wait even though the tool the CLI calls next (`open_session`)
+     * does not need the catalog at all.
+     *
+     * This endpoint answers the probe's actual question — is the MCP dispatch
+     * chain wired, i.e. did plugin wiring register the `session` domain — in
+     * O(domains) and without building anything.
+     */
+    @GetMapping("/ready")
+    fun ready(): ResponseEntity<Map<String, Any>> {
+        val domains = CustomToolRegistry.instance.getAllExecutors().map { it.domain }
+        val wired = McpToolNames.SESSION_DOMAIN in domains
+        val body = mapOf<String, Any>("ready" to wired, "domains" to domains)
+        return if (wired) {
+            ResponseEntity.ok(body)
+        } else {
+            ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(body)
+        }
     }
 
     /** The session-independent tool names, enumerated once. */
@@ -796,9 +843,28 @@ class MCPToolController(
         // Navigate operation is handled in the client side
 
         logger.info("MCP open_session: created session {}", session.sessionId)
+        // Report the *effective* concurrency, not the requested one: a swarm session on an
+        // engine that serves one page at a time (e.g. moli) is clamped by
+        // `PulsarSessionManager`, and a client that echoed its own request would plan a
+        // parallel batch that actually runs serially.
+        val payload = linkedMapOf<String, Any?>("sessionId" to session.sessionId)
+        if (session.kind == SessionKind.SWARM) {
+            effectiveSwarmLimits(session.capabilities)?.let { payload["concurrency"] = it }
+        }
         return ResponseEntity.ok(
-            textResponse("""{"sessionId":"${session.sessionId}"}""")
+            textResponse(pulsarObjectMapper().writeValueAsString(payload))
         )
+    }
+
+    /**
+     * The swarm session's effective (post-clamp) concurrency limits, or null when the
+     * session does not carry any — an ordinary browser session is not a swarm pool.
+     * */
+    private fun effectiveSwarmLimits(capabilities: Map<String, String?>?): Map<String, String?>? {
+        if (capabilities == null) return null
+        val keys = listOf("channel", "maxOpenTabs", "maxBrowserContexts")
+        val limits = keys.mapNotNull { key -> capabilities[key]?.let { key to it } }.toMap()
+        return limits.takeIf { it.isNotEmpty() }
     }
 
     private fun handleCloseSession(request: MCPToolCallRequest): ResponseEntity<MCPToolCallResponse> {
@@ -819,6 +885,14 @@ class MCPToolController(
                 )
             )
         } else {
+            // Closing the shared swarm session twice is success, not a failure: `swarm close`
+            // first deletes it through `DELETE /api/swarm` (SwarmController deletes the managed
+            // session so pending tasks stop), then sends this idempotent close for the same id.
+            // Reporting SESSION_NOT_FOUND made every normal `swarm close` log a tool failure,
+            // which reads like a defect in an otherwise correct shutdown.
+            if (sessionId.equals(SWARM_SESSION_ID, ignoreCase = true)) {
+                return ResponseEntity.ok(textResponse("Session already closed"))
+            }
             ResponseEntity.ok(errorResponse("Session not found: $sessionId"))
         }
     }
@@ -973,6 +1047,75 @@ class MCPToolController(
         return ResponseEntity.ok(textResponse(pulsarObjectMapper().writeValueAsString(windowStatePayload(sessionId, report))))
     }
 
+    /**
+     * `auth check`: read-only login verification on the session's already-bound browser.
+     *
+     * Deliberately does not call `dispatchToToolExecutor`: that path resolves
+     * `AgentToolManager.driver` / `getOrCreateBoundDriver()`, and a probe must never launch a
+     * browser. [AuthCheckService] reads `agenticSession.boundDriver` instead; a session
+     * without one answers `unknown / no-browser-bound`.
+     */
+    private suspend fun handleAuthCheck(request: MCPToolCallRequest): ResponseEntity<MCPToolCallResponse> {
+        val sessionId = requireSessionId(request)
+        val args = request.arguments ?: emptyMap()
+        val url = args["url"]?.toString()?.trim().orEmpty()
+        if (url.isEmpty()) {
+            return ResponseEntity.ok(errorResponse("auth check requires --url <http(s)-url>"))
+        }
+        val level = args["level"]?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        val probeUrl = (args["probe_url"] ?: args["probeUrl"])?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        val refresh = when (val raw = args["refresh"]) {
+            is Boolean -> raw
+            null -> false
+            else -> raw.toString().toBoolean()
+        }
+        val full = when (val raw = args["full"]) {
+            is Boolean -> raw
+            null -> false
+            else -> raw.toString().toBoolean()
+        }
+        return try {
+            val result = authCheckService.check(
+                sessionId,
+                LoginCheckRequest(url, level, refresh, probeUrl, full),
+            )
+            ResponseEntity.ok(textResponse(pulsarObjectMapper().writeValueAsString(result.toMap())))
+        } catch (e: IllegalArgumentException) {
+            ResponseEntity.ok(errorResponse(e.message ?: "auth check failed"))
+        }
+    }
+
+    /**
+     * Aggregate the persisted `browser.channel.selected` steps across every task shard.
+     *
+     * Read-only and session-free: the event directory is the durable home of the records the
+     * runner already writes, so this neither needs a bound browser nor launches one.
+     */
+    private fun handleChannelStats(): ResponseEntity<MCPToolCallResponse> {
+        val report = ChannelSelectionStatsReader.read(StatefulAgentRunner.agentEventDir())
+        return ResponseEntity.ok(textResponse(pulsarObjectMapper().writeValueAsString(report.toMap())))
+    }
+
+    /**
+     * Whether the active session already has a bound browser.
+     *
+     * Reads `agenticSession.boundDriver` only, never `getOrCreateBoundDriver()`: this is the
+     * probe that lets `reuse` distinguish "keep this browser" from "no browser at all" without
+     * starting one. A client that does not need this distinction can ignore the tool.
+     */
+    private fun handleSessionInfo(request: MCPToolCallRequest): ResponseEntity<MCPToolCallResponse> {
+        val sessionId = requireSessionId(request)
+        val session = sessionManager.getSession(sessionId)
+            ?: return ResponseEntity.ok(errorResponse("Session not found: $sessionId"))
+        val driver = session.agenticSession.boundDriver
+        val payload = linkedMapOf<String, Any?>(
+            "sessionId" to sessionId,
+            "hasBoundDriver" to (driver != null),
+            "driver" to driver?.javaClass?.simpleName,
+        )
+        return ResponseEntity.ok(textResponse(pulsarObjectMapper().writeValueAsString(payload)))
+    }
+
     /** The JSON contract the CLI renders from: session id plus the full verdict. */
     private fun windowStatePayload(
         sessionId: String,
@@ -1048,6 +1191,27 @@ class MCPToolController(
         // asked for something else down the extension path.
         val isExtension = isExtensionTransportFlag(args["extension"])
 
+        // The caller's explicit classification of a WebSocket `cdpEndpoint`
+        // (`attach --cdp-format`). Without it a hosted provider's browser-level
+        // socket — no `/devtools/browser` path — is read as a page-level socket
+        // and probed over HTTP, which only ever times out.
+        val cdpFormat = parseAttachCdpFormat(args["cdpFormat"])
+
+        // The caller's explicit authorization to open the first page tab on an
+        // endpoint that advertises none. Parsed like `extension`: a boolean (or
+        // its string spelling) only, so a typo cannot silently mean "false".
+        val createTab = parseAttachCreateTabFlag(args["createTab"])
+
+        require(!(isExtension && createTab)) {
+            "attach_browser: 'createTab' applies to a CDP attach only — the extension transport " +
+                "opens its own session tab (newTab=true), so there is nothing for it to create"
+        }
+
+        require(!(isExtension && cdpFormat != null)) {
+            "attach_browser: 'cdpFormat' applies to a CDP endpoint only — the extension transport " +
+                "has no CDP socket to classify"
+        }
+
         if (isExtension) {
             // One transport per call: an extension relay session cannot also be
             // bound to a CDP endpoint, and silently preferring one of them is
@@ -1080,6 +1244,20 @@ class MCPToolController(
             "attach_browser requires either 'cdpEndpoint' (URL), 'cdpPort' (number), or 'extension' (boolean)"
         }
 
+        // `cdpFormat` refines a WebSocket endpoint only: an HTTP endpoint, a bare
+        // port and a channel name are unambiguous, so accepting the switch there
+        // would look like it changed something.
+        if (cdpFormat != null) {
+            require(cdpEndpoint != null) {
+                "attach_browser: 'cdpFormat' requires 'cdpEndpoint' — it says how a WebSocket " +
+                    "endpoint is classified (a port or the extension transport has nothing to classify)"
+            }
+            require(cdpEndpoint.startsWith("ws://") || cdpEndpoint.startsWith("wss://")) {
+                "attach_browser: 'cdpFormat' applies to a ws:// or wss:// 'cdpEndpoint' only — " +
+                    "received '$cdpEndpoint'"
+            }
+        }
+
         // The channel the caller named, if any (`--cdp msedge`). It is checked
         // against the product the endpoint reports BEFORE the session is bound,
         // so a channel that resolves another family is refused without creating
@@ -1094,9 +1272,12 @@ class MCPToolController(
             // every attach onto the single DEFAULT slot, so a second named attach
             // silently rebound the first name's browser.
             capabilities = args.filterKeys {
-                it != "cdpEndpoint" && it != "cdpPort" && it != "channel"
+                it != "cdpEndpoint" && it != "cdpPort" && it != "channel" && it != "createTab" &&
+                    it != "cdpFormat"
             }.mapValues { it.value?.toString() },
             expectedChannel = requestedChannel,
+            createTab = createTab,
+            cdpFormat = cdpFormat,
         )
 
         logger.info(
@@ -1129,6 +1310,11 @@ class MCPToolController(
             // point the user at `-s <owner>` or an explicit --cdp endpoint.
             "ownedBySessionId" to (evidence?.ownedBySessionId ?: ""),
             "reboundFromPort" to (evidence?.reboundFromPort ?: 0),
+            // True when the endpoint had no page target and --create-tab opened
+            // one. `pageTargets` above is the count OBSERVED at verification, so
+            // this flag is what distinguishes "nothing was there, we created
+            // one" from "the browser already had a page".
+            "createdTab" to (evidence?.createdTab ?: false),
         )
         if (evidence?.ownedBySessionId != null) {
             payload["warning"] = "attached to the browser of session '${evidence.ownedBySessionId}' " +
@@ -3655,6 +3841,61 @@ internal fun isExtensionTransportFlag(extensionArg: Any?): Boolean = when (exten
         else -> throw IllegalArgumentException(
             "attach_browser: 'extension' is a boolean transport switch — pass extension=true " +
                 "together with channel=\"$extensionArg\" to select a browser channel"
+        )
+    }
+}
+
+/**
+ * Parse the `createTab` switch of `attach_browser` (`attach --create-tab`).
+ *
+ * This switch authorizes a visible side effect in a browser Browser4 does not
+ * own: with it, an endpoint that advertises no page target gets exactly one
+ * blank tab so the session is drivable. Only a boolean (or its string spelling)
+ * selects it — any other value is a mistake that must not silently read as
+ * `false`, because the difference is "attach refused" versus "attach changed
+ * your browser".
+ *
+ * @throws IllegalArgumentException when the value is neither a boolean nor its
+ *   string spelling
+ */
+internal fun parseAttachCreateTabFlag(createTabArg: Any?): Boolean = when (createTabArg) {
+    null -> false
+    is Boolean -> createTabArg
+    else -> when (createTabArg.toString().trim().lowercase()) {
+        "true" -> true
+        "false", "" -> false
+        else -> throw IllegalArgumentException(
+            "attach_browser: 'createTab' is a boolean switch — pass createTab=true to open one " +
+                "blank tab in an endpoint that advertises no page target"
+        )
+    }
+}
+
+/**
+ * Parse the `cdpFormat` argument of `attach_browser` (`attach --cdp-format`),
+ * which says how a WebSocket `cdpEndpoint` is classified.
+ *
+ * The value decides whether the caller's URL is DRIVEN (a browser-level socket,
+ * path and query preserved) or DISCARDED in favour of HTTP discovery on its
+ * host:port, so a typo must not be guessed into `auto` — a hosted provider's
+ * browser-level socket only works under `browser`, and silently reading it as
+ * `page` is exactly the defect this switch exists to fix.
+ *
+ * @return the normalized value, or `null` when the argument was absent/blank
+ * @throws IllegalArgumentException when the value is not one of the documented
+ *   words
+ */
+internal fun parseAttachCdpFormat(cdpFormatArg: Any?): String? {
+    val raw = cdpFormatArg?.toString()?.trim().orEmpty()
+    if (raw.isEmpty()) return null
+    return when (raw.lowercase()) {
+        PulsarSessionManager.CDP_FORMAT_AUTO -> PulsarSessionManager.CDP_FORMAT_AUTO
+        PulsarSessionManager.CDP_FORMAT_BROWSER -> PulsarSessionManager.CDP_FORMAT_BROWSER
+        PulsarSessionManager.CDP_FORMAT_PAGE -> PulsarSessionManager.CDP_FORMAT_PAGE
+        else -> throw IllegalArgumentException(
+            "attach_browser: 'cdpFormat' must be ${PulsarSessionManager.CDP_FORMAT_AUTO}, " +
+                "${PulsarSessionManager.CDP_FORMAT_BROWSER} or ${PulsarSessionManager.CDP_FORMAT_PAGE} — " +
+                "received '$cdpFormatArg'"
         )
     }
 }

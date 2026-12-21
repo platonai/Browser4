@@ -308,15 +308,23 @@ data class CrawlRound(
     val pages: List<CrawlPageResult>,
     val failedPages: List<CrawlFailedPage> = emptyList(),
     val pagesExpected: Int = pages.size,
-    /** True when the round hit its timeout — its losses include the outstanding URLs. */
+    /** True when the round hit its timeout — what it never settled travels in [outstanding]. */
     val timedOut: Boolean = false,
     val timeoutError: String? = null,
     /**
-     * The URLs the round handed to the session that never settled.  A subset of
-     * [failedPages] for reporting (`pagesFound + failedPages.size == pagesExpected`
-     * must hold), and kept separately because they are *not* terminal failures:
-     * a resume re-submits them with a fresh attempt budget, while a [failedPages]
-     * entry that is not outstanding stays failed.
+     * The URLs the round handed to the session that never settled.  Kept separate from
+     * [failedPages] because they are *not* terminal failures: a resume re-submits them
+     * with a fresh attempt budget, while a [failedPages] entry that is not outstanding
+     * stays failed.
+     *
+     * The two lists are **disjoint** for a round that submitted work, and with them the
+     * accounting is exact: `pages.size + failedPages.size + outstanding.size ==
+     * pagesExpected`.  A timed-out round used to also carry its outstanding URLs in
+     * [failedPages] "so the page count is accounted for", which counted one URL twice:
+     * the report said "9 of 9 page(s) were submitted but never delivered" and "3 URL(s)
+     * of this crawl were not delivered" about the same three URLs.  The one deliberate
+     * exception is [unstartedSeedRound], which reports its single URL in both lists —
+     * the same URL, not two: it is lost now *and* the work a resume continues.
      */
     val outstanding: List<CrawlFailedPage> = emptyList(),
     /**
@@ -331,7 +339,18 @@ data class CrawlRound(
 )
 
 data class CrawlPageResult(
+    /**
+     * The page's identity: the normalized url the page store, the page cache and this row are
+     * keyed by.  Two spellings of one page (`?b=2&a=1` and `?a=1&b=2`, a trailing slash) report
+     * one [url], which is what makes the dedupe and the X-SQL second read agree.
+     * */
     val url: String,
+    /**
+     * The address this crawl actually opened, when it differs from [url] — the raw spelling the
+     * site published.  Present only on a difference, so a row that was fetched as written says
+     * nothing extra; when present, [url] is the identity and this is what went over the wire.
+     * */
+    val requestedUrl: String? = null,
     val title: String? = null,
     val contentLength: Long? = null,
     val depth: Int = 0,

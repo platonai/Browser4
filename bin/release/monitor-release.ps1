@@ -1110,6 +1110,27 @@ function Invoke-PostReleaseVersionBump {
         }
     }
 
+    # ── Winget manifest for the next stable release ───────────────────────
+    # trigger-release refuses to tag without it and release.yml's "Stamp
+    # winget installer hash" step fails ~30 minutes into the run, so derive it
+    # here from the release that just happened instead of leaving a
+    # hand-maintained copy (v4.17.1-v4.17.5 each needed one).  Prereleases
+    # ship no installer and are skipped by the script itself.
+    if ($newCli -notmatch '-') {
+        $wingetScript = Join-Path $RepoRoot 'bin/release/new-winget-manifest.ps1'
+        if (Test-Path -LiteralPath $wingetScript) {
+            & $wingetScript -Version $newCli -RepoRoot $RepoRoot | ForEach-Object {
+                Write-Host "  [bump] $_" -ForegroundColor DarkGray
+            }
+            if ($LASTEXITCODE -eq 0) {
+                $wingetRel = "cli/browser4-launcher/installer/winget/Browser4/$newCli"
+                if (Test-Path -LiteralPath (Join-Path $RepoRoot $wingetRel)) { $changed.Add($wingetRel) }
+            } else {
+                Write-Host "  [bump] WARN: could not materialize the v$newCli winget manifest — trigger-release will refuse to tag." -ForegroundColor Yellow
+            }
+        }
+    }
+
     if ($changed.Count -eq 0) {
         Write-Host "  [bump] No version files needed updating (already at $nextVer?)." -ForegroundColor Green
         return 'noop'

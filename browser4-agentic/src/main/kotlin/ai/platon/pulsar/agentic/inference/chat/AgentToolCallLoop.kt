@@ -1,5 +1,6 @@
 package ai.platon.pulsar.agentic.inference.chat
 
+import ai.platon.pulsar.agentic.context.ChannelRunToken
 import ai.platon.pulsar.agentic.inference.RequestTokenLimiter
 import ai.platon.pulsar.agentic.tools.langchain4j.ToolExecutionCoordinator
 import ai.platon.pulsar.agentic.tools.langchain4j.ToolSpecificationConverter
@@ -136,8 +137,16 @@ class AgentToolCallLoop(
     private val allToolSpecifications: List<LangChain4jToolSpec> = emptyList(),
     private val disclosureListingLimit: Int = 200,
     private val onToolExecuted: () -> Unit = {},
-    /** Called for every tool request before execution (name, arguments JSON). */
-    private val onToolRequest: (String, String) -> Unit = { _, _ -> },
+    /**
+     * Called for every tool request before execution (name, arguments JSON, request id).
+     *
+     * The third parameter is [ToolExecutionRequest.id] — the stable id the provider
+     * assigns to one tool call and repeats in the result message. Reporters store it
+     * on the `tool.call` event so a consumer can pair call and result exactly; pairing
+     * by tool name is a heuristic that breaks for parallel calls of the same tool
+     * (issue #652, P1-2).
+     */
+    private val onToolRequest: (String, String, String?) -> Unit = { _, _, _ -> },
     /**
      * Called after every executed tool with its request, result message and
      * execution duration — feeds complete run tracing (name, arguments, full
@@ -224,6 +233,22 @@ class AgentToolCallLoop(
         private set
 
     /**
+     * True when the last [generate] call **rewrote** the message list instead of
+     * only appending to it: a round span was folded into a `<compacted-summary>`
+     * checkpoint (pressure compaction or provider-confirmed overflow recovery).
+     *
+     * The CLI engine carries a round's conversation into the next outer round by
+     * taking what the loop produced beyond the list it was given. That arithmetic
+     * is only valid for an append-only loop: after a rewrite the produced list can
+     * be SHORTER than the request, so the caller must adopt the rewritten
+     * conversation wholesale — otherwise it addresses the list with a stale size
+     * (dropping the round's own tool calls and results) and throws the checkpoint
+     * away, making the next round pay for another summarization of the same prefix.
+     */
+    var historyRewrittenInLastGenerate: Boolean = false
+        private set
+
+    /**
      * Snapshot of the currently exposed tool specifications.
      *
      * Callers that rebuild the loop every outer round (the CLI engine does)
@@ -258,6 +283,8 @@ class AgentToolCallLoop(
      */
     suspend fun generate(initialMessages: List<ChatMessage>): ModelResponse {
         val messages = initialMessages.toMutableList()
+        // Per-call state: this generate is append-only unless a compression lands.
+        historyRewrittenInLastGenerate = false
         var response: ChatResponse? = null
         // Accumulate real usage across all rounds — previously only the final
         // response's usage was reported, undercounting consumption by every
@@ -292,6 +319,10 @@ class AgentToolCallLoop(
                 val compacted = compressor.compressIfNeeded(messages)
                 if (pruned || budgeted || compacted) {
                     logger.info("🧹 tool-loop compression applied (pruned={}, budgeted={}, compacted={})", pruned, budgeted, compacted)
+                    // A region compaction replaced messages instead of appending to
+                    // them: the caller must adopt the rewritten list (see
+                    // [historyRewrittenInLastGenerate]).
+                    if (compacted) historyRewrittenInLastGenerate = true
                     // Compression rewrote history: the deduper's recorded
                     // message indices may be stale — rebuild from the
                     // post-compression conversation on the next decorate().
@@ -353,6 +384,9 @@ class AgentToolCallLoop(
                     val recovered = compressor.compactForOverflow(messages)
                     if (recovered) {
                         overflowRetries += 1
+                        // Overflow recovery prunes and/or compacts: either way the list
+                        // the caller handed in was rewritten, not appended to.
+                        historyRewrittenInLastGenerate = true
                         continue
                     }
                     logger.warn("🧹 context-window overflow: compaction produced no reduction; propagating the error")
@@ -428,13 +462,17 @@ class AgentToolCallLoop(
 
             // Execute each tool request and append results
             for (request in toolRequests) {
-                observed { onToolRequest(request.name(), request.arguments() ?: "{}") }
+                observed { onToolRequest(request.name(), request.arguments() ?: "{}", request.id()) }
                 val executedAt = System.nanoTime()
                 // Progressive disclosure: system.listTools / system.exposeTools
                 // are intercepted here — exposeTools mutates exposedToolSpecs,
                 // so the very next request carries the expanded specs.
+                // Carry the task run id into the tool body: the shared AgentToolManager
+                // resolves its channel-selection gate by this token, so a chat or another
+                // run cannot see (or unlock) this task's gate.
+                val channelRunToken = currentCoroutineContext()[ChannelRunToken]?.runId
                 val resultMessage: ToolExecutionResultMessage = when {
-                    !disclosureEnabled -> coordinator.execute(request)
+                    !disclosureEnabled -> coordinator.execute(request, channelRunToken)
                     request.name() == ToolDisclosureTools.LIST_TOOLS_NAME -> ToolDisclosureTools.listToolsResult(
                         request.id() ?: "", allToolSpecsByName,
                         exposedToolSpecs.map { it.name() }.toSet(),
@@ -444,7 +482,7 @@ class AgentToolCallLoop(
                     request.name() == ToolDisclosureTools.EXPOSE_TOOLS_NAME -> ToolDisclosureTools.exposeToolsResult(
                         request.id() ?: "", request.arguments(), allToolSpecsByName, exposedToolSpecs,
                     )
-                    else -> coordinator.execute(request)
+                    else -> coordinator.execute(request, channelRunToken)
                 }
                 val executionMs = (System.nanoTime() - executedAt) / 1_000_000
                 toolsMs += executionMs

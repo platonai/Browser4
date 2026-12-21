@@ -34,7 +34,7 @@ import ai.platon.pulsar.skeleton.plugin.PluginManifest
  * handler and the `media.*` LLM agent tools respectively.
  */
 open class MediaPlugin(
-    override val manifest: PluginManifest = PluginManifest(
+    override val manifest: PluginManifest = classpathManifest() ?: PluginManifest(
         name = "browser4-media",
         version = pluginVersion(),
         sdkVersion = Browser4Version.version,
@@ -57,19 +57,36 @@ open class MediaPlugin(
     }
 
     companion object {
+        private const val MANIFEST_RESOURCE = "/META-INF/browser4-plugin.json"
+
         /**
-         * The plugin's own version, taken from the packaged JAR: the build filters
-         * `${project.version}` into the JAR manifest's `Implementation-Version` (and into
-         * `META-INF/browser4-plugin.json`, which is what `plugin list` displays), so a
-         * hardcoded literal can never drift from the artifact again.
+         * Read the manifest shipped on the classpath so programmatic and packaged
+         * views agree on the same `version` / `sdkVersion`.  Returns null when the
+         * resource is unavailable (should not happen inside the plugin's own JAR).
+         */
+        private fun classpathManifest(): PluginManifest? = try {
+            MediaPlugin::class.java.getResourceAsStream(MANIFEST_RESOURCE)
+                ?.bufferedReader()
+                ?.useLines { it.joinToString("\n") }
+                ?.let { ai.platon.pulsar.common.serialize.json.pulsarObjectMapper().readValue(it, PluginManifest::class.java) }
+        } catch (_: Throwable) { null }
+
+        /**
+         * The plugin's own version, taken from the JAR manifest first
+         * (`Implementation-Version` injected by Maven's JAR plugin from
+         * `${project.version}`), falling back to the classpath manifest
+         * (`browser4-plugin.json`) and then to the host SDK version.
          *
-         * Falls back to the host version ([Browser4Version.version]) when there is no JAR
-         * manifest to read — an in-repo plugin is versioned in lockstep with the repository,
-         * and running from a directory classpath (IDE, unit tests) has no manifest at all.
+         * Plugins publish to Maven Central on their own cadence (not in lockstep
+         * with the host repo bump), so this must not blindly delegate to
+         * `Browser4Version.version` — otherwise `plugin list` would report the
+         * host version instead of the plugin's release version.
          */
         fun pluginVersion(): String {
             val implementationVersion = MediaPlugin::class.java.`package`?.implementationVersion
-            return implementationVersion?.takeIf { it.isNotBlank() } ?: Browser4Version.version
+            implementationVersion?.takeIf { it.isNotBlank() }?.let { return it }
+            classpathManifest()?.version?.takeIf { it.isNotBlank() && !it.startsWith("\${") }?.let { return it }
+            return Browser4Version.version
         }
     }
 }

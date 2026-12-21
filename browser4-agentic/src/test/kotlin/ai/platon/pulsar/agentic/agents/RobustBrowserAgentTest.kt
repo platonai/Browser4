@@ -5,6 +5,9 @@ import ai.platon.pulsar.agentic.tools.langchain4j.ToolSpecificationConverter
 import ai.platon.pulsar.coding.AccessPreset
 import ai.platon.pulsar.coding.AgentAccessPolicy
 import dev.langchain4j.agent.tool.ToolSpecification as LangChain4jToolSpec
+import dev.langchain4j.data.message.SystemMessage
+import dev.langchain4j.data.message.ToolExecutionResultMessage
+import dev.langchain4j.data.message.UserMessage
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
@@ -210,5 +213,31 @@ class RobustBrowserAgentTest {
         val withoutLog = overflowContinuationMessage("boom", "nothing yet")
         assertFalse(withoutLog.contains("coding.readLines"), withoutLog)
         assertTrue(withoutLog.contains("nothing yet"), withoutLog)
+    }
+
+    @Test
+    @DisplayName("an overflow directive replaces earlier copies instead of stacking")
+    fun overflowDirectiveKeepsOneCopy() {
+        val system = SystemMessage.from("system")
+        val user = UserMessage.from("do it")
+        // A copy left behind by a previous cut: it describes "the results above" of a
+        // round the model has long moved past, so it must not survive the next cut.
+        val stale = UserMessage.from(CLI_OVERFLOW_CONTINUE_NUDGE)
+        val firstRound = ToolExecutionResultMessage.from("c1", "tab.snapshot", "page one")
+
+        val once = withOverflowDirective(listOf(system, user, stale, firstRound))
+        assertEquals(1, once.count { it is UserMessage && it.singleText() == CLI_OVERFLOW_CONTINUE_NUDGE })
+        assertTrue((once.last() as UserMessage).singleText() == CLI_OVERFLOW_CONTINUE_NUDGE, "the directive must close the round")
+
+        val secondRound = ToolExecutionResultMessage.from("c2", "tab.snapshot", "page two")
+        val twice = withOverflowDirective(once + secondRound)
+
+        assertEquals(
+            1,
+            twice.count { it is UserMessage && it.singleText() == CLI_OVERFLOW_CONTINUE_NUDGE },
+            "every cut must leave exactly one directive, never a growing stack",
+        )
+        assertEquals(5, twice.size, twice.joinToString { it.javaClass.simpleName })
+        assertTrue((twice.last() as UserMessage).singleText() == CLI_OVERFLOW_CONTINUE_NUDGE, "the directive must stay at the tail")
     }
 }

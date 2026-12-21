@@ -30,7 +30,14 @@ class CliEngineToolSetTest {
 
     private fun registry(): Map<String, ToolSpec> =
         (codingMethods.map { spec("coding", it) } +
-            listOf(spec("b4", "run"), spec("memory", "read"), spec("memory", "note")))
+            listOf(
+                spec("b4", "run"),
+                // The browser channel is chosen through it before b4.run may drive one, so it
+                // has to be declared in the very first request of a browsing task.
+                spec("b4", "selectChannel"),
+                spec("memory", "read"),
+                spec("memory", "note"),
+            ))
             .associateBy { "${it.domain}_${it.method}" }
 
     private val systemSpecs = listOf(
@@ -71,6 +78,7 @@ class CliEngineToolSetTest {
         val names = names(codingMode = false)
 
         assertTrue("b4_run" in names, "initial set: $names")
+        assertTrue("b4_selectChannel" in names, "initial set: $names")
         // The browsing prompt tells the model to read an `.xlsx` task input with
         // `coding.shell` + python/openpyxl. A tool the prompt names by contract must be
         // in the first request: on 2026-10-28 it was called while undeclared, which only

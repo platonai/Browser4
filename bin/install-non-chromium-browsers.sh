@@ -1,0 +1,349 @@
+#!/usr/bin/env bash
+# =============================================================================
+# 非 Chromium 浏览器一键安装脚本（Linux / macOS）
+#
+# 目标：安装 Lightpanda / Moli / Obscura 三款非 Chromium 内核浏览器，
+#       供 Browser4 的 NonChromiumBrowserSmokeTest 和日常使用。
+#
+# 支持平台：Linux (x86_64 / aarch64)、macOS (x86_64 / arm64)
+# 依赖：curl, tar/unzip, bash >= 4.x
+#
+# 用法：
+#   ./install-non-chromium-browsers.sh                          # 装全部三款
+#   ./install-non-chromium-browsers.sh --only Lightpanda        # 只装 Lightpanda
+#   ./install-non-chromium-browsers.sh --only Moli,Obscura
+#   ./install-non-chromium-browsers.sh --dry-run                # 只打印要做什么
+#   ./install-non-chromium-browsers.sh --verify-only            # 只检查版本，不装
+#   ./install-non-chromium-browsers.sh --force                  # 强制重装
+# =============================================================================
+
+set -euo pipefail
+
+# ---------------------------------------------------------------------------
+# 参数解析
+# ---------------------------------------------------------------------------
+ONLY="Lightpanda,Moli,Obscura"
+DRY_RUN=false
+VERIFY_ONLY=false
+FORCE=false
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --only)       ONLY="$2"; shift 2 ;;
+        --dry-run)    DRY_RUN=true; shift ;;
+        --verify-only) VERIFY_ONLY=true; shift ;;
+        --force)      FORCE=true; shift ;;
+        *) echo "Unknown arg: $1"; exit 1 ;;
+    esac
+done
+
+IFS=',' read -ra TARGETS <<< "$ONLY"
+
+# ---------------------------------------------------------------------------
+# 工具函数
+# ---------------------------------------------------------------------------
+STEP='\033[36m'   # cyan
+OK='\033[32m'     # green
+SKIP='\033[33m'   # yellow
+WARN='\033[33m'
+ERR='\033[31m'    # red
+MAGENTA='\033[35m'
+BOLD='\033[1m'
+NC='\033[0m'
+
+step() { echo -e "  → ${STEP}$*${NC}"; }
+ok()   { echo -e "    ✅ ${OK}$*${NC}"; }
+skip() { echo -e "    ⏭️  ${SKIP}$*${NC}"; }
+warn() { echo -e "    ⚠️  ${WARN}$*${NC}"; }
+err()  { echo -e "    ❌ ${ERR}$*${NC}"; }
+
+PLATFORM="unknown"
+ARCH="$(uname -m)"
+case "$(uname -s)" in
+    Darwin) PLATFORM="macos" ;;
+    Linux)  PLATFORM="linux" ;;
+    *)      echo "Unsupported OS: $(uname -s)"; exit 1 ;;
+esac
+[[ "$ARCH" == "arm64" || "$ARCH" == "aarch64" ]] && ARCH_TAG="aarch64" || ARCH_TAG="x86_64"
+
+INSTALL_BIN_DIR="${HOME}/.local/bin"
+
+cmd_exists() { command -v "$1" &>/dev/null; }
+
+ensure_bin_dir() {
+    if [[ "$DRY_RUN" == "true" ]]; then step "Would create $INSTALL_BIN_DIR + ensure in PATH"; return; fi
+    mkdir -p "$INSTALL_BIN_DIR"
+    # 确保 PATH 包含 ~/.local/bin
+    case ":$PATH:" in
+        *":$INSTALL_BIN_DIR:"*) ;;
+        *) echo "export PATH=\"$INSTALL_BIN_DIR:\$PATH\"" >> "${HOME}/.bashrc" 2>/dev/null || true
+           echo "export PATH=\"$INSTALL_BIN_DIR:\$PATH\"" >> "${HOME}/.zshrc"  2>/dev/null || true
+           export PATH="$INSTALL_BIN_DIR:$PATH" ;;
+    esac
+}
+
+# ---------------------------------------------------------------------------
+# Lightpanda 安装
+#   macOS:   brew install lightpanda-io/browser/lightpanda
+#   Linux:   GitHub release 下载
+# ---------------------------------------------------------------------------
+install_lightpanda() {
+    echo -e "\n${MAGENTA}== Lightpanda ==${NC}"
+    local binary="lightpanda" target="$INSTALL_BIN_DIR/lightpanda"
+
+    if cmd_exists "$binary"; then
+        skip "already installed ($($binary --version 2>&1 | head -1))"
+        return 0
+    fi
+    if [[ "$FORCE" == "true" && -f "$target" ]]; then
+        step "Removing existing $binary (Force)"
+        rm -f "$target"
+    fi
+
+    if [[ "$PLATFORM" == "macos" ]] && cmd_exists brew; then
+        step "Installing via Homebrew"
+        if [[ "$DRY_RUN" == "true" ]]; then echo "    brew install lightpanda-io/browser/lightpanda"; return 0; fi
+        brew install lightpanda-io/browser/lightpanda
+    elif [[ "$PLATFORM" == "linux" || "$PLATFORM" == "macos" ]]; then
+        ensure_bin_dir
+        if [[ "$DRY_RUN" == "true" ]]; then step "Would download from GitHub release"; return 0; fi
+
+        local os_tag="$PLATFORM"
+        # Lightpanda artifact naming 尝试 8 种 pattern
+        local patterns=(
+            "lightpanda-$ARCH_TAG-$os_tag.tar.gz"
+            "lightpanda-$ARCH_TAG-$os_tag.zip"
+            "lightpanda-$os_tag-$ARCH_TAG.tar.gz"
+            "lightpanda-$ARCH_TAG-pc-linux-gnu.tar.gz"
+            "lightpanda-$ARCH_TAG-apple-darwin.tar.gz"
+            "lightpanda-$ARCH_TAG-unknown-linux-gnu.tar.gz"
+            "lightpanda-$ARCH_TAG-unknown-linux-musl.tar.gz"
+        )
+
+        local tmpdir="$(mktemp -d)"
+        local downloaded=""
+        for p in "${patterns[@]}"; do
+            local url="https://github.com/lightpanda-io/browser/releases/latest/download/$p"
+            step "Trying $p"
+            if curl -fsSL -o "$tmpdir/$p" "$url" 2>/dev/null; then
+                downloaded="$p"; break
+            fi
+        done
+
+        if [[ -z "$downloaded" ]]; then
+            # Fallback: GitHub API 查 asset
+            step "Trying GitHub API fallback..."
+            local assets
+            assets="$(curl -fsSL https://api.github.com/repos/lightpanda-io/browser/releases/latest \
+                | jq -r ".assets[].name" 2>/dev/null || true)"
+            if [[ -n "$assets" ]]; then
+                downloaded="$(echo "$assets" | grep -iE "lightpanda.*$ARCH_TAG|lightpanda.*$os_tag" | head -1)"
+                if [[ -n "$downloaded" ]]; then
+                    curl -fsSL -o "$tmpdir/$downloaded" \
+                        "https://github.com/lightpanda-io/browser/releases/latest/download/$downloaded"
+                fi
+            fi
+        fi
+
+        if [[ -z "$downloaded" ]]; then
+            err "Could not download Lightpanda. Check https://github.com/lightpanda-io/browser/releases"
+            rm -rf "$tmpdir"; return 1
+        fi
+
+        # 解压
+        if [[ "$downloaded" == *.tar.gz || "$downloaded" == *.tgz ]]; then
+            tar -xzf "$tmpdir/$downloaded" -C "$tmpdir"
+        elif [[ "$downloaded" == *.zip ]]; then
+            unzip -oq "$tmpdir/$downloaded" -d "$tmpdir"
+        fi
+
+        local found
+        found="$(find "$tmpdir" -name "lightpanda" -type f 2>/dev/null | head -1)"
+        if [[ -n "$found" ]]; then
+            cp "$found" "$target"
+            chmod +x "$target"
+        else
+            err "Binary 'lightpanda' not found in archive"
+            rm -rf "$tmpdir"; return 1
+        fi
+        rm -rf "$tmpdir"
+    else
+        err "Unsupported platform: $PLATFORM"
+        return 1
+    fi
+
+    if [[ -x "$target" ]]; then
+        ok "installed at $target ($($binary --version 2>&1 | head -1))"
+        return 0
+    else
+        err "install failed"
+        return 1
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# Moli 安装（Lexmount 出品）——官方 install script
+# ---------------------------------------------------------------------------
+install_moli() {
+    echo -e "\n${MAGENTA}== Moli (Lexmount) ==${NC}"
+    local binary="moli"
+
+    if cmd_exists "$binary"; then
+        skip "already installed ($($binary --version 2>&1 | head -1))"
+        return 0
+    fi
+
+    local installer_url="https://github.com/lexmount/moli/releases/latest/download/moli-installer.sh"
+    step "Running official installer: $installer_url"
+    if [[ "$DRY_RUN" == "true" ]]; then
+        echo "    curl -fsSL $installer_url | sh"; return 0
+    fi
+    curl -fsSL "$installer_url" | bash || {
+        warn "installer returned non-zero, checking if binary exists..."
+    }
+
+    if cmd_exists "$binary"; then
+        ok "installed ($($binary --version 2>&1 | head -1))"
+        return 0
+    else
+        warn "installer ran but binary not on PATH — may need shell restart"
+        return 0
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# Obscura 安装（h4ckf0r0day 出品）——直接下 GitHub release
+# ---------------------------------------------------------------------------
+install_obscura() {
+    echo -e "\n${MAGENTA}== Obscura (h4ckf0r0day) ==${NC}"
+    local binary="obscura" target="$INSTALL_BIN_DIR/obscura"
+
+    if cmd_exists "$binary" && [[ -x "$target" ]]; then
+        skip "already installed at $target ($($binary --version 2>&1 | head -1))"
+        return 0
+    fi
+    if [[ "$FORCE" == "true" && -f "$target" ]]; then
+        step "Removing existing $binary (Force)"
+        rm -f "$target"
+    fi
+
+    ensure_bin_dir
+    if [[ "$DRY_RUN" == "true" ]]; then step "Would download from GitHub release"; return 0; fi
+
+    local arch="$ARCH_TAG"
+    local os_tag="$PLATFORM"
+    local tmpdir="$(mktemp -d)"
+
+    # Obscura 四种变体: render-stealth → render → plain-stealth → plain
+    local variants=("render-stealth" "render" "plain-stealth" "plain")
+    local downloaded=""
+
+    step "Looking up latest release assets..."
+    local assets
+    assets="$(curl -fsSL https://api.github.com/repos/h4ckf0r0day/obscura/releases/latest \
+        | jq -r '.assets[].name' 2>/dev/null || true)"
+
+    if [[ -z "$assets" ]]; then
+        warn "GitHub API failed, trying direct patterns..."
+        for variant in "${variants[@]}"; do
+            local name="obscura-$arch-$os_tag-$variant.tar.gz"
+            if curl -fsSL -o "$tmpdir/$name" "https://github.com/h4ckf0r0day/obscura/releases/latest/download/$name" 2>/dev/null; then
+                downloaded="$name"; break
+            fi
+        done
+    else
+        for variant in "${variants[@]}"; do
+            downloaded="$(echo "$assets" | grep "obscura-$arch-$os_tag-$variant" | head -1)"
+            if [[ -n "$downloaded" ]]; then
+                step "Selected variant: $downloaded"
+                curl -fsSL -o "$tmpdir/$downloaded" \
+                    "https://github.com/h4ckf0r0day/obscura/releases/latest/download/$downloaded" || continue
+                break
+            fi
+        done
+    fi
+
+    if [[ -z "$downloaded" || ! -f "$tmpdir/$downloaded" ]]; then
+        err "Could not download Obscura. Check https://github.com/h4ckf0r0day/obscura/releases"
+        rm -rf "$tmpdir"; return 1
+    fi
+
+    # 解压
+    step "Extracting $downloaded"
+    if [[ "$downloaded" == *.tar.gz ]]; then
+        tar -xzf "$tmpdir/$downloaded" -C "$tmpdir"
+    fi
+
+    local found
+    found="$(find "$tmpdir" -name "obscura" -type f 2>/dev/null | head -1)"
+    if [[ -n "$found" ]]; then
+        cp "$found" "$target"
+        chmod +x "$target"
+    else
+        err "Binary 'obscura' not found in archive contents"
+        rm -rf "$tmpdir"; return 1
+    fi
+    rm -rf "$tmpdir"
+
+    ok "installed at $target ($($binary --version 2>&1 | head -1))"
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# VerifyOnly 模式：只打印状态
+# ---------------------------------------------------------------------------
+show_status() {
+    echo ""
+    echo "============================================================"
+    echo -e "  ${MAGENTA}Non-Chromium Browser Status${NC}"
+    echo "============================================================"
+    echo "  Platform:  $PLATFORM ($ARCH)"
+    echo "  Install:   $INSTALL_BIN_DIR"
+    echo "  Force:     $FORCE"
+    echo "  DryRun:    $DRY_RUN"
+    echo "============================================================"
+
+    for name in Lightpanda Moli Obscura; do
+        local bin="${name,,}"
+        if cmd_exists "$bin"; then
+            echo -e "  ${OK}✅${NC} $name : $($bin --version 2>&1 | head -1)"
+        else
+            echo -e "  ${ERR}❌${NC} $name : not installed"
+        fi
+    done
+    echo ""
+}
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+show_status
+[[ "$VERIFY_ONLY" == "true" ]] && exit 0
+
+PASS=0; TOTAL=${#TARGETS[@]}
+for t in "${TARGETS[@]}"; do
+    case "$t" in
+        Lightpanda|lightpanda) install_lightpanda && PASS=$((PASS+1)) ;;
+        Moli|moli)             install_moli       && PASS=$((PASS+1)) ;;
+        Obscura|obscura)       install_obscura    && PASS=$((PASS+1)) ;;
+        *) echo "Unknown target: $t" ;;
+    esac
+done
+
+echo ""
+echo "============================================================"
+echo -e "  ${MAGENTA}Installation Summary${NC}"
+echo "============================================================"
+for t in "${TARGETS[@]}"; do
+    case "$t" in
+        Lightpanda|lightpanda) cmd_exists lightpanda && echo -e "  ${OK}✅${NC} Lightpanda" || echo -e "  ${ERR}❌${NC} Lightpanda" ;;
+        Moli|moli)             cmd_exists moli       && echo -e "  ${OK}✅${NC} Moli"       || echo -e "  ${ERR}❌${NC} Moli"       ;;
+        Obscura|obscura)       cmd_exists obscura    && echo -e "  ${OK}✅${NC} Obscura"    || echo -e "  ${ERR}❌${NC} Obscura"    ;;
+    esac
+done
+echo "------------------------------------------------------------"
+printf "  %d / %d succeeded\n" "$PASS" "$TOTAL"
+echo "============================================================"
+
+[[ $PASS -eq $TOTAL ]] || exit 1
+exit 0

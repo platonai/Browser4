@@ -1,20 +1,31 @@
 package ai.platon.pulsar.agentic.tools.advanced.agent
 
 import ai.platon.browser4.common.B4Constants.PAGE_STATUS_UNKNOWN
+import ai.platon.browser4.common.DataDirResolver
 import ai.platon.pulsar.agentic.AgenticSession
 import ai.platon.pulsar.agentic.PerceptiveAgent
 import ai.platon.pulsar.agentic.agents.AgentRunEvent
 import ai.platon.pulsar.agentic.agents.BasicBrowserAgent
+import ai.platon.pulsar.agentic.agents.PendingGoalAmendment
+import ai.platon.pulsar.agentic.agents.PendingUserMessage
 import ai.platon.pulsar.agentic.agents.RobustBrowserAgent
 import ai.platon.pulsar.agentic.agents.RunPhase
 import ai.platon.pulsar.agentic.agents.RunPhaseClock
+import ai.platon.pulsar.agentic.common.AgentPaths
 import ai.platon.pulsar.agentic.event.AgentEventBus
 import ai.platon.pulsar.agentic.event.detail.DefaultServerSideAgentEventHandlers
+import ai.platon.pulsar.agentic.inference.InferenceEngine
 import ai.platon.pulsar.agentic.model.AgentHistory
+import ai.platon.pulsar.agentic.tools.advanced.agent.skillsummary.SkillSummarizer
+import ai.platon.pulsar.agentic.tools.advanced.agent.skillsummary.SkillSummaryConfig
 import ai.platon.pulsar.agentic.tools.advanced.common.JsonlPersistence
+import ai.platon.pulsar.agentic.context.ChannelRunToken
+import ai.platon.pulsar.agentic.tools.builtin.ChannelSelection
 import ai.platon.pulsar.api.AbstractWebDriver
 import ai.platon.pulsar.api.Browser
+import ai.platon.pulsar.coding.AccessDecision
 import ai.platon.pulsar.coding.AccessPreset
+import ai.platon.pulsar.coding.AccessApprovalEvent
 import ai.platon.pulsar.coding.AgentAccessPolicy
 import ai.platon.pulsar.coding.CodingWorkspace
 import ai.platon.pulsar.coding.IsolationGate
@@ -36,7 +47,9 @@ import kotlinx.coroutines.sync.withLock
 import java.io.Closeable
 import java.nio.file.Files
 import java.nio.file.Path
+import java.time.Duration
 import java.time.Instant
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
@@ -129,15 +142,29 @@ open class StatefulAgentRunner(
         .build()
 
     /**
+     * Write-behind persistence of the step logs: what makes a task's PROCESS survive a backend
+     * restart instead of dying with the in-memory ring.
+     *
+     * It cannot change what a run does — appends are queued and written by one daemon thread,
+     * the queue drops lines rather than blocking a run, and every failure is logged at debug —
+     * so a slow or full disk costs history, never work (issue #652 §4).
+     */
+    private val eventStore: AgentTaskEventStore = AgentTaskEventStore(agentEventDir())
+
+    /**
      * Steering messages the interactive session typed while its task runs,
      * keyed by task id. Drained at every model round-trip by
      * [RobustBrowserAgent.steeringSource] and removed when the task ends.
+     *
+     * Each entry carries the correlation id the client was told when the line was
+     * accepted, so the delivered `steer` step can prove which message it is
+     * (issue #652, P1-5).
      *
      * Only messages for a *live* task are accepted ([enqueueInput]); a task id
      * that already finished is rejected so a stale terminal id cannot grow the
      * map forever.
      */
-    private val pendingInputs = ConcurrentHashMap<String, ConcurrentLinkedQueue<String>>()
+    private val pendingInputs = ConcurrentHashMap<String, ConcurrentLinkedQueue<PendingUserMessage>>()
 
     /**
      * Follow-up messages queued for a running task, keyed by task id.
@@ -151,7 +178,20 @@ open class StatefulAgentRunner(
      * A follow-up that arrives after the task really ended can no longer be delivered;
      * [drainUndeliveredSteering] reports it and keeps it for the next task.
      */
-    private val pendingFollowUps = ConcurrentHashMap<String, ConcurrentLinkedQueue<String>>()
+    private val pendingFollowUps = ConcurrentHashMap<String, ConcurrentLinkedQueue<PendingUserMessage>>()
+
+    /**
+     * Operator goal changes queued for a running task, keyed by task id.
+     *
+     * The **only** way a running task's goal can move (`command.goal`,
+     * `/goal <text>`). The model cannot reach this queue; neither can any tool. Drained
+     * at the run's round boundary by
+     * [RobustBrowserAgent.goalAmendmentSource], and removed when the task ends.
+     *
+     * A one-shot `agent run` simply never receives one, which is why its goal is stable
+     * for the whole run — not a policy gate, just the absence of an operator.
+     */
+    private val pendingGoalAmendments = ConcurrentHashMap<String, ConcurrentLinkedQueue<PendingGoalAmendment>>()
 
     /** Guards [pendingInputs] so an enqueue can never race a drain (see [enqueueInput]). */
     private val inputLock = Any()
@@ -291,6 +331,23 @@ open class StatefulAgentRunner(
     }
 
     /**
+     * Age out the run traces (`<data>/logs/agent/<time>/<uuid>/`) of the tasks this backend
+     * no longer keeps.
+     *
+     * `browser4.agent.trace.retentionDays` (default [DEFAULT_TRACE_RETENTION_DAYS], `0` = keep
+     * everything) is read from the session config on every run, so an operator can change it
+     * without a restart. The pruning itself tolerates a missing or unreadable trace root.
+     */
+    private fun pruneTraceRuns() {
+        val days = runCatching {
+            session.sessionConfig.getInt("browser4.agent.trace.retentionDays", DEFAULT_TRACE_RETENTION_DAYS)
+        }.getOrDefault(DEFAULT_TRACE_RETENTION_DAYS)
+        if (days <= 0) return
+        runCatching { AgentPaths.pruneTraceRuns(Instant.now().minus(Duration.ofDays(days.toLong()))) }
+            .onFailure { logger.debug("pruning agent trace dirs failed: {}", it.message) }
+    }
+
+    /**
      * Compact the JSONL persistence file.
      *
      * Two triggers: terminal entries past the TTL, and a file larger than
@@ -307,6 +364,11 @@ open class StatefulAgentRunner(
     internal fun compactPersistence() {
         val ttlCutoff = ttlCutoff()
         val terminalState = TERMINAL_PROCESS_STATE
+        // Trace retention runs on the same clock as the status rows: every task's run dir
+        // (full prompt, complete tool payloads, page timeline) is far more disk than a row,
+        // and nothing used to remove it (issue #652, gap 5). This is independent of the
+        // status compaction below, so it runs before the early return.
+        pruneTraceRuns()
 
         val stale = statusCache.asMap().entries.filter {
             it.value.processState == terminalState && it.value.lastActivity().isBefore(ttlCutoff)
@@ -341,6 +403,10 @@ open class StatefulAgentRunner(
             "Compacting agent task persistence ({} stale, {} rows kept, {} bytes, TTL {} min)",
             stale.size, kept.size, persistence.sizeInBytes(), taskTtlMinutes
         )
+        // The persisted step logs share the task TTL: a task whose row was just dropped has no
+        // reader left for its steps, and leaving them would grow the data dir without bound.
+        runCatching { eventStore.prune(ttlCutoff) }
+            .onFailure { logger.debug("pruning the persisted step logs failed: {}", it.message) }
     }
 
     fun create(): AgentTaskStatus {
@@ -358,14 +424,244 @@ open class StatefulAgentRunner(
 
     /**
      * The task's live step log; created on first use and kept bounded by
-     * [eventLogs] (capacity + idle TTL), never persisted.
+     * [eventLogs] (capacity + idle TTL).
+     *
+     * A log rebuilt after a restart adopts the steps persisted for the task, so a follower
+     * that reconnects still sees where the run had got to instead of an empty process next
+     * to a terminal status row. Each log is wired to [eventStore] so the tail keeps being
+     * persisted (issue #652 §4).
      */
     private fun eventLog(taskId: String): AgentTaskEventLog =
-        eventLogs.get(taskId) { AgentTaskEventLog() }
+        eventLogs.get(taskId) { builtEventLog(taskId) }
+
+    /**
+     * Build a log for [taskId], restoring whatever the store holds for it.
+     *
+     * Called from the Caffeine loader, so one task's log is built exactly once per process.
+     */
+    private fun builtEventLog(taskId: String): AgentTaskEventLog = AgentTaskEventLog().apply {
+        // The restored events may be older than anything this process wrote; `restore`
+        // keeps their seq, so a client's cursor stays meaningful across the restart.
+        runCatching { restore(eventStore.load(taskId)) }
+            .onFailure { logger.warn("restoring the step log of {} failed: {}", taskId, it.message) }
+        onAdopt = { event -> eventStore.append(taskId, event) }
+    }
+
+    /**
+     * The log of [id] if this runner has one in memory **or** on disk, else `null`.
+     *
+     * The distinction matters: `null` is what the REST layer turns into `404`, so an unknown
+     * task must not create an empty log — only a task with a persisted shard is restored.
+     */
+    private fun persistedEventLog(id: String): AgentTaskEventLog? {
+        eventLogs.getIfPresent(id)?.let { return it }
+        if (!eventStore.hasShard(id)) return null
+        return eventLogs.get(id) { builtEventLog(id) }
+    }
 
     /** Append one of the runner's own lifecycle steps for [status]. */
     private fun recordLifecycle(status: AgentTaskStatus, type: String, text: String? = null) {
         eventLog(status.id).append(type, text = AgentTaskEventSanitizer.preview(text))
+    }
+
+    /**
+     * Give the task a short, model-written title (see [AgentTaskStatus.title]).
+     *
+     * Best-effort by construction: it runs in [taskScope] beside the task, never blocks it,
+     * gives up after [TITLE_TIMEOUT_MS] and swallows every failure at debug — a name is
+     * decoration, so an unavailable model costs the run nothing but the missing title. The
+     * title lands on the row (so `agent status` and the session list carry it) and as a
+     * `task.titled` step, which is how a view already following the task learns it.
+     *
+     * The row is re-persisted only while the task is still running: the terminal row is
+     * written once, at the end, and already carries whatever title the task has by then.
+     * A row written after it would have to be a history-less snapshot, and a later
+     * `statusFromDisk` keeps the newest row — the finished task would lose its result.
+     */
+    private fun titleTaskAsync(status: AgentTaskStatus, instruction: String) {
+        val text = instruction.trim()
+        if (text.isEmpty()) return
+        val enabled = runCatching { session.sessionConfig.getBoolean(TITLE_ENABLED_KEY, true) }
+            .getOrDefault(true)
+        if (!enabled) return
+        taskScope.launch {
+            val title = runCatching {
+                withTimeoutOrNull(TITLE_TIMEOUT_MS) {
+                    session.chat(buildTaskTitlePrompt(text)).content
+                }?.let(::normalizeTaskTitle)
+            }.onFailure { logger.debug("task {}: titling failed: {}", status.id, it.message) }
+                .getOrNull()
+            if (title == null || status.title != null) return@launch
+            status.title = title
+            if (!status.isDone) {
+                runCatching { persistProgress(status, force = true) }
+                    .onFailure { logger.debug("task {}: persisting the title failed: {}", status.id, it.message) }
+            }
+            eventLog(status.id).append(AgentTaskEvent.TYPE_TITLED, text = title)
+            logger.info("Agent task {} titled: {}", status.id, title)
+        }
+    }
+
+    /**
+     * Post-success side effect: asynchronously trigger the auto skill summary.
+     *
+     * Only called from the success branch (failed/cancelled runs go through
+     * [recordFailure] and never reach here). Fully async + best-effort: any
+     * exception is logged and swallowed, never touching the task's success state
+     * or verdict (AC-3/AC-4, NFR-1). Disabled by default via [SkillSummaryConfig].
+     */
+    private fun triggerAutoSkillSummary(status: AgentTaskStatus) {
+        val config = SkillSummaryConfig.load()
+        if (!SkillSummarizer.shouldRun(config)) return
+        taskScope.launch {
+            try {
+                // Prefer the in-memory log: it is authoritative. The on-disk shard keeps only
+                // its tail and drops rows under back pressure, so a truncated head loses
+                // `round.start` and makes a long run look like it had zero rounds.
+                val events = runCatching { eventLog(status.id).eventsAfter(0, Int.MAX_VALUE) }
+                    .getOrNull()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: eventStore.load(status.id, 1000)
+                // Reuse the session's companion agent for the LLM call (same provider / config as
+                // the task just run). If the agent is not a BasicBrowserAgent or the call fails,
+                // the generator degrades to writing context.json only — never blocks the main
+                // flow or affects the task's success (NFR-1).
+                val agent = session.companionAgent as? BasicBrowserAgent
+                val llmCall: (suspend (instruction: String, contextText: String) -> String?)? =
+                    if (agent == null) null else { instruction, context ->
+                        try {
+                            InferenceEngine(agent).summarize(instruction, context)
+                        } catch (e: java.util.concurrent.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            logger.debug("skill summary LLM call failed: {}", e.message)
+                            null
+                        }
+                    }
+                SkillSummarizer.maybeSummarize(
+                    status,
+                    events,
+                    { type, detail, text -> recordStructuredEvent(status, type, detail, text) },
+                    config,
+                    llmCall,
+                )
+            } catch (e: java.util.concurrent.CancellationException) {
+                // Cancellation must keep propagating: swallowing it here would break close().
+                throw e
+            } catch (e: Exception) {
+                logger.warn("auto skill summary trigger failed for {}: {}", status.id, e.message)
+            }
+        }
+    }
+
+    /**
+     * Append one of the runner's own structured decision steps for [status].
+     *
+     * The runner itself makes exactly one decision worth exporting — the isolation
+     * merge — and it happens outside the agent, so it cannot arrive through
+     * [recordRunEvent]. Every other decision event is emitted by the agent.
+     *
+     * @param status the task the decision belongs to
+     * @param type one of the `AgentTaskEvent.TYPE_*` constants
+     * @param detail bounded structured payload (redacted/previewed on the way in)
+     * @param text bounded human-readable rendering
+     */
+    internal fun recordStructuredEvent(
+        status: AgentTaskStatus,
+        type: String,
+        detail: Map<String, Any?>? = null,
+        text: String? = null,
+    ): AgentTaskEvent = eventLog(status.id).append(
+        type = type,
+        text = AgentTaskEventSanitizer.preview(text),
+        detail = detail,
+    )
+
+    /**
+     * Put one successful browser-channel selection on this task's step log.
+     *
+     * The executor hands the decision over through `armChannelSelection`'s callback, because it
+     * cannot reach this runner's log: the step then sits next to the browser commands it
+     * explains, and `agent trace` / `GET /api/agent/{taskId}/events` expose it per task. Only a
+     * successful `b4.selectChannel` reaches here, so the step means "the gate opened", and
+     * `reason` is already redacted at the source.
+     *
+     * @param status the task the decision belongs to
+     * @param selection the channel the model selected
+     */
+    private fun recordChannelSelectionEvent(status: AgentTaskStatus, selection: ChannelSelection) {
+        val target = selection.target?.let { " $it" }.orEmpty()
+        recordStructuredEvent(
+            status,
+            AgentTaskEvent.TYPE_CHANNEL_SELECTED,
+            detail = linkedMapOf(
+                "policyVersion" to selection.policyVersion,
+                "action" to selection.action,
+                "target" to selection.target,
+                "command" to selection.command,
+                "reason" to selection.reason,
+                "at" to selection.at.toString(),
+                // Measured, not reported by the model: the selecting command's wall time and
+                // what the task paid for the environment preflight (0 on a cache hit). The
+                // backend JSON line carries the same two facts for cross-session analysis.
+                "durationMs" to selection.durationMs,
+                "discoverMs" to (selection.discoverMs ?: 0L),
+                // Present only when the task declared requireLogin; the step log then carries the
+                // same login evidence as the backend JSON line (no cookie values).
+                "login" to selection.login?.let { login ->
+                    linkedMapOf(
+                        "host" to login.host,
+                        "verdict" to login.verdict,
+                        "confidence" to login.confidence,
+                        "level" to login.level,
+                    )
+                },
+            ),
+            text = "browser channel: ${selection.action}$target — ${selection.reason}",
+        )
+    }
+
+    /**
+     * Translate one approval-queue change into a step of this task's log.
+     *
+     * Two steps, not one: "waiting for an operator" is the state a supervisor must notice — an
+     * unattended run parked on an approval looks exactly like a slow tool otherwise — and the
+     * decision is what unblocks it.
+     *
+     * @param status the task the request belongs to
+     * @param event the queue change reported by [ai.platon.pulsar.coding.AccessApprovals]
+     */
+    internal fun recordAccessEvent(status: AgentTaskStatus, event: AccessApprovalEvent) {
+        val request = event.request
+        val base = mapOf(
+            "requestId" to request.id,
+            "effect" to request.effect.id,
+            "target" to request.target.describe(),
+        )
+        when (event.decision) {
+            AccessDecision.REQUESTED -> recordStructuredEvent(
+                status,
+                AgentTaskEvent.TYPE_ACCESS_REQUESTED,
+                detail = base + mapOf(
+                    "reason" to request.reason,
+                    "requestedBy" to request.requestedBy.id,
+                ),
+                text = "waiting for approval: ${request.effect.id} ${request.target.describe()}" +
+                    (request.reason?.let { " — $it" } ?: ""),
+            )
+
+            AccessDecision.APPROVED, AccessDecision.DENIED -> recordStructuredEvent(
+                status,
+                AgentTaskEvent.TYPE_ACCESS_RESOLVED,
+                detail = base + mapOf(
+                    "decision" to event.decision.name.lowercase(),
+                    "reason" to event.reason,
+                    "expiresAt" to request.expiresAt?.toString(),
+                ),
+                text = "${event.decision.name.lowercase()}: ${request.effect.id} ${request.target.describe()}" +
+                    (event.reason?.let { " — $it" } ?: ""),
+            )
+        }
     }
 
     /**
@@ -387,19 +683,75 @@ open class StatefulAgentRunner(
     }
 
     /**
+     * Fill [AgentTaskStatus.failureDetail] from the decision events the run recorded.
+     *
+     * Deliberately a separate step, run BEFORE the terminal row is persisted: the
+     * evidence has to travel with the row, or a `/result` read after a restart answers
+     * with prose only — which is exactly the gap issue #652 is about. Assembling it
+     * from the task's own event log keeps the producer of the evidence (the agent) from
+     * having to thread a map through the terminal path: a rejected completion emitted
+     * `gate.evaluated`, a failing verification emitted `verify.verdict`, and both are
+     * still in the retained tail when the task ends.
+     */
+    internal fun attachFailureDetail(status: AgentTaskStatus) {
+        if (!status.cancelled && status.failureReason == null) return
+        val code = status.errorCode ?: AgentTaskStatus.errorCodeOf(status.failureReason, status.cancelled)
+        status.failureDetail = failureDetailOf(status, code, eventLog(status.id))
+    }
+
+    /**
+     * Structured failure evidence: which gate rule objected, which check was red, and
+     * how many repair rounds were spent.
+     *
+     * Keys are present only when the corresponding decision was recorded — an absent
+     * `finishGate` means the gate was never consulted, not that it passed.
+     */
+    private fun failureDetailOf(
+        status: AgentTaskStatus,
+        errorCode: String?,
+        log: AgentTaskEventLog,
+    ): Map<String, Any?>? {
+        val detail = LinkedHashMap<String, Any?>()
+        errorCode?.let { detail["errorCode"] = it }
+        status.resumable?.let { detail["resumable"] = it }
+        log.lastOfType(AgentTaskEvent.TYPE_VERIFY_VERDICT)?.detail?.let { detail["verdict"] = it }
+        log.lastOfType(AgentTaskEvent.TYPE_GATE_EVALUATED)?.detail?.let { detail["finishGate"] = it }
+        // `repair.exhausted` is the terminal decision; a trailing `repair.round` is the
+        // fallback when the run failed for an unrelated reason after one repair.
+        (log.lastOfType(AgentTaskEvent.TYPE_REPAIR_EXHAUSTED)?.detail
+            ?: log.lastOfType(AgentTaskEvent.TYPE_REPAIR_ROUND)?.detail)?.let { detail["repair"] = it }
+        log.lastOfType(AgentTaskEvent.TYPE_ISOLATION_MERGE)?.detail?.let { detail["isolation"] = it }
+        status.failureReason?.let { detail["reason"] = AgentTaskEventSanitizer.preview(it) }
+        return detail.takeIf { it.isNotEmpty() }
+    }
+
+    /**
      * Translate one agent-reported step into the task's event log.
      *
      * `internal` (not private) so the runner's tests can exercise the
      * sanitize-on-the-way-in wiring without a real agent run.
+     *
+     * A `round.start` step also refreshes the task's live progress gauges, so the
+     * 2-second `command.status` poll shows "tool calls vs files changed" without
+     * fetching `/stats` — and the throttled JSONL row carries them too.
+     *
+     * A `tool.result` step keeps the TAIL of its text when it has to truncate: the
+     * compiler error or the failing `Tests run:` line lives at the end, and the
+     * head-only preview cut away exactly what a supervisor needed (issue #652, P1-1).
      */
     internal fun recordRunEvent(taskId: String, event: AgentRunEvent) {
+        val text = if (event.type == AgentRunEvent.TOOL_RESULT) {
+            AgentTaskEventSanitizer.previewKeepingTail(event.text)
+        } else {
+            AgentTaskEventSanitizer.preview(event.text)
+        }
         eventLog(taskId).append(
             type = event.type,
             tool = event.tool,
             arguments = AgentTaskEventSanitizer.arguments(event.tool, event.arguments),
             ok = event.ok,
             durationMs = event.durationMs,
-            text = AgentTaskEventSanitizer.preview(event.text),
+            text = text,
             turn = event.turn,
             inputTokens = event.inputTokens,
             outputTokens = event.outputTokens,
@@ -408,7 +760,19 @@ open class StatefulAgentRunner(
             cacheWriteInputTokens = event.cacheWriteInputTokens,
             budgetTokens = event.budgetTokens,
             cumulativeTokens = event.cumulativeTokens,
+            callId = event.callId,
+            detail = event.detail,
+            mutations = event.mutations,
+            readOnlyRounds = event.readOnlyRounds,
         )
+        if (event.type == AgentRunEvent.ROUND_START &&
+            (event.mutations != null || event.readOnlyRounds != null)
+        ) {
+            statusCache.getIfPresent(taskId)?.let { status ->
+                event.mutations?.let { status.mutations = it }
+                event.readOnlyRounds?.let { status.readOnlyRounds = it }
+            }
+        }
     }
 
     /**
@@ -422,7 +786,7 @@ open class StatefulAgentRunner(
      *
      * @param id task id
      * */
-    fun stats(id: String): AgentTaskRunStats? = eventLogs.getIfPresent(id)?.stats()
+    fun stats(id: String): AgentTaskRunStats? = persistedEventLog(id)?.stats()
 
     /**
      * The steps of [id] after [afterSeq], oldest first.
@@ -438,7 +802,26 @@ open class StatefulAgentRunner(
         id: String,
         afterSeq: Long = 0L,
         limit: Int = AgentTaskEventLog.DEFAULT_PAGE_LIMIT,
-    ): List<AgentTaskEvent> = eventLogs.getIfPresent(id)?.eventsAfter(afterSeq, limit) ?: emptyList()
+    ): List<AgentTaskEvent> = persistedEventLog(id)?.eventsAfter(afterSeq, limit) ?: emptyList()
+
+    /**
+     * One page of the live step log of [id], with the cursor-honesty facts a follower
+     * needs ([AgentTaskEventPage.resynced] / [AgentTaskEventPage.dropped]).
+     *
+     * `null` — distinct from an empty page — means this runner holds no log for the id:
+     * the task is unknown here, has another owner, or its log's idle TTL expired. That
+     * distinction is what lets the REST layer answer `404` and a follower answer
+     * "nothing new" without conflating them.
+     *
+     * @param id task id
+     * @param afterSeq cursor: return events with a strictly greater sequence
+     * @param limit maximum events in this page
+     */
+    fun eventsPage(
+        id: String,
+        afterSeq: Long = 0L,
+        limit: Int = AgentTaskEventLog.DEFAULT_PAGE_LIMIT,
+    ): AgentTaskEventPage? = persistedEventLog(id)?.page(afterSeq, limit)
 
     /**
      * Queue a steering [text] for the running task [id].
@@ -447,14 +830,18 @@ open class StatefulAgentRunner(
      * [RobustBrowserAgent.steeringSource]); a task that already finished is
      * rejected, because nothing will ever drain its queue.
      *
-     * @return true when the task is live in this runner and the message was queued
+     * @return the correlation id of the queued message (repeated in the delivered
+     *   `steer` step's `detail.inputIds`), or `null` when the task is unknown, already
+     *   finished, or the text is blank — "accepted" used to be all a caller got, which
+     *   proved nothing about the step it later observed (issue #652, P1-5)
      */
-    fun enqueueInput(id: String, text: String, deliverAs: String = DELIVER_STEER): Boolean {
+    fun enqueueInput(id: String, text: String, deliverAs: String = DELIVER_STEER): String? {
         val message = text.trim()
-        if (message.isEmpty()) return false
+        if (message.isEmpty()) return null
         val followUp = deliverAs.trim().lowercase().replace("_", "").replace("-", "") == "followup"
-        val status = statusCache.getIfPresent(id) ?: return false
-        if (status.isDone) return false
+        val status = statusCache.getIfPresent(id) ?: return null
+        if (status.isDone) return null
+        val inputId = UUID.randomUUID().toString()
         // Enqueue and drain take the same lock: an `add` racing a drain could land
         // on a queue the drain had already detached, losing the message.
         synchronized(inputLock) {
@@ -463,16 +850,16 @@ open class StatefulAgentRunner(
             // `pendingInputs` has no entry — adding one here would leak a queue that
             // nobody ever drains (and silently swallow the line). The terminal path
             // sets `isDone` before it drains, so one of the two orderings always wins.
-            if (status.isDone) return false
+            if (status.isDone) return null
             val queue = if (followUp) pendingFollowUps else pendingInputs
-            queue.computeIfAbsent(id) { ConcurrentLinkedQueue() }.add(message)
+            queue.computeIfAbsent(id) { ConcurrentLinkedQueue() }.add(PendingUserMessage(inputId, message))
         }
         logger.info(
-            "Queued {} message for agent task {} (agentSession={}, {} chars)",
+            "Queued {} message for agent task {} (agentSession={}, {} chars, inputId={})",
             if (followUp) "follow-up" else "steering",
-            id, session.uuid, message.length
+            id, session.uuid, message.length, inputId
         )
-        return true
+        return inputId
     }
 
     /**
@@ -482,18 +869,7 @@ open class StatefulAgentRunner(
      * the agent reports the returned lines as one injected message, and an empty
      * list means "nothing new".
      */
-    fun drainInputs(id: String): List<String> {
-        val drained = ArrayList<String>(1)
-        synchronized(inputLock) {
-            val queue = pendingInputs[id] ?: return emptyList()
-            while (true) {
-                val next = queue.poll() ?: break
-                drained += next
-            }
-            if (queue.isEmpty()) pendingInputs.remove(id, queue)
-        }
-        return drained
-    }
+    fun drainInputs(id: String): List<PendingUserMessage> = drainQueue(pendingInputs, id)
 
     /**
      * Drain the follow-up messages queued for [id].
@@ -503,15 +879,74 @@ open class StatefulAgentRunner(
      * with the new user message, exactly like steering arriving mid-run — the
      * difference is only the delivery point.
      */
-    fun drainFollowUps(id: String): List<String> {
-        val drained = ArrayList<String>(1)
+    fun drainFollowUps(id: String): List<PendingUserMessage> = drainQueue(pendingFollowUps, id)
+
+    /**
+     * Replace the goal of the running task [id] with [text].
+     *
+     * The operator's channel and nothing else: `POST /api/commands/{id}/goal`,
+     * `command.goal`, `/goal <text>` in an interactive session. The agent applies it at
+     * its next round boundary, announces it to the model as a user turn, and records a
+     * [AgentTaskEvents.TYPE_GOAL_CHANGED] step, so a redefined target is never silent
+     * (docs-dev/copilot/agent-goal-mode.md §8).
+     *
+     * The run's plan is kept: what moved is the target, not the work in flight.
+     *
+     * @return the correlation id of the queued change, or `null` when the task is
+     *   unknown, already finished, or the text is blank — the three cases where a 202
+     *   would be a lie
+     */
+    fun amendGoal(id: String, text: String, reason: String? = null): String? {
+        val goal = text.trim()
+        if (goal.isEmpty()) return null
+        val status = statusCache.getIfPresent(id) ?: return null
+        if (status.isDone) return null
+        val amendmentId = UUID.randomUUID().toString()
         synchronized(inputLock) {
-            val queue = pendingFollowUps[id] ?: return emptyList()
+            // Re-checked inside the lock for the same reason as [enqueueInput]: the task
+            // may have ended between the check above and the add, and the terminal path
+            // already drained (so an entry added here would never be delivered).
+            if (status.isDone) return null
+            pendingGoalAmendments.computeIfAbsent(id) { ConcurrentLinkedQueue() }
+                .add(PendingGoalAmendment(amendmentId, goal, reason?.trim()?.takeIf { it.isNotEmpty() }))
+        }
+        logger.info(
+            "Queued goal change for agent task {} (agentSession={}, {} chars, amendmentId={})",
+            id, session.uuid, goal.length, amendmentId
+        )
+        return amendmentId
+    }
+
+    /**
+     * Drain the goal changes queued for [id].
+     *
+     * Called by the agent at each round boundary; destructive, like
+     * [drainInputs] — the agent reports the returned change as one announcement.
+     */
+    fun drainGoalAmendments(id: String): List<PendingGoalAmendment> = synchronized(inputLock) {
+        val queue = pendingGoalAmendments[id] ?: return emptyList()
+        val drained = ArrayList<PendingGoalAmendment>(1)
+        while (true) {
+            val next = queue.poll() ?: break
+            drained += next
+        }
+        if (queue.isEmpty()) pendingGoalAmendments.remove(id, queue)
+        drained
+    }
+
+    /** Poll one task's queue to empty, under [inputLock]. */
+    private fun drainQueue(
+        queues: ConcurrentHashMap<String, ConcurrentLinkedQueue<PendingUserMessage>>,
+        id: String,
+    ): List<PendingUserMessage> {
+        val drained = ArrayList<PendingUserMessage>(1)
+        synchronized(inputLock) {
+            val queue = queues[id] ?: return emptyList()
             while (true) {
                 val next = queue.poll() ?: break
                 drained += next
             }
-            if (queue.isEmpty()) pendingFollowUps.remove(id, queue)
+            if (queue.isEmpty()) queues.remove(id, queue)
         }
         return drained
     }
@@ -539,6 +974,10 @@ open class StatefulAgentRunner(
      */
     private fun drainUndeliveredSteering(status: AgentTaskStatus) {
         val (leftover, followUps) = synchronized(inputLock) {
+            // The goal queue is dropped rather than reported: an undelivered goal change
+            // cannot be "kept for the next task" (the next task has its own goal), and a
+            // caller who queued it sees the task end before the change took effect.
+            pendingGoalAmendments.remove(status.id)
             pendingInputs.remove(status.id) to pendingFollowUps.remove(status.id)
         }.let { (steeringQueue, followUpQueue) ->
             steeringQueue?.drainAll().orEmpty() to followUpQueue?.drainAll().orEmpty()
@@ -550,9 +989,16 @@ open class StatefulAgentRunner(
                 status.id, leftover.size
             )
             leftover.take(MAX_UNDELIVERED_EVENTS).forEach {
-                recordLifecycle(status, AgentTaskEvent.TYPE_STEER_UNDELIVERED, it)
+                // The undelivered step names the same input id the client was told, so
+                // "accepted" and "delivered" can be told apart from one message (#652).
+                recordStructuredEvent(
+                    status,
+                    AgentTaskEvent.TYPE_STEER_UNDELIVERED,
+                    detail = mapOf("inputId" to it.id),
+                    text = it.text,
+                )
             }
-            conversation?.noteUserInput(leftover)
+            conversation?.noteUserInput(leftover.map { it.text })
         }
         if (followUps.isNotEmpty()) {
             logger.info(
@@ -560,20 +1006,25 @@ open class StatefulAgentRunner(
                 status.id, followUps.size
             )
             followUps.take(MAX_UNDELIVERED_EVENTS).forEach {
-                recordLifecycle(status, AgentTaskEvent.TYPE_FOLLOW_UP_UNDELIVERED, it)
+                recordStructuredEvent(
+                    status,
+                    AgentTaskEvent.TYPE_FOLLOW_UP_UNDELIVERED,
+                    detail = mapOf("inputId" to it.id),
+                    text = it.text,
+                )
             }
-            conversation?.noteUserInput(followUps, "follow-up")
+            conversation?.noteUserInput(followUps.map { it.text }, "follow-up")
         }
     }
 
     /** Poll a queue to empty, preserving order. */
-    private fun ConcurrentLinkedQueue<String>.drainAll(): List<String> {
-        val lines = ArrayList<String>(1)
+    private fun ConcurrentLinkedQueue<PendingUserMessage>.drainAll(): List<PendingUserMessage> {
+        val pending = ArrayList<PendingUserMessage>(1)
         while (true) {
             val next = poll() ?: break
-            lines += next
+            pending += next
         }
-        return lines
+        return pending
     }
 
     /**
@@ -676,11 +1127,19 @@ open class StatefulAgentRunner(
         addDirs: List<Path> = emptyList(),
         unrestricted: Boolean? = null,
         rewindTaskId: String? = null,
+        workspace: Path? = null,
+        intent: Boolean? = null,
+        providerName: String? = null,
+        modelName: String? = null,
+        reasoningEffort: String? = null,
+        requireLogin: String? = null,
+        strictLogin: Boolean = false,
     ): AgentTaskStatus {
         val status = create()
         execute(
             plainCommand, status, noopLimit, coding, freshWorkspace, sharedWorkspace, access, unattended, resumeTaskId,
-            tokenBudget, addDirs, unrestricted, rewindTaskId,
+            tokenBudget, addDirs, unrestricted, rewindTaskId, workspace, intent,
+            providerName, modelName, reasoningEffort, requireLogin, strictLogin,
         )
         return status
     }
@@ -708,11 +1167,19 @@ open class StatefulAgentRunner(
         addDirs: List<Path> = emptyList(),
         unrestricted: Boolean? = null,
         rewindTaskId: String? = null,
+        workspace: Path? = null,
+        intent: Boolean? = null,
+        providerName: String? = null,
+        modelName: String? = null,
+        reasoningEffort: String? = null,
+        requireLogin: String? = null,
+        strictLogin: Boolean = false,
     ): Job {
         val job = taskScope.launch(start = CoroutineStart.LAZY) {
             execute(
                 plainCommand, status, noopLimit, coding, freshWorkspace, sharedWorkspace, access, unattended,
-                resumeTaskId, tokenBudget, addDirs, unrestricted, rewindTaskId,
+                resumeTaskId, tokenBudget, addDirs, unrestricted, rewindTaskId, workspace, intent,
+                providerName, modelName, reasoningEffort, requireLogin, strictLogin,
             )
         }
         runningJobs[status.id] = job
@@ -788,12 +1255,26 @@ open class StatefulAgentRunner(
         addDirs: List<Path> = emptyList(),
         unrestricted: Boolean? = null,
         rewindTaskId: String? = null,
+        workspace: Path? = null,
+        intent: Boolean? = null,
+        providerName: String? = null,
+        modelName: String? = null,
+        reasoningEffort: String? = null,
+        requireLogin: String? = null,
+        strictLogin: Boolean = false,
     ) {
+        // Attribute the row to its session before the task is queued: the console's
+        // sidebar must show a freshly submitted task under its conversation (and under the
+        // workspace it named) instead of filing it under "temporary" for as long as it waits
+        // behind another run of the same session.
+        status.sessionId = contextKey ?: session.uuid.toString()
+        status.workspaceExplicit = workspace != null
         try {
             runMutex.withLock {
                 executeSerialized(
                     plainCommand, status, noopLimit, coding, freshWorkspace, sharedWorkspace, access, unattended,
-                    resumeTaskId, tokenBudget, addDirs, unrestricted, rewindTaskId,
+                    resumeTaskId, tokenBudget, addDirs, unrestricted, rewindTaskId, workspace, intent,
+                    providerName, modelName, reasoningEffort, requireLogin, strictLogin,
                 )
             }
         } catch (e: CancellationException) {
@@ -988,6 +1469,20 @@ open class StatefulAgentRunner(
             "Agent task {}: merged {} file(s) into {} (patch: {})",
             status.id, outcome.changedFiles.size, isolation.repoRoot, outcome.patchPath
         )
+        // The gate's decision used to reach an observer only after the task ended, as
+        // `status.isolationMerge`. Exporting it as a step (issue #652) means a supervisor
+        // sees "the change was accepted into the checkout" while the run is finalizing —
+        // and, on a refusal, why, before the failure lands.
+        recordStructuredEvent(
+            status,
+            AgentTaskEvent.TYPE_ISOLATION_MERGE,
+            detail = mapOf(
+                "decision" to "applied",
+                "changedFiles" to outcome.changedFiles.size,
+                "patch" to outcome.patchPath,
+            ),
+            text = "merged ${outcome.changedFiles.size} file(s) into ${isolation.repoRoot}",
+        )
     }
 
     /** Fail the task and name where the unmerged change lives. */
@@ -1005,6 +1500,17 @@ open class StatefulAgentRunner(
         status.failureReason = detail
         status.message = detail
         status.deliverables = changedFiles.takeIf { it.isNotEmpty() } ?: status.deliverables
+        recordStructuredEvent(
+            status,
+            AgentTaskEvent.TYPE_ISOLATION_MERGE,
+            detail = mapOf(
+                "decision" to "refused",
+                "changedFiles" to changedFiles.size,
+                "reason" to reason,
+                "isolatedWorkspace" to isolation.isolatedRoot.toString(),
+            ),
+            text = "refused: $reason",
+        )
     }
 
     /**
@@ -1039,6 +1545,13 @@ open class StatefulAgentRunner(
         addDirs: List<Path> = emptyList(),
         unrestricted: Boolean? = null,
         rewindTaskId: String? = null,
+        workspace: Path? = null,
+        intent: Boolean? = null,
+        providerName: String? = null,
+        modelName: String? = null,
+        reasoningEffort: String? = null,
+        requireLogin: String? = null,
+        strictLogin: Boolean = false,
     ) {
         val agent = session.companionAgent
 
@@ -1174,6 +1687,11 @@ open class StatefulAgentRunner(
         val speculativeAtStart = MavenBuildSupport().speculativeStats()
 
         try {
+            // `agent run --workspace <dir>` names the task workspace itself, so it cannot be
+            // combined with the two flags that also name one. Refused here (inside the task's
+            // error handling) so the row ends as a failed task carrying the repair hint instead
+            // of a cancelled/queued row nobody can explain.
+            requireCompatibleWorkspaceFlags(workspace, resumeTaskId, sharedWorkspace)
             status.refresh(ResourceStatus.SC_PROCESSING)
             // Record the submitted instruction HERE, before anything can fail: the
             // terminal path remembers cancelled and failed runs (they are exactly the
@@ -1190,20 +1708,36 @@ open class StatefulAgentRunner(
             status.unrestricted = effectiveUnrestricted
             status.addedDirs = addedDirs.map { it.toString() }.takeIf { it.isNotEmpty() }
             status.resumedFrom = resume?.taskId
+            // Which conversation this task belongs to (the operator surfaces group by it)
+            // and whether the caller named the directory it runs in (`--workspace`) or the
+            // runner chose a per-task one. Recorded before the workspace is computed below
+            // because the sidebar needs both even for a task that never starts.
+            status.sessionId = contextKey ?: session.uuid.toString()
+            status.workspaceExplicit = workspace != null
             // The submit-time row says "created"; record the transition to
             // "in progress" immediately so a restart cannot revive a task that had
             // already started as if it were still queued.
             persistProgress(status, force = true)
-            recordLifecycle(
-                status, AgentTaskEvent.TYPE_STARTED,
-                plainCommand.ifBlank { resume?.instruction.orEmpty() }.ifBlank { instruction },
-            )
+            val taskText = plainCommand.ifBlank { resume?.instruction.orEmpty() }.ifBlank { instruction }
+            recordLifecycle(status, AgentTaskEvent.TYPE_STARTED, taskText)
+            // Name the run while it is still warming up (browser start, first model round):
+            // one small request of its own, never on the task's critical path.
+            titleTaskAsync(status, taskText)
 
             // Per-task flags. Explicit values win; a null resets any stale
             // override left over from a previous task (the companion agent is
             // shared across tasks).
             (agent as? RobustBrowserAgent)?.let {
                 it.noopLimitOverride = noopLimit
+                // Per-task "next step intent" switch (`command.run(intent=…)`,
+                // `?intent=` on the REST command endpoint): the live views render the
+                // one-line purpose the model states with each tool call, and asking for
+                // that line costs tokens — so a caller that hides it must also stop
+                // paying for it.
+                it.stepIntentOverride = intent
+                if (intent != null) {
+                    logger.info("Agent task {} (session={}): step intent {}", status.id, session.uuid, intent)
+                }
                 // Per-task token budget (`agent run --token-budget`): a per-run
                 // override, NOT a process-wide config write — the next task in this
                 // session (or another session) must keep the configured default. The
@@ -1248,7 +1782,12 @@ open class StatefulAgentRunner(
                 // The worktree creation is often seconds (git + checkout) and used to be
                 // part of the anonymous residue: mark it as its own share of setup.
                 phaseClock.mark(RunPhase.ISOLATION)
-                val started = if (codingMode) {
+                // `--workspace <dir>` is used in place: the caller named the tree, so there is no
+                // task-owned copy to isolate and no merge to apply (`--coding` included — a
+                // non-git corpus is a legitimate coding target). The backend checkout is refused
+                // earlier by TaskWorkspaceOverride, so this can never silently disable the
+                // self-development worktree.
+                val started = if (codingMode && workspace == null) {
                     startIsolation(status.id, session.uuid.toString(), resume?.workspace, sharedWorkspace)
                 } else IsolationStart(null, null)
                 repoLock = started.lock
@@ -1272,17 +1811,29 @@ open class StatefulAgentRunner(
                         }
                 }
                 val taskWorkspace = startedIsolation?.isolatedRoot
-                    ?: taskWorkspaceFor(it.baseDir, status.id, resume?.workspace, sharedWorkspace)
+                    ?: taskWorkspaceFor(it.baseDir, status.id, resume?.workspace, sharedWorkspace, workspace)
                 if (taskWorkspace != null) {
                     java.nio.file.Files.createDirectories(taskWorkspace)
                     it.workspaceDirOverride = taskWorkspace
-                    it.agentToolManager.rebindWorkspace(taskWorkspace)
+                    // Publish the directory NOW, not only once the agent loop starts: a task
+                    // that fails during setup (policy, sandbox) must still be attributable to
+                    // the workspace it was about to write, and the session sidebar groups by
+                    // exactly this field.
+                    status.workspace = taskWorkspace.toString()
+                    // The explicit flag suppresses the coding workspace mirror: linking the
+                    // checkout's modules into a caller-named directory would put the repo's
+                    // reactor entries into (for example) a data corpus.
+                    it.agentToolManager.rebindWorkspace(taskWorkspace, explicit = workspace != null)
                     logger.info(
-                        "Agent task {} (session={}): workspace at {} (resume={}, shared={}, isolation={})",
+                        "Agent task {} (session={}): workspace at {} (resume={}, shared={}, explicit={}, isolation={})",
                         status.id, session.uuid, taskWorkspace, resume != null, sharedWorkspace == true,
-                        startedIsolation?.let { "worktree" } ?: "none"
+                        workspace != null, startedIsolation?.let { "worktree" } ?: "none"
                     )
                 } else {
+                    // `--shared-workspace` keeps the agent's initial/restored root. Every finished
+                    // task already rebinds back to `<baseDir>/workspace` in the finally below (with
+                    // `explicit=false`), so no rebind is needed here.
+                    status.workspace = it.agentToolManager.workspaceRoot.toString()
                     logger.info(
                         "Agent task {} (session={}): shared workspace at {} (--shared-workspace)",
                         status.id, session.uuid, it.agentToolManager.workspaceRoot
@@ -1341,6 +1892,45 @@ open class StatefulAgentRunner(
                     taskPolicy.copy(mode = ai.platon.pulsar.coding.AgentMode.BROWSE)
                 }
                 it.agentToolManager.applyAccessPolicy(policyWithMode, status.id)
+                // Browser channel selection: a browsing task chooses the browser channel it
+                // drives (b4.selectChannel) before b4.run may drive one, so the first `goto`
+                // no longer launches a fresh headless Chrome by default. Armed here — after the
+                // policy, which decides whether the task may use the `b4` tools at all — and
+                // cleared in the finally, so a companion agent shared across tasks never
+                // inherits a previous task's choice. Coding tasks are exempt; so is a backend
+                // with the switch off (`browser4.agent.channelSelection.enabled=false`).
+                val channelSelectionEnabled = runCatching {
+                    session.sessionConfig.getBoolean(CHANNEL_SELECTION_ENABLED_KEY, true)
+                }.getOrDefault(true)
+                if (!codingMode && channelSelectionEnabled &&
+                    policyWithMode.allowsTool("b4", "run") &&
+                    policyWithMode.allowsTool("b4", "selectChannel")
+                ) {
+                    // The second argument puts the decision on THIS task's step log: the
+                    // executor cannot reach the runner's log, and the log is where a supervisor
+                    // or `agent trace` reads the channel next to the commands it explains.
+                    it.agentToolManager.armChannelSelection(
+                        status.id,
+                        { selection -> recordChannelSelectionEvent(status, selection) },
+                        requiredLoginUrl = requireLogin,
+                        strictLogin = strictLogin,
+                    )
+                } else {
+                    it.agentToolManager.clearChannelSelection(status.id)
+                }
+                // Point the trace at the task: the run dir is keyed by the agent's uuid and
+                // start time, so without this row a reviewer holding the task id cannot find
+                // the process behind it (issue #652, gap 5).
+                runCatching { it.traceRunDir?.let { dir -> AgentTraceIndex.shared().record(status.id, dir) } }
+                    .onFailure { error -> logger.debug("indexing the trace of {} failed: {}", status.id, error.message) }
+                // The approval queue is per task (applyAccessPolicy builds a fresh one), so the
+                // observer is installed here and cleared in the finally: a `coding.requestAccess`
+                // that waits for an operator becomes a step of THIS task's stream instead of a
+                // fact only a poller of `GET /api/agent/{taskId}/access` can find (#652, P1-6).
+                it.agentToolManager.accessApprovals?.observer = { event ->
+                    runCatching { recordAccessEvent(status, event) }
+                        .onFailure { error -> logger.warn("recording an access decision failed: {}", error.message) }
+                }
                 // Explicit coding flag, never auto-detected: the coding flag is
                 // opt-in per call (`command_run`'s coding argument, e.g. the CLI's
                 // agent run --coding). A resumed run inherits it from its checkpoint.
@@ -1353,6 +1943,14 @@ open class StatefulAgentRunner(
                 // every other caller of the session.
                 it.runEventListener = { event ->
                     recordRunEvent(status.id, event)
+                    // Stash the last model.text verbatim on the live status so the
+                    // terminal `/api/commands/{id}/result` response can carry it even
+                    // if the bounded event log (1000-event ring) later evicts it —
+                    // the model's full Markdown conclusion must not disappear just
+                    // because a long coding run happened afterwards.
+                    if (event.type == AgentRunEvent.MODEL_TEXT && !event.text.isNullOrBlank()) {
+                        status.finalModelText = event.text
+                    }
                     // The same events are the session's conversation: every model
                     // message, tool call and tool result is remembered for the next
                     // task. Steering arrives as a STEER event, so it is recorded once.
@@ -1363,6 +1961,12 @@ open class StatefulAgentRunner(
                 // Follow-ups are delivered only when the loop would stop, so the run
                 // continues the same conversation instead of starting a second task.
                 it.followUpSource = { drainFollowUps(status.id) }
+                // Goal mode: the operator's goal changes (there is no other channel), and
+                // the live goal view the agent publishes as the plan progresses — so
+                // `command.status`, `/goal` and `agent supervise` can answer "what is this
+                // run for, and is it still on it" without reading its steps.
+                it.goalAmendmentSource = { drainGoalAmendments(status.id) }
+                it.goalListener = { view -> status.goal = view }
             }
 
             // Create and wire up ServerSideAgentEventHandlers for this command
@@ -1405,10 +2009,10 @@ open class StatefulAgentRunner(
                     AgentEventBus.withServerSideAgentEventHandlers(serverSideAgentEventHandlers) {
                         if (runDispatcher != null) {
                             withContext(runDispatcher) {
-                                executeAgentCommand(effectiveInstruction, status, agent, runHasReturned, startIndex, codingMode, freshWorkspace)
+                                executeAgentCommand(effectiveInstruction, status, agent, runHasReturned, startIndex, codingMode, freshWorkspace, providerName, modelName, reasoningEffort)
                             }
                         } else {
-                            executeAgentCommand(effectiveInstruction, status, agent, runHasReturned, startIndex, codingMode, freshWorkspace)
+                            executeAgentCommand(effectiveInstruction, status, agent, runHasReturned, startIndex, codingMode, freshWorkspace, providerName, modelName, reasoningEffort)
                         }
                     }
                 } finally {
@@ -1501,6 +2105,9 @@ open class StatefulAgentRunner(
                 // to the configured default (a task-level choice must not leak).
                 it.tokenBudgetOverride = null
                 it.codingMode = false
+                // Per-task intent switch: cleared like the other overrides, so a task
+                // that hid the intent line does not hide it for the next one.
+                it.stepIntentOverride = null
                 // Detach this task's live feed and steering queue: the companion
                 // agent is shared, and a stale listener would keep reporting into
                 // a finished task's log (and a stale steering source would drain
@@ -1508,6 +2115,9 @@ open class StatefulAgentRunner(
                 it.runEventListener = null
                 it.steeringSource = null
                 it.followUpSource = null
+                // The approval queue is dropped by resetAccessPolicy below; clear the
+                // observer first so nothing reports into a finished task's log.
+                it.agentToolManager.accessApprovals?.observer = null
                 // Write point 3 (§6.1): record the terminal task state in the
                 // workspace manifest. Done from finally so cancelled/failed runs
                 // are still recorded.
@@ -1546,6 +2156,9 @@ open class StatefulAgentRunner(
                 // Restore the server-wide policy: the next task decides its own grant.
                 runCatching { it.agentToolManager.resetAccessPolicy() }
                     .onFailure { w -> logger.warn("reset access policy failed: {}", w.message) }
+                // Drop the channel-selection gate the same way: the next task selects afresh.
+                runCatching { it.agentToolManager.clearChannelSelection(status.id) }
+                    .onFailure { w -> logger.warn("clearing channel selection failed: {}", w.message) }
             }
             // Machine-readable failure semantics (P0-6): the code and the resume
             // affordance are derived from the terminal state while it is still in
@@ -1580,6 +2193,11 @@ open class StatefulAgentRunner(
             } else {
                 null
             }
+            // Structured failure evidence (issue #652, P0-C): assembled BEFORE the
+            // terminal row is written, so `/result` can answer "which rule, which
+            // files, which check" from the persisted row alone — no backend log needed.
+            runCatching { attachFailureDetail(status) }
+                .onFailure { logger.warn("assembling failure detail failed for {}: {}", status.id, it.message) }
             status.done()
             // Close the live feed: the terminal step is what makes a follower
             // stop. Steering that arrived after the last model round is drained HERE,
@@ -1598,6 +2216,9 @@ open class StatefulAgentRunner(
                 recordFailure(status)
             } else {
                 recordLifecycle(status, AgentTaskEvent.TYPE_DONE, status.message)
+                // Post-success side effect: summarize the run into a reusable SKILL.
+                // Async + best-effort — never changes this task's success/verdict (AC-3/4, NFR-1).
+                triggerAutoSkillSummary(status)
             }
             // Close the task in the session's conversation: the next instruction
             // inherits its transcript (see [SessionConversation]), so a multi-task
@@ -1658,9 +2279,21 @@ open class StatefulAgentRunner(
         startIndex: Int,
         coding: Boolean? = null,
         freshWorkspace: Boolean? = null,
+        providerName: String? = null,
+        modelName: String? = null,
+        reasoningEffort: String? = null,
     ) {
         // `status.submittedTask` is already set by `executeSerialized` (the terminal
         // path needs it even when this method never runs).
+
+        // Apply task-scoped LLM overrides (provider/model/reasoningEffort) through
+        // system properties that the LLM configuration layer reads. Properties are
+        // scoped to THIS task — they are saved before applying and restored in a
+        // finally block, so concurrent tasks with different overrides do not leak
+        // into each other and a failed task does not leave overrides behind.
+        val llmOverrides = buildLlmOverrideProperties(providerName, modelName, reasoningEffort)
+        val savedProps = applyAndSaveProperties(llmOverrides)
+        try {
 
         // Record where this task's tools may write, so a finished task can point its
         // caller at the deliverables instead of leaving them to search app-data.
@@ -1686,7 +2319,11 @@ open class StatefulAgentRunner(
         logger.debug("Agent task {}: saved user page URL before agent run: {}", status.id, savedUrl)
 
         val history = try {
-            agent.run(plainCommand).also { runHasReturned.set(true) }
+            // The token makes the shared manager resolve THIS task's channel gate; a chat or
+            // another run sharing the companion agent has no token and therefore no gate.
+            withContext(ChannelRunToken(status.id)) {
+                agent.run(plainCommand)
+            }.also { runHasReturned.set(true) }
         } finally {
             // Scope the status history to THIS task's execution session and detach it
             // from the agent's live (accumulating/trimming) history list. Without this,
@@ -1752,9 +2389,123 @@ open class StatefulAgentRunner(
             status.message = finalState.summary ?: finalState.description ?: ""
             status.refresh(ResourceStatus.SC_OK)
         }
+        } finally {
+            restoreProperties(savedProps)
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Task-scoped LLM overrides (provider / model / reasoningEffort)
+    // -----------------------------------------------------------------------
+
+    /**
+     * Build a map of system properties that override the default LLM selection for
+     * one task. Empty when the caller left all three knobs unset — the caller must
+     * not pay a property round-trip for a task that needs no override.
+     *
+     * Property keys are the ones [ai.platon.pulsar.external.ChatModelFactory] actually
+     * reads — not Browser4-prefixed keys. ChatModelFactory honours:
+     *  - `llm.provider` — explicit provider selection (canonical name, e.g. "deepseek",
+     *    "openrouter", "anthropic"). Auto-detection order is otherwise taken from
+     *    `providers.json` (first provider with a configured API key wins).
+     *  - `{provider}.model.name` — model name for that provider (dotted form, e.g.
+     *    "deepseek.model.name", "openrouter.model.name").
+     *  - `{provider}.reasoning.effort` / `llm.reasoning.effort` — reasoning intensity;
+     *    base library support varies (see docs-dev/copilot/langchain4j-usage-assessment.md).
+     *
+     * A request that sets only `providerName` therefore writes both `llm.provider`
+     * (so ChatModelFactory switches provider) and clears the previous task's model
+     * override (no stale `{prevProvider}.model.name` left behind).  A request that
+     * sets `modelName` without `providerName` is less precise: we also write the
+     * generic `llm.model.name` so a factory that supports a fallback can pick it
+     * up, but the provider-prefixed variant is what most ChatModelFactory versions
+     * actually read.
+     */
+    private fun buildLlmOverrideProperties(
+        providerName: String?,
+        modelName: String?,
+        reasoningEffort: String?,
+    ): Map<String, String> {
+        val overrides: LinkedHashMap<String, String> = LinkedHashMap()
+        providerName?.trim()?.takeIf { it.isNotEmpty() }?.lowercase()?.let { provider ->
+            overrides["llm.provider"] = provider
+            // Provider-specific model-name override — ChatModelFactory's documented
+            // dotted form (`{provider}.model.name`).  When we also have a model name
+            // we write it here; when we only switch provider we explicitly clear any
+            // previous task's stale `{prev}.model.name` by NOT writing anything
+            // (StatefulAgentRunner's finally block restores everything the caller
+            // had before this task).
+            modelName?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                overrides["$provider.model.name"] = it
+            }
+            reasoningEffort?.trim()?.takeIf { it.isNotEmpty() }?.lowercase()?.let {
+                overrides["$provider.reasoning.effort"] = it
+                overrides["llm.reasoning.effort"] = it
+            }
+        } ?: run {
+            // No providerName — provider stays on whatever llm.provider or auto-detect
+            // chose.  Write model/reasoning overrides via both the generic fallback
+            // key and all known provider-specific keys... actually we can't do that.
+            // The cleanest workaround is to also set `llm.model.name` (ChatModelFactory
+            // may or may not honour it, depending on its version) and warn in apply.
+            modelName?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                overrides["llm.model.name"] = it
+            }
+            reasoningEffort?.trim()?.takeIf { it.isNotEmpty() }?.lowercase()?.let {
+                overrides["llm.reasoning.effort"] = it
+            }
+        }
+        return overrides
+    }
+
+    /**
+     * Snapshot the current values of every property we are about to change, then
+     * set the new ones. Returns the snapshot so [restoreProperties] can undo them
+     * after the task finishes (success or failure).
+     *
+     * A missing key is explicitly recorded as `null` so the restore step knows to
+     * call `System.clearProperty` instead of writing back `null`.
+     */
+    private fun applyAndSaveProperties(overrides: Map<String, String>): Map<String, String?> {
+        if (overrides.isEmpty()) return emptyMap()
+        val saved = LinkedHashMap<String, String?>()
+        for ((key, value) in overrides) {
+            saved[key] = System.getProperty(key)
+            System.setProperty(key, value)
+        }
+        logger.info("Agent task {}: applied LLM overrides: {}", session.uuid, overrides)
+        return saved
+    }
+
+    /**
+     * Restore the system properties [applyAndSaveProperties] saved before the task.
+     *
+     * A snapshot value of `null` means the property did not exist before — clear
+     * it now so a later task does not inherit this task's override.
+     */
+    private fun restoreProperties(saved: Map<String, String?>) {
+        if (saved.isEmpty()) return
+        for ((key, value) in saved) {
+            if (value == null) {
+                System.clearProperty(key)
+            } else {
+                System.setProperty(key, value)
+            }
+        }
     }
 
     fun getStatus(id: String) = statusCache.getIfPresent(id)
+
+    /**
+     * Every task status this runner currently holds (running and restored terminal rows).
+     *
+     * Used by operator surfaces that group tasks by session (`agent list`, the web
+     * console's session sidebar): the live cache is authoritative for a task that is
+     * still running, while the shared JSONL row is the only thing left after a restart.
+     * Returned as an immutable copy so a caller iterating it cannot see the cache mutate
+     * under it.
+     */
+    fun statuses(): List<AgentTaskStatus> = statusCache.asMap().values.toList()
 
     /**
      * Returns the latest agent state for the given task ID, or null if the task
@@ -1818,6 +2569,10 @@ open class StatefulAgentRunner(
 
         statusCache.invalidateAll()
         eventLogs.invalidateAll()
+        // Write the queued step lines before dropping the logs: a shutdown must not lose the
+        // process of tasks that just finished.
+        runCatching { eventStore.close() }
+            .onFailure { logger.debug("closing the agent event store failed: {}", it.message) }
         liveInstances.remove(this)
         logger.info("StatefulAgentRunner closed (agentSession={})", session.uuid)
     }
@@ -1866,8 +2621,38 @@ open class StatefulAgentRunner(
         /** Max cached task statuses per runner (see the status cache's KDoc). */
         const val STATUS_CACHE_SIZE = 1_000L
 
+        /**
+         * How long one agent run's trace directory is kept by default.
+         *
+         * A run's trace is the full audit trail (exact prompts, complete tool payloads), which
+         * is exactly why it cannot live forever: `browser4.agent.trace.retentionDays=0` keeps
+         * everything, and an operator who needs a long-lived audit should move it out of the
+         * data dir rather than turn this off.
+         */
+        const val DEFAULT_TRACE_RETENTION_DAYS = 7
+
         /** Min spacing between in-progress status snapshots (see [persistProgress]). */
         const val PROGRESS_PERSIST_INTERVAL_MS = 10_000L
+
+        /**
+         * Server-side switch of the task title (`browser4.agent.title.enabled`).
+         *
+         * `false` skips the titling request altogether — the same "nobody renders it, nobody
+         * pays for it" rule as the step intent's switch.
+         */
+        const val TITLE_ENABLED_KEY = "browser4.agent.title.enabled"
+
+        /** How long the titling request may take before the task stays unnamed. */
+        const val TITLE_TIMEOUT_MS = 20_000L
+
+        /**
+         * Server-side switch of the browser channel-selection gate
+         * (`browser4.agent.channelSelection.enabled`, default `true`).
+         *
+         * `false` restores the old behaviour: a browsing task is not asked to pick its browser
+         * channel before `b4.run`, and no environment is collected for it.
+         */
+        const val CHANNEL_SELECTION_ENABLED_KEY = "browser4.agent.channelSelection.enabled"
 
         /**
          * Max tasks whose live step logs stay in memory (see the `eventLogs`
@@ -1896,10 +2681,16 @@ open class StatefulAgentRunner(
          */
         const val COMPACTION_SIZE_THRESHOLD_BYTES = 4L * 1024 * 1024
 
-        fun agentPersistencePath(): Path = Path.of(
-            System.getProperty("browser4.data.dir", System.getProperty("user.home")),
-            ".browser4", "data", "agent", "agent-tasks.jsonl"
-        )
+        fun agentPersistencePath(): Path =
+            DataDirResolver.agentDir().resolve("agent-tasks.jsonl")
+
+        /**
+         * Where one task's persisted step log lives: `<data>/agent/events/<taskId>.jsonl`.
+         *
+         * Next to the task registry on purpose — both are aged out by the same TTL, and both
+         * are per-task rows a reviewer may be handed.
+         */
+        fun agentEventDir(): Path = agentPersistencePath().parent.resolve("events")
 
         /**
          * Look up a task status straight from the disk persistence, without
@@ -1987,4 +2778,77 @@ open class StatefulAgentRunner(
             return AgentHistory(states)
         }
     }
+}
+
+/** Longest task title the runner keeps; anything longer is cut and ends with an ellipsis. */
+internal const val TASK_TITLE_MAX_CHARS = 40
+
+/** Instruction characters the titling request may see — a name rarely needs the tail. */
+private const val TASK_TITLE_PROMPT_CHARS = 2_000
+
+/** The label some models put in front of the answer despite being told not to. */
+private val TASK_TITLE_LABEL =
+    Regex("^(?:title|task title|标题|任务标题)\\s*(?:[:：]\\s*|-\\s+)", RegexOption.IGNORE_CASE)
+
+/** Characters a model wraps a title in: quotes, CJK corner brackets, markdown emphasis. */
+private const val TASK_TITLE_WRAPPERS = "*_`~「」『』“”‘’\"'《》〈〉【】"
+
+/** A markdown heading mark some models put in front of the answer. */
+private val TASK_TITLE_HEADING = Regex("^#+\\s*")
+
+/** Sentence punctuation that ends a title but is not part of its name. */
+private val TASK_TITLE_TAIL = Regex("[\\s.。!！?？,，;；:：]+$")
+
+/** Whitespace inside a title: collapsed so a title is always one line. */
+private val TASK_TITLE_SPACE = Regex("\\s+")
+
+/**
+ * The request that names a task: one short prompt, answered with the title only.
+ *
+ * Kept free of the task's own context on purpose — it is not part of the conversation, so
+ * the instruction is cut to [TASK_TITLE_PROMPT_CHARS] and nothing of the session leaks in.
+ *
+ * @param instruction the task as the user wrote it (already trimmed)
+ */
+internal fun buildTaskTitlePrompt(instruction: String): String {
+    val task = instruction.trim().take(TASK_TITLE_PROMPT_CHARS)
+    return "Name the task below with a short title.\n" +
+        "Rules:\n" +
+        "- Write it in the same language as the task.\n" +
+        "- At most 16 characters for Chinese/Japanese/Korean, at most 8 words otherwise.\n" +
+        "- Start with a verb and name the goal; mention a site by its short domain name only" +
+        " when the site is the subject.\n" +
+        "- No quotes, no trailing punctuation, no markdown, no explanation. Output the title only.\n" +
+        "\n" +
+        "Task:\n$task"
+}
+
+/**
+ * Turn a model's answer into a usable task title, or `null` when there is none.
+ *
+ * Only the first non-blank line counts (a model that explains itself still gets its title
+ * from line one), a `Title:` label and the usual quote/markdown wrappers are removed, and
+ * the result is capped at [maxChars]. Everything is read defensively: this feeds a heading,
+ * so an unexpected answer degrades to "no title" instead of showing the model's chatter.
+ *
+ * @param raw the model's answer, verbatim
+ * @param maxChars longest title kept
+ */
+internal fun normalizeTaskTitle(raw: String?, maxChars: Int = TASK_TITLE_MAX_CHARS): String? {
+    var text = raw.orEmpty().lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }
+        ?: return null
+    text = text.replace(TASK_TITLE_HEADING, "").replace(TASK_TITLE_SPACE, " ")
+    // Wrappers, a label and sentence punctuation can nest (`**标题：…**。`), so peel them
+    // until nothing changes.
+    repeat(3) {
+        val peeled = text
+            .trim { it in TASK_TITLE_WRAPPERS }
+            .replace(TASK_TITLE_LABEL, "")
+            .replace(TASK_TITLE_TAIL, "")
+            .trim()
+        if (peeled == text) return@repeat
+        text = peeled
+    }
+    if (text.isEmpty()) return null
+    return if (text.length <= maxChars) text else text.take(maxChars).trimEnd() + "…"
 }

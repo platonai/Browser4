@@ -28,6 +28,13 @@ browser4-cli crawl --seed-file urls.txt --sql "@extract.sql" --format csv -o res
 
 Use **crawl** for sequential multi-page workflows with built-in link discovery, seed-file bulk processing, and X-SQL extraction to structured output (CSV/JSON/table). Prefer **swarm** for parallel high-throughput extraction. Prefer **loop** for repeated monitoring at intervals. Prefer **htmlsnapshot query** for extracting from a single page.
 
+**Engine note:** `lightpanda` and `moli` are the lightweight engines recommended for large
+seed-file crawls in this project — no Chromium/V8 footprint, single binary, fast startup, and a
+lower deployment/runtime cost per page are what make bulk collection scale. `moli` runs one active
+page per process, so Browser4 clamps and serializes its pages automatically and you scale out with
+processes rather than tabs; `lightpanda` declares no concurrency ceiling. Use Chrome instead when
+the site needs Chromium-only behavior.
+
 ## How It Works
 
 Crawl loads seed URLs, optionally follows links up to a configurable depth, deduplicates visited pages, and optionally runs an X-SQL query against each page. Results are aggregated and formatted as table, CSV, or JSON. Use `--background` for async execution.
@@ -78,6 +85,19 @@ browser4-cli crawl --seed-file urls.txt -d 0 -a @loadopts.txt   # or: --args-std
 > **Note:** the hyphen-value allowance is per option (`-a`/`--args`), not a general rule — other
 > short options still refuse a `-`-leading value, and an unbound `-a` value is read as a positional
 > seed URL (`Invalid crawl URL '-timeout 30m' (command argument)` means the option never bound).
+
+> **`#` in a selector:** `--args` travels as a **structured field**, so `#id` is literal and needs
+> no quoting trick — `-a '-cbc "#show-reviews" -requireNotBlank "#reviewText"'` works.  A `#` typed
+> into a **seed** (`crawl "https://example.com -cbc #reviews"`) is refused (exit `2`) instead: the
+> seed is one string the backend parses as a url, where `#` starts the fragment and would swallow
+> the rest of the options.  Write `[id=reviews]` there, or move the option to `--args`.
+
+> **On lightpanda (verified), every page reports HTTP `200`** — a 404 or a DNS failure included,
+> because it emits no `Network.*` events. Do not use `statusCode` to count successful pages; require
+> the content that only a real page has, e.g. `-a "-requireNotBlank '.product-title'"`. Crawl also has
+> no ARIA refs on lightpanda, so `-ol` must be a CSS selector. **moli/obscura are not E2E verified**:
+> read [browser-moli.md](browser-moli.md) / [browser-obscura.md](browser-obscura.md) and probe the
+> status before applying this rule. Index: [non-standard-browsers.md](non-standard-browsers.md).
 
 ### X-SQL from stdin or a file
 
@@ -141,30 +161,34 @@ and cookies are left exactly as they were. The submitted banner names the profil
 This is what makes "warm the profile once, crawl many times" hold: open the site in a session,
 choose the delivery location / language there once, then crawl with that session.
 
+### Post-load scroll and waits
+
+Scroll/wait behaviour is LoadOptions passed through `--args` (no crawl flag); the full list is
+in [Load Options](../../../docs/load-options-guide.md). A typical crawl:
+
+```bash
+browser4-cli crawl --seed-file urls.txt -d 0 --session amazon-us --refresh \
+  --args "-scrollCount 8 -scrollInterval 1s -waitAfterLoad 2s"
+```
+
+`-requireNotBlank <css>` polls a selector until its text is non-blank (bounded by
+`--page-load-timeout`/`-scriptTimeout`) and validates it again at parse time; `-clickBeforeCapture <css>`
+clicks one reveal control through trusted CDP input, failing loudly on a missing/occluded target or a
+path change — both bounded, so a deeper flow needs an agent action.
 
 ### Task budget (`--timeout`)
 
-A crawl runs under a **task budget**: one clock for the whole task, from which every round derives
-its own timeout.  `--timeout` sets it for this crawl only — default 10m, floor `1s` (below it the
-CLI exits non-zero: a crawl with no time cannot start a single round), ceiling `1h` (the budget buys
-browser time).  A **bare number counts seconds** — `--timeout 30` is 30 seconds — so write `30m`;
-`--page-load-timeout` bounds one page load instead.
+One clock for the whole crawl; `--timeout` sets it (default 10m, floor 1s, ceiling 1h, a bare
+number is seconds), while `--page-load-timeout` bounds a single page load.
 
-The budget is what makes a large crawl *end* rather than be *killed*: a seed whose round cannot fit
-in what is left is refused **before** it is submitted and reported as a lost page (`reason = the
-crawl ran out of its time budget before this URL was submitted`, seed status `skipped`), so
-`pagesFound + failedPages.size == pagesExpected` still holds on a truncated crawl.  The record
-reports the budget it ran under (`taskTimeoutMillis`, including a server-side clamp), so a very
-large seed list needs a larger `--timeout` or several crawls — losses name the URLs never started.
+A seed whose round cannot fit in what is left is refused **before** submission and reported as
+a lost page (`skipped`), so `pagesFound + failedPages.size == pagesExpected` holds on a
+truncated crawl; the record carries `taskTimeoutMillis` (server-side clamp included). A round
+(depth >= 1) gets the smaller of `5 min x depth` (cap 30 min) and the remaining budget minus a
+30s margin; a seed with < ~45s left is `skipped`.
 
-Inside the budget, a round (one seed URL at depth >= 1) gets the **smaller** of `5 min × depth`
-(capped at 30 min) and what the task has left minus a 30s reporting margin, so a round ends on its
-own terms and its outstanding URLs are reported as lost instead of being killed by the task limit
-(which used to turn a deep crawl into "fewer pages, no losses reported").  A seed with less than
-~45s of budget left is refused with a `skipped` seed status, as above.
-
-The CLI's own wait is 600s (`BROWSER4_CLI_CRAWL_TIMEOUT_SECS`): when it expires the crawl keeps
-running server-side, so poll it with `crawl status` / `crawl result`.
+The CLI waits 600s (`BROWSER4_CLI_CRAWL_TIMEOUT_SECS`), then returns while the crawl keeps
+running server-side — poll with `crawl status` / `crawl result`.
 
 ```bash
 browser4-cli crawl --seed-file urls.txt -d 0 --timeout 30m --refresh   # beyond the 10m default
@@ -235,13 +259,8 @@ fixed pipeline cost, so raise `--parallel` for *overlap*, not as a multiplier.
 
 **When you need real throughput, change the axis: use [swarm](swarm.md).**  Swarm runs
 several browser contexts side by side, each with its own profile and tabs, which is the only
-way past one context's ceiling.  The split is deliberate:
-
-| Need | Tool |
-|---|---|
-| one warmed profile, a few dozen pages, tab-level overlap | `crawl --parallel N` |
-| many URLs, throughput matters more than one profile | `swarm create` + `swarm query` |
-
+way past one context's ceiling — one warmed profile with a few dozen pages stays `crawl --parallel N`,
+while many URLs where throughput beats one profile is `swarm create` + `swarm query`.
 
 ### X-SQL and output flags
 
@@ -321,6 +340,13 @@ Crawl completed. 3 pages found.
   depth=0 | https://example.com/page1 | Page 1 Title
 ```
 
+The url in a row is the page's **identity** — the normalized spelling the page store and the page
+cache are keyed by, so `?b=2&a=1` and `?a=1&b=2` (and `…/p/` vs `…/p`) are one page and one row.
+When the crawl opened a different spelling — the one the site published — the row says so:
+`depth=0 | https://example.com/p?a=1&b=2 (requested https://Example.com/p/?b=2&a=1) | Title`.  The
+JSON form carries the same information as a `requestedUrl` field next to `url` (omitted when the
+two agree).
+
 > **Timing — slow progress is normal:** each page takes **several seconds** (roughly 5–7 s) through
 > the backend parse/load pipeline, even locally, and progress updates only when a page completes —
 > a 3–10 page local crawl can legitimately take 20–60 s, so repeated `Crawling...` lines are
@@ -328,12 +354,11 @@ Crawl completed. 3 pages found.
 
 ## Testing locally with MockSite
 
-The mock e-commerce site (`./bin/test.ps1 mock-site`, port `:18080`) provides predictable product
-pages for testing crawl extraction without hitting live websites — it needs **Java 25+** (set
-`JAVA_HOME`) and a cold start serves nothing for 10–15 minutes while Maven preflights (later starts
-are fast, so don't mistake it for a hang).  Setup, the sitemap-driven seed file and the page
-inventory live in [docs/mocksite.md](../../../docs/mocksite.md) — don't guess product IDs, since
-`http://localhost:18080/ec/dp/` (trailing slash) 404s and product pages need an ID (`/ec/dp/<id>`).
+The mock e-commerce site (`./bin/test.ps1 mock-site`, port `:18080`) gives predictable product pages
+— it needs **Java 25+** and a cold start serves nothing for 10–15 minutes while Maven preflights
+(later starts are fast).  Setup, seed file and page inventory live in
+[docs/mocksite.md](../../../docs/mocksite.md); don't guess product IDs (`/ec/dp/` 404s, pages need
+an ID: `/ec/dp/<id>`).
 
 ```bash
 browser4-cli crawl --seed-file seed-urls.txt --depth 0 --refresh --sql "@extract.sql" --format table
@@ -353,9 +378,8 @@ or discover it with `htmlsnapshot inspect` before blaming the crawl.
 
 ## URL deduplication
 
-- Visited URLs are normalized for dedup: scheme and host lowercased, fragment removed, a trailing
-  path slash dropped (`…/p/` and `…/p/?q=1` fold onto `…/p` and `…/p?q=1`).  The **query string is
-  kept** (`?page=1` ≠ `?page=2`) and the path is not lowercased — both are case sensitive.
+- Dedup normalization lowercases scheme and host, drops the fragment and a trailing path slash
+  (`…/p/` → `…/p`).  The **query string is kept** (`?page=1` ≠ `?page=2`); the path is case sensitive.
 - Use `--ignore-url-query` to treat query variants of one path as the **same** page: it strips the
   query from discovered hrefs *before they are queued*, so a grid/list toggle (`?src=grid` /
   `?src=list`) collapses into one page and costs one `--top-links` slot.  Without it each spelling
@@ -371,10 +395,8 @@ or discover it with `htmlsnapshot inspect` before blaming the crawl.
   `--no-norm` to also disable LoadOptions-level normalization of discovered hrefs (not the internal
   dedup normalization).
 
-> **Scope note:** `--ignore-url-query` and `--no-norm` only affect links *discovered* at depth ≥ 1;
-> seed URLs in a depth-0 bulk fetch are fetched and reported verbatim, so they change nothing there.
-> When in scope, `--ignore-url-query` changes *which* pages a crawl finds: a paginated listing
-> linked as `?page=1…N` yields **one** page with the flag and N without it.
+> **Scope note:** both flags only affect links *discovered* at depth ≥ 1 — a paginated listing linked
+> as `?page=1…N` yields **one** page with `--ignore-url-query` and N without it.
 
 ## `--readonly` and the X-SQL second read
 
@@ -412,9 +434,8 @@ https://www.amazon.com/dp/B0C17W3Q9B
 ```
 
 Every seed — the positional URL and each seed-file line — must be an **absolute URL**: an
-`http(s)://` URL or a `file:///` path (a local fixture page is a legitimate seed).  A value the
-crawl could never fetch is refused **before** the task is submitted; the message names the seed and,
-for a seed file, the line it came from:
+`http(s)://` URL or a `file:///` path (a local fixture page is a legitimate seed).  A value the crawl
+could never fetch is refused **before** submission; the message names the seed and, for a file, the line:
 
 ```text
 Invalid crawl URL 'formats' (command argument): expected an absolute http(s) or file:/// URL such as https://example.com/page.
@@ -457,12 +478,10 @@ error envelope, which carries no accumulated fields, so the counts arrive only i
 
 ## Rate Limiting & Polite Scraping
 
-Crawl includes built-in rate limiting between page loads. For manual batch operations: add
-`wait 1000-3000` between rapid navigations on the same site; use `eval` or `htmlsnapshot get all`
-to batch-extract from one page load instead of navigating to each detail page; prefer conservative
-`--depth` and `--page-load-timeout` for automated multi-page traversal; for `swarm`, control
-parallelism with `--max-browser-contexts` and `--max-open-tabs`.  Amazon and similar sites may show
-CAPTCHAs under aggressive automated access — longer delays reduce risk.
+Crawl rate-limits between page loads. For manual batches: add `wait 1000-3000` between rapid
+navigations on one site, use `eval` / `htmlsnapshot get all` to extract from one load instead of
+navigating each detail page, keep `--depth` / `--page-load-timeout` conservative, and bound `swarm`
+with `--max-browser-contexts` / `--max-open-tabs` — Amazon-like sites CAPTCHA under aggressive access.
 
 ## Subcommands
 
@@ -473,12 +492,9 @@ resumable checkpoints are in [crawl-tasks.md](crawl-tasks.md).
 
 ## See also
 
-- [Background crawl tasks](crawl-tasks.md) — `crawl status` / `result` / `cancel` / `clear` /
-  `list`, the stdout/stderr contract and `crawl resume`
-- [Crawl checkpoint & resume](../../../docs/crawl-checkpoint-resume.md) — checkpoint layout,
-  write cadence, resume semantics, `crawl.autoResume`
+- [Background crawl tasks](crawl-tasks.md) — `status` / `result` / `cancel` / `clear` / `list`, `crawl resume`
+- [Crawl checkpoint & resume](../../../docs/crawl-checkpoint-resume.md) — layout, write cadence, `crawl.autoResume`
 - [X-SQL: DOM_LOAD_AND_SELECT](x-sql-dom-load-select.md) — the table-source function for X-SQL
 - [Swarm reference](swarm.md) — parallel scraping and X-SQL across browser contexts
-- [Multi-product extraction guide](../../../docs/multi-product-extraction.md) — choosing between
-  crawl, swarm, and other approaches for bulk extraction
+- [Multi-product extraction guide](../../../docs/multi-product-extraction.md) — crawl vs swarm for bulk extraction
 - [LoadOptions Guide](load-options-guide.md) — full LoadOptions reference

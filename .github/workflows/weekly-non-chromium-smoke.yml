@@ -1,0 +1,93 @@
+name: Weekly Non-Chromium Browser Smoke
+
+on:
+  schedule:
+    # Runs at 00:00 UTC every Sunday
+    #
+    # Why weekly, not daily?
+    # Lightpanda / Moli / Obscura 的 release cadence is monthly, not daily.
+    # Their CDP surface area changes slowly enough that a weekly smoke catches
+    # the real breakage without burning nightly runner budget on classes that
+    # always Abort (runners don't have these binaries pre-installed — the tests
+    # gracefully skip when a binary is missing, so nightly used to see an all-skip
+    # green run every night, which was pure noise).
+    #
+    # Scope: ONLY NonChromiumBrowserSmokeTest
+    # - 3 launch + close cases (Lightpanda / Moli / Obscura)
+    # - 2 contract-assertion cases (isChromiumBased, buildCdpStartCommand)
+    # Runner without these binaries → all-skip green (expected, documented)
+    # Runner WITH binaries → real launch + CDP connect verified
+    - cron: '0 0 * * 0'
+  # Allow manual runs for debugging or after new browser install
+  workflow_dispatch:
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  JAVA_VERSION: '25'
+  MAVEN_OPTS: '-Xmx3g -XX:+UseG1GC'
+
+jobs:
+  weekly-smoke:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Verify version consistency
+        shell: bash
+        run: node bin/version.mjs check
+
+      - name: Setup Environment
+        uses: ./.github/actions/setup-environment
+        with:
+          java_version: ${{ env.JAVA_VERSION }}
+
+      - name: Maven Build (compile only, skip tests)
+        id: build
+        uses: ./.github/actions/maven-build
+        with:
+          skip_tests: 'true'
+          timeout_minutes: '15'
+
+      # --- Smoke test -------------------------------------------------------
+      #
+      # 用仓库标准的 run-tests composite action（和 nightly/ci/release 同源）。
+      # -Dtest=ClassName 让 Surefire 只跑这一个类；run-tests 会自动包装 --fail-at-end、
+      #   -B、surefire.excludedGroups、JaCoCo 等参数，reconcile-status 做最终裁决。
+      # test_includes 参数接受 Surefire 的 class pattern；空 excluded_groups
+      # 让 Integration/Heavy/RequiresBrowser 标记的用例也能跑。
+      # 零 surefire XML → reconcile 判 failed（没跑到任何东西不能算绿）。
+      # Runner 没装浏览器 → 3 个 launch case TestAbortedException（JUnit green skip），
+      #   2 个契约断言 pass → surefire 有 XML → reconcile 判 success。
+      #
+      - name: Run NonChromiumBrowserSmokeTest
+        id: run-tests
+        if: success()
+        uses: ./.github/actions/run-tests
+        with:
+          # 标准配置——和 nightly 一致的构建 profile + JaCoCo observe-only
+          maven_profiles: 'all-main-modules'
+          maven_args: '-Djacoco.check.skip=true -Dtest=NonChromiumBrowserSmokeTest -DfailIfNoTests=false'
+          # 空 excluded_groups：Integration / Heavy / RequiresBrowser 标记的用例都要跑
+          excluded_groups: ''
+          test_excludes: ''
+          test_includes: ''
+          run_pulsar_tests: 'false'
+          timeout_minutes: '30'
+          report_name: 'weekly-smoke-test-reports'
+
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          echo "::group::📊 Weekly Non-Chromium Smoke Summary"
+          echo "Platform: ${{ runner.os }} ${{ runner.arch }}"
+          echo "Status:   ${{ steps.run-tests.outputs.test_status }}"
+          echo "Tests:    total=${{ steps.run-tests.outputs.test_count }} passed=${{ steps.run-tests.outputs.passed_count }} failed=${{ steps.run-tests.outputs.failed_count }} skipped=${{ steps.run-tests.outputs.skipped_count }}"
+          if [ -n "${{ steps.run-tests.outputs.failed_test_list }}" ]; then
+            echo ""
+            echo "Failed classes:"
+            echo "${{ steps.run-tests.outputs.failed_test_list }}" | tr ' ' '\n' | sed 's/^/  - /'
+          fi
+          echo "::endgroup::"

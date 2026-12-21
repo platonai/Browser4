@@ -237,7 +237,10 @@ class AgentTaskStatusTest {
         val status = AgentTaskStatus(processState = "in_progress", statusCode = ResourceStatus.SC_PROCESSING)
         status.refresh(ResourceStatus.SC_PROCESSING)
         status.submittedTask = "refactor Browser4WebDriver"
+        status.title = "重构 Browser4WebDriver"
         status.workspace = "/workspace"
+        status.sessionId = "interactive-abc"
+        status.workspaceExplicit = true
         status.toolExecutions = 42
         status.agentHistory = AgentHistory(
             mutableListOf(AgentState(step = 1, instruction = "refactor", sessionId = "run-1"))
@@ -246,13 +249,16 @@ class AgentTaskStatusTest {
         val snapshot = status.detachedSnapshot()
 
         // data class copy() only carries constructor properties: createdTime,
-        // startedTime, lastModifiedTime, submittedTask, workspace and
-        // toolExecutions must be copied explicitly.
+        // startedTime, lastModifiedTime, submittedTask, workspace, the session
+        // attribution and toolExecutions must be copied explicitly.
         assertEquals(status.createdTime, snapshot.createdTime)
         assertEquals(status.startedTime, snapshot.startedTime)
         assertEquals(status.lastModifiedTime, snapshot.lastModifiedTime)
         assertEquals("refactor Browser4WebDriver", snapshot.submittedTask)
+        assertEquals("重构 Browser4WebDriver", snapshot.title, "the task panel is named from the persisted row")
         assertEquals("/workspace", snapshot.workspace)
+        assertEquals("interactive-abc", snapshot.sessionId, "the sidebar groups by this field")
+        assertTrue(snapshot.workspaceExplicit, "a caller-named workspace must stay durable after a restart")
         assertEquals(42, snapshot.toolExecutions)
         assertEquals(1, snapshot.agentHistory?.states?.size)
         assertNotSame(status.agentHistory, snapshot.agentHistory, "the history must be detached")

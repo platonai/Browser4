@@ -14,6 +14,14 @@ if (-not (Test-Path $configDataPath)) {
 
 $script:configData = Import-PowerShellDataFile -Path $configDataPath
 
+# Export the configured dsh permission mode before any agent process is
+# started: dsh reads DSH_PERMISSION_MODE when it composes its profile.  Without
+# it, headless runs fail closed on the first approval request, and the Windows
+# workspace sandbox cannot repair its own ACLs.
+if ($script:configData.ContainsKey('DSH_PERMISSION_MODE') -and $script:configData['DSH_PERMISSION_MODE']) {
+    $env:DSH_PERMISSION_MODE = [string]$script:configData['DSH_PERMISSION_MODE']
+}
+
 # Scripts directory (used by Paths.ps1 for relative path resolution)
 $script:__CoworkerScriptsRoot = $PSScriptRoot
 

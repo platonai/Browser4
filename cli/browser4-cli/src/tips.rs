@@ -6,8 +6,12 @@
 //!
 //! Tips are additionally suppressed when `--json` or `--quiet` is active,
 //! and for infrastructure commands (help, version, install, etc.).
+//!
+//! The rotation cursor is persisted in the CLI state dir, so the same command
+//! walks through its tips across separate invocations instead of repeating the
+//! first one.
 
-use std::cell::Cell;
+use std::path::Path;
 
 // ---------------------------------------------------------------------------
 // Tip data
@@ -111,7 +115,7 @@ const TIPS_INTERACTION: &[Tip] = &[
         text: "Use `snapshot --auto-diff` after this interaction to verify the page changed as expected",
     },
     Tip {
-        text: "Use `fill` instead of `click` + `type` — it clears the field first, avoiding appended text",
+        text: "Use `fill` instead of `click` + `type` — it replaces the field content (React-controlled inputs and contenteditable composers included), avoiding appended text; a write the page drops fails loudly",
     },
     Tip {
         text: "If 'fill' fails with 'not focusable', try 'click <ref>' first then 'type <text>' — some elements need a click to gain focus",
@@ -136,6 +140,9 @@ const TIPS_NAVIGATION: &[Tip] = &[
     },
     Tip {
         text: "`-s <name>` is a GLOBAL flag — place it BEFORE the command: `browser4-cli -s job-42 goto <url>`; after the command it is rejected as a positional argument",
+    },
+    Tip {
+        text: "`goto` returns as soon as the page stops changing (capped by `browser.navigation.settle.ms`, env `BROWSER4_NAVIGATION_SETTLE_MS`, 0 disables) — if the content still arrives late, follow with `wait \"<css>\"`",
     },
 ];
 
@@ -342,6 +349,12 @@ const TIPS_AGENT: &[Tip] = &[
         text: "Every task runs in its own workspace — artifacts of an earlier run never show up in this run's `filesChanged`. `--resume <id>` reuses the interrupted task's workspace; `--shared-workspace` opts into the old shared directory",
     },
     Tip {
+        text: "`agent run <task> --workspace <dir>` works IN PLACE in a folder you name (it must already exist): nothing is copied, merged, archived or swept, so a `--coding` run there edits the directory directly — the backend's own checkout is refused, because that would bypass the isolated worktree and its verify-gated merge",
+    },
+    Tip {
+        text: "`agent run -i` prints a web console URL (`…/agent.html?session=<id>`): its sidebar lists every session this backend remembers, grouped by the workspace its tasks used (`--workspace`, otherwise 临时工作区), and clicking a session switches the page to it and restores its context",
+    },
+    Tip {
         text: "`agent run <task> --token-budget <n>` caps THIS task only (0 = unlimited); `config set agent.token.budget.total` changes every later run on the backend",
     },
     Tip {
@@ -375,6 +388,9 @@ const TIPS_WEBMINER: &[Tip] = &[
 
 const TIPS_ATTACH: &[Tip] = &[
     Tip {
+        text: "Before any attach/open/goto, run `browser4-cli discover` once — it prints every CDP browser (with profile + auth tier + the CLI session already bound to each port), every managed session, and a recommendation that tells you whether attach --extension would be hijacking the user's daily browser for zero benefit. Re-attach a bound session by name (`-s <name> attach --cdp <port>`) instead of creating a second one for the same browser",
+    },
+    Tip {
         text: "Use `attach --extension edge` (or chrome) to drive the browser you already have open — no CDP port, no second browser",
     },
     Tip {
@@ -391,6 +407,9 @@ const TIPS_ATTACH: &[Tip] = &[
     },
     Tip {
         text: "`attach` prints the session tab it drives, and `disconnect` names the tab it released",
+    },
+    Tip {
+        text: "A reachable CDP endpoint with no page target is refused (`ENDPOINT_NO_PAGE_TARGETS`); rerun the same attach with `--create-tab` to let Browser4 open exactly one blank tab there and continue",
     },
 ];
 
@@ -493,7 +512,7 @@ const TIPS_GENERAL: &[Tip] = &[
         text: "Isolate tasks with named sessions — `-s <name>` is a GLOBAL flag, so write it BEFORE the command: `browser4-cli -s job-42 snapshot`",
     },
     Tip {
-        text: "Use `batch` for multi-step workflows — executes commands sequentially with state sharing, one backend call per step",
+        text: "Multi-step workflows belong in a script — write the steps to a file and run it; state is shared through the session, not the process",
     },
     Tip {
         text: "Use `loop --times 10 --interval 5s <command>` for repeated task execution with pacing",
@@ -522,11 +541,29 @@ const TIPS_GENERAL: &[Tip] = &[
 ];
 
 // ---------------------------------------------------------------------------
-// Counter for tip rotation (per-process, not persisted)
+// Cursor for tip rotation (persisted in the CLI state dir)
 // ---------------------------------------------------------------------------
 
-thread_local! {
-    static TIP_COUNTER: Cell<usize> = Cell::new(0);
+/// File under the CLI state dir that remembers which tip a command shows next.
+///
+/// The rotation used to live in a thread-local counter, but every CLI run is a
+/// fresh process, so `--show-tip` replayed the first tip of each command forever.
+const TIP_CURSOR_FILE: &str = "tips-cursor";
+
+/// Pick the tip to show out of `len`, advancing the persisted cursor so
+/// consecutive invocations walk the list.
+///
+/// A missing or unparsable cursor restarts at the first tip; a failed write only
+/// costs the rotation, never the command.
+fn next_tip_index(state_dir: &Path, len: usize) -> usize {
+    let path = state_dir.join(TIP_CURSOR_FILE);
+    let cursor = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    let _ = std::fs::create_dir_all(state_dir);
+    let _ = std::fs::write(path, cursor.wrapping_add(1).to_string());
+    (cursor % len as u64) as usize
 }
 
 // ---------------------------------------------------------------------------
@@ -686,12 +723,8 @@ pub fn show_tip(command: &str) {
         return;
     }
 
-    // Rotate through tips using an incrementing counter
-    let index = TIP_COUNTER.with(|counter| {
-        let val = counter.get();
-        counter.set(val.wrapping_add(1));
-        val % tips.len()
-    });
+    // Rotate through the persisted cursor so separate invocations see different tips.
+    let index = next_tip_index(&crate::state::resolve_default_state_dir(), tips.len());
 
     eprintln!("\n💡 Tip: {}", tips[index].text);
 }
@@ -1155,3 +1188,24 @@ mod tests {
         assert!(prose.contains("--token-budget"), "got: {prose}");
     }
 }
+
+#[cfg(test)]
+mod cursor_tests {
+    use super::*;
+
+    #[test]
+    fn cursor_advances_across_invocations() {
+        let dir = tempfile::tempdir().unwrap();
+        let seen: Vec<usize> = (0..7).map(|_| next_tip_index(dir.path(), 3)).collect();
+        assert_eq!(seen, vec![0, 1, 2, 0, 1, 2, 0]);
+    }
+
+    #[test]
+    fn corrupt_cursor_restarts_at_the_first_tip() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(TIP_CURSOR_FILE), "not-a-number").unwrap();
+        assert_eq!(next_tip_index(dir.path(), 4), 0);
+        assert_eq!(next_tip_index(dir.path(), 4), 1);
+    }
+}
+

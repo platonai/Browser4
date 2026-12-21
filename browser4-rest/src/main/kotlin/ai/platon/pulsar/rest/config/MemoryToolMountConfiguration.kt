@@ -35,10 +35,11 @@ open class MemoryToolMountConfiguration : ToolMount {
     open fun agentMemory(): AgentMemory {
         // AgentMemory itself honors the PEM `knowledge.dir` system property
         // (explicit knowledgeDir wins, then the property, then the PEM default).
-        val memory = AgentMemory(MemoryScope(null))
-        // Rolling hygiene on boot: move expired raw events to the archive.
-        runCatching { memory.eventLog.archiveExpired() }
-        return memory
+        //
+        // The boot-time archive pass is already part of AgentMemory's init block
+        // (see AgentMemoryArchiveTest); doing it here again walked every agent's
+        // event directory a second time on the start-up path.
+        return AgentMemory(MemoryScope(null))
     }
 
     @Bean
@@ -46,5 +47,15 @@ open class MemoryToolMountConfiguration : ToolMount {
         return MemoryToolExecutor(agentMemory)
     }
 
-    override fun getToolExecutors(): List<ToolExecutor> = listOf(memoryToolExecutor(agentMemory()))
+    /**
+     * The executor is built without the shared backend on purpose: `AgentMemory`
+     * creation (SQLite query index + PEM knowledge store) costs ~100 ms and this
+     * runs during plugin wiring, before `ApplicationReady` — i.e. inside every
+     * cold start.  The provider hands the Spring singleton to MCP-level calls on
+     * first use, and the executor's specs (what registration actually needs) are
+     * static.
+     */
+    override fun getToolExecutors(): List<ToolExecutor> = listOf(
+        MemoryToolExecutor(fallbackMemoryProvider = { agentMemory() })
+    )
 }

@@ -289,8 +289,12 @@ the bundle, and on the first launch of a bundle that has no cache yet.
   to it (`~/.browser4/…` for installed builds, the per-checkout state dir in
   development mode).
 - **Benefit (measured, warm disk):** Spring `Started … in N seconds` 2.00 s → 1.12 s;
-  CLI readiness (`/actuator/health` UP **and** `/mcp/tools` ready) 3.59 s → 2.25 s
-  (median). See [AOT cache startup benchmark](../docs-dev/copilot/aot-cache-startup-benchmark-2026-11-15.md).
+  CLI readiness 3.59 s → 2.25 s (median). See
+  [AOT cache startup benchmark](../docs-dev/copilot/aot-cache-startup-benchmark-2026-11-15.md).
+- **What "ready" costs:** readiness asks `/actuator/health` first, then the cheap
+  `GET /mcp/ready`, which answers from the wired tool registry instead of building the
+  tool catalog (that first build cost ~1.3 s on a cold JVM). Backends that predate the
+  endpoint fall back to `GET /mcp/tools`, so an older bundle still gates correctly.
 - **Invalidation:** the key is runtime tag + jar list + JVM flags. An upgrade —
   or a development-mode rebuild that changes the jar list/sizes — trains again;
   only the 3 newest key directories are kept.

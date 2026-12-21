@@ -49,6 +49,10 @@ object ScrapeAPIUtils {
 
         val configuredUrl = extractConfiguredUrl(rawSql) ?: throw IllegalArgumentException("Illegal sql, no url found>>>\n$rawSql\n<<<")
 
+        // The url inside the statement travels as one string, so its LoadOptions half must not
+        // contain '#': `splitUrlArgs` would drop the rest of the statement's url silently.
+        requireTransportSafeArgs(configuredUrl, "X-SQL url")
+
         val (url, args) = URLUtils.splitUrlArgs(configuredUrl)
 
         if (!URLUtils.isStandard(url)) {
@@ -245,6 +249,57 @@ object ScrapeAPIUtils {
         return stored
     }
 
+    /**
+     * Split a `<url> [args]` payload into its url and its LoadOptions halves **without** parsing
+     * it as a url.
+     *
+     * The split is at the **first blank**, and it deliberately does not go through
+     * `URLUtils.splitUrlArgs`: that parser reads the payload as a url and drops everything from
+     * the first `#` on, which is exactly the loss [requireTransportSafeArgs] exists to report.
+     * */
+    fun splitConfiguredUrlForTransport(spec: String): Pair<String, String> {
+        val trimmed = spec.trim()
+        val blank = trimmed.indexOfFirst { it.isWhitespace() }
+        return if (blank < 0) {
+            trimmed to ""
+        } else {
+            trimmed.substring(0, blank) to trimmed.substring(blank + 1).trim()
+        }
+    }
+
+    /**
+     * Refuse a payload whose LoadOptions half contains `#`, before anything parses it as a url.
+     *
+     * `<url> -opts` is a legacy transport: the whole string is parsed as a url, so a `#` in the
+     * options half — and everything after it — is silently dropped.  A `-requireNotBlank
+     * '#productTitle'` then never reaches the page-quality gate and the caller gets a successful
+     * task with no rows instead of an error.  Failing loudly at the boundary is the only outcome
+     * the caller can act on.
+     *
+     * A `#` in the **url** half is a fragment and stays legal; so does a `#` in a structured args
+     * channel (`LoadOptions` parsed as argv), which is why only the args half is inspected here.
+     *
+     * @param spec the raw `<url> [args]` payload
+     * @param transport what the payload is (`scrape payload`, `crawl seed`, an X-SQL statement),
+     *   named in the message so the caller knows which field to fix
+     * @throws IllegalArgumentException naming the offending token and the selector form to use
+     * */
+    @Throws(IllegalArgumentException::class)
+    fun requireTransportSafeArgs(spec: String, transport: String = "payload") {
+        val args = splitConfiguredUrlForTransport(spec).second
+        if (args.isEmpty() || '#' !in args) {
+            return
+        }
+
+        val offending = args.split("\\s+".toRegex()).first { '#' in it }
+        throw IllegalArgumentException(
+            "The LoadOptions of this $transport contain '#', which the url parser drops together " +
+                "with the option's value and every option after it: <$offending>. " +
+                "Use an attribute selector instead, e.g. -requireNotBlank \"[id=productTitle]\", " +
+                "or pass the options through the structured args field, where '#' is literal."
+        )
+    }
+
     @Throws(IllegalArgumentException::class)
     fun checkArgs(args: String?) {
         args?.split("\\s+".toRegex())?.filter { it.startsWith("-") }?.forEach { arg ->
@@ -262,6 +317,38 @@ object ScrapeAPIUtils {
         val s = sql.replace("_", "").lowercase(Locale.getDefault())
         return allowedScrapeUDFs.any { it in s }
     }
+
+    /**
+     * True when [rows] carries at least one extracted value.
+     *
+     * A query whose selectors match nothing still returns a row — `dom_first_text` of a
+     * missing element is `""`, not a missing row — so a non-empty row set is not proof of
+     * extracted data.  Both backends must report that case as an extraction failure instead
+     * of handing the caller an empty result that looks successful, which is why the rule
+     * lives here rather than in either caller.
+     *
+     * Columns naming a url/uri/base identify the page the row came from rather than extract
+     * anything from it, so they are ignored while the row has a data column to compare
+     * against.  When *every* column is such a page-identifying one — the raw-URL swarm
+     * submission is exactly `select dom_base_uri(dom) as url` — that value is the extraction
+     * itself, and a filled url must succeed instead of being reported as an empty one.
+     */
+    fun hasExtractedData(rows: List<Map<String, Any?>>?): Boolean {
+        val allRows = rows.orEmpty()
+        val hasDataColumn = allRows.any { row -> row.keys.any { !isPageIdentifying(it) } }
+
+        return allRows.any { row ->
+            row.any { (key, value) ->
+                (!hasDataColumn || !isPageIdentifying(key)) && value != null && value.toString().isNotBlank()
+            }
+        }
+    }
+
+    /** True for a column that identifies the page a row came from, e.g. `dom_base_uri(dom) as url`. */
+    private fun isPageIdentifying(column: String): Boolean =
+        column.contains("url", ignoreCase = true) ||
+            column.contains("uri", ignoreCase = true) ||
+            column.contains("base", ignoreCase = true)
 
     @Throws(IllegalArgumentException::class)
     fun checkSql(sql: String): String {

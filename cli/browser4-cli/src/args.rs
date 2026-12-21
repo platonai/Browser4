@@ -61,8 +61,10 @@ pub fn parse_global_flags(argv: &[String]) -> GlobalFlags {
 /// Environment defaults (`BROWSER4_CLI_SESSION`, `BROWSER4_CLI_SERVER`) are
 /// **not** folded in: callers that must distinguish "the user asked for this"
 /// from "the shell happens to export it" use this function.  Batch step
-/// compilation is the main one — an ambient `BROWSER4_CLI_SERVER` must not be
-/// mistaken for a per-step `--server` override, which batch rejects.
+/// compilation is the main case — an ambient `BROWSER4_CLI_SERVER` must not be
+/// mistaken for a per-step `--server` override, which batch rejects.  (Batch
+/// guards that with a raw-token scan in `has_explicit_override_flag`, which also
+/// catches the `-s` / glued forms.)
 pub fn parse_global_flags_from_argv(argv: &[String]) -> GlobalFlags {
     let mut flags = GlobalFlags::default();
 

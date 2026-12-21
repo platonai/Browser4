@@ -1,5 +1,6 @@
 package ai.platon.pulsar.rest.api.service.crawl
 
+import ai.platon.browser4.common.DataDirResolver
 import ai.platon.pulsar.agentic.tools.advanced.common.JsonlPersistence
 import ai.platon.pulsar.common.serialize.json.pulsarObjectMapper
 import ai.platon.pulsar.rest.session.PulsarSessionManager
@@ -1012,6 +1013,13 @@ class CrawlService(
             // they can actually meet.  Depth=0 is a single blocking load, which no
             // suspend timeout can interrupt — the task limit is its bound.
             val roundTimeoutMs = resolveRoundTimeoutMs(seedRequest.depth, remainingBudgetMs)
+            // What the round may wait *past* that budget for pages it already submitted:
+            // loads that are still running at the deadline keep running after the wait
+            // returns, and reporting their pages as lost while their parse events are
+            // still on the way is how a loss note contradicted a page count.  Bounded by
+            // what the task can still afford, so the round still reports before the
+            // task-level limit fires.
+            val settleGraceMs = resolveSettleGraceMs(roundTimeoutMs, remainingBudgetMs)
             // One sink per seed round: it carries the task (and its publish lock),
             // so this round's progress is merged into the crawl's record under
             // that lock instead of racing the seed bookkeeping.
@@ -1025,12 +1033,12 @@ class CrawlService(
                     pages = roundRunner.crawlDepth0(task.taskId, seedRequest, binding?.session, task.run, binding?.browser)
                 )
                 seedRequest.depth <= 1 -> roundRunner.crawlDepth1(
-                    task.taskId, seedRequest, task.linksDiscovered, roundTimeoutMs, seedProgress,
+                    task.taskId, seedRequest, task.linksDiscovered, roundTimeoutMs, settleGraceMs, seedProgress,
                     resume = restored, run = task.run,
                     sharedSession = binding?.session, pinnedBrowser = binding?.browser
                 )
                 else -> roundRunner.crawlDepthN(
-                    task.taskId, seedRequest, task.linksDiscovered, roundTimeoutMs, seedProgress,
+                    task.taskId, seedRequest, task.linksDiscovered, roundTimeoutMs, settleGraceMs, seedProgress,
                     resume = restored, run = task.run,
                     sharedSession = binding?.session, pinnedBrowser = binding?.browser
                 )
@@ -1120,7 +1128,9 @@ class CrawlService(
      * on the rest — this binding exists to prevent.
      *
      * @return the binding, or null when no browser could be bound; the rounds then keep
-     *   the historical pool-driven fetch rather than failing the task
+     *   the historical pool-driven fetch rather than failing the task. A session that
+     *   names its own browser channel is the exception: falling back would switch the
+     *   engine, so [CrawlSessionBinder] fails that seed with the real reason instead
      */
     private fun ensureCrawlSession(task: CrawlTaskContext): CrawlSessionBinding? {
         task.crawlSession?.let { return it }
@@ -2158,10 +2168,8 @@ class CrawlService(
         const val REASON_NO_CHECKPOINT =
             "no resume checkpoint was found, so the work this crawl had already done is not recoverable"
 
-        fun crawlPersistencePath(): Path = Path.of(
-            System.getProperty("browser4.data.dir", System.getProperty("user.home")),
-            ".browser4", "data", "crawl", "crawl-tasks.jsonl"
-        )
+        fun crawlPersistencePath(): Path =
+            DataDirResolver.crawlDir().resolve("crawl-tasks.jsonl")
 
         /**
          * Where the resumable checkpoints live: a directory of their own, next to
@@ -2172,9 +2180,7 @@ class CrawlService(
          * it gets its own file per task and its own explicit deletion
          * (`crawl clear --all`, or a terminal state with nothing left to do).
          */
-        fun crawlCheckpointDir(): Path = Path.of(
-            System.getProperty("browser4.data.dir", System.getProperty("user.home")),
-            ".browser4", "data", "crawl", "checkpoints"
-        )
+        fun crawlCheckpointDir(): Path =
+            DataDirResolver.crawlDir().resolve("checkpoints")
     }
 }

@@ -4,6 +4,7 @@ import ai.platon.browser4.common.B4Constants.PROFILE_MODE_CAPABILITY
 import ai.platon.browser4.common.B4Constants.SESSION_ID_CAPABILITY
 import ai.platon.browser4.common.B4Constants.SWARM_SESSION_ID
 import ai.platon.pulsar.agentic.AgenticSession
+import ai.platon.pulsar.agentic.tools.advanced.crawl.QueryRequest
 import ai.platon.pulsar.agentic.tools.advanced.crawl.ScrapeRequest
 import ai.platon.pulsar.agentic.tools.advanced.crawl.ScrapeResponse
 import ai.platon.pulsar.agentic.tools.advanced.crawl.ScrapeStatusRequest
@@ -182,15 +183,31 @@ class SwarmControllerTest {
 
         Mockito.`when`(facade.submit(any<ScrapeRequest>(), anyOrNull())).thenReturn("mock-uuid")
 
-        controller.submit("https://example.com/p/1 -refresh -requireNotBlank #title -nMaxRetry 3")
+        controller.submit("https://example.com/p/1 -refresh -requireNotBlank [id=title] -nMaxRetry 3")
 
         val captor = argumentCaptor<ScrapeRequest>()
         verify(facade).submit(captor.capture(), anyOrNull())
         assertEquals(
             "select dom_base_uri(dom) as url from load_and_select(" +
-                "'https://example.com/p/1 -refresh -requireNotBlank #title -nMaxRetry 3', ':root')",
+                "'https://example.com/p/1 -refresh -requireNotBlank [id=title] -nMaxRetry 3', ':root')",
             captor.firstValue.sql
         )
+    }
+
+    @Test
+    fun submitWithHashInLoadOptionsIsRefusedBeforeATaskIsHandedOut() {
+        // The payload is one url string: `#` starts its fragment, so `-requireNotBlank #title`
+        // would silently lose the value *and* the options after it, and the job would run without
+        // the gate and return zero rows with a success status.
+        val sessionManager = Mockito.mock(PulsarSessionManager::class.java)
+        val controller = newController(sessionManager)
+
+        val exception = assertThrows<IllegalArgumentException> {
+            controller.submit("https://example.com/p/1 -refresh -requireNotBlank #title -nMaxRetry 3")
+        }
+        assertTrue(exception.message!!.contains("#title"), exception.message)
+        assertTrue(exception.message!!.contains("[id="), exception.message)
+        verify(facade, never()).submit(any<ScrapeRequest>(), anyOrNull())
     }
 
     @Test
@@ -404,5 +421,61 @@ class SwarmControllerTest {
         val result = controller.getResult("task-3")
         assertEquals(expectedResponse, result)
         verify(facade).getStatus(any())
+    }
+
+    // -----------------------------------------------------------------
+    // query() tests
+    // -----------------------------------------------------------------
+
+    @Test
+    fun queryDelegatesTheStructuredRequestToFacade() {
+        val sessionManager = Mockito.mock(PulsarSessionManager::class.java)
+        val controller = newController(sessionManager)
+        val request = QueryRequest(
+            url = "https://example.com/p/1",
+            args = "-parse",
+            query = "SELECT 1",
+            batchId = "batch-7",
+        )
+        Mockito.`when`(facade.submit(any<QueryRequest>())).thenReturn("mock-uuid")
+
+        val result = controller.query(request)
+
+        assertEquals("mock-uuid", result)
+        verify(facade).submit(request)
+    }
+
+    // -----------------------------------------------------------------
+    // Exception handler tests
+    // -----------------------------------------------------------------
+
+    @Test
+    fun handleBadRequestReturnsTheErrorPayload() {
+        val controller = newController(Mockito.mock(PulsarSessionManager::class.java))
+
+        val result = controller.handleBadRequest(IllegalArgumentException("bad payload"))
+
+        assertEquals("Bad Request", result["error"])
+        assertEquals("bad payload", result["message"])
+    }
+
+    @Test
+    fun handleBadRequestFallsBackToAnEmptyMessage() {
+        val controller = newController(Mockito.mock(PulsarSessionManager::class.java))
+
+        val result = controller.handleBadRequest(IllegalArgumentException())
+
+        assertEquals("Bad Request", result["error"])
+        assertEquals("", result["message"])
+    }
+
+    @Test
+    fun handleSwarmNotInstalledReturnsTheActionableMessage() {
+        val controller = newController(Mockito.mock(PulsarSessionManager::class.java))
+
+        val result = controller.handleSwarmNotInstalled(SwarmNotInstalledException("backend unavailable"))
+
+        assertEquals("Swarm not installed", result["error"])
+        assertEquals("backend unavailable", result["message"])
     }
 }

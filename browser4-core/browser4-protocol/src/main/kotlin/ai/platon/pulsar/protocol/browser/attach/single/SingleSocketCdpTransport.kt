@@ -1,0 +1,180 @@
+package ai.platon.pulsar.protocol.browser.attach.single
+
+import ai.platon.pulsar.chrome.Transport
+import ai.platon.pulsar.chrome.util.ChromeIOException
+import org.slf4j.LoggerFactory
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.WebSocket
+import java.util.concurrent.CompletionStage
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.function.Consumer
+
+/**
+ * Opens the physical socket of a [SingleSocketCdpMux].
+ *
+ * Extracted as a seam so the multiplexer and the service can be exercised in unit tests over an
+ * in-memory transport: production always uses [JdkWebSocketTransport].
+ */
+fun interface SingleSocketTransportFactory {
+    fun create(uri: URI): Transport
+}
+
+/** The production factory: one plain WebSocket, no coroutine dispatcher involved. */
+object JdkWebSocketTransportFactory : SingleSocketTransportFactory {
+    override fun create(uri: URI): Transport = JdkWebSocketTransport(uri)
+}
+
+/**
+ * A [Transport] over one JDK [WebSocket], used by the single-socket CDP transport.
+ *
+ * Why the JDK client instead of the base library's Ktor transport:
+ *
+ * - the base transport classes are `internal` to `pulsar-browser`, so Browser4 code cannot use
+ *   them at compile time (the devtools session itself is still built through
+ *   [SingleSocketDevToolsBridge]);
+ * - a JDK socket needs no coroutine dispatcher, so control commands such as
+ *   `Target.attachToTarget` can block on their response from whatever thread the backend happens
+ *   to be on. A `runBlocking` bridge over a coroutine-based transport deadlocks when it runs on
+ *   the same dispatcher that has to deliver the response (observed as
+ *   `Target.createTarget timed out` in the lightpanda plugin).
+ *
+ * A transport owns exactly one message consumer slot — the mux registers the only one.
+ */
+internal class JdkWebSocketTransport(
+    private val uri: URI,
+    private val connectTimeoutMillis: Long = 20_000,
+    private val sendTimeoutMillis: Long = 20_000,
+) : Transport {
+
+    private companion object {
+        val logger = LoggerFactory.getLogger(JdkWebSocketTransport::class.java)
+    }
+
+    private val client: HttpClient = HttpClient.newBuilder().build()
+    private val consumers = CopyOnWriteArrayList<Consumer<String>>()
+    private val closed = AtomicBoolean()
+
+    @Volatile
+    private var socket: WebSocket? = null
+
+    override val isOpen: Boolean
+        get() = socket?.let { !it.isOutputClosed } == true
+
+    /**
+     * Open the socket. Idempotent.
+     *
+     * @throws ChromeIOException when the upgrade is refused or times out, so the caller fails
+     *   with the endpoint in the message instead of driving a dead connection.
+     */
+    override fun connect(uri: URI) {
+        if (isOpen || closed.get()) {
+            return
+        }
+        val listener = Listener()
+        val opened = try {
+            client.newWebSocketBuilder()
+                .buildAsync(uri, listener)
+                .get(connectTimeoutMillis, TimeUnit.MILLISECONDS)
+        } catch (e: Exception) {
+            throw ChromeIOException(
+                "CDP WebSocket handshake failed | $uri | ${e.message ?: e.javaClass.simpleName}",
+                e,
+                false,
+            )
+        }
+        socket = opened
+        opened.request(1)
+    }
+
+    override suspend fun send(message: String) {
+        val target = socket ?: throw ChromeIOException(
+            "CDP WebSocket is not open | $uri", null, false
+        )
+        try {
+            target.sendText(message, true).get(sendTimeoutMillis, TimeUnit.MILLISECONDS)
+        } catch (e: Exception) {
+            throw ChromeIOException(
+                "Failed to send a CDP message | $uri | ${e.message ?: e.javaClass.simpleName}",
+                e,
+                isOpen,
+            )
+        }
+    }
+
+    override fun addMessageHandler(consumer: Consumer<String>) {
+        consumers.addIfAbsent(consumer)
+    }
+
+    /**
+     * Re-open the socket after it was lost.
+     *
+     * A reconnected socket is a new browser connection: every flattened session belongs to the
+     * old one, so the mux drops them and callers re-list/re-attach (see
+     * [SingleSocketCdpMux.reconnect]).
+     */
+    override suspend fun reconnect(): Boolean {
+        if (closed.get()) {
+            return false
+        }
+        runCatching { socket?.abort() }
+        socket = null
+        return runCatching {
+            connect(uri)
+            isOpen
+        }.onFailure {
+            logger.debug("Failed to reconnect the CDP WebSocket | {} | {}", uri, it.message)
+        }.getOrDefault(false)
+    }
+
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) {
+            return
+        }
+        val current = socket
+        socket = null
+        consumers.clear()
+        runCatching { current?.sendClose(WebSocket.NORMAL_CLOSURE, "closing") }
+        runCatching { client.close() }
+    }
+
+    override fun toString(): String = "JdkWebSocketTransport($uri, open=$isOpen)"
+
+    private inner class Listener : WebSocket.Listener {
+        private val partial = StringBuilder()
+
+        override fun onOpen(webSocket: WebSocket) {
+            webSocket.request(1)
+        }
+
+        override fun onText(webSocket: WebSocket, data: CharSequence, last: Boolean): CompletionStage<*>? {
+            partial.append(data)
+            if (last) {
+                val raw = partial.toString()
+                partial.setLength(0)
+                for (consumer in consumers) {
+                    runCatching { consumer.accept(raw) }
+                        .onFailure { logger.debug("CDP frame consumer failed | {} | {}", uri, it.message) }
+                }
+            }
+            webSocket.request(1)
+            return null
+        }
+
+        override fun onClose(webSocket: WebSocket, statusCode: Int, reason: String): CompletionStage<*>? {
+            if (socket === webSocket) {
+                socket = null
+            }
+            return null
+        }
+
+        override fun onError(webSocket: WebSocket, error: Throwable) {
+            if (socket === webSocket) {
+                socket = null
+            }
+            logger.debug("CDP WebSocket error | {} | {}", uri, error.message)
+        }
+    }
+}

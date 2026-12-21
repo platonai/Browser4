@@ -1,0 +1,10 @@
+{
+  "name": "browser4-agent-console-web-tests",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Node-side tests for the static agent console page (src/main/resources/static/agent.html). No dependencies, no build step.",
+  "scripts": {
+    "test": "node --test"
+  },
+  "license": "Apache-2.0"
+}

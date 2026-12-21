@@ -489,6 +489,26 @@ pub fn crawl_timeout_to_millis(value: &str) -> Option<i64> {
     number.parse::<i64>().ok().map(|n| n * factor)
 }
 
+/// Whether a link-discovery crawl collected no page beyond the seed URLs.
+///
+/// A depth-1 round answers "what does this listing page link to", so the portal
+/// page itself is not part of the result: zero collected pages is the only signal
+/// that every discovered link resolved back to an already-visited URL.  At depth
+/// 2+ the seed pages *are* part of the result, so only the pages beyond one per
+/// seed are new.
+pub fn crawl_collected_no_new_pages(
+    depth: i64,
+    links_discovered: i64,
+    page_count: usize,
+    seed_count: usize,
+) -> bool {
+    if links_discovered <= 0 {
+        return false;
+    }
+    let seed_pages_in_result = if depth >= 2 { seed_count } else { 0 };
+    page_count <= seed_pages_in_result
+}
+
 /// The duration spelling handed to the backend for a load option (`-expires`,
 /// `-pageLoadTimeout`).
 ///
@@ -783,7 +803,7 @@ pub fn all_commands() -> Vec<CommandDef> {
                 OptionDef { name: "profile-mode", description: "Browser profile mode (temporary, sequential, default)", is_bool: false, short: None },
                 OptionDef { name: "interact-level", description: "Interaction level for the new session (for example FASTEST, FAST, DEFAULT)", is_bool: false, short: None },
                 OptionDef { name: "display-mode <mode>", description: "Display mode of the new session: GUI, HEADLESS (the default), or SUPERVISED. Fixed at session creation; it replaces --headed/--headless, so pass one of them, not both", is_bool: false, short: None },
-                OptionDef { name: "channel <name>", description: "Browser channel to launch and manage: chrome (the default) or ego-lite. Fixed at session creation", is_bool: false, short: None },
+                OptionDef { name: "channel <name>", description: "Browser channel to launch and manage: chrome (the default), brave, ego-lite, or cloakbrowser (CloakBrowser, whose binary you install yourself). Fixed at session creation", is_bool: false, short: None },
                 OptionDef { name: "max-open-tabs <n>", description: "Maximum number of open tabs in the session's browser context (backend default when omitted)", is_bool: false, short: None },
                 OptionDef { name: "expect-url <glob>", description: "Warn on stderr when the page the launch landed on does not match this glob (`*` = any run, `?` = one character, case-insensitive). Opt-in: catches redirects and login walls without treating them as failures. CLI-side only — never sent to the backend", is_bool: false, short: None },
             ],
@@ -842,6 +862,7 @@ pub fn all_commands() -> Vec<CommandDef> {
                     let canonical = match normalized.as_str() {
                         "chrome" | "google-chrome" | "google chrome" => "chrome",
                         "ego-lite" | "ego" | "ego lite" | "egolite" => "ego-lite",
+                        "cloakbrowser" | "cloak-browser" | "cloak browser" | "cloak" => "cloakbrowser",
                         _ => normalized.as_str(),
                     };
                     params["channel"] = json!(canonical);
@@ -893,6 +914,18 @@ pub fn all_commands() -> Vec<CommandDef> {
             },
         },
         CommandDef {
+            name: "session-info",
+            description: "Report whether the active session already has a bound browser (read-only; never launches one)",
+            category: Category::Browsers,
+            hidden: false,
+            batch_supported: false,
+            args: &[],
+            options: &[],
+            e2e_coverage: E2eCoverage::Excluded,
+            tool_name_fn: |_| "browser_session_info".to_string(),
+            tool_params_fn: |_| json!({}),
+        },
+        CommandDef {
             name: "attach",
             description: "Attach to an existing browser via CDP endpoint, channel name, or Browser4 Extension",
             category: Category::Browsers,
@@ -913,6 +946,12 @@ pub fn all_commands() -> Vec<CommandDef> {
                     short: None,
                 },
                 OptionDef {
+                    name: "cdp-format",
+                    description: "How a WebSocket --cdp value is classified: auto (default, infer from the path), browser (drive it as a browser-level socket with its path and query preserved) or page (reduce it to host:port and discover pages over GET /json). Use browser for a hosted provider whose browser-level socket is not under /devtools/browser/<id>",
+                    is_bool: false,
+                    short: None,
+                },
+                OptionDef {
                     name: "endpoint",
                     description: "Remote Browser4 server endpoint URL (e.g. http://browser4-server:18182). Alone, switches the CLI to that server; cannot be combined with --extension, and a channel name is refused unless the endpoint is loopback",
                     is_bool: false,
@@ -924,8 +963,20 @@ pub fn all_commands() -> Vec<CommandDef> {
                     is_bool: false,
                     short: None,
                 },
+                OptionDef {
+                    name: "create-tab",
+                    description: "When the CDP endpoint is reachable but has no page target, open exactly one blank tab in it and attach instead of refusing. This is an explicit, visible change to a browser Browser4 does not own, so it is never implicit; ignored for --extension, which already opens its own session tab",
+                    is_bool: true,
+                    short: None,
+                },
+                OptionDef {
+                    name: "cdp-format",
+                    description: "How a WebSocket --cdp value is classified: auto (default, infer from the path), browser (drive it as a browser-level socket with its path and query preserved) or page (reduce it to host:port and discover pages over GET /json). Use browser for a hosted provider whose browser-level socket is not under /devtools/browser/<id>",
+                    is_bool: false,
+                    short: None,
+                },
             ],
-            e2e_coverage: E2eCoverage::Excluded,
+            e2e_coverage: E2eCoverage::Tested,
             tool_name_fn: |_| "attach_browser".to_string(),
             tool_params_fn: |args| {
                 let mut params = json!({});
@@ -1932,7 +1983,7 @@ pub fn all_commands() -> Vec<CommandDef> {
         },
         CommandDef {
             name: "fill",
-            description: "Fill text into editable element",
+            description: "Fill text into editable element, replacing its content. Works on framework-controlled inputs (React/Vue value trackers) and rich-text contenteditable editors (Draft.js/ProseMirror/Lexical): the write goes through the native value setter / one editor insert transaction and is read back, so a page that drops it fails loudly instead of reporting success.",
             category: Category::Keyboard,
             hidden: false,
             batch_supported: true,
@@ -1942,7 +1993,7 @@ pub fn all_commands() -> Vec<CommandDef> {
             ],
             options: &[
                 OptionDef { name: "submit", description: "Whether to submit entered text (press Enter after)", is_bool: true, short: None },
-                OptionDef { name: "verify", description: "Verify text was correctly typed after completion", is_bool: true, short: None },
+                OptionDef { name: "verify", description: "Fail when the element's content after the write does not match the text (otherwise only a write the page dropped entirely fails)", is_bool: true, short: None },
                 OptionDef { name: "timeout", description: "Max seconds to wait for the element to become interactable (default: 30)", is_bool: false, short: None },
                 OptionDef { name: "no-snapshot", description: "Skip the automatic post-command accessibility tree snapshot", is_bool: true, short: None },
             ],
@@ -1958,6 +2009,12 @@ pub fn all_commands() -> Vec<CommandDef> {
                 });
                 if let Some(submit) = get_bool(args, "submit") {
                     p["submit"] = json!(submit);
+                }
+                // `--verify` used to document a read-back that was never wired
+                // through: the tool call carried no verify argument, so the
+                // option exited 0 without checking anything. Forward it.
+                if let Some(verify) = get_bool(args, "verify") {
+                    p["verify"] = json!(verify);
                 }
                 if let Some(timeout) = get_opt_str(args, "timeout") {
                     if let Ok(secs) = timeout.parse::<u64>() {
@@ -3775,6 +3832,99 @@ pub fn all_commands() -> Vec<CommandDef> {
         },
         // ---- Browsers / Sessions ----
         CommandDef {
+            name: "discover",
+            description: "One-shot browser discovery for external agents: enumerates every local CDP browser, every Browser4-managed session, the browser-family inventory, and prints a recommended channel per task type (minimize user disturbance by effective tier, not by which browser happens to be listed first). Client-side sections (CDP browsers, browser inventory) work with no backend; the managed-sessions section skips cleanly when the backend is down",
+            category: Category::Browsers,
+            hidden: false,
+            batch_supported: false,
+            args: &[],
+            options: &[
+                OptionDef {
+                    name: "no-recommend",
+                    description: "Skip the recommendation section when the caller already has a policy in place and only wants the raw inventory",
+                    is_bool: true,
+                    short: None,
+                },
+                OptionDef {
+                    name: "refresh",
+                    description: "Re-scan instead of reusing a client-side scan from the last 15s (BROWSER4_CLI_DISCOVER_CACHE_TTL_SECS, 0 disables the cache)",
+                    is_bool: true,
+                    short: None,
+                },
+                OptionDef {
+                    name: "for-host",
+                    description: "Prefer a running CDP browser that already has this host open; repeat it for a multi-site task to find one browser that covers all of them",
+                    is_bool: false,
+                    short: None,
+                },
+                OptionDef {
+                    name: "no-urls",
+                    description: "Omit page and session URLs from the output (paths can identify documents and accounts)",
+                    is_bool: true,
+                    short: None,
+                },
+            ],
+            e2e_coverage: E2eCoverage::Tested,
+            tool_name_fn: |_| String::new(),
+            tool_params_fn: |args| {
+                let mut params = json!({});
+                if let Some(true) = get_bool(args, "no-recommend") {
+                    params["no_recommend"] = json!(true);
+                }
+                if let Some(true) = get_bool(args, "refresh") {
+                    params["refresh"] = json!(true);
+                }
+                if let Some(true) = get_bool(args, "no-urls") {
+                    params["no_urls"] = json!(true);
+                }
+                let hosts = get_str_list(args, "for-host");
+                if let Some(host) = hosts.first() {
+                    // Kept for callers written against the single-host form.
+                    params["for_host"] = json!(host);
+                }
+                if !hosts.is_empty() {
+                    params["for_hosts"] = json!(hosts);
+                }
+                params
+            },
+        },
+        CommandDef {
+            name: "auth-check",
+            description: "Read-only login-state probe for the session's already-bound browser: L0 reads the open page, L1 reads cookie metadata (never cookie values). Prints a JSON verdict; it never navigates, reloads or launches a browser",
+            category: Category::Browsers,
+            hidden: false,
+            batch_supported: false,
+            args: &[],
+            options: &[
+                OptionDef { name: "url <url>", description: "Target page URL; its host is the login scope", is_bool: false, short: None },
+                OptionDef { name: "level <auto|l0|l1|l2>", description: "Highest verification level (default auto: L0, L1, and L2 only when --probe-url is given)", is_bool: false, short: None },
+                OptionDef { name: "probe-url <path>", description: "Opt-in L2: a same-origin read-only GET path (for example /api/me) fetched from the open page", is_bool: false, short: None },
+                OptionDef { name: "full", description: "Run every available level and combine, instead of stopping at the first decisive verdict", is_bool: true, short: None },
+                OptionDef { name: "refresh", description: "Bypass the short-lived result cache", is_bool: true, short: None },
+            ],
+            e2e_coverage: E2eCoverage::Excluded,
+            tool_name_fn: |_| "browser_auth_check".to_string(),
+            tool_params_fn: |args| {
+                let mut params = json!({});
+                if let Some(url) = get_opt_str(args, "url") {
+                    params["url"] = json!(url);
+                }
+                if let Some(level) = get_opt_str(args, "level") {
+                    params["level"] = json!(level);
+                }
+                if let Some(probe_url) = get_opt_str(args, "probe-url") {
+                    params["probe_url"] = json!(probe_url);
+                }
+                if let Some(true) = get_bool(args, "full") {
+                    params["full"] = json!(true);
+                }
+                if let Some(true) = get_bool(args, "refresh") {
+                    params["refresh"] = json!(true);
+                }
+                params
+            },
+        },
+        CommandDef {
             name: "list",
             description: "List browser sessions with their status and next-open behavior",
             category: Category::Browsers,
@@ -3784,13 +3934,14 @@ pub fn all_commands() -> Vec<CommandDef> {
             options: &[
                 OptionDef { name: "all", description: "Also list the sessions persisted by every other workspace on this machine (adds a Workspace column)", is_bool: true, short: None },
                 OptionDef { name: "verbose", description: "Show full page URLs and session IDs without column width truncation", is_bool: true, short: None },
+                OptionDef { name: "browsers", description: "List every browser family Browser4 cares about (chrome, edge, firefox, ego-lite) with installed / running / debug port / reachability / CDP identity state, whether the Browser4 Extension is installed for attach --extension, and where the DEFAULT / SEQUENTIAL profile modes keep their data instead of sessions. Client-side only — no backend, no session required", is_bool: true, short: None },
             ],
             e2e_coverage: E2eCoverage::Tested,
             tool_name_fn: |_| String::new(),
             // `list` is handled entirely CLI-side (no MCP tool call), so these
-            // parameters only carry the two flags into the handler — without
+            // parameters only carry the three flags into the handler — without
             // them the dispatcher's `tool_params.get(...)` lookups always miss
-            // and both flags would silently do nothing.
+            // and all flags would silently do nothing.
             tool_params_fn: |args| {
                 let mut params = json!({});
                 if let Some(true) = get_bool(args, "all") {
@@ -3798,6 +3949,9 @@ pub fn all_commands() -> Vec<CommandDef> {
                 }
                 if let Some(true) = get_bool(args, "verbose") {
                     params["verbose"] = json!(true);
+                }
+                if let Some(true) = get_bool(args, "browsers") {
+                    params["browsers"] = json!(true);
                 }
                 params
             },
@@ -4003,6 +4157,12 @@ pub fn all_commands() -> Vec<CommandDef> {
                     is_bool: false,
                     short: None,
                 },
+                OptionDef {
+                    name: "recursive-sizes",
+                    short: None,
+                    is_bool: true,
+                    description: "Show recursive (full) directory sizes for each data-path subsystem. Expensive — walks every file under every data directory.",
+                },
             ],
             e2e_coverage: E2eCoverage::Excluded,
             tool_name_fn: |_| String::new(),
@@ -4181,6 +4341,43 @@ pub fn all_commands() -> Vec<CommandDef> {
                 params
             },
         },
+        // ---- relocate-data ----
+        CommandDef {
+            name: "relocate-data",
+            description: "Move Browser4's data directory (Chrome profiles, WebDB, crawl checkpoints, agent logs, knowledge store) to another disk. Uses robocopy to copy, keeps the source intact until you confirm. Run with --dry-run first.",
+            category: Category::Browsers,
+            hidden: false,
+            batch_supported: false,
+            args: &[],
+            options: &[
+                OptionDef { name: "target", short: Some("t"), is_bool: false, description: "Target directory for the data root (e.g. D:/Browser4-Data). Required." },
+                OptionDef { name: "source", short: Some("s"), is_bool: false, description: "Source directory. Defaults to the resolved data root (detected via /api/doctor/data-paths). Override only if you know the root is wrong." },
+                OptionDef { name: "env-user", short: None, is_bool: true, description: "Write -Dbrowser4.data.root=<target> into the User-level BROWSER4_SERVER_OPTS environment variable on Windows. The CLI daemon reads this when launching the backend." },
+                OptionDef { name: "env-system", short: None, is_bool: true, description: "Write -Dbrowser4.data.root=<target> into the System-level BROWSER4_SERVER_OPTS environment variable (needs admin on Windows)." },
+                OptionDef { name: "dry-run", short: Some("n"), is_bool: true, description: "Print what would happen but do not execute anything — safe preview of the migration plan." },
+                OptionDef { name: "skip-stop", short: None, is_bool: true, description: "Skip stopping the backend first (use only when the backend is not running)." },
+                OptionDef { name: "skip-start", short: None, is_bool: true, description: "Do not restart the backend after migration — you can start it manually later." },
+                OptionDef { name: "verify", short: None, is_bool: true, description: "After copying, run robocopy again to verify 0 differences between source and target (adds time)." },
+                OptionDef { name: "delete-source", short: None, is_bool: true, description: "DELETE the source directory after a successful copy (DANGEROUS — default is copy-only)." },
+                OptionDef { name: "yes", short: Some("y"), is_bool: true, description: "Skip the interactive Y/N confirmation gate. For CI and scripts only — you are promising the plan was already reviewed upstream." },
+            ],
+            e2e_coverage: E2eCoverage::Excluded,
+            tool_name_fn: |_| String::new(),
+            tool_params_fn: |args| {
+                let mut p = json!({});
+                if let Some(t) = get_opt_str(args, "target") { p["target"] = json!(t); }
+                if let Some(s) = get_opt_str(args, "source") { p["source"] = json!(s); }
+                if let Some(true) = get_bool(args, "env-user") { p["env_user"] = json!(true); }
+                if let Some(true) = get_bool(args, "env-system") { p["env_system"] = json!(true); }
+                if let Some(true) = get_bool(args, "dry-run") { p["dry_run"] = json!(true); }
+                if let Some(true) = get_bool(args, "skip-stop") { p["skip_stop"] = json!(true); }
+                if let Some(true) = get_bool(args, "skip-start") { p["skip_start"] = json!(true); }
+                if let Some(true) = get_bool(args, "verify") { p["verify"] = json!(true); }
+                if let Some(true) = get_bool(args, "delete-source") { p["delete_source"] = json!(true); }
+                if let Some(true) = get_bool(args, "yes") { p["yes"] = json!(true); }
+                p
+            },
+        },
         // ---- Agent ----
         CommandDef {
             name: "extract",
@@ -4288,6 +4485,7 @@ pub fn all_commands() -> Vec<CommandDef> {
                 OptionDef { name: "coding", description: "Mark the task as a coding task (plain file/build work; no browser page, no page navigation, no screenshots). Everything else — including any URL or page interaction — stays a browser task, which is the default: task type is never auto-detected", is_bool: true, short: None },
                 OptionDef { name: "fresh-workspace", description: "Deprecated compatibility switch: every task now runs in its own workspace directory, so this is a no-op. Use --shared-workspace for the opposite", is_bool: true, short: None },
                 OptionDef { name: "shared-workspace", description: "Run this task in the shared workspace (the old default) instead of its own per-task workspace, so it sees and mutates previous tasks' files. --resume still uses the interrupted task's workspace", is_bool: true, short: None },
+                OptionDef { name: "workspace <dir>", description: "Run this task in the given directory, in place: an existing folder on the backend machine becomes the task's workspace, so the agent reads and writes there directly instead of in a per-task copy. Nothing is isolated, merged, archived or swept, --coding included (the backend's own coding checkout is refused: drop --workspace or have the operator set -Dbrowser4.agent.workspace.isolation=off). A relative path resolves against the current shell directory and ~ expands to the home directory. Cannot be combined with --resume or --shared-workspace", is_bool: false, short: None },
                 OptionDef { name: "access", description: "Access preset for this task's coding tools: full (default), write (no shell), read-build (read + project build, no shell, no file mutation), read. Omit to use the server-wide browser4.agent.access default. Reset when the task ends", is_bool: false, short: None },
                 OptionDef { name: "add-dir <dir>", description: "Grant this task's agent an extra folder besides its workspace: readable, writable and usable as a shell working directory. Repeatable (one flag per folder); relative paths resolve against the current shell directory and ~ expands to the home directory. The folder must already exist on the backend machine, and the OS credential stores (~/.ssh, ~/.aws, ~/.gnupg, ~/.config/gcloud) stay refused. The grant lasts for this task only and is reset when it ends", is_bool: false, short: None },
                 OptionDef { name: "unrestricted", description: "Run this task with the current OS user's own permissions: full preset, external access, network, destructive commands, no protected rails, no OS sandbox, and the shell's command allow-list is off too (inline scripts and PowerShell cmdlets run as written; shapes the checker cannot decompose are handed to the platform shell in every mode). The OS credential stores (~/.ssh, ~/.aws, ~/.gnupg, ~/.config/gcloud) stay refused, as do the commands that would kill or rebuild this backend. Opt-in per task, audited, inherited by --resume; with -i it applies to every task of the session", is_bool: true, short: None },
@@ -4299,6 +4497,11 @@ pub fn all_commands() -> Vec<CommandDef> {
                 OptionDef { name: "ndjson", description: "With --follow: emit one JSON object per step (NDJSON) for machine consumption instead of human-readable lines", is_bool: true, short: None },
                 OptionDef { name: "interactive", description: "Open an interactive session: run tasks one after another, steer a running task by typing, and use /status, /stats, /cancel, /result, /new, /help. Pass an initial task to run it immediately", is_bool: true, short: Some("i") },
                 OptionDef { name: "continue", description: "With -i: resume the session the last interactive run recorded, so its conversation continues (the backend keeps it for browser4.agent.session.contextTtlMinutes, 12h by default). Cannot be combined with -s; the banner prints the session id to pass as -s instead", is_bool: true, short: None },
+                OptionDef { name: "provider", description: "Override the LLM provider for this task (e.g. `deepseek`, `openrouter`, `openai`, `anthropic`, `moonshot`). Omit to use the server's default provider (browser4.agent.llm.defaultProvider, or the first provider with an API key). In -i mode: every task of the session uses this provider until changed with /provider or reset", is_bool: false, short: None },
+                OptionDef { name: "model", description: "Override the LLM model name for this task (e.g. `deepseek-v4-flash`, `gpt-5.6-sol`, `claude-sonnet-4-6`). Omit to use the selected provider's defaultModel. In -i mode: every task uses this model until changed with /model or reset", is_bool: false, short: None },
+                OptionDef { name: "effort", description: "Reasoning effort / thinking intensity for this task: `low`, `medium`, `high`, or `off`. Only affects models that support it; unsupported values are ignored silently. Controls how much hidden reasoning the provider performs (and charges for). In -i mode: every task uses this until changed with /effort or reset", is_bool: false, short: None },
+                OptionDef { name: "require-login <url>", description: "Declare that this task depends on an existing login on <url>. The channel-selection step runs one read-only `auth check` after binding and reports AUTH_UNVERIFIED (not measured) or AUTH_INSUFFICIENT (confirmed absent). It never logs in or types credentials", is_bool: false, short: None },
+                OptionDef { name: "strict-login", description: "With --require-login: refuse to unlock the browser-channel gate unless the login is verified. A warning-free verified state is required; unknown/absent keeps the gate closed", is_bool: true, short: None },
             ],
             e2e_coverage: E2eCoverage::Tested,
             tool_name_fn: |_| "command_run".to_string(),
@@ -4327,6 +4530,19 @@ pub fn all_commands() -> Vec<CommandDef> {
                 }
                 if get_bool(args, "shared-workspace").unwrap_or(false) {
                     p["sharedWorkspace"] = json!(true);
+                }
+                // `--workspace <dir>`: the caller names the task's workspace, which is then used in
+                // place. Resolved to an absolute path here for the same reason as `--add-dir` (the
+                // backend runs in the runtime bundle, so a relative path would name a different
+                // directory there); the backend owns the "exists, is a directory, not a credential
+                // store, not the coding checkout" decision, because only it knows the machine.
+                if let Some(dir) = get_opt_str(args, "workspace") {
+                    // A blank value is not a directory: checking before `resolve_add_dir` matters,
+                    // because an empty path collapses to the current directory and would silently
+                    // run the task in the shell's cwd.
+                    if !dir.trim().is_empty() {
+                        p["workspace"] = json!(resolve_add_dir(&dir));
+                    }
                 }
                 if let Some(access) = get_opt_str(args, "access") {
                     p["access"] = json!(access);
@@ -4382,6 +4598,25 @@ pub fn all_commands() -> Vec<CommandDef> {
                 if get_bool(args, "continue").unwrap_or(false) {
                     p["continueSession"] = json!(true);
                 }
+                // LLM overrides: providerName, modelName, reasoningEffort.
+                // Blank values keep the server defaults (not forwarded).
+                if let Some(v) = get_opt_str(args, "provider").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                    p["providerName"] = json!(v);
+                }
+                if let Some(v) = get_opt_str(args, "model").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                    p["modelName"] = json!(v);
+                }
+                if let Some(v) = get_opt_str(args, "effort").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                    p["reasoningEffort"] = json!(v);
+                }
+                // Task-level login requirement: the backend applies it when the model calls
+                // selectChannel without its own requireLogin. Forward only when named.
+                if let Some(v) = get_opt_str(args, "require-login").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                    p["requireLogin"] = json!(v);
+                }
+                if get_bool(args, "strict-login").unwrap_or(false) {
+                    p["strictLogin"] = json!(true);
+                }
                 p["engine"] = json!(get_opt_str(args, "engine").unwrap_or("cli"));
                 p
             },
@@ -4400,6 +4635,59 @@ pub fn all_commands() -> Vec<CommandDef> {
             tool_name_fn: |_| "command_status".to_string(),
             tool_params_fn: |args| {
                 json!({ "id": get_str(args, "id").unwrap_or_default() })
+            },
+        },
+        CommandDef {
+            name: "agent-supervise",
+            description: "Supervise an agent task: progress vs file changes, gate and verify verdicts, repair rounds and pending approvals in one view",
+            category: Category::Agent,
+            hidden: false,
+            batch_supported: false,
+            args: &[ArgDef { name: "id", description: "Task ID returned by agent run", optional: false }],
+            options: &[
+                OptionDef { name: "json", description: "Emit the same facts as one JSON object (stats, window, gate, verdict, repair, access) instead of the panel", is_bool: true, short: None },
+            ],
+            // Agent console endpoints removed in main refactor; command kept for back-compat.
+            e2e_coverage: E2eCoverage::Excluded,
+            // A read-only aggregation over command_status + /stats + /events + /access:
+            // no single MCP tool answers "is it converging, and will it be judged done".
+            tool_name_fn: |_| String::new(),
+            tool_params_fn: |args| {
+                json!({ "id": get_str(args, "id").unwrap_or_default() })
+            },
+        },
+        CommandDef {
+            name: "agent-trace",
+            description: "List an agent task's trace artifacts, or page one (the full audit trail: exact prompts, complete tool payloads, usage, page timeline)",
+            category: Category::Agent,
+            hidden: false,
+            batch_supported: false,
+            args: &[ArgDef { name: "id", description: "Task ID returned by agent run", optional: false }],
+            options: &[
+                OptionDef { name: "file", description: "Artifact to read, as listed without this option (e.g. cli-tool-trace.jsonl, cli-prompt/1.request.json)", is_bool: false, short: None },
+                OptionDef { name: "offset", description: "First line of the artifact to print (0-based; continue with the offset the page reports)", is_bool: false, short: None },
+                OptionDef { name: "limit", description: "Lines per page (default 200, server cap 2000)", is_bool: false, short: None },
+                OptionDef { name: "json", description: "Print the served envelope (listing or page) instead of the panel", is_bool: true, short: None },
+            ],
+            // Trace endpoints removed in main refactor; command kept for back-compat.
+            e2e_coverage: E2eCoverage::Excluded,
+            // A read-only projection of GET /api/commands/{id}/trace[/file]: the step log is the
+            // summary, the trace is the audit trail behind it (issue #652, gap 5).
+            tool_name_fn: |_| String::new(),
+            tool_params_fn: |args| {
+                let mut params = json!({
+                    "id": get_str(args, "id").unwrap_or_default(),
+                    "file": get_str(args, "file"),
+                });
+                // Options arrive as strings; the handler accepts either shape, but sending a
+                // number keeps this command consistent with every other numeric option.
+                if let Some(v) = get_str(args, "offset").and_then(|s| s.trim().parse::<u64>().ok()) {
+                    params["offset"] = json!(v);
+                }
+                if let Some(v) = get_str(args, "limit").and_then(|s| s.trim().parse::<usize>().ok()) {
+                    params["limit"] = json!(v);
+                }
+                params
             },
         },
         CommandDef {
@@ -4451,6 +4739,18 @@ pub fn all_commands() -> Vec<CommandDef> {
             },
         },
         CommandDef {
+            name: "agent-channels",
+            description: "Aggregate browser channel selections and login verdicts across tracked agent tasks (read-only)",
+            category: Category::Agent,
+            hidden: false,
+            batch_supported: false,
+            args: &[],
+            options: &[],
+            e2e_coverage: E2eCoverage::Excluded,
+            tool_name_fn: |_| "browser_channel_stats".to_string(),
+            tool_params_fn: |_| json!({}),
+        },
+        CommandDef {
             name: "agent-cancel",
             description: "Cancel a running or queued agent task (interrupts the agent loop and marks the task failed)",
             category: Category::Agent,
@@ -4478,6 +4778,7 @@ pub fn all_commands() -> Vec<CommandDef> {
                 OptionDef { name: "max-open-tabs <n>", description: "Maximum open tabs per browser context (default: 8)", is_bool: false, short: None },
                 OptionDef { name: "max-browser-contexts <n>", description: "Number of isolated browser environments (default: 2)", is_bool: false, short: None },
                 OptionDef { name: "display-mode <mode>", description: "Display mode: GUI, HEADLESS, SUPERVISED", is_bool: false, short: None },
+                OptionDef { name: "channel <name>", description: "Browser channel the swarm should drive (e.g. chrome, moli). The shared swarm pool is created from the backend's browser.channel, so a mismatching channel is refused instead of silently ignored (issue #664)", is_bool: false, short: None },
                 OptionDef { name: "clear-stale", description: "Clear stale swarm tasks from prior sessions before creating the new session", is_bool: true, short: None },
                 OptionDef { name: "session <name>", description: "Session whose browser profile the swarm contexts should read the site with (its dedicated profile directory is reused). Forces one browser context: a Chrome user-data directory can only be used by one browser process at a time. Mutually exclusive with --profile", is_bool: false, short: None },
                 OptionDef { name: "profile <path>", description: "Chrome user-data directory the swarm browser should launch on, instead of a profile from the managed pool. Forces one browser context. Mutually exclusive with --session", is_bool: false, short: None },
@@ -4494,6 +4795,9 @@ pub fn all_commands() -> Vec<CommandDef> {
                 if let Some(v) = get_opt_str(args, "max-open-tabs") { p["maxOpenTabs"] = json!(v); }
                 if let Some(v) = get_opt_str(args, "max-browser-contexts") { p["maxBrowserContexts"] = json!(v); }
                 if let Some(v) = get_opt_str(args, "display-mode") { p["displayMode"] = json!(v); }
+                // Forwarded so the backend can refuse a channel the shared pool cannot honour;
+                // without this the session silently ran the backend's default engine (#664).
+                if let Some(v) = get_opt_str(args, "channel") { p["channel"] = json!(v); }
                 if let Some(b) = get_bool(args, "clear-stale") { p["clearStale"] = json!(b); }
                 // The swarm browser reads the site in the profile the live session warmed:
                 // a named session pins that profile directory, an explicit --profile names
@@ -4521,6 +4825,7 @@ pub fn all_commands() -> Vec<CommandDef> {
                 OptionDef { name: "load-options <opts>", description: "Extra LoadOptions appended verbatim (e.g. --load-options \"-requireNotBlank '#productTitle' -nMaxRetry 3 -expires 1d\"): page quality gates, cache freshness and retry control", is_bool: false, short: None },
                 OptionDef { name: "batch-id <id>", description: "Batch id stamped on every task of this submission (generated when omitted). Track the submission later with `swarm list --batch <id>`", is_bool: false, short: None },
                 OptionDef { name: "wait", description: "Block until all submitted jobs complete", is_bool: true, short: None },
+                OptionDef { name: "wait-timeout <secs>", description: "Max seconds to block with --wait (default: 300). Jobs keep running server-side after a timeout", is_bool: false, short: None },
             ],
             e2e_coverage: E2eCoverage::Tested,
             tool_name_fn: |_| "swarm_submit".to_string(),
@@ -4536,6 +4841,11 @@ pub fn all_commands() -> Vec<CommandDef> {
                 if let Some(v) = get_opt_str(args, "load-options") { p["loadOptions"] = json!(v); }
                 if let Some(v) = get_opt_str(args, "batch-id") { p["batchId"] = json!(v); }
                 if let Some(b) = get_bool(args, "wait") { p["wait"] = json!(b); }
+                if let Some(v) = get_opt_str(args, "wait-timeout") {
+                    if let Ok(secs) = v.parse::<u64>() {
+                        p["waitTimeout"] = json!(secs);
+                    }
+                }
                 p
             },
         },
@@ -4557,6 +4867,7 @@ pub fn all_commands() -> Vec<CommandDef> {
                 OptionDef { name: "load-options <opts>", description: "Extra LoadOptions appended verbatim (e.g. --load-options \"-requireNotBlank '#productTitle' -nMaxRetry 3 -expires 1d\"): page quality gates, cache freshness and retry control", is_bool: false, short: None },
                 OptionDef { name: "batch-id <id>", description: "Batch id stamped on every task of this submission (generated when omitted). Track the submission later with `swarm list --batch <id>`", is_bool: false, short: None },
                 OptionDef { name: "wait", description: "Block until all submitted jobs complete", is_bool: true, short: None },
+                OptionDef { name: "wait-timeout <secs>", description: "Max seconds to block with --wait (default: 300). Jobs keep running server-side after a timeout", is_bool: false, short: None },
             ],
             e2e_coverage: E2eCoverage::Excluded,
             tool_name_fn: |_| "swarm_query".to_string(),
@@ -4575,6 +4886,11 @@ pub fn all_commands() -> Vec<CommandDef> {
                 if let Some(v) = get_opt_str(args, "load-options") { p["loadOptions"] = json!(v); }
                 if let Some(v) = get_opt_str(args, "batch-id") { p["batchId"] = json!(v); }
                 if let Some(b) = get_bool(args, "wait") { p["wait"] = json!(b); }
+                if let Some(v) = get_opt_str(args, "wait-timeout") {
+                    if let Ok(secs) = v.parse::<u64>() {
+                        p["waitTimeout"] = json!(secs);
+                    }
+                }
                 p
             },
         },
@@ -5991,16 +6307,29 @@ pub fn all_commands() -> Vec<CommandDef> {
                 OptionDef { name: "timeout", description: "Timeout in seconds (default: 120)", is_bool: false, short: None },
                 OptionDef { name: "cwd", description: "Working directory for the command", is_bool: false, short: None },
                 OptionDef { name: "stdin", description: "Read command from stdin (for complex multi-line commands)", is_bool: true, short: None },
+                OptionDef { name: "script", description: "Inline script source to write to a file and run as a whole. Use instead of the command argument for multi-line or large scripts: no command-line length limit, and Windows no longer runs only the first line. Mutually exclusive with the command argument", is_bool: false, short: None },
+                OptionDef { name: "script-file", description: "Read the script source from a local file into --script (recommended on Windows to avoid quoting)", is_bool: false, short: None },
+                OptionDef { name: "script-path", description: "Workspace path to write the script to (default: .b4scratch/shell-<id>.<sh|cmd>). The extension selects the interpreter", is_bool: false, short: None },
+                OptionDef { name: "interpreter", description: "Interpreter command prefix for --script (e.g. 'python' or 'pwsh -NoProfile -File'); default derives from the file extension", is_bool: false, short: None },
             ],
             e2e_coverage: E2eCoverage::Tested, // coding tool family mock scenario
             tool_name_fn: |_| "coding_shell".to_string(),
             tool_params_fn: |args| {
+                let mut p = json!({});
                 let command = get_str(args, "command").unwrap_or_default();
-                let mut p = json!({ "command": command });
+                // An absent positional must not arrive as `command: ""` next to `script`:
+                // the backend treats the two parameters as mutually exclusive.
+                if !command.is_empty() {
+                    p["command"] = json!(command);
+                }
                 if let Some(t) = get_opt_str(args, "timeout") {
                     if let Ok(n) = t.parse::<i64>() { p["timeoutSeconds"] = json!(n); }
                 }
                 if let Some(wd) = get_opt_str(args, "cwd") { p["workingDir"] = json!(wd); }
+                if let Some(script) = get_opt_str(args, "script") { p["script"] = json!(script); }
+                if let Some(path) = get_opt_str(args, "script-path") { p["scriptPath"] = json!(path); }
+                if let Some(interpreter) = get_opt_str(args, "interpreter") { p["interpreter"] = json!(interpreter); }
+                if let Some(file) = get_opt_str(args, "script-file") { p["scriptFile"] = json!(file); }
                 if get_bool(args, "stdin").unwrap_or(false) { p["stdin"] = json!(true); }
                 p
             },
@@ -6268,6 +6597,44 @@ pub fn commands_map() -> HashMap<String, CommandDef> {
         .collect()
 }
 
+// ---------------------------------------------------------------------------
+// Deprecated commands
+// ---------------------------------------------------------------------------
+
+/// Commands kept for compatibility that are no longer advertised anywhere.
+///
+/// A deprecated command still runs (its behaviour and its tests are unchanged), but every
+/// discovery surface filters it out: the `browser4-cli --help` category listing, the
+/// `--help-json` command map, the quick reference and the per-command reference-doc
+/// pointer. Invoking one prints [`deprecation_notice`] on stderr, and its own
+/// `--help <command>` page carries a `DEPRECATED` banner.
+///
+/// `batch` is the first entry: a multi-command sequence is better expressed as a script
+/// (or as the standalone commands themselves) — a model that can write a script does not
+/// need a second command-line dialect with its own allowlist, `--json` stdin channel and
+/// exit-code contract. Everything `batch` supported keeps working until it is removed.
+pub const DEPRECATED_COMMANDS: &[&str] = &["batch"];
+
+/// True when [name] is kept for compatibility but no longer advertised.
+pub fn is_deprecated(name: &str) -> bool {
+    DEPRECATED_COMMANDS.contains(&name)
+}
+
+/// What to tell a user who invokes the deprecated [name], or `None` when it is current.
+///
+/// One line, with the replacement: the point of the notice is that the caller can act on
+/// it without another round (`browser4-cli batch --help` used to be the only way to learn
+/// what to write instead).
+pub fn deprecation_notice(name: &str) -> Option<&'static str> {
+    match name {
+        "batch" => Some(
+            "'batch' is deprecated and will be removed in a future release — write a script \
+             (or run the commands one by one) instead",
+        ),
+        _ => None,
+    }
+}
+
 /// The commands that define an option, as `(command, long option key)` pairs in
 /// registry order.
 ///
@@ -6317,6 +6684,93 @@ mod tests {
                 cmd.name
             );
         }
+    }
+
+    #[test]
+    fn discover_forwards_host_privacy_and_refresh_flags() {
+        let cmd = commands_map()
+            .remove("discover")
+            .expect("discover command must be registered");
+        let args = HashMap::from([
+            ("no-recommend".to_string(), json!(true)),
+            ("refresh".to_string(), json!(true)),
+            ("no-urls".to_string(), json!(true)),
+            ("for-host".to_string(), json!("www.zhipin.com")),
+        ]);
+        let params = (cmd.tool_params_fn)(&args);
+        assert_eq!(params["no_recommend"], json!(true));
+        assert_eq!(params["refresh"], json!(true));
+        assert_eq!(params["no_urls"], json!(true));
+        assert_eq!(params["for_host"], json!("www.zhipin.com"));
+        assert_eq!(params["for_hosts"], json!(["www.zhipin.com"]));
+        // Absent flags stay absent, so `discover` keeps scanning and printing URLs.
+        assert_eq!((cmd.tool_params_fn)(&HashMap::new()), json!({}));
+
+        // `--for-host` repeats: a task that posts to two sites must keep both.
+        let repeated = HashMap::from([(
+            "for-host".to_string(),
+            json!(["weibo.com", "x.com"]),
+        )]);
+        let params = (cmd.tool_params_fn)(&repeated);
+        assert_eq!(params["for_hosts"], json!(["weibo.com", "x.com"]));
+        assert_eq!(params["for_host"], json!("weibo.com"));
+    }
+
+    #[test]
+    fn agent_run_forwards_the_task_level_login_requirement() {
+        let cmd = commands_map()
+            .remove("agent-run")
+            .expect("agent-run command must be registered");
+        let args = HashMap::from([
+            ("task".to_string(), json!("open the account page")),
+            ("require-login".to_string(), json!("https://x.com/home")),
+            ("strict-login".to_string(), json!(true)),
+        ]);
+        let params = (cmd.tool_params_fn)(&args);
+        assert_eq!(params["requireLogin"], json!("https://x.com/home"));
+        assert_eq!(params["strictLogin"], json!(true));
+    }
+
+    #[test]
+    fn session_info_maps_to_browser_session_info() {
+        let cmd = commands_map()
+            .remove("session-info")
+            .expect("session-info command must be registered");
+        assert_eq!((cmd.tool_name_fn)(&HashMap::new()), "browser_session_info");
+        assert_eq!((cmd.tool_params_fn)(&HashMap::new()), json!({}));
+    }
+
+    #[test]
+    fn agent_channels_maps_to_browser_channel_stats() {
+        let cmd = commands_map()
+            .remove("agent-channels")
+            .expect("agent-channels command must be registered");
+        assert_eq!((cmd.tool_name_fn)(&HashMap::new()), "browser_channel_stats");
+        assert_eq!((cmd.tool_params_fn)(&HashMap::new()), json!({}));
+    }
+
+    #[test]
+    fn auth_check_maps_to_the_dispatcher_alias() {        let cmd = commands_map()
+            .remove("auth-check")
+            .expect("auth-check command must be registered");
+        let args = HashMap::from([
+            ("url".to_string(), json!("https://example.com/home")),
+            ("level".to_string(), json!("l2")),
+            ("probe-url".to_string(), json!("/api/me")),
+            ("full".to_string(), json!(true)),
+            ("refresh".to_string(), json!(true)),
+        ]);
+        assert_eq!((cmd.tool_name_fn)(&args), "browser_auth_check");
+        assert_eq!(
+            (cmd.tool_params_fn)(&args),
+            json!({
+                "url": "https://example.com/home",
+                "level": "l2",
+                "probe_url": "/api/me",
+                "full": true,
+                "refresh": true
+            })
+        );
     }
 
     #[test]
@@ -7642,6 +8096,67 @@ mod tests {
         assert!(relative.ends_with("shared-libs"), "got {relative}");
     }
 
+    /// `--workspace <dir>` names the task's directory and is forwarded as one absolute
+    /// path: the backend runs in the runtime bundle, so a relative value would name a
+    /// different directory there. No flag at all leaves the key out, which keeps the
+    /// per-task workspace (an empty string would be a directory nobody named).
+    #[test]
+    fn test_agent_run_forwards_workspace_as_an_absolute_path() {
+        let map = commands_map();
+        let cmd = map.get("agent-run").unwrap();
+        let absolute = if cfg!(windows) { "C:\\corpus" } else { "/corpus" };
+
+        let mut args = HashMap::new();
+        args.insert("task".to_string(), json!("summarize the corpus"));
+        args.insert("workspace".to_string(), json!(absolute));
+        let params = (cmd.tool_params_fn)(&args);
+        assert_eq!(params["workspace"], json!(absolute), "got {params}");
+
+        let mut relative = HashMap::new();
+        relative.insert("task".to_string(), json!("summarize the corpus"));
+        relative.insert("workspace".to_string(), json!("corpus"));
+        let params = (cmd.tool_params_fn)(&relative);
+        let resolved = params["workspace"].as_str().expect("workspace must be forwarded");
+        assert!(
+            std::path::Path::new(resolved).is_absolute(),
+            "a relative workspace must be resolved against the shell directory, got {resolved}"
+        );
+        assert!(resolved.ends_with("corpus"), "got {resolved}");
+
+        let mut absent = HashMap::new();
+        absent.insert("task".to_string(), json!("summarize the corpus"));
+        let params = (cmd.tool_params_fn)(&absent);
+        assert!(params.get("workspace").is_none(), "got {params}");
+
+        let mut blank = HashMap::new();
+        blank.insert("task".to_string(), json!("summarize the corpus"));
+        blank.insert("workspace".to_string(), json!("   "));
+        let params = (cmd.tool_params_fn)(&blank);
+        assert!(params.get("workspace").is_none(), "a blank directory is not a directory, got {params}");
+    }
+
+    /// `--workspace` and the two flags that also name the workspace travel in the
+    /// payload untouched: the refusal is reported by `handle_agent_run` (CLI side) and
+    /// again by the backend, so a task is never accepted and then silently run
+    /// somewhere the caller did not name.
+    #[test]
+    fn test_agent_run_forwards_workspace_with_the_flags_it_conflicts_with() {
+        let map = commands_map();
+        let cmd = map.get("agent-run").unwrap();
+        let absolute = if cfg!(windows) { "C:\\corpus" } else { "/corpus" };
+
+        let mut args = HashMap::new();
+        args.insert("task".to_string(), json!("summarize"));
+        args.insert("workspace".to_string(), json!(absolute));
+        args.insert("resume".to_string(), json!("task-1"));
+        args.insert("shared-workspace".to_string(), json!(true));
+        let params = (cmd.tool_params_fn)(&args);
+
+        assert_eq!(params["workspace"], json!(absolute), "got {params}");
+        assert_eq!(params["sharedWorkspace"], json!(true), "got {params}");
+        assert_eq!(params["resumeTaskId"], json!("task-1"), "got {params}");
+    }
+
     /// `--unrestricted` is a per-task opt-in: forwarded as `true` when given, and
     /// absent (never `false`) when it is not, so an unnamed flag cannot look like a
     /// decision the user made.
@@ -7811,6 +8326,9 @@ mod tests {
             ("Ego Lite", "ego-lite"),
             ("EGOLITE", "ego-lite"),
             ("Google Chrome", "chrome"),
+            ("cloak", "cloakbrowser"),
+            ("Cloak Browser", "cloakbrowser"),
+            ("CLOAK-BROWSER", "cloakbrowser"),
         ] {
             let mut args = HashMap::new();
             args.insert("channel".to_string(), json!(input));
@@ -8675,7 +9193,7 @@ mod tests {
         assert_eq!(cmd.category, Category::Browsers);
         assert!(!cmd.batch_supported);
         assert_eq!(cmd.args.len(), 0);
-        assert_eq!(cmd.options.len(), 7);
+        assert_eq!(cmd.options.len(), 8);
         let option_names: Vec<&str> = cmd.options.iter().map(|o| o.name).collect();
         assert!(option_names.contains(&"fix"));
         assert!(option_names.contains(&"verbose"));
@@ -8684,6 +9202,7 @@ mod tests {
         assert!(option_names.contains(&"lines"));
         assert!(option_names.contains(&"log-filter"));
         assert!(option_names.contains(&"metric-filter"));
+        assert!(option_names.contains(&"recursive-sizes"));
         let args: HashMap<String, Value> = HashMap::new();
         assert!((cmd.tool_name_fn)(&args).is_empty());
     }
@@ -8735,11 +9254,13 @@ mod tests {
         let cmd = map.get("list").expect("list command must exist");
         assert!(!cmd.hidden);
         assert_eq!(cmd.args.len(), 0);
-        assert_eq!(cmd.options.len(), 2);
+        assert_eq!(cmd.options.len(), 3);
         assert_eq!(cmd.options[0].name, "all");
         assert!(cmd.options[0].is_bool);
         assert_eq!(cmd.options[1].name, "verbose");
         assert!(cmd.options[1].is_bool);
+        assert_eq!(cmd.options[2].name, "browsers");
+        assert!(cmd.options[2].is_bool);
     }
 
     /// `list` is handled CLI-side, and the handler reads both flags from the
@@ -10078,6 +10599,28 @@ mod tests {
     // ---- crawl command tests ----
 
     #[test]
+    fn test_crawl_depth1_single_link_counts_as_a_new_page() {
+        // The portal page is not part of a depth-1 result, so the one collected
+        // page IS the discovered page — not a seed row.
+        assert!(!crawl_collected_no_new_pages(1, 1, 1, 1));
+        // Nothing collected: every link resolved back to a visited URL.
+        assert!(crawl_collected_no_new_pages(1, 1, 0, 1));
+    }
+
+    #[test]
+    fn test_crawl_deeper_round_counts_seed_pages_as_already_visited() {
+        // Depth 2+ includes the seed pages, so one page for one seed is no new page.
+        assert!(crawl_collected_no_new_pages(2, 1, 1, 1));
+        assert!(!crawl_collected_no_new_pages(2, 1, 2, 1));
+    }
+
+    #[test]
+    fn test_crawl_without_discovered_links_is_never_no_new_pages() {
+        // No link was discovered: the empty-discovery path owns that diagnostic.
+        assert!(!crawl_collected_no_new_pages(1, 0, 0, 1));
+    }
+
+    #[test]
     fn test_crawl_command_exists() {
         let map = commands_map();
         let cmd = map.get("crawl").expect("crawl command should exist");
@@ -11039,6 +11582,47 @@ mod tests {
     }
 
     #[test]
+    fn test_attach_command_has_create_tab_option() {
+        // `--create-tab` authorizes opening the first page tab on a zero-page
+        // endpoint. Without a declared boolean option the parser would treat it
+        // as a stray flag and the attach would run as if the caller had not
+        // asked for the tab at all.
+        let cmds = commands_map();
+        let cmd = cmds.get("attach").unwrap();
+        let option = cmd
+            .options
+            .iter()
+            .find(|o| o.key() == "create-tab")
+            .expect("attach should have a --create-tab option");
+        assert!(option.is_bool, "--create-tab takes no value");
+        assert!(
+            option.description.contains("no page target"),
+            "the option must explain when it applies: {}",
+            option.description
+        );
+    }
+
+    #[test]
+    fn test_attach_command_has_cdp_format_option() {
+        // `--cdp-format` overrides the WebSocket classification. Without a
+        // declared option the parser would treat `--cdp-format browser` as a
+        // stray flag and the opaque provider socket would be probed over HTTP.
+        let cmds = commands_map();
+        let cmd = cmds.get("attach").unwrap();
+        let option = cmd
+            .options
+            .iter()
+            .find(|o| o.key() == "cdp-format")
+            .expect("attach should have a --cdp-format option");
+        assert!(!option.is_bool, "--cdp-format takes a value");
+        assert!(
+            option.description.contains("/devtools/browser"),
+            "the option must explain when it applies: {}",
+            option.description
+        );
+    }
+
+    #[test]
     fn test_attach_command_has_list_option() {
         // `attach --list` is the discovery half of the command: without a
         // declared boolean option the parser would treat `--list` as a stray
@@ -11458,6 +12042,37 @@ mod tests {
     }
 
     #[test]
+    fn test_fill_params_forward_verify_option() {
+        // `fill --verify` used to be documented and then dropped: the tool call
+        // carried no `verify` argument, so the option exited 0 without checking
+        // anything.  The read-back contract only works if the flag reaches the
+        // driver.
+        let map = commands_map();
+        let cmd = map.get("fill").unwrap();
+        let mut args = HashMap::new();
+        args.insert("ref".to_string(), json!("#editor"));
+        args.insert("text".to_string(), json!("post body"));
+        args.insert("verify".to_string(), json!(true));
+
+        let params = (cmd.tool_params_fn)(&args);
+        assert_eq!(params["verify"], json!(true));
+    }
+
+    #[test]
+    fn test_fill_params_without_verify_omits_flag() {
+        // The default (no flag) must stay absent, so the driver's cheap
+        // "the write is not empty" check applies without the strict comparison.
+        let map = commands_map();
+        let cmd = map.get("fill").unwrap();
+        let mut args = HashMap::new();
+        args.insert("ref".to_string(), json!("#editor"));
+        args.insert("text".to_string(), json!("post body"));
+
+        let params = (cmd.tool_params_fn)(&args);
+        assert!(params.get("verify").is_none());
+    }
+
+    #[test]
     fn test_fill_batch_supported() {
         let map = commands_map();
         let cmd = map.get("fill").unwrap();
@@ -11759,6 +12374,61 @@ mod tests {
         assert!(params.get("path").is_none());
         assert!(params.get("filePattern").is_none());
         assert!(params.get("ignoreCase").is_none());
+    }
+
+    // =========================================================================
+    // code-shell command — tool name and params
+    // =========================================================================
+
+    #[test]
+    fn test_code_shell_command_params() {
+        let map = commands_map();
+        let cmd = map.get("code-shell").unwrap();
+        assert_eq!((cmd.tool_name_fn)(&HashMap::new()), "coding_shell");
+
+        let mut args = HashMap::new();
+        args.insert("command".to_string(), json!("echo hi"));
+        args.insert("timeout".to_string(), json!("30"));
+        args.insert("cwd".to_string(), json!("src"));
+
+        let params = (cmd.tool_params_fn)(&args);
+        assert_eq!(params["command"], "echo hi");
+        assert_eq!(params["timeoutSeconds"], json!(30));
+        assert_eq!(params["workingDir"], "src");
+        assert!(params.get("script").is_none());
+    }
+
+    #[test]
+    fn test_code_shell_script_params() {
+        let map = commands_map();
+        let cmd = map.get("code-shell").unwrap();
+
+        let mut args = HashMap::new();
+        // The positional is absent; an empty `command` must not reach the backend next to
+        // `script`, because the two parameters are mutually exclusive there.
+        args.insert("script".to_string(), json!("echo AAA\necho BBB"));
+        args.insert("script-path".to_string(), json!(".b4scratch/job.sh"));
+        args.insert("interpreter".to_string(), json!("sh"));
+
+        let params = (cmd.tool_params_fn)(&args);
+        assert_eq!(params["script"], "echo AAA\necho BBB");
+        assert_eq!(params["scriptPath"], ".b4scratch/job.sh");
+        assert_eq!(params["interpreter"], "sh");
+        assert!(params.get("command").is_none(), "absent command must stay absent");
+        assert!(params.get("scriptFile").is_none());
+    }
+
+    #[test]
+    fn test_code_shell_script_file_is_cli_only() {
+        let map = commands_map();
+        let cmd = map.get("code-shell").unwrap();
+
+        let mut args = HashMap::new();
+        args.insert("script-file".to_string(), json!("job.py"));
+
+        let params = (cmd.tool_params_fn)(&args);
+        assert_eq!(params["scriptFile"], "job.py");
+        assert!(params.get("script").is_none(), "the content is resolved by the CLI");
     }
 
     // =========================================================================

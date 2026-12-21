@@ -1,5 +1,7 @@
 package ai.platon.pulsar.rest.api.service.crawl
 
+import ai.platon.browser4.common.B4Constants.BROWSER_CHANNEL
+import ai.platon.pulsar.agentic.tools.advanced.crawl.common.ScrapeAPIUtils
 import ai.platon.pulsar.common.urls.URLUtils
 import ai.platon.pulsar.dom.FeaturedDocument
 import ai.platon.pulsar.persist.WebPage
@@ -82,6 +84,10 @@ internal fun requireStandardSeeds(url: String, urls: List<String>?) {
     (listOf(url) + urls.orEmpty())
         .filter { it.isNotBlank() }
         .forEach { seed ->
+            // A seed written as `"<url> -opts"` is a legacy transport: the whole string is parsed
+            // as a url, so a '#' in the options half is dropped with everything after it.  The
+            // structured channel (`CrawlRequest.args`) is where a '#id' selector belongs.
+            ScrapeAPIUtils.requireTransportSafeArgs(seed, "crawl seed")
             val seedUrl = URLUtils.splitUrlArgs(seed).first
             if (!URLUtils.isStandard(seedUrl)) {
                 throw IllegalArgumentException("Malformed url: <$seedUrl>")
@@ -210,6 +216,48 @@ private fun lowercaseSchemeAndHost(url: String): String {
 }
 
 /**
+ * The two halves of a link this crawl hands to the session: the identity and the address.
+ *
+ * [NormURL][ai.platon.pulsar.skeleton.common.urls.NormURL] splits a url into exactly these two:
+ * the normalized `url` keys the page store, the page cache and every url-keyed lookup, while the
+ * raw `href` is what gets *opened*.  A crawl needs both because the spelling a site publishes
+ * (`?b=2&a=1`, a trailing slash, the case of the path) is what its anti-bot heuristics expect on
+ * the wire, while the engine's canonical spelling is what makes one page one row and one cache
+ * key.
+ *
+ * @property url the normalized identity; the row reports it and the X-SQL reads it back
+ * @property href the raw spelling, or null when it is the identity (nothing to report)
+ */
+internal data class LinkTransport(val url: String, val href: String?)
+
+/**
+ * Split [linkUrl] into the identity it is stored and deduped by, and the address it is opened by.
+ *
+ * The identity comes from `URLUtils.normalizeOrNull`, the same normalization the load path applies
+ * ([ai.platon.pulsar.skeleton.common.urls.CombinedUrlNormalizer]), so the key a row reports and the
+ * key the engine serves the page under agree — which is what keeps the X-SQL second read a cache
+ * hit.  A url that cannot be normalized keeps its own spelling as its identity: an exotic url stays
+ * diagnosable instead of fatal.
+ *
+ * `-noNorm` turns the split off: the caller asked for the spelling the site published to *be* the
+ * identity, so the raw address is the identity and there is no difference to report.
+ *
+ * @param noNorm the round's `-noNorm` option, i.e. "the raw spelling is the page's identity"
+ */
+internal fun resolveLinkTransport(linkUrl: String, noNorm: Boolean): LinkTransport {
+    val href = linkUrl.trim()
+    if (noNorm) {
+        return LinkTransport(href, null)
+    }
+
+    val identity = runCatching { URLUtils.normalizeOrNull(href) }
+        .getOrNull()
+        ?.takeIf { it.isNotBlank() }
+        ?: href
+    return LinkTransport(identity, href.takeIf { it != identity })
+}
+
+/**
  * Resolve the queue-time depth of a parsed page.
  *
  * A link-discovery round registers every URL it hands to the session in a
@@ -322,6 +370,23 @@ internal const val ROUND_REPORT_MARGIN_MS = 30_000L
  */
 internal const val MIN_ROUND_BUDGET_MS = 15_000L
 
+/**
+ * How long a round whose own budget expired may keep waiting for pages that are
+ * still in flight, before it reports what it has (60 s).
+ *
+ * A round budget is a scheduling limit, not a verdict on the pages it submitted: a
+ * fetch still running at the deadline is frequently one retry away from a row, and the
+ * attempt that would produce it keeps running after the wait returns.  Its late parse
+ * event then arrives against a closed ledger and is dropped, so the round reports a
+ * loss for a page it was about to have (see `CrawlInFlightProgressTest`).  The grace
+ * window is what lets those attempts land first.
+ *
+ * It is a window, not a second budget: it buys one page-load worth of patience, and
+ * everything it spends is time the task cannot give another seed — which is why
+ * [resolveSettleGraceMs] caps it by what is left.
+ */
+internal const val SETTLE_GRACE_MS = 60_000L
+
 /** Why a URL was never submitted: the crawl spent its budget before reaching it. */
 internal const val REASON_BUDGET_EXHAUSTED =
     "the crawl ran out of its time budget before this URL was submitted"
@@ -355,6 +420,26 @@ internal fun resolveRoundTimeoutMs(depth: Int, remainingTaskBudgetMs: Long): Lon
         .coerceAtMost(MAX_ROUND_BUDGET_MS)
     return minOf(depthBudget, remainingTaskBudgetMs - ROUND_REPORT_MARGIN_MS)
         .coerceAtLeast(MIN_ROUND_BUDGET_MS)
+}
+
+/**
+ * The grace window a round gets **after** [roundTimeoutMs] expired: [SETTLE_GRACE_MS],
+ * capped by what the task can still afford.
+ *
+ * The cap is the accounting of [resolveRoundTimeoutMs] seen from the other end.  That
+ * function stops the round budget from reaching the task limit; this one stops the
+ * additional wait from reaching it.  A round that waits its budget *and* a grace window
+ * must still finish before [remainingTaskBudgetMs] and leave [ROUND_REPORT_MARGIN_MS] to
+ * report — without the cap, the tight case (where the budget already *is*
+ * `remaining - margin`) would wait past the limit, and a round killed there reports
+ * nothing at all, which is strictly worse than reporting its losses on time.
+ *
+ * @return how long the round may wait past its budget, in ms; never negative.  `0`
+ *   means "report what you have the moment the budget expires".
+ */
+internal fun resolveSettleGraceMs(roundTimeoutMs: Long, remainingTaskBudgetMs: Long): Long {
+    val spare = remainingTaskBudgetMs - roundTimeoutMs - ROUND_REPORT_MARGIN_MS
+    return minOf(SETTLE_GRACE_MS, spare).coerceAtLeast(0L)
 }
 
 /**
@@ -834,13 +919,15 @@ internal fun stripOption(args: String, fieldName: String): String {
  * portal page return 0 out-links — `buildEffectiveArgs` existed for that (see
  * `docs-dev/copilot/ci-stabilization-4.13.x.md` §18), and this keeps it.
  *
- * A crawl also forces `-noNorm` by default: **the page a crawl asks for is the URL the site itself
- * published**, not the engine's canonical spelling of it.  Without this the load path rewrote the
- * request — query parameters reordered (`?b=2&a=1` → `?a=1&b=2`) and a trailing path slash dropped
- * (`/p/` → `/p`) — while the crawl *reported* the original spelling, so the reported URL and the
- * requested URL disagreed.  Beyond the anti-bot value of looking like the click that produced the
- * href, this keeps the X-SQL second read a cache hit: the page is frozen under the URL it will be
- * queried by (`@url`), which is the same string only when the request was not rewritten.
+ * A crawl does **not** force `-noNorm`.  The two halves of a page address are carried
+ * separately instead ([LinkTransport]): the normalized url is the identity the row reports and the
+ * X-SQL reads back, while the raw spelling the site published is the address that is opened.  A
+ * forced `-noNorm` bought the same wire behaviour by turning normalization off for the whole
+ * crawl, which cost the crawl its identity: two spellings of one page (`?b=2&a=1` and `?a=1&b=2`,
+ * `…/p/` and `…/p`) became two pages, two rows and two page-store keys — the exact opposite of the
+ * `NormURL` contract ([ai.platon.pulsar.skeleton.common.urls.NormURL]: `url` is the identity,
+ * `href` the address).  A caller who really wants the raw spelling to *be* the identity can still
+ * pass `-noNorm`, and then it is forwarded to every discovered link as before.
  *
  * **`-readonly` wins over `-refresh`** when the request asks for both, which is the one thing that
  * changed. The two options mean opposite things, and the engine has no notion of precedence between
@@ -859,7 +946,7 @@ internal fun stripOption(args: String, fieldName: String): String {
  */
 internal fun resolveRoundArgs(rawArgs: String): String {
     val args = rawArgs.trim()
-    val resolved = if (hasOption(args, "readonly")) {
+    return if (hasOption(args, "readonly")) {
         stripOption(args, "refresh")
     } else {
         when {
@@ -868,8 +955,6 @@ internal fun resolveRoundArgs(rawArgs: String): String {
             else -> "$args -refresh"
         }
     }
-    // The request URL is the one the page published: see the KDoc above.
-    return if (hasOption(resolved, "noNorm")) resolved else "$resolved -noNorm".trim()
 }
 
 /**
@@ -891,12 +976,21 @@ internal fun resolveRoundArgs(rawArgs: String): String {
  * bookkeeping owned by `CrawlRoundRunner`'s `depths` map and is never re-derived
  * from a URL.
  *
+ * The browser channel **is** embedded (`-channel`).  A discovered URL is fetched
+ * by the shared task loop, not by the crawl's own session, so the session config
+ * — where the channel normally lives — is not in effect for it.  Without the
+ * marker the loop fetches out-pages with the server's default channel, and a
+ * crawl on another engine (moli) silently runs its out-pages on Chrome.
+ *
  * @param expandable whether the loaded page may discover further links
  *   (depth >= 2 rounds submit children; a depth-1 round does not, so it does not
  *   carry an out-link selector that nothing would read).
  */
 internal fun buildLinkArgs(options: LoadOptions, expandable: Boolean): String {
     val parts = mutableListOf("-parse")
+    options.conf.get(BROWSER_CHANNEL)?.trim()?.takeIf { it.isNotEmpty() }?.let {
+        parts.add("-channel \"$it\"")
+    }
     if (expandable) {
         if (options.outLinkSelector.isNotBlank()) {
             parts.add("-outLink \"${options.outLinkSelector}\"")
@@ -997,6 +1091,12 @@ internal fun buildHttpErrorNote(pages: List<CrawlPageResult>): String? {
  * The terminal note that makes a loss visible.  A crawl that dropped pages
  * must say so — with the URLs and the reason — instead of reporting a page
  * count smaller than the number of pages it set out to fetch.
+ *
+ * [failedPages] are the *terminal* failures only.  URLs a round never settled are
+ * reported separately as [CrawlRound.outstanding] (and summed into `remaining`), so
+ * counting them here too made one URL read as lost twice: "9 of 9 page(s) were
+ * submitted but never delivered" next to "3 URL(s) of this crawl were not delivered",
+ * about the same three URLs.
  */
 internal fun buildLossNote(
     pagesFound: Int,

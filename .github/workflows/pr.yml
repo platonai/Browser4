@@ -114,6 +114,12 @@ jobs:
         shell: pwsh
         run: ./bin/skill-doc-lint.ps1
 
+      - name: Showcase cases MD ↔ JSON consistency
+        # showcase-cases.md is auto-generated from showcase-cases.json.
+        # This check fails if a PR edits one without regenerating the other.
+        shell: bash
+        run: node scripts/generate-showcase-md.js --check
+
       - name: Run Fast Unit Tests (coverage gate)
         id: run-tests
         uses: ./.github/actions/run-tests

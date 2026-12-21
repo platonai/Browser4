@@ -31,7 +31,20 @@ use crate::state::{
 
 const EXISTING_SERVER_READY_TIMEOUT: Duration = Duration::from_secs(120);
 const JAR_SERVER_READY_TIMEOUT: Duration = Duration::from_secs(120);
-const SERVER_READY_INITIAL_QUIET_WAIT: Duration = Duration::from_secs(5);
+/// Delay before the first readiness probe after the backend process was
+/// spawned.  Deliberately short: a local `/actuator/health` GET costs nothing,
+/// and a fixed multi-second grace period used to hide a backend that was
+/// already ready (AOT-accelerated starts answer in ~2.2 s) behind a blind wait.
+const SERVER_READY_FIRST_PROBE_DELAY: Duration = Duration::from_millis(150);
+/// Fast poll cadence while the JVM is expected to be binding the port.
+const SERVER_READY_FAST_POLL: Duration = Duration::from_millis(200);
+/// Slower poll cadence once the fast window has passed, so a long startup does
+/// not spin the probe loop at 5 Hz for two minutes.
+const SERVER_READY_SLOW_POLL: Duration = Duration::from_secs(1);
+/// How long the fast cadence applies.  Within this window the difference
+/// between "ready at 2.2 s" and "noticed at 2.4 s" is directly user-visible;
+/// after it, a slow start no longer needs sub-second resolution.
+const SERVER_READY_FAST_POLL_WINDOW: Duration = Duration::from_secs(10);
 
 /// Windows: stdin / stdout / stderr pseudo handle ids (`GetStdHandle`).
 #[cfg(windows)]
@@ -5128,7 +5141,7 @@ pub fn find_browser_executable() -> Option<PathBuf> {
 /// The channel names `--cdp <channel>` accepts, as one string for error
 /// messages and help text.
 pub const SUPPORTED_BROWSER_CHANNELS: &str = "chrome, chrome-beta, chrome-dev, chrome-canary, \
-     msedge, msedge-beta, msedge-dev, msedge-canary, ego-lite";
+     msedge, msedge-beta, msedge-dev, msedge-canary, brave, brave-beta, ego-lite";
 
 /// The channel names `--extension <channel>` accepts, as one string for error
 /// messages and help text.
@@ -5151,6 +5164,10 @@ pub enum BrowserChannel {
     MsEdgeBeta,
     MsEdgeDev,
     MsEdgeCanary,
+    /// Brave Browser — Chromium fork with privacy/shield defaults; supports
+    /// standard CDP debugging port like Chrome/Edge.
+    Brave,
+    BraveBeta,
     /// Citro Labs "ego (lite)" — a Chromium fork (verified Chromium 156) that
     /// serves CDP but neither writes a `DevToolsActivePort` file nor announces
     /// itself under a product name of its own (`/json/version` reports
@@ -5172,6 +5189,8 @@ impl BrowserChannel {
             "msedge-canary" | "edge-canary" | "microsoft-edge-canary" => {
                 Some(BrowserChannel::MsEdgeCanary)
             }
+            "brave" | "brave-browser" | "brave browser" => Some(BrowserChannel::Brave),
+            "brave-beta" | "brave-browser-beta" => Some(BrowserChannel::BraveBeta),
             "ego-lite" | "ego" | "ego lite" | "egolite" => Some(BrowserChannel::EgoLite),
             _ => None,
         }
@@ -5188,6 +5207,8 @@ impl BrowserChannel {
             BrowserChannel::MsEdgeBeta => 9223,
             BrowserChannel::MsEdgeDev => 9224,
             BrowserChannel::MsEdgeCanary => 9225,
+            BrowserChannel::Brave => 9222,
+            BrowserChannel::BraveBeta => 9226,
             // Not a conventional port (ego lite has none); this is only the
             // value the "start it with a debug port" recipes suggest.
             BrowserChannel::EgoLite => 9222,
@@ -5205,6 +5226,7 @@ impl BrowserChannel {
             | BrowserChannel::MsEdgeBeta
             | BrowserChannel::MsEdgeDev
             | BrowserChannel::MsEdgeCanary => "msedge",
+            BrowserChannel::Brave | BrowserChannel::BraveBeta => "brave",
             // `ego.exe` — the launcher of a normal ego (lite) install.
             BrowserChannel::EgoLite => "ego",
         }
@@ -5240,6 +5262,8 @@ impl std::fmt::Display for BrowserChannel {
             BrowserChannel::MsEdgeBeta => "msedge-beta",
             BrowserChannel::MsEdgeDev => "msedge-dev",
             BrowserChannel::MsEdgeCanary => "msedge-canary",
+            BrowserChannel::Brave => "brave",
+            BrowserChannel::BraveBeta => "brave-beta",
             BrowserChannel::EgoLite => "ego-lite",
         };
         write!(f, "{}", s)
@@ -5253,11 +5277,11 @@ impl BrowserChannel {
     /// (Playwright downloads, snap/flatpak wrappers, custom PATH entries); a
     /// Beta/Dev/Canary build is a DIFFERENT browser, never a substitute for it.
     pub fn is_stable(&self) -> bool {
-        matches!(self, BrowserChannel::Chrome | BrowserChannel::MsEdge)
+        matches!(self, BrowserChannel::Chrome | BrowserChannel::MsEdge | BrowserChannel::Brave)
     }
 
-    /// Browser family this channel belongs to: `"chrome"`, `"edge"`, or
-    /// `"ego"`.
+    /// Browser family this channel belongs to: `"chrome"`, `"edge"`, `"brave"`,
+    /// or `"ego"`.
     pub fn family(&self) -> &'static str {
         match self {
             BrowserChannel::Chrome
@@ -5268,6 +5292,7 @@ impl BrowserChannel {
             | BrowserChannel::MsEdgeBeta
             | BrowserChannel::MsEdgeDev
             | BrowserChannel::MsEdgeCanary => "edge",
+            BrowserChannel::Brave | BrowserChannel::BraveBeta => "brave",
             BrowserChannel::EgoLite => "ego",
         }
     }
@@ -5309,6 +5334,17 @@ fn channel_executable_candidates(channel: &BrowserChannel) -> Vec<PathBuf> {
             BrowserChannel::MsEdgeCanary => local
                 .map(|base| vec![base.join(r"Microsoft\Edge SxS\Application\msedge.exe")])
                 .unwrap_or_default(),
+            // Brave — stable install lives in BraveSoftware\Brave-Browser
+            // under both Program Files and Program Files (x86). Beta shares
+            // the same directory on Windows (side-loaded release channel).
+            BrowserChannel::Brave | BrowserChannel::BraveBeta => vec![
+                PathBuf::from(format!(
+                    r"{program_files}\BraveSoftware\Brave-Browser\Application\brave.exe"
+                )),
+                PathBuf::from(format!(
+                    r"{program_files_x86}\BraveSoftware\Brave-Browser\Application\brave.exe"
+                )),
+            ],
             // ego (lite) ships a per-machine install only; the executable lives
             // one level above its versioned `Application\<version>` payload.
             BrowserChannel::EgoLite => vec![
@@ -5349,6 +5385,11 @@ fn channel_executable_candidates(channel: &BrowserChannel) -> Vec<PathBuf> {
             BrowserChannel::MsEdgeCanary => {
                 vec![PathBuf::from(format!("{apps}/Microsoft Edge Canary.app/Contents/MacOS/Microsoft Edge Canary"))]
             }
+            // Brave installs as "Brave Browser.app" on macOS; there is no
+            // separate beta app bundle — Beta is a release channel.
+            BrowserChannel::Brave | BrowserChannel::BraveBeta => {
+                vec![PathBuf::from(format!("{apps}/Brave Browser.app/Contents/MacOS/Brave Browser"))]
+            }
             // ego (lite) is distributed for Windows only.
             BrowserChannel::EgoLite => Vec::new(),
         }
@@ -5364,6 +5405,11 @@ fn channel_executable_candidates(channel: &BrowserChannel) -> Vec<PathBuf> {
             BrowserChannel::MsEdgeBeta => vec![PathBuf::from("/opt/microsoft/msedge-beta/msedge")],
             BrowserChannel::MsEdgeDev => vec![PathBuf::from("/opt/microsoft/msedge-dev/msedge")],
             BrowserChannel::MsEdgeCanary => vec![PathBuf::from("/opt/microsoft/msedge-canary/msedge")],
+            // Brave on Linux ships under /opt/brave.com/brave, plus snap/flatpak
+            // fallbacks handled by the generic finder downstream.
+            BrowserChannel::Brave | BrowserChannel::BraveBeta => {
+                vec![PathBuf::from("/opt/brave.com/brave/brave-browser")]
+            }
             // ego (lite) is distributed for Windows only.
             BrowserChannel::EgoLite => Vec::new(),
         }
@@ -5379,10 +5425,11 @@ fn channel_path_names(channel: &BrowserChannel) -> &'static [&'static str] {
         BrowserChannel::MsEdgeBeta => &["microsoft-edge-beta"],
         BrowserChannel::MsEdgeDev => &["microsoft-edge-dev"],
         BrowserChannel::MsEdgeCanary => &["microsoft-edge-canary"],
+        BrowserChannel::BraveBeta => &["brave-browser-beta"],
         // ego (lite) has no PATH entry; it resolves from its install directory.
         BrowserChannel::EgoLite => &[],
         // Stable channels have richer finders (Playwright, PATH, install roots).
-        BrowserChannel::Chrome | BrowserChannel::MsEdge => &[],
+        BrowserChannel::Chrome | BrowserChannel::MsEdge | BrowserChannel::Brave => &[],
     }
 }
 
@@ -5502,12 +5549,35 @@ struct CdpProbe {
     browser: Option<String>,
     /// `page` targets listed by `/json`; `None` when `/json` did not answer 2xx.
     page_targets: Option<usize>,
+    /// URLs of the first few `page` targets listed by `/json`, query and fragment
+    /// stripped ([page_targets_of]). Empty when `/json` did not answer 2xx.
+    page_urls: Vec<String>,
     /// `ws://…/devtools/browser/<uuid>` when known: from `/json/version`'s
     /// `webSocketDebuggerUrl`, else from the `DevToolsActivePort` path.
     browser_ws_url: Option<String>,
 }
 
 impl CdpProbe {
+    /// The all-negative probe a candidate starts from: nothing is known until
+    /// the HTTP round trip answers, but a published socket path is already
+    /// usable for a WebSocket-only endpoint.
+    fn unprobed(candidate: CdpCandidate) -> Self {
+        let browser_ws_url = candidate
+            .browser_ws_path
+            .as_deref()
+            .map(|path| format!("ws://localhost:{}{path}", candidate.port));
+        Self {
+            candidate,
+            listening: false,
+            http_discovery: false,
+            version_status: None,
+            browser: None,
+            page_targets: None,
+            page_urls: Vec::new(),
+            browser_ws_url,
+        }
+    }
+
     /// HTTP attachability: the endpoint lists at least one page target, which is
     /// what the `/json`-based driver needs.
     fn attachable(&self) -> bool {
@@ -5776,15 +5846,33 @@ pub fn browser_family_of_process_line(line: &str) -> Option<&'static str> {
         if stem.starts_with("msedge") {
             return Some("edge");
         }
+        if stem.starts_with("ego") {
+            return Some("ego-lite");
+        }
+        // Brave's binary is `brave.exe` / `Brave Browser`; its UA never says
+        // "Brave", so the executable stem is the only identification.
+        if stem.starts_with("brave") {
+            return Some("brave");
+        }
         if stem.starts_with("chrome") || stem.starts_with("chromium") || stem.starts_with("google-chrome") {
             return Some("chrome");
         }
     }
 
+    // Fallback — the first token may be a quoted path with spaces, so do a
+    // substring search on the whole line.  Order matters: ego-lite and Edge
+    // command lines carry Chromium flags like `--top-chrome-webui` that would
+    // misclassify them as Chrome if we checked "chrome" first.  Check the
+    // non-Chrome families up front, then settle Chrome by the more specific
+    // "chrome.exe" / "chromium" / "chrome" substrings.
     let lower = line.to_ascii_lowercase();
     if lower.contains("msedge") || lower.contains("microsoft edge") || lower.contains("microsoft-edge") {
         Some("edge")
-    } else if lower.contains("chrome") || lower.contains("chromium") {
+    } else if lower.contains("ego.exe") || lower.contains("ego lite") || lower.contains("citro") {
+        Some("ego-lite")
+    } else if lower.contains("brave") {
+        Some("brave")
+    } else if lower.contains("chrome.exe") || lower.contains("chromium") || lower.contains("chrome") {
         Some("chrome")
     } else {
         None
@@ -5970,11 +6058,19 @@ fn browser_user_data_roots(channel: &BrowserChannel) -> Vec<PathBuf> {
     }
 
     let edge = is_edge_channel(channel);
+    let brave = matches!(channel, BrowserChannel::Brave | BrowserChannel::BraveBeta);
 
     #[cfg(target_os = "windows")]
     {
         if let Ok(local) = env::var("LOCALAPPDATA") {
             let base = PathBuf::from(local);
+            if brave {
+                roots.push(
+                    base.join("BraveSoftware")
+                        .join("Brave-Browser")
+                        .join("User Data"),
+                );
+            }
             let edge_root = base.join("Microsoft").join("Edge").join("User Data");
             let chrome_root = base.join("Google").join("Chrome").join("User Data");
             roots.push(if edge { edge_root.clone() } else { chrome_root.clone() });
@@ -5985,6 +6081,9 @@ fn browser_user_data_roots(channel: &BrowserChannel) -> Vec<PathBuf> {
     {
         if let Ok(home) = env::var("HOME") {
             let base = PathBuf::from(home).join("Library").join("Application Support");
+            if brave {
+                roots.push(base.join("BraveSoftware").join("Brave-Browser"));
+            }
             let edge_root = base.join("Microsoft Edge");
             let chrome_root = base.join("Google").join("Chrome");
             roots.push(if edge { edge_root.clone() } else { chrome_root.clone() });
@@ -5995,6 +6094,9 @@ fn browser_user_data_roots(channel: &BrowserChannel) -> Vec<PathBuf> {
     {
         if let Ok(home) = env::var("HOME") {
             let base = PathBuf::from(home).join(".config");
+            if brave {
+                roots.push(base.join("BraveSoftware").join("Brave-Browser"));
+            }
             let edge_root = base.join("microsoft-edge");
             let chrome_root = base.join("google-chrome");
             roots.push(if edge { edge_root.clone() } else { chrome_root.clone() });
@@ -6060,36 +6162,41 @@ fn process_listener_candidates(_executable_name: &str) -> Vec<CdpCandidate> {
     Vec::new()
 }
 
+/// How long a CDP HTTP probe may take, per request.  Localhost answers in
+/// milliseconds; the ceiling only bounds a wedged port.
+const CDP_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// The client every CDP probe uses.
+///
+/// One client per process (not per port) keeps the connection pool warm when
+/// several ports are probed in parallel, which is what makes `discover` fast
+/// enough to stay a preflight.
+fn cdp_probe_client() -> Option<reqwest::blocking::Client> {
+    reqwest::blocking::Client::builder()
+        .timeout(CDP_PROBE_TIMEOUT)
+        .build()
+        .ok()
+}
+
 /// Probe one candidate: is anything listening, does it serve HTTP discovery, how
 /// many page targets does it list, and what browser-level WebSocket does it
 /// publish?
 fn probe_cdp_candidate(candidate: CdpCandidate) -> CdpProbe {
+    match cdp_probe_client() {
+        Some(client) => probe_cdp_candidate_with(&client, candidate),
+        None => CdpProbe::unprobed(candidate),
+    }
+}
+
+/// [probe_cdp_candidate] over a caller-provided client, so a batch of ports can
+/// share one connection pool and be probed concurrently.
+fn probe_cdp_candidate_with(client: &reqwest::blocking::Client, candidate: CdpCandidate) -> CdpProbe {
     let port = candidate.port;
-    // The browser socket published next to the port — the only way into an
-    // endpoint that serves no HTTP discovery at all.
-    let published_browser_ws_url = candidate
-        .browser_ws_path
-        .as_deref()
-        .map(|path| format!("ws://localhost:{port}{path}"));
-
-    let mut probe = CdpProbe {
-        candidate,
-        listening: false,
-        http_discovery: false,
-        version_status: None,
-        browser: None,
-        page_targets: None,
-        browser_ws_url: published_browser_ws_url,
-    };
-
-    let Ok(client) = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(2))
-        .build()
-    else {
-        return probe;
-    };
-
-    let version_url = format!("http://localhost:{port}/json/version");
+    let mut probe = CdpProbe::unprobed(candidate);
+    // Probe over IPv4 explicitly: `localhost` may resolve to `::1` first, and a
+    // Chromium debug listener binds 127.0.0.1 only — the failed AAAA attempt
+    // would cost a connect timeout on dual-stack machines.
+    let version_url = format!("http://127.0.0.1:{port}/json/version");
     match client.get(&version_url).send() {
         Ok(response) => {
             // Any HTTP answer proves a listener, even when the path is unknown:
@@ -6121,29 +6228,94 @@ fn probe_cdp_candidate(candidate: CdpCandidate) -> CdpProbe {
     }
 
     if probe.listening {
-        let list_url = format!("http://localhost:{port}/json");
+        let list_url = format!("http://127.0.0.1:{port}/json");
         if let Ok(response) = client.get(&list_url).send() {
             if response.status().is_success() {
                 if let Ok(body) = response.json::<serde_json::Value>() {
-                    probe.page_targets = Some(
-                        body.as_array()
-                            .map(|targets| {
-                                targets
-                                    .iter()
-                                    .filter(|target| {
-                                        target.get("type").and_then(|value| value.as_str())
-                                            == Some("page")
-                                    })
-                                    .count()
-                            })
-                            .unwrap_or(0),
-                    );
+                    let (page_targets, page_urls) = page_targets_of(&body);
+                    probe.page_targets = Some(page_targets);
+                    probe.page_urls = page_urls;
                 }
             }
         }
     }
 
     probe
+}
+
+/// How many page URLs `discover` shows per CDP browser.
+const DISCOVER_MAX_PAGE_URLS: usize = 5;
+
+/// Longest page URL `discover` shows, in characters.
+const DISCOVER_MAX_PAGE_URL_CHARS: usize = 120;
+
+/// The pages in a `/json` listing: how many `page` targets it holds, and the
+/// URLs of the first [DISCOVER_MAX_PAGE_URLS] of them.
+///
+/// Which browser already has the target site open is the only observable hint
+/// of where a login lives, so `discover` shows these URLs next to each CDP
+/// browser. They are the user's own tabs and the text ends up in an agent's
+/// prompt, so the query (session tokens, search text) and the fragment are
+/// dropped from every URL.
+fn page_targets_of(listing: &serde_json::Value) -> (usize, Vec<String>) {
+    let mut page_targets = 0;
+    let mut page_urls = Vec::new();
+    let Some(targets) = listing.as_array() else {
+        return (page_targets, page_urls);
+    };
+    for target in targets {
+        let is_page = target.get("type").and_then(|value| value.as_str()) == Some("page");
+        if !is_page {
+            continue;
+        }
+        page_targets += 1;
+        if page_urls.len() < DISCOVER_MAX_PAGE_URLS {
+            if let Some(url) = target.get("url").and_then(|value| value.as_str()) {
+                if let Some(url) = page_url_without_query(url) {
+                    page_urls.push(url);
+                }
+            }
+        }
+    }
+    (page_targets, page_urls)
+}
+
+/// A page URL without its query, fragment or userinfo, cut to
+/// [DISCOVER_MAX_PAGE_URL_CHARS] characters; `None` for a blank.
+///
+/// The URL ends up in an agent's prompt and in logs, so everything that carries a
+/// credential is dropped: the query (session tokens, search text), the fragment, and
+/// the userinfo of a URL a user opened with embedded credentials
+/// (`http://admin:pw@router/`). The path itself is kept — it is what tells an agent
+/// which site the browser already has open.
+fn page_url_without_query(url: &str) -> Option<String> {
+    let end = url.find(['?', '#']).unwrap_or(url.len());
+    let url = strip_url_userinfo(url[..end].trim());
+    if url.is_empty() {
+        return None;
+    }
+    let cut = url
+        .char_indices()
+        .nth(DISCOVER_MAX_PAGE_URL_CHARS)
+        .map(|(index, _)| index)
+        .unwrap_or(url.len());
+    Some(url[..cut].to_string())
+}
+
+/// `scheme://user:pass@host/path` → `scheme://host/path`; anything else unchanged.
+///
+/// Only the authority is touched, and only up to its first `/`: an `@` later in the
+/// path is data, and a URL without `://` has no authority to rewrite.
+fn strip_url_userinfo(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_string();
+    };
+    let authority_end = rest.find('/').unwrap_or(rest.len());
+    let (authority, path) = rest.split_at(authority_end);
+    let Some((_, host)) = authority.rsplit_once('@') else {
+        return url.to_string();
+    };
+    format!("{scheme}://{host}{path}")
 }
 
 /// Cheap localhost TCP probe, used when the HTTP request to a listening port did
@@ -6168,13 +6340,29 @@ pub struct DiscoveredBrowser {
     pub port: u16,
     /// `--user-data-dir=…`, which identifies *which* profile is logged in.
     pub user_data_dir: Option<String>,
-    /// True when `GET /json/version` answered — a browser process can outlive
-    /// its debug listener, so this is what distinguishes a usable endpoint.
+    /// True when the endpoint is attachable over *either* transport: legacy HTTP
+    /// discovery, or a WebSocket-only endpoint whose browser socket is known.
     pub reachable: bool,
+    /// Chrome's built-in remote debugging (`chrome://inspect/#remote-debugging`)
+    /// keeps the browser socket but answers `/json*` with 404, so pages can only
+    /// be listed over WebSocket.
+    pub websocket_only: bool,
+    /// Started with `--headless` / `--headless=new`.
+    ///
+    /// Detected from argv, never from the User-Agent: `--headless=new` reports a
+    /// normal Chrome UA (`HeadlessChrome` only appears in the old headless
+    /// mode), so UA sniffing would miss the common case.
+    pub headless: bool,
+    /// `ws://localhost:<port>/devtools/browser/<uuid>` when the endpoint
+    /// published it — what a WebSocket-only endpoint must be attached by.
+    pub browser_ws_url: Option<String>,
     /// Identity the endpoint reported (e.g. `Chrome/141.0.7390.55`).
     pub browser: Option<String>,
     /// Page targets the endpoint lists; `None` when it did not answer.
     pub page_targets: Option<usize>,
+    /// URLs of up to 5 pages the endpoint lists, query and fragment stripped.
+    /// Empty when it did not answer or lists no page.
+    pub page_urls: Vec<String>,
 }
 
 impl DiscoveredBrowser {
@@ -6216,43 +6404,865 @@ fn discovered_browser_family(line: &str) -> &'static str {
 /// the answer in `<user-data-dir>/DevToolsActivePort`; that file is read so a
 /// Browser4-managed browser is listed too.
 pub fn discover_debuggable_browsers() -> Vec<DiscoveredBrowser> {
-    // Chrome/beta/dev/canary all run `chrome.exe`/`google-chrome*`, so the
-    // family names cover every `--cdp <channel>` the CLI accepts.
-    const BROWSER_PROCESS_NAMES: &[&str] = &["chrome", "chromium", "msedge", "ego"];
+    // Every family Browser4 can drive, including the macOS/Linux spellings of
+    // Edge (`Microsoft Edge`, `microsoft-edge`) and Brave.  A hardcoded
+    // `["chrome","chromium","msedge","ego"]` made `attach --list` blind to those
+    // on every non-Windows machine.
+    discover_debuggable_browsers_from(&browser_processes_command_lines(
+        &system_browser_process_names(),
+    ))
+}
 
-    let mut discovered: Vec<DiscoveredBrowser> = Vec::new();
+/// How many ports `discover` probes at once.
+///
+/// The ports are independent localhost round trips, so the batch is bound by the
+/// slowest one instead of their sum — five automation browsers used to cost five
+/// sequential probe budgets. Eight keeps the thread count modest while still
+/// collapsing a typical machine (2–6 ports) into one round.
+const DISCOVER_PROBE_THREADS: usize = 8;
+
+/// The `--cdp` channel that drives a discovered family.
+fn channel_for_family(family: &str) -> Option<BrowserChannel> {
+    match family {
+        "chrome" => Some(BrowserChannel::Chrome),
+        "edge" => Some(BrowserChannel::MsEdge),
+        "brave" => Some(BrowserChannel::Brave),
+        "ego-lite" => Some(BrowserChannel::EgoLite),
+        _ => None,
+    }
+}
+
+/// The `--cdp` value a user types for a discovered family, when it has one.
+pub fn channel_name_for_family(family: &str) -> Option<&'static str> {
+    match family {
+        "chrome" => Some("chrome"),
+        "edge" => Some("msedge"),
+        "brave" => Some("brave"),
+        "ego-lite" => Some("ego-lite"),
+        _ => None,
+    }
+}
+
+/// The primary profile root of a family — the directory a browser uses when it
+/// was started without `--user-data-dir`.
+pub fn conventional_profile_root(family: &str) -> Option<PathBuf> {
+    channel_for_family(family)
+        .and_then(|channel| browser_user_data_roots(&channel).into_iter().next())
+}
+
+/// `ws://localhost:<port><path>` for a port published in any known profile's
+/// `DevToolsActivePort` file.
+///
+/// Chrome's built-in remote debugging writes the browser socket here and serves
+/// no `/json`, so this is the only way to reach it from a bare port.
+fn published_browser_ws_url_for_port(port: u16) -> Option<String> {
+    for family in system_browser_families() {
+        let Some(channel) = channel_for_family(family.label) else {
+            continue;
+        };
+        for root in browser_user_data_roots(&channel) {
+            let Some(active) = read_devtools_active_port(&root) else {
+                continue;
+            };
+            if active.port == port {
+                if let Some(path) = active.browser_path {
+                    return Some(format!("ws://localhost:{port}{path}"));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Upgrade a bare `--cdp <port>` whose endpoint only speaks WebSocket.
+///
+/// A browser started with `--remote-debugging-port=N` serves `/json`, and the
+/// HTTP endpoint is what sessions record, so it is kept. Chrome's built-in
+/// mode serves `/json` as 404 — attaching to the constructed HTTP endpoint
+/// would fail every request — but it publishes a browser-level socket, which is
+/// a first-class CDP endpoint. Blocking: called from `spawn_blocking`.
+pub fn upgrade_explicit_port_endpoint(port: u16, http_endpoint: String) -> String {
+    let Some(websocket) = published_browser_ws_url_for_port(port) else {
+        return http_endpoint;
+    };
+    let probe = probe_cdp_candidate(CdpCandidate::new(port, CdpCandidateSource::DevToolsActivePort));
+    if probe.http_discovery {
+        http_endpoint
+    } else {
+        websocket
+    }
+}
+
+/// A browser that may expose a CDP port, before it is probed.
+struct PendingBrowser {
+    family: &'static str,
+    port: u16,
+    /// `/devtools/browser/<uuid>` published next to the port; the only way into
+    /// a WebSocket-only endpoint.
+    browser_ws_path: Option<String>,
+    user_data_dir: Option<String>,
+    /// `--headless` / `--headless=new` on the command line.
+    headless: bool,
+    /// `true` when `--remote-debugging-port=N` named the port: the flag proves a
+    /// CDP endpoint was requested, so a dead port is still reported as
+    /// unreachable rather than silently dropped.
+    ///
+    /// `false` when the port came from a `DevToolsActivePort` file that has no
+    /// flag behind it (Chrome's built-in `chrome://inspect/#remote-debugging`
+    /// toggle). That file survives an unclean exit, so such a candidate must
+    /// prove a listener or it is not listed at all.
+    from_flag: bool,
+}
+
+/// [discover_debuggable_browsers] over an already-collected process scan, with
+/// the per-port probes running concurrently.
+///
+/// The process scan is the caller's because other sections (`discover`'s
+/// inventory, `list --browsers`) need the very same lines: running it again is
+/// what made the preflight pay for two OS queries.
+pub fn discover_debuggable_browsers_from(process_lines: &[String]) -> Vec<DiscoveredBrowser> {
+    let pending = pending_browsers(process_lines);
+    let candidates: Vec<CdpCandidate> = pending
+        .iter()
+        .map(|browser| {
+            CdpCandidate::with_browser_ws_path(
+                browser.port,
+                browser.browser_ws_path.clone(),
+                if browser.from_flag {
+                    CdpCandidateSource::ProcessFlag
+                } else {
+                    CdpCandidateSource::DevToolsActivePort
+                },
+            )
+        })
+        .collect();
+    let probed = probe_cdp_ports_parallel(&candidates);
+
+    let mut discovered: Vec<DiscoveredBrowser> = pending
+        .into_iter()
+        .zip(probed)
+        .filter(|(browser, probe)| {
+            browser.from_flag
+                || probe.listening
+                || probe.http_discovery
+                || probe.websocket_attachable()
+        })
+        .map(|(browser, probe)| {
+            let reachable = probe.attachable_any();
+            let websocket_only = probe.websocket_only();
+            DiscoveredBrowser {
+                family: browser.family,
+                port: browser.port,
+                user_data_dir: browser.user_data_dir,
+                reachable,
+                websocket_only,
+                headless: browser.headless,
+                browser_ws_url: probe.browser_ws_url,
+                browser: probe.browser,
+                page_targets: probe.page_targets,
+                page_urls: probe.page_urls,
+            }
+        })
+        .collect();
+
+    discovered.sort_by_key(|browser| browser.port);
+    discovered
+}
+
+/// Whether the command line opted into headless mode.
+///
+/// Only argv is reliable: `--headless=new` reports a normal Chrome User-Agent,
+/// so the `HeadlessChrome` UA marker that older headless builds produced is no
+/// longer evidence.
+fn is_headless_command_line(line: &str) -> bool {
+    line.split_whitespace().any(|token| {
+        let token = token.trim_matches('"');
+        token == "--headless" || token.starts_with("--headless=")
+    })
+}
+
+/// Turn process command lines into CDP candidates.
+///
+/// A browser started with `--remote-debugging-port` is found from the flag. A
+/// browser where the user enabled the built-in
+/// `chrome://inspect/#remote-debugging` toggle carries **no flag at all** — it
+/// only writes `DevToolsActivePort` next to its profile, which is why this mode
+/// used to be invisible to `discover` while `attach --cdp <channel>` already
+/// supported it.
+fn pending_browsers(process_lines: &[String]) -> Vec<PendingBrowser> {
+    pending_browsers_with_roots(process_lines, |family| {
+        channel_for_family(family)
+            .map(|channel| browser_user_data_roots(&channel).into_iter().take(1).collect())
+            .unwrap_or_default()
+    })
+}
+
+/// [pending_browsers] with the conventional profile roots injected, so the
+/// no-flag (built-in debugging) path can be tested without touching the real
+/// browser profiles.
+fn pending_browsers_with_roots(
+    process_lines: &[String],
+    roots_for: impl Fn(&str) -> Vec<PathBuf>,
+) -> Vec<PendingBrowser> {
     let mut seen_ports: Vec<u16> = Vec::new();
+    let mut pending: Vec<PendingBrowser> = Vec::new();
 
-    for line in browser_processes_command_lines(BROWSER_PROCESS_NAMES) {
-        let user_data_dirs = parse_user_data_dirs_from_line(&line);
-        let port = match parse_remote_debugging_port(std::slice::from_ref(&line)) {
+    for line in process_lines {
+        let family = discovered_browser_family(line);
+        let user_data_dirs = parse_user_data_dirs_from_line(line);
+
+        let found = match parse_remote_debugging_port(std::slice::from_ref(line)) {
+            // An explicit random port: the browser publishes the answer.
             Some(0) => user_data_dirs
                 .iter()
                 .find_map(|dir| read_devtools_active_port(dir))
-                .map(|active| active.port),
-            other => other.filter(|port| *port != 0),
+                .map(|active| (active.port, active.browser_path, false)),
+            Some(port) => Some((port, None, true)),
+            None => {
+                // No flag — only the built-in toggle publishes a socket. Consult
+                // the family's own profile root (never another family's: that
+                // would attribute one browser's endpoint to another).
+                let roots = roots_for(family);
+                user_data_dirs
+                    .iter()
+                    .chain(roots.iter())
+                    .find_map(|dir| read_devtools_active_port(dir))
+                    .map(|active| (active.port, active.browser_path, false))
+            }
         };
-        let Some(port) = port else {
+        let Some((port, browser_ws_path, from_flag)) = found else {
             continue;
         };
         if seen_ports.contains(&port) {
             continue;
         }
         seen_ports.push(port);
-
-        let probe = probe_cdp_candidate(CdpCandidate::new(port, CdpCandidateSource::ProcessFlag));
-        discovered.push(DiscoveredBrowser {
-            family: discovered_browser_family(&line),
+        pending.push(PendingBrowser {
+            family,
             port,
+            browser_ws_path,
             user_data_dir: user_data_dirs.first().map(|dir| dir.display().to_string()),
-            reachable: probe.http_discovery,
-            browser: probe.browser,
-            page_targets: probe.page_targets,
+            headless: is_headless_command_line(line),
+            from_flag,
         });
     }
 
-    discovered.sort_by_key(|browser| browser.port);
-    discovered
+    pending
+}
+
+/// Probe every candidate concurrently, returning one probe per input, in input
+/// order.
+///
+/// Results are stored by index rather than by completion order: the caller's
+/// listing must stay deterministic (sorted by port) even though the slowest port
+/// decides when the batch finishes.
+fn probe_cdp_ports_parallel(candidates: &[CdpCandidate]) -> Vec<CdpProbe> {
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let Some(client) = cdp_probe_client() else {
+        return candidates
+            .iter()
+            .cloned()
+            .map(CdpProbe::unprobed)
+            .collect();
+    };
+
+    let workers = candidates.len().min(DISCOVER_PROBE_THREADS);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let sender = sender.clone();
+            let next = &next;
+            let client = &client;
+            scope.spawn(move || loop {
+                let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(candidate) = candidates.get(index) else {
+                    break;
+                };
+                let probe = probe_cdp_candidate_with(client, candidate.clone());
+                if sender.send((index, probe)).is_err() {
+                    break;
+                }
+            });
+        }
+    });
+    // The scope only ends once every worker finished, so dropping the original
+    // sender here ends `receiver` deterministically.
+    drop(sender);
+
+    let mut ordered: Vec<Option<CdpProbe>> = (0..candidates.len()).map(|_| None).collect();
+    for (index, probe) in receiver {
+        if let Some(slot) = ordered.get_mut(index) {
+            *slot = Some(probe);
+        }
+    }
+    ordered.into_iter().flatten().collect()
+}
+
+/// The client-side half of `discover`: one process scan plus one probe batch,
+/// optionally reused from a short-lived cache.
+#[derive(Debug, Clone)]
+pub struct DiscoverySnapshot {
+    /// Command lines of every browser family Browser4 knows, as returned by
+    /// [browser_processes_command_lines].
+    pub process_lines: Vec<String>,
+    /// Browsers exposing a remote debugging port, in port order.
+    pub debuggable: Vec<DiscoveredBrowser>,
+    /// How old the reused scan is; `None` when this call performed the scan.
+    pub cache_age: Option<Duration>,
+}
+
+/// Environment variable that tunes the client-side discovery cache.
+///
+/// A value of `0` disables both reading and writing the cache. The default is
+/// deliberately short: a browser listed as running must not survive long enough
+/// to send an agent to a process the user has since closed.
+const DISCOVER_CACHE_TTL_ENV: &str = "BROWSER4_CLI_DISCOVER_CACHE_TTL_SECS";
+
+/// Default lifetime of a cached client-side scan, in seconds.
+const DISCOVER_CACHE_TTL_SECS: u64 = 15;
+
+/// Cache file name inside the CLI state directory.
+const DISCOVER_CACHE_FILE: &str = "discover-cache.json";
+
+/// Cache schema version; a mismatch is treated as a miss.
+const DISCOVER_CACHE_VERSION: u32 = 3;
+
+/// Parse [DISCOVER_CACHE_TTL_ENV]; `None` means the cache is disabled.
+fn discover_cache_ttl_from(raw: Option<&str>) -> Option<Duration> {
+    let secs = match raw {
+        Some(value) => match value.trim().parse::<u64>() {
+            Ok(secs) => secs,
+            Err(_) => DISCOVER_CACHE_TTL_SECS,
+        },
+        None => DISCOVER_CACHE_TTL_SECS,
+    };
+    (secs > 0).then(|| Duration::from_secs(secs))
+}
+
+/// Whether a cached snapshot written at `created_ms` is still usable at
+/// `now_ms`.
+fn discover_cache_is_fresh(created_ms: u64, now_ms: u64, ttl: Duration) -> bool {
+    let age = now_ms.saturating_sub(created_ms);
+    age <= ttl.as_millis() as u64
+}
+
+/// The serialized cache shape. Kept separate from [DiscoveredBrowser] because
+/// `family` is a `&'static str` there and a borrowed string cannot be decoded.
+#[derive(Debug, Serialize, Deserialize)]
+struct CachedDiscovery {
+    version: u32,
+    created_ms: u64,
+    process_lines: Vec<String>,
+    browsers: Vec<CachedDiscoveredBrowser>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct CachedDiscoveredBrowser {
+    family: String,
+    port: u16,
+    user_data_dir: Option<String>,
+    reachable: bool,
+    websocket_only: bool,
+    headless: bool,
+    browser_ws_url: Option<String>,
+    browser: Option<String>,
+    page_targets: Option<usize>,
+    page_urls: Vec<String>,
+}
+
+/// Map a cached family label back to the closed set of static labels
+/// [discovered_browser_family] produces.
+fn cached_family_static(family: &str) -> &'static str {
+    match family {
+        "chrome" => "chrome",
+        "edge" => "edge",
+        "ego-lite" => "ego-lite",
+        _ => "unknown",
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Where the discovery cache lives, or `None` when the state directory cannot be
+/// resolved.
+fn discovery_cache_path() -> Option<PathBuf> {
+    Some(crate::state::effective_state_dir().0.join(DISCOVER_CACHE_FILE))
+}
+
+fn read_discovery_cache_from(
+    path: &Path,
+    ttl: Duration,
+) -> Option<(Vec<String>, Vec<DiscoveredBrowser>, Duration)> {
+    let text = fs::read_to_string(path).ok()?;
+    let cached: CachedDiscovery = serde_json::from_str(&text).ok()?;
+    if cached.version != DISCOVER_CACHE_VERSION {
+        return None;
+    }
+    let now = now_ms();
+    if !discover_cache_is_fresh(cached.created_ms, now, ttl) {
+        return None;
+    }
+    let browsers = cached
+        .browsers
+        .into_iter()
+        .map(|browser| DiscoveredBrowser {
+            family: cached_family_static(&browser.family),
+            port: browser.port,
+            user_data_dir: browser.user_data_dir,
+            reachable: browser.reachable,
+            websocket_only: browser.websocket_only,
+            headless: browser.headless,
+            browser_ws_url: browser.browser_ws_url,
+            browser: browser.browser,
+            page_targets: browser.page_targets,
+            page_urls: browser.page_urls,
+        })
+        .collect();
+    Some((
+        cached.process_lines,
+        browsers,
+        Duration::from_millis(now.saturating_sub(cached.created_ms)),
+    ))
+}
+
+fn write_discovery_cache_to(
+    path: &Path,
+    process_lines: &[String],
+    debuggable: &[DiscoveredBrowser],
+) -> std::io::Result<()> {
+    let cached = CachedDiscovery {
+        version: DISCOVER_CACHE_VERSION,
+        created_ms: now_ms(),
+        process_lines: process_lines.to_vec(),
+        browsers: debuggable
+            .iter()
+            .map(|browser| CachedDiscoveredBrowser {
+                family: browser.family.to_string(),
+                port: browser.port,
+                user_data_dir: browser.user_data_dir.clone(),
+                reachable: browser.reachable,
+                websocket_only: browser.websocket_only,
+                headless: browser.headless,
+                browser_ws_url: browser.browser_ws_url.clone(),
+                browser: browser.browser.clone(),
+                page_targets: browser.page_targets,
+                page_urls: browser.page_urls.clone(),
+            })
+            .collect(),
+    };
+    let json = serde_json::to_string(&cached)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    // A pid-suffixed temp name: two CLIs started in the same second must not
+    // write to the same temp file and then rename each other's partial content
+    // into place.
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    fs::write(&tmp, json)?;
+    fs::rename(tmp, path)
+}
+
+/// Collect the client-side discovery inputs once, reusing a recent scan when it
+/// is still fresh.
+///
+/// The cache covers the expensive, slow-moving part only (process command lines
+/// and per-port probe results). Session bindings (`SESSION` column) are read
+/// live by the caller, so a reused scan never claims a session the CLI has since
+/// dropped. `refresh` forces a fresh scan and rewrites the cache.
+pub fn collect_discovery_snapshot(refresh: bool) -> DiscoverySnapshot {
+    let ttl = discover_cache_ttl_from(std::env::var(DISCOVER_CACHE_TTL_ENV).ok().as_deref());
+    let path = ttl.and_then(|_| {
+        if refresh {
+            None
+        } else {
+            discovery_cache_path()
+        }
+    });
+    if let (Some(path), Some(ttl)) = (path.as_deref(), ttl) {
+        if let Some((process_lines, debuggable, cache_age)) = read_discovery_cache_from(path, ttl) {
+            return DiscoverySnapshot {
+                process_lines,
+                debuggable,
+                cache_age: Some(cache_age),
+            };
+        }
+    }
+
+    let process_lines = browser_processes_command_lines(&system_browser_process_names());
+    let debuggable = discover_debuggable_browsers_from(&process_lines);
+    if let (Some(ttl), Some(path)) = (ttl, discovery_cache_path()) {
+        if ttl.as_secs() > 0 {
+            // Best effort: a read-only state directory must not fail discovery.
+            let _ = write_discovery_cache_to(&path, &process_lines, &debuggable);
+        }
+    }
+    DiscoverySnapshot {
+        process_lines,
+        debuggable,
+        cache_age: None,
+    }
+}
+
+/// One row in the system browser inventory produced by
+/// [system_browser_inventory_from].
+#[derive(Debug, Clone)]
+pub struct SystemBrowserRow {
+    /// Family label used everywhere in Browser4 — `chrome`, `edge`, `firefox`,
+    /// `ego-lite`.  The list is closed: browsers outside the inventory are
+    /// irrelevant to Browser4's launch / attach flows.
+    pub family: &'static str,
+    /// True when a usable binary was found on disk; `path` then carries the
+    /// location.
+    pub installed: bool,
+    /// Absolute path to the discovered binary, or `None` when the family is
+    /// not installed.
+    pub path: Option<String>,
+    /// Number of running processes for this family right now.  Zero means the
+    /// browser is installed but not open — common for Edge on Windows, where
+    /// it ships pre-installed but is rarely the user's default.
+    pub running_processes: usize,
+    /// Ports on which a `--remote-debugging-port` listener was found for this
+    /// family.  Empty when no running instance exposes CDP.
+    pub debug_ports: Vec<u16>,
+    /// `GET /json/version` answered on at least one of `debug_ports`.  `false`
+    /// when ports are listed but no HTTP probe succeeded — that happens when a
+    /// process outlives its debug listener (it crashed during startup or the
+    /// flag was stripped).
+    pub cdp_reachable: bool,
+    /// Identity the reachable CDP endpoint reports, e.g. `Chrome/158.0.8127.37`.
+    pub cdp_identity: Option<String>,
+    /// Page targets reported by the reachable endpoint.  `None` when no port
+    /// answered — could also be `Some(0)` when the browser has no open tabs.
+    pub page_targets: Option<usize>,
+    /// `--user-data-dir` directories this family's running processes report,
+    /// deduplicated.  The Browser4 Extension probe scans these first: a
+    /// portable build keeps its profile next to the program, which no
+    /// conventional location covers.  Empty when the family is not running.
+    pub user_data_dirs: Vec<String>,
+}
+
+/// One browser family the system inventory reports: how to recognize its
+/// processes and where to look for its binary.
+pub struct SystemBrowserFamily {
+    label: &'static str,
+    process_names: &'static [&'static str],
+    find_installed: fn() -> Option<PathBuf>,
+}
+
+/// Families Browser4 actually cares about.  `browser_processes_command_lines`
+/// keys off process names, which are consistent across Windows/Unix for the
+/// Chrome/Edge/Ego families.
+pub fn system_browser_families() -> &'static [SystemBrowserFamily] {
+    &[
+        SystemBrowserFamily {
+            label: "chrome",
+            process_names: &["chrome", "chromium", "google-chrome", "google chrome"],
+            find_installed: find_chrome_executable,
+        },
+        SystemBrowserFamily {
+            label: "edge",
+            process_names: &["msedge", "Microsoft Edge", "microsoft-edge"],
+            find_installed: find_edge_executable,
+        },
+        SystemBrowserFamily {
+            label: "firefox",
+            process_names: &["firefox"],
+            find_installed: || -> Option<PathBuf> {
+                let candidates: &[&str] = if cfg!(target_os = "windows") {
+                    &[r"C:\Program Files\Mozilla Firefox\firefox.exe"]
+                } else if cfg!(target_os = "macos") {
+                    &["/Applications/Firefox.app/Contents/MacOS/firefox"]
+                } else {
+                    &["/usr/bin/firefox", "/snap/bin/firefox"]
+                };
+                for path in candidates {
+                    if std::path::Path::new(path).exists() {
+                        return Some(PathBuf::from(path));
+                    }
+                }
+                find_in_path("firefox")
+            },
+        },
+        SystemBrowserFamily {
+            // Brave is Chromium-based and speaks the same CDP, but it never
+            // announces itself in the UA (`/json/version` reports Chrome), so the
+            // process name is the only reliable signal.
+            label: "brave",
+            process_names: &["brave", "brave-browser", "Brave Browser"],
+            find_installed: || -> Option<PathBuf> {
+                let candidates: &[&str] = if cfg!(target_os = "windows") {
+                    &[
+                        r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
+                        r"C:\Program Files (x86)\BraveSoftware\Brave-Browser\Application\brave.exe",
+                    ]
+                } else if cfg!(target_os = "macos") {
+                    &["/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"]
+                } else {
+                    &["/usr/bin/brave-browser", "/usr/bin/brave", "/snap/bin/brave"]
+                };
+                for path in candidates {
+                    if std::path::Path::new(path).exists() {
+                        return Some(PathBuf::from(path));
+                    }
+                }
+                find_in_path("brave").or_else(|| find_in_path("brave-browser"))
+            },
+        },
+        SystemBrowserFamily {
+            label: "ego-lite",
+            process_names: &["ego"],
+            find_installed: || -> Option<PathBuf> {
+                let candidates: &[&str] = if cfg!(target_os = "windows") {
+                    &[
+                        r"C:\Program Files\Citro Labs\ego lite\Application\ego.exe",
+                        r"C:\Program Files\Ego Lite\ego.exe",
+                        r"C:\Program Files (x86)\Ego Lite\ego.exe",
+                        r"C:\Users\ego\AppData\Local\Ego Lite\ego.exe",
+                    ]
+                } else if cfg!(target_os = "macos") {
+                    &["/Applications/Ego Lite.app/Contents/MacOS/ego"]
+                } else {
+                    &["/opt/ego-lite/ego", "/usr/local/bin/ego"]
+                };
+                for path in candidates {
+                    if std::path::Path::new(path).exists() {
+                        return Some(PathBuf::from(path));
+                    }
+                }
+                find_in_path("ego")
+            },
+        },
+    ]
+}
+
+/// Process names every family in [system_browser_families] runs under — what
+/// [browser_processes_command_lines] has to be asked for.
+pub fn system_browser_process_names() -> Vec<&'static str> {
+    system_browser_families()
+        .iter()
+        .flat_map(|family| family.process_names.iter().copied())
+        .collect()
+}
+
+/// The family rows of the system browser inventory: installed or not, running
+/// or not, debug port(s), reachability, CDP identity, and page target count —
+/// the inventory behind `list --browsers` and the second section of `discover`.
+///
+/// Both inputs come from the caller because callers share them: `process_lines`
+/// is what [browser_processes_command_lines] returned for
+/// [system_browser_process_names], and `debuggable` is what
+/// [discover_debuggable_browsers_from] returned.  Collecting either one here
+/// again is what made `discover` pay for three OS process queries.
+pub fn system_browser_inventory_from(
+    process_lines: &[String],
+    debuggable: &[DiscoveredBrowser],
+) -> Vec<SystemBrowserRow> {
+    let families = system_browser_families();
+
+    let mut rows: Vec<SystemBrowserRow> = families
+        .iter()
+        .map(|spec| {
+            let path = (spec.find_installed)();
+            // Attribute a line to exactly one family.  Substring matching used
+            // to count an Edge command line as Chrome whenever its path
+            // mentioned "chrome", which then fed Edge's profile into Chrome's
+            // extension scan — the same class of misattribution as #669.
+            let family_lines: Vec<&String> = process_lines
+                .iter()
+                .filter(|line| {
+                    // Firefox has no CDP family in the classifier (it cannot be
+                    // driven), but the inventory still reports whether it runs.
+                    if spec.label == "firefox" {
+                        return line.to_ascii_lowercase().contains("firefox");
+                    }
+                    browser_family_of_process_line(line.as_str()) == Some(spec.label)
+                })
+                .collect();
+            let running = family_lines.len();
+            let mut user_data_dirs: Vec<String> = family_lines
+                .iter()
+                .flat_map(|line| parse_user_data_dirs_from_line(line.as_str()))
+                .map(|dir| dir.display().to_string())
+                .collect();
+            user_data_dirs.sort();
+            user_data_dirs.dedup();
+            // Only match debug browsers whose family is positively classified
+            // as this one — unknown families go to the `unknown` catch-all row
+            // at the end, not to every known family.
+            let mut matching_debug = debuggable
+                .iter()
+                .filter(|d| d.family == spec.label)
+                .peekable();
+            let first = matching_debug.next();
+            let mut ports: Vec<u16> = first.iter().map(|d| d.port).collect();
+            ports.extend(matching_debug.map(|d| d.port));
+            ports.sort();
+            ports.dedup();
+            let cdp_reachable = debuggable
+                .iter()
+                .any(|d| d.family == spec.label && d.reachable);
+            let first_reachable = debuggable.iter().find(|d| {
+                d.family == spec.label && d.reachable
+            });
+            SystemBrowserRow {
+                family: spec.label,
+                installed: path.is_some(),
+                path: path.map(|p| p.display().to_string()),
+                running_processes: running,
+                debug_ports: ports,
+                cdp_reachable,
+                cdp_identity: first_reachable.and_then(|d| d.browser.clone()),
+                page_targets: first_reachable.and_then(|d| d.page_targets),
+                user_data_dirs,
+            }
+        })
+        .collect();
+
+    // Unknown browser on a debug port that did not match any known family —
+    // usually a fresh install we have not updated the inventory for.  Show it
+    // as "unknown" at the bottom so the user is aware.
+    let known_ports: std::collections::HashSet<u16> = rows
+        .iter()
+        .flat_map(|r| r.debug_ports.iter().copied())
+        .collect();
+    let unknown: Vec<&DiscoveredBrowser> = debuggable
+        .iter()
+        .filter(|d| d.family == "unknown" && !known_ports.contains(&d.port))
+        .collect();
+    if !unknown.is_empty() {
+        let ports: Vec<u16> = unknown.iter().map(|d| d.port).collect();
+        let first = unknown.first().unwrap();
+        rows.push(SystemBrowserRow {
+            family: "unknown",
+            installed: false,
+            path: None,
+            running_processes: 0,
+            debug_ports: ports,
+            cdp_reachable: first.reachable,
+            cdp_identity: first.browser.clone(),
+            page_targets: first.page_targets,
+            user_data_dirs: Vec::new(),
+        });
+    }
+
+    rows
+}
+
+/// App data root this checkout's backend writes to: the workspace-scoped one in
+/// development mode, the user-global `~/.browser4` otherwise.
+///
+/// Pure path computation — [workspace_app_data_path] only reports the dev-mode
+/// root, so it never creates it.
+pub fn effective_app_data_root() -> PathBuf {
+    workspace_app_data_path().unwrap_or_else(production_app_data_dir)
+}
+
+/// The on-disk directories behind the two profile modes `list --browsers`
+/// compares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileModeDirs {
+    /// `DEFAULT` mode: one shared context dir, kept across runs, so logins
+    /// survive.  The path is reported even before it exists — it is created on
+    /// the first DEFAULT launch.
+    pub default_context_dir: PathBuf,
+    /// `SEQUENTIAL` mode: the rotation-pool root holding one `cx.<n>` context
+    /// per launch.  `None` before the first SEQUENTIAL launch.
+    pub sequential_pool_dir: Option<PathBuf>,
+}
+
+/// Resolve the `DEFAULT` and `SEQUENTIAL` profile directories without asking
+/// the backend.
+///
+/// The two live in different trees and both move with `-Dapp.data.dir` /
+/// `-Dapp.tmp.base.dir`, so neither path is hardcoded:
+///
+/// - `DEFAULT` is `<app data>/browser/chrome/default` (`AppPaths.CONTEXT_DEFAULT_DIR`).
+/// - `SEQUENTIAL` is `<app name>-<user>/context/groups/default/PULSAR_CHROME`
+///   under the SDK temp root — `<app data>/tmp` in development mode, the OS
+///   temp dir for an installed backend.
+///
+/// The pool is found by scanning for `<tmp root>/*/context/groups/default/PULSAR_CHROME`
+/// rather than by rebuilding the SDK's naming rule, so a legacy `pulsar-<user>`
+/// tree and a renamed app directory are both reported, and the most recently
+/// used one wins.
+pub fn profile_mode_dirs() -> ProfileModeDirs {
+    let app_data = effective_app_data_root();
+    let default_context_dir = app_data.join("browser").join("chrome").join("default");
+
+    // Development mode scopes the SDK temp tree under the app data root, so a
+    // pool found there is the one this checkout's backend writes.  Only an
+    // installed backend (no `-Dapp.tmp.base.dir`) keeps its pool in the OS temp
+    // dir — and that tree is shared by every install, which is why it is the
+    // fallback rather than the first choice.
+    let mut candidates = sequential_pool_candidates(&[app_data.join("tmp")]);
+    if candidates.is_empty() {
+        candidates = sequential_pool_candidates(&[std::env::temp_dir()]);
+    }
+    let sequential_pool_dir = candidates
+        .into_iter()
+        .max_by_key(|pool| newest_entry_mtime(pool));
+
+    ProfileModeDirs {
+        default_context_dir,
+        sequential_pool_dir,
+    }
+}
+
+/// Rotation-pool roots (`…/context/groups/default/PULSAR_CHROME`) directly
+/// under each SDK temp base.
+///
+/// The base's per-user child (`browser4-<user>`, legacy `pulsar-<user>`) is
+/// matched by name prefix only, so a rename or a second app name still gets
+/// reported; a child without a pool is skipped, which filters out the SDK's
+/// non-context temp trees (`cache`, `report`, `scripts`, `test`).
+pub(crate) fn sequential_pool_candidates(bases: &[PathBuf]) -> Vec<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    for base in bases {
+        let Ok(entries) = std::fs::read_dir(base) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if !entry.path().is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !(name.starts_with("browser4") || name.starts_with("pulsar")) {
+                continue;
+            }
+            let pool = entry
+                .path()
+                .join("context")
+                .join("groups")
+                .join("default")
+                .join("PULSAR_CHROME");
+            if pool.is_dir() {
+                candidates.push(pool);
+            }
+        }
+    }
+    candidates.sort();
+    candidates.dedup();
+    candidates
+}
+
+/// Most recent modification time of the entries directly under `dir` — the
+/// "last used" signal for a rotation pool, where every `cx.<n>` is touched on
+/// the launch that consumed it.
+fn newest_entry_mtime(dir: &std::path::Path) -> Option<std::time::SystemTime> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    entries
+        .flatten()
+        .filter_map(|entry| entry.metadata().ok()?.modified().ok())
+        .max()
 }
 
 /// Concurrent scan of `start..=end` for the first endpoint that lists a page
@@ -6476,14 +7486,16 @@ fn resolve_executable_pid(executable_name: &str) -> Option<String> {
 /// and must not be mistaken for a browser the user runs.
 #[cfg(target_os = "windows")]
 fn windows_process_list(names: &[&str]) -> Option<std::process::Output> {
-    // PowerShell — Get-CimInstance is the modern replacement for wmic.
+    // Filter inside WMI.  `Get-CimInstance Win32_Process | Where-Object …`
+    // materialises every process first, which costs ~2 s on a busy machine —
+    // and `discover`/attach run this query on every uncached call.
     let name_filter = names
         .iter()
-        .map(|name| format!("$_.Name -ieq '{name}.exe'"))
+        .map(|name| format!("Name='{}'", format!("{name}.exe").replace('\'', "''")))
         .collect::<Vec<_>>()
-        .join(" -or ");
+        .join(" OR ");
     let ps_cmd = format!(
-        "Get-CimInstance Win32_Process | Where-Object {{ {name_filter} }} | Select-Object -ExpandProperty CommandLine"
+        "Get-CimInstance Win32_Process -Filter \"{name_filter}\" | Select-Object -ExpandProperty CommandLine"
     );
     if let Ok(out) = std::process::Command::new("powershell")
         .args(["-NoProfile", "-Command", &ps_cmd])
@@ -6858,6 +7870,23 @@ fn collect_jvm_opts_and_program_args() -> (Vec<String>, Vec<String>) {
     // with LLM API keys).
     jvm_opts.push("-Dapp.name=browser4".to_string());
 
+    // Unify the data root under one property so CrawlService, StatefulAgentRunner,
+    // SwarmService, SandboxDefaults and ProfileImportService (all of which used to
+    // resolve their path separately with subtlely different fallback chains) read
+    // the same root.  `DataDirResolver` honours this first, then falls back to
+    // app.data.dir, then the legacy browser4.data.dir scheme, then ~/.browser4.
+    // Placed before BROWSER4_SERVER_OPTS so an explicit -Dbrowser4.data.root from
+    // the user still wins and moves the *entire* data tree (WebDB, Chrome profiles,
+    // checkpoints, agent logs, knowledge store) onto another disk.
+    let workspace_app_data = workspace_app_data_dir();
+    let app_data_root = workspace_app_data
+        .clone()
+        .unwrap_or_else(production_app_data_dir);
+    jvm_opts.push(format!(
+        "-Dbrowser4.data.root={}",
+        normalize_jvm_windows_path_text(&app_data_root.to_string_lossy())
+    ));
+
     // Development mode: give this checkout's backend its own app data root
     // (`AppContext` checks `app.data.dir` before falling back to `app.name`),
     // so parallel workspaces stop sharing Chrome profiles, H2/WebDB files,
@@ -6866,7 +7895,6 @@ fn collect_jvm_opts_and_program_args() -> (Vec<String>, Vec<String>) {
     // fails it returns None and the shared root is used (pre-existing
     // behaviour).  Placed before BROWSER4_SERVER_OPTS so an explicit
     // -Dapp.data.dir from the user still wins.
-    let workspace_app_data = workspace_app_data_dir();
     if let Some(app_data) = &workspace_app_data {
         jvm_opts.push(format!(
             "-Dapp.data.dir={}",
@@ -7175,6 +8203,25 @@ fn aot_training_process_alive(key: &str, pid: u32) -> bool {
     }
 }
 
+/// Whether the training run recorded for `key` is still in flight.
+///
+/// A marker alone is not evidence: a crashed run leaves it behind until the
+/// next launch of the same key reclaims it, and a directory belonging to an
+/// older invalidation key may never be launched again.  Used by the `status`
+/// report so a dead run is not advertised as progress.
+fn aot_training_run_is_live(key: &str) -> bool {
+    if let Some(pid) = read_aot_training_pid(key) {
+        return aot_training_process_alive(key, pid);
+    }
+    // No PID recorded yet (the wrapper is being spawned, or it died before the
+    // write): fall back to the stale-marker window.
+    fs::metadata(aot_training_marker_file(key))
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .map(|modified| modified.elapsed().unwrap_or_default() < AOT_TRAINING_MARKER_STALE_AFTER)
+        .unwrap_or(false)
+}
+
 /// Reclaim the training marker when the recorded training wrapper is dead —
 /// the training run crashed, was killed, or otherwise failed without
 /// completing.
@@ -7456,15 +8503,27 @@ pub fn aot_cache_status_line() -> String {
     let root = aot_cache_root();
     let mut trained = 0usize;
     let mut training: Option<PathBuf> = None;
+    // Marker without a live wrapper: the run crashed or was killed.  It stays
+    // on disk (and is reclaimed/retrained on the next launch of that key), but
+    // reporting it as "training in progress" made a dead run look busy forever.
+    let mut interrupted: Option<PathBuf> = None;
     if let Ok(entries) = fs::read_dir(&root) {
         for entry in entries.flatten() {
             let dir = entry.path();
             if dir.join(AOT_CACHE_FILE_NAME).is_file() {
                 trained += 1;
-            } else if dir.join(AOT_TRAINING_MARKER_FILE_NAME).is_file()
-                && training.is_none()
-            {
-                training = Some(dir);
+                continue;
+            }
+            if !dir.join(AOT_TRAINING_MARKER_FILE_NAME).is_file() {
+                continue;
+            }
+            let Some(key) = dir.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if aot_training_run_is_live(key) {
+                training.get_or_insert(dir);
+            } else {
+                interrupted.get_or_insert(dir);
             }
         }
     }
@@ -7473,6 +8532,14 @@ pub fn aot_cache_status_line() -> String {
             "training in progress (log: {})",
             plain_windows_path_text(&dir.join(AOT_TRAINING_LOG_FILE_NAME).display().to_string())
         );
+    }
+    if trained == 0 {
+        if let Some(dir) = interrupted {
+            return format!(
+                "last training run did not complete — it retries on the next server start (log: {})",
+                plain_windows_path_text(&dir.join(AOT_TRAINING_LOG_FILE_NAME).display().to_string())
+            );
+        }
     }
     if trained > 0 {
         format!(
@@ -7557,15 +8624,15 @@ fn posix_single_quote(value: &str) -> String {
 /// `-XX:AOTCacheOutput` peak (2× heap) bounded; heap size is not part of the
 /// AOT cache validity check.
 ///
-/// On Windows the run is started in a console of its own that has no window
-/// (`CREATE_NO_WINDOW` via [`AOT_TRAINING_CREATION_FLAGS`]); dropping the
-/// `Child` handle only gives up waiting, it does not detach anything by
-/// itself.  That console is not the caller's, so closing the terminal the CLI
-/// ran in does not kill the run — the JVM dumps the cache during shutdown,
-/// and an attached caller console used to take the process down mid-write.
-/// `DETACHED_PROCESS` cannot be used here: the direct child is `cmd.exe`, so
-/// it would leave the JVM to allocate a *visible* console window of its own
-/// (see [`AOT_TRAINING_CREATION_FLAGS`]).
+/// The run is started through [`spawn_outside_host_tree`], the one supported
+/// entry point for children that must outlive the command: hosts that reap
+/// descendants by ParentProcessId (Trae/agent shells) kill a plain `spawn()`
+/// child with the CLI, which used to kill the training JVM mid-write so
+/// `app.aot` never appeared and every launch retrained forever (issue #666).
+/// On the plain fallback path the run still gets its own windowless console
+/// (`CREATE_NO_WINDOW` via [`AOT_TRAINING_CREATION_FLAGS`]); the console flags
+/// only detach the console, not the parent chain, which is why they alone were
+/// not enough.
 ///
 /// The JVM writes [`AOT_TRAINING_OUTPUT_FILE_NAME`], not the cache itself;
 /// [`aot_training_script_file`] renames it to `app.aot` only when the JVM
@@ -7652,28 +8719,18 @@ fn spawn_aot_training(
     cmd.current_dir(&runtime.install_dir).stdin(Stdio::null());
 
     // Append so a failed run's evidence survives the retry that follows it.
+    // The spawn entry point below attaches/rebuilds the redirect itself; the
+    // header is written here so the log exists before the child starts.
     let log_file = aot_training_log_file(key);
     match fs::OpenOptions::new().append(true).create(true).open(&log_file) {
         Ok(mut log) => {
             let _ = writeln!(log, "--- AOT training run started ---");
-            match log.try_clone() {
-                Ok(stdout) => {
-                    cmd.stdout(stdout);
-                    cmd.stderr(log);
-                }
-                Err(_) => {
-                    cmd.stdout(Stdio::null());
-                    cmd.stderr(Stdio::null());
-                }
-            }
         }
         Err(e) => {
             eprintln!(
                 "AOT cache: cannot open training log {}: {e}",
                 plain_windows_path_text(&log_file.display().to_string())
             );
-            cmd.stdout(Stdio::null());
-            cmd.stderr(Stdio::null());
         }
     }
 
@@ -7683,20 +8740,22 @@ fn spawn_aot_training(
         cmd.creation_flags(AOT_TRAINING_CREATION_FLAGS);
     }
 
-    // The training JVM outlives this CLI invocation, exactly like the backend launch below:
-    // without dropping the std-handle inherit bit it would keep the caller's stdout/stderr pipe
-    // open (see StdHandleInheritanceGuard) and hang any shell that captures this CLI's output.
+    // The training JVM must outlive this CLI invocation, which makes it a
+    // `spawn_outside_host_tree` child, not a plain `spawn()`: on hosts that
+    // reap descendants by ParentProcessId (Trae/agent shells) a plain child is
+    // killed when the command ends, which killed the training JVM mid-write —
+    // `app.aot` never appeared and every later launch retrained forever
+    // (issue #666).  The helper picks `Win32_Process.Create` there and a plain
+    // spawn elsewhere.  Its WMI branch also cannot inherit this process's std
+    // handles, so `StdHandleInheritanceGuard` is still needed to keep the
+    // caller's pipe from being held open.
     let _guard = StdHandleInheritanceGuard::drop_inheritance();
-    match cmd.spawn() {
-        Ok(child) => {
+    match spawn_outside_host_tree(&mut cmd, &runtime.install_dir, Some(&log_file)) {
+        Ok(pid) => {
             // Record the wrapper's PID and start time: it lives exactly as
             // long as the training JVM it waits on, so a later launch can
             // detect a dead (or PID-recycled) run and retrain immediately.
-            write_aot_training_pid(key, child.id());
-            // Dropping the handle only gives up waiting; the run keeps its own
-            // (windowless) console from AOT_TRAINING_CREATION_FLAGS, so it
-            // outlives this CLI and shows nothing on the desktop.
-            drop(child);
+            write_aot_training_pid(key, pid);
             eprintln!(
                 "AOT cache training started in the background (log: {}) — \
                 the server starts without AOT acceleration until training completes",
@@ -8834,6 +9893,70 @@ enum LocalBundleFailure {
     Build(String),
 }
 
+/// Plugin modules the runtime bundle never ships, so the bundle build neither
+/// compiles nor shades them.
+///
+/// Keep in sync with `$optionalPlugins` in `build-runtime-bundle.ps1`, which
+/// reports them as "install on demand".  They are the expensive tail of the
+/// reactor: `browser4-document` shades POI/Tika (39.6 MB) and `browser4-pptx`
+/// shades POI (15.9 MB) on every build, while `browser4-captcha` needs an
+/// external service and the remaining two are a demo and a profile importer
+/// with a dependency the bundle does not carry.
+const UNBUNDLED_PLUGIN_MODULES: [&str; 5] = [
+    "browser4-plugins/browser4-captcha",
+    "browser4-plugins/browser4-document",
+    "browser4-plugins/browser4-pptx",
+    "browser4-plugins/browser4-profile-import",
+    "browser4-plugins/browser4-summary-demo",
+];
+
+/// The `-pl` value that drops [`UNBUNDLED_PLUGIN_MODULES`] from the reactor.
+fn unbundled_plugin_exclusions() -> String {
+    UNBUNDLED_PLUGIN_MODULES
+        .iter()
+        .map(|module| format!("!{module}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Whether the checkout needs a full `mvn clean` before installing the bundle.
+///
+/// A plain `install` keeps an orphaned `.class` file in `target/classes` when a
+/// source is deleted or moved, and that stale class is packaged and can shadow
+/// a plugin bean at startup (a stale `SwarmToolMountConfiguration` once made
+/// every swarm call answer 503).  Any other tree — including ordinary
+/// uncommitted edits — is safe to build incrementally, and that is what makes
+/// the difference between ~90 s (clean, full recompile) and ~25 s.
+///
+/// Conservative by construction: no git, not a repository, or a failed status
+/// all ask for the clean.
+fn bundle_build_needs_clean(root: &Path) -> bool {
+    let output = match std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["status", "--porcelain"])
+        .output()
+    {
+        Ok(output) if output.status.success() => output,
+        _ => return true,
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .any(status_line_removes_code)
+}
+
+/// True when a `git status --porcelain` entry deletes or renames a file.
+///
+/// The first two columns are the index and work-tree status; `D` (either
+/// column) and `R` (index only) are the entries that leave an orphaned class
+/// file behind.  `C` (copy) and `A` (add) keep the original file and are safe.
+fn status_line_removes_code(line: &str) -> bool {
+    let mut columns = line.chars();
+    let index = columns.next();
+    let work_tree = columns.next();
+    matches!(index, Some('D' | 'R')) || matches!(work_tree, Some('D'))
+}
+
 /// Attempt to auto-build the local runtime bundle from source when running in a
 /// Browser4 repository checkout.  Returns `Ok(None)` when auto-build is not
 /// applicable (no bundle module, build script missing, or build failed) so the
@@ -8843,14 +9966,16 @@ enum LocalBundleFailure {
 ///
 /// - **Where the bundle lives:** `browser4-apps/browser4-bundle/target/runtime-bundle/`.
 ///   The assembled runtime sits under `_work/<platform>/<platform>/` — `runtime/` is
-///   the jlink JRE image, `lib/` holds the backend jars — and the distributable
-///   archive (`browser4-bundle-runtime-<platform>.zip` / `.tar.gz`) is written next
-///   to `_work/`.
+///   the jlink JRE image, `lib/` holds the backend jars.  The distributable
+///   archive (`browser4-bundle-runtime-<platform>.zip` / `.tar.gz`) next to
+///   `_work/` is only produced for release/CI: dev mode passes `-SkipArchive`
+///   because it serves the directory, not the archive.
 /// - **When it is rebuilt:** dev-mode auto-start from a checkout reuses an existing
 ///   bundle WITHOUT rebuilding (fast path below) when it matches the checked-out
 ///   sources.  A bundle that is missing or broken, `BROWSER4_CLI_FORCE_REBUILD_BUNDLE`
-///   being set, or sources that look newer than the bundle jars all trigger a full
-///   rebuild (Maven `install` + the platform build script).
+///   being set, or sources that look newer than the bundle jars all trigger a rebuild
+///   (Maven `install` + the platform build script); the Maven step only runs `clean`
+///   when the tree deleted or moved a source file (see [`bundle_build_needs_clean`]).
 /// - **When it is refused:** when the on-disk bundle names a **different project
 ///   version** the launcher fails fast instead of serving it — dev mode exists to run
 ///   the checked-out code, and a silently stale backend invalidates everything tested
@@ -9008,25 +10133,35 @@ async fn try_build_local_runtime_bundle(
                     command.output()
                 };
 
-                // Clean the code modules before installing.  `install` alone
-                // keeps orphaned .class files in target/classes, so a class
-                // deleted or moved between builds (for example a
-                // @Configuration that moved into a plugin) is still packaged
-                // and can win a bean race at startup — that is how a stale
-                // SwarmToolMountConfiguration made every swarm call answer
-                // "503 Swarm not installed" while the plugin jar was present.
-                // The clean deliberately runs without the bundle profiles so
-                // the bundle's own work directory (its jlink image) survives.
-                let clean = run(&["clean", "-q", "-DskipTests"])
-                    .map_err(|e| format!("Failed to run Maven clean for browser4-bundle: {e}"))?;
-                if !clean.status.success() {
-                    return Err(maven_failure_message("clean", &clean));
+                // A full clean is only needed when the tree deleted or moved a
+                // source file: `install` alone keeps orphaned .class files in
+                // target/classes, and a stale class can win a bean race at
+                // startup — that is how a stale SwarmToolMountConfiguration made
+                // every swarm call answer "503 Swarm not installed".  Any other
+                // tree is safe to build incrementally, which is what turns a
+                // ~90 s clean reactor rebuild into ~25 s.
+                if bundle_build_needs_clean(&root) {
+                    // The clean deliberately runs without the bundle profiles so
+                    // the bundle's own work directory (its jlink image) survives.
+                    let clean = run(&["clean", "-q", "-DskipTests"])
+                        .map_err(|e| format!("Failed to run Maven clean for browser4-bundle: {e}"))?;
+                    if !clean.status.success() {
+                        return Err(maven_failure_message("clean", &clean));
+                    }
+                } else {
+                    eprintln!(
+                        "[daemon] no source deletions or renames detected; skipping `mvn clean` \
+                         and building incrementally."
+                    );
                 }
 
-                let install = run(&[
-                    "install",
-                    "-Pall-main-modules,asset-bundle",
-                    "-DskipTests",
+                let install_args: Vec<String> = vec![
+                    "install".into(),
+                    // `asset-bundle` adds only the bundle module.  The reactor
+                    // does not need `browser4-standalone`, whose 107 MB Spring
+                    // Boot repackage the bundle never uses.
+                    "-Passet-bundle".into(),
+                    "-DskipTests".into(),
                     // The jar plugin skips repackaging when it thinks nothing
                     // changed, and it compares the jar against the classes
                     // *directory* mtime — which does not move when only the
@@ -9034,13 +10169,29 @@ async fn try_build_local_runtime_bundle(
                     // rebuild can leave a module jar older than the sources it
                     // was compiled from, and the staleness refusal below would
                     // never clear no matter how often the user rebuilds.
-                    "-Dmaven.jar.forceCreation=true",
-                    "-q",
+                    "-Dmaven.jar.forceCreation=true".into(),
+                    // Kotlin Maven compilation is not incremental by default, so
+                    // without this every module recompiles all of its sources.
+                    "-Dkotlin.compiler.incremental=true".into(),
+                    // Build independent modules in parallel: the reactor is wide
+                    // (30+ modules) and a serial build spends most of its time
+                    // on per-module plugin overhead.
+                    "-T".into(),
+                    "1C".into(),
+                    // Skip the plugins this bundle never ships, so their Kotlin
+                    // compilation and (for document/pptx) the 55 MB of POI/Tika
+                    // shading do not run on every build.
+                    "-pl".into(),
+                    unbundled_plugin_exclusions(),
+                    "-q".into(),
                     // `-e` keeps the real stack trace in the failure tail; with
                     // `-q` alone an internal Kotlin/GraalVM error arrives as a
                     // bare "[ERROR] BUILD FAILURE" with no cause.
-                    "-e",
-                ])
+                    "-e".into(),
+                ];
+                let install_arg_refs: Vec<&str> =
+                    install_args.iter().map(String::as_str).collect();
+                let install = run(&install_arg_refs)
                 .map_err(|e| format!("Failed to run Maven install for browser4-bundle: {e}"))?;
                 let install = if install.status.success() {
                     install
@@ -9065,16 +10216,11 @@ async fn try_build_local_runtime_bundle(
                             ""
                         }
                     );
-                    run(&[
-                        "install",
-                        "-Pall-main-modules,asset-bundle",
-                        "-DskipTests",
-                        "-Dmaven.jar.forceCreation=true",
-                        "-Dkotlin.compiler.daemon=false",
-                        "-q",
-                        "-e",
-                    ])
-                    .map_err(|e| {
+                    let mut retry_args = install_args.clone();
+                    retry_args.push("-Dkotlin.compiler.daemon=false".into());
+                    let retry_arg_refs: Vec<&str> =
+                        retry_args.iter().map(String::as_str).collect();
+                    run(&retry_arg_refs).map_err(|e| {
                         format!("Failed to run Maven install retry for browser4-bundle: {e}")
                     })?
                 };
@@ -9360,10 +10506,20 @@ async fn run_bundle_build_script(
     // PowerShell 5.1 (powershell.exe) it raises a PropertyAssignmentException,
     // so the assignment is guarded with try/catch.
     let script_path_escaped = script_path.to_string_lossy().replace('\'', "''");
+    // `-SkipArchive`: dev mode serves the assembled directory, not the
+    // distributable .zip/.tar.gz, so compressing ~143 MB of it wastes ~13 s on
+    // every rebuild.  Release and CI keep the archive.
+    //
+    // `-SkipCli`: the bundle's `bin/browser4-cli` is a distribution shim --
+    // the launcher starts the backend through `runtime/bin/java`, and the CLI
+    // running this build is the current one.  Copying it also drags in
+    // `cargo build --release` whenever any CLI source is newer than the last
+    // release binary (~90 s), which is exactly the common case while working
+    // on the CLI.  Release and CI keep the default.
     let command = format!(
         "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
          try {{ [Console]::ErrorEncoding = [System.Text.Encoding]::UTF8 }} catch {{}}; \
-         & '{}' -SkipMavenInstall",
+         & '{}' -SkipMavenInstall -SkipArchive -SkipCli",
         script_path_escaped
     );
 
@@ -9690,12 +10846,117 @@ fn spawn_outside_windows_job(
 
     let hidden_script = windows_wmi_create_script(&command_line, launch_working_dir, true);
     let plain_script = windows_wmi_create_script(&command_line, launch_working_dir, false);
-    let pid = run_wmi_create_with_fallback(&hidden_script, &plain_script, startup_log_path)?;
+    let pid = run_wmi_create_with_fallback(&hidden_script, &plain_script, Some(startup_log_path))?;
     append_startup_log_message(
         startup_log_path,
         format!("Win32_Process.Create created the backend with pid {pid}."),
     );
     Ok(LaunchedBackend::Detached { pid })
+}
+
+/// Create a fire-and-forget child outside this shell's process tree.
+///
+/// The Windows escape used by [`spawn_backend_command`] is not backend-specific:
+/// a host that reaps descendants by walking `ParentProcessId` also kills the
+/// background auto-update agent (its prefetch never completed, #638) and the
+/// `loop` workers. Long-lived children spawned by this CLI therefore go through
+/// the same decision:
+///
+/// - Windows host that tree-kills shell descendants → `Win32_Process.Create`
+///   (parent = `WmiPrvSE.exe`, hidden console, retried without the startup info
+///   when the provider rejects it);
+/// - every other host and platform → plain `spawn()`.
+///
+/// `command` keeps its creation flags and any explicitly-piped Stdio: the WMI
+/// path uses only its command line, the plain path uses the prepared `Command`
+/// as-is. Since `Win32_Process.Create` takes no handles, `log_path` — when
+/// given — is redirected inside the created command line (`>> log 2>&1`) so a
+/// WMI-created child still writes the log the plain path would get from
+/// `Stdio`.
+///
+/// **Callers must not open `log_path` themselves and attach it to `command`'s
+/// Stdio.** On the WMI path the child opens the log via `cmd /c` redirection,
+/// and a handle held open by this process conflicts with the share mode
+/// `cmd.exe` requests when it opens the file — the child then exits
+/// immediately with an empty log. This is exactly what stranded `loop --resume`
+/// workers (and any other caller passing a log) on tree-killing hosts, part of
+/// the #638 family. The plain path opens and attaches the log here, so callers
+/// only ever pass the path; nothing is held open across the WMI branch.
+///
+/// Returns the pid; the child is never waited on.
+///
+/// WMI-created children inherit the **provider's** environment, not this
+/// process's — a caller that depends on environment settings must forward them
+/// explicitly (see `spawn_update_agent`).
+pub fn spawn_outside_host_tree(
+    command: &mut Command,
+    #[allow(unused_variables)] working_dir: &Path,
+    log_path: Option<&Path>,
+) -> io::Result<u32> {
+    #[cfg(windows)]
+    if windows_host_tree_kills_shell_descendants() {
+        // WMI path: the log is redirected on the command line (`>> log`). The
+        // log file is deliberately *not* opened here — see the doc comment.
+        let command_line = wmi_command_line(command, log_path)?;
+        let hidden_script = windows_wmi_create_script(&command_line, working_dir, true);
+        let plain_script = windows_wmi_create_script(&command_line, working_dir, false);
+        return run_wmi_create_with_fallback(&hidden_script, &plain_script, None);
+    }
+    // Plain path (non-Windows, or Windows hosts that don't reap by tree):
+    // attach the log to Stdio directly. Opened here rather than by the caller
+    // so the WMI branch above can never inherit a held-open handle.
+    if let Some(path) = log_path {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)?;
+        command.stdout(file.try_clone()?);
+        command.stderr(file);
+    }
+    Ok(command.spawn()?.id())
+}
+
+/// The command line handed to `Win32_Process.Create`, with the caller's log
+/// redirect rebuilt as an explicit `cmd /c` one.
+///
+/// `Win32_Process.Create` accepts no std handles, so a WMI-created child cannot
+/// inherit the log file the plain path gets from `Stdio`. `cmd /c` owns the
+/// redirection instead; the outer quoted form keeps `cmd` from re-parsing the
+/// already quoted program path.
+#[cfg(windows)]
+fn wmi_command_line(command: &Command, log_path: Option<&Path>) -> io::Result<String> {
+    let command_line = windows_command_line(command);
+    let Some(log_path) = log_path else {
+        return Ok(command_line);
+    };
+    let log = log_path.to_string_lossy();
+    if log.contains('"') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("a log path cannot be redirected for Win32_Process.Create: {log}"),
+        ));
+    }
+    Ok(format!("cmd /c \"{command_line} >> \"{log}\" 2>&1\""))
+}
+
+/// The parent pid of a live process, via WMI; `0` when it cannot be read.
+///
+/// Windows-only support for the spawn regression tests: proving that a child
+/// created through [`spawn_outside_host_tree`] is **not** parented by this
+/// process is the observable form of "it left the caller's process tree".
+#[cfg(windows)]
+#[allow(dead_code)] // only referenced from `#[cfg(test)]` regression tests; silence the non-test build
+pub fn windows_parent_process_id(pid: u32) -> u32 {
+    let script =
+        format!("(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').ParentProcessId");
+    let output = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .expect("powershell must be available on Windows");
+    String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse()
+        .unwrap_or(0)
 }
 
 /// Create the backend with a hidden console, falling back to a visible one.
@@ -9710,7 +10971,7 @@ fn spawn_outside_windows_job(
 fn run_wmi_create_with_fallback(
     hidden_script: &str,
     plain_script: &str,
-    startup_log_path: &Path,
+    startup_log_path: Option<&Path>,
 ) -> io::Result<u32> {
     match run_wmi_create_script(hidden_script) {
         Ok(pid) => Ok(pid),
@@ -9720,7 +10981,9 @@ fn run_wmi_create_with_fallback(
                  without Win32_ProcessStartup — a terminal window may stay visible while \
                  the backend runs."
             );
-            append_startup_log_message(startup_log_path, warning.clone());
+            if let Some(path) = startup_log_path {
+                append_startup_log_message(path, warning.clone());
+            }
             eprintln!("{warning}");
             run_wmi_create_script(plain_script).map_err(|fallback_error| {
                 io::Error::new(
@@ -10301,7 +11564,15 @@ fn resolve_managed_server_pid(launcher_pid: u32, port: u16) -> u32 {
         // looking "managed", and the next command allocated the NEXT port —
         // starting a second backend with its own browser.
         let port_owner = windows_listening_pid(port);
-        let last_descendant = resolve_windows_managed_server_pid(launcher_pid);
+        // `port_owner` is authoritative and the descendant walk is only its
+        // fallback (`pick_managed_server_pid` = port_owner.or(last_descendant)),
+        // but that walk is a WMI round-trip through PowerShell (~1 s).  Running
+        // it unconditionally made every successful start pay for an answer it
+        // never used.
+        let last_descendant = match port_owner {
+            Some(_) => None,
+            None => resolve_windows_managed_server_pid(launcher_pid),
+        };
         pick_managed_server_pid(launcher_pid, port_owner, last_descendant)
     }
 
@@ -10328,23 +11599,48 @@ fn pick_managed_server_pid(
 /// PID of the process listening on [port], or `None` when nothing listens there.
 #[cfg(windows)]
 fn windows_listening_pid(port: u16) -> Option<u32> {
-    let ps_command = format!(
-        r#"
-$conn = Get-NetTCPConnection -State Listen -LocalPort {port} -ErrorAction SilentlyContinue |
-    Select-Object -First 1
-if ($null -ne $conn) {{ $conn.OwningProcess }}
-"#
-    );
-    let output = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &ps_command])
+    // `Get-NetTCPConnection` measured 1248 ms on a dev host (the NetTCPIP module
+    // load dominates) and this runs twice per start — once before the readiness
+    // wait and once after it — so the lookup alone cost ~2.5 s of every cold
+    // start.  `netstat -ano` answers the same question in 33 ms.
+    let output = Command::new("netstat")
+        .args(["-ano", "-p", "TCP"])
         .output()
         .ok()?;
     if !output.status.success() {
         return None;
     }
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .find_map(|line| line.trim().parse::<u32>().ok())
+    parse_netstat_listen_pid(&String::from_utf8_lossy(&output.stdout), port)
+}
+
+/// Parse `netstat -ano -p TCP` output for the pid listening on `port`.
+///
+/// Rows look like (protocol, local, remote, state, pid):
+///
+/// ```text
+///   TCP    0.0.0.0:8282      0.0.0.0:0       LISTENING       12345
+///   TCP    [::]:8282         [::]:0          LISTENING       12345
+/// ```
+///
+/// The state column is localized on some Windows installs, so it is not matched;
+/// a listening row is identified by a zero peer port instead.
+#[cfg(any(windows, test))]
+fn parse_netstat_listen_pid(output: &str, port: u16) -> Option<u32> {
+    let suffix = format!(":{port}");
+    output.lines().find_map(|line| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 5 || !fields[0].eq_ignore_ascii_case("TCP") {
+            return None;
+        }
+        if !fields[1].ends_with(&suffix) {
+            return None;
+        }
+        let peer = fields[2];
+        if !(peer.ends_with(":0") || peer == "*:*") {
+            return None;
+        }
+        fields.last()?.parse::<u32>().ok()
+    })
 }
 
 #[cfg(windows)]
@@ -10508,6 +11804,7 @@ enum ServerState {
 async fn probe_server_state(client: &Client, base_url: &str) -> ServerState {
     let trimmed = base_url.trim_end_matches('/');
     let health_url = format!("{trimmed}/actuator/health");
+    let ready_url = format!("{trimmed}/mcp/ready");
     let tools_url = format!("{trimmed}/mcp/tools");
 
     // Explicit short per-probe timeouts: the readiness loop must stay
@@ -10525,6 +11822,17 @@ async fn probe_server_state(client: &Client, base_url: &str) -> ServerState {
     };
     if !health_body.contains("\"status\":\"UP\"") {
         return ServerState::Starting(health_body);
+    }
+
+    // Cheap readiness endpoint first: it reports whether the MCP dispatch
+    // chain is wired without building the tool catalog, whose first call costs
+    // ~1.3 s on a cold JVM and used to sit inside every cold start.  Older
+    // backends answer 404 here, so fall through to the tool-list probe.
+    match client.get(&ready_url).timeout(PROBE_TIMEOUT).send().await {
+        Ok(response) if response.status().is_success() => return ServerState::Ready,
+        Ok(response) if response.status() == reqwest::StatusCode::NOT_FOUND => {}
+        Ok(_) => return ServerState::Starting("MCP dispatch chain not wired yet".to_string()),
+        Err(error) => return ServerState::Starting(error.to_string()),
     }
 
     let tools_response = match client.get(&tools_url).timeout(PROBE_TIMEOUT).send().await {
@@ -10551,7 +11859,7 @@ async fn wait_for_server_ready(
     let start = Instant::now();
     let mut last_error = String::from("unknown");
     let mut last_progress_log_at = Instant::now() - Duration::from_secs(10);
-    let initial_quiet_wait = initial_server_ready_quiet_wait(timeout);
+    let first_probe_delay = first_readiness_probe_delay(timeout);
 
     // Spinner frames for cold-start progress indication.
     const SPINNER: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
@@ -10564,11 +11872,11 @@ async fn wait_for_server_ready(
     let progress_mode = startup_progress_mode(io::stderr().is_terminal(), is_cold_start);
     let animate_progress = progress_mode == StartupProgressMode::Animated;
 
-    if !initial_quiet_wait.is_zero() {
+    if !first_probe_delay.is_zero() {
         if animate_progress {
             let mut frame = 0usize;
             let start_sleep = Instant::now();
-            while start_sleep.elapsed() < initial_quiet_wait {
+            while start_sleep.elapsed() < first_probe_delay {
                 let elapsed = Instant::now().duration_since(start).as_secs();
                 // Show the initial startup phase — at this point the JVM and
                 // Spring Boot are loading; the TCP port isn't open yet.
@@ -10589,13 +11897,10 @@ async fn wait_for_server_ready(
                      progress is not animated on non-interactive output)"
                 );
             }
-            tokio::time::sleep(initial_quiet_wait).await;
+            tokio::time::sleep(first_probe_delay).await;
         }
         if start.elapsed() >= timeout {
-            last_error = format!(
-                "readiness checks were deferred during the initial {}s startup grace period",
-                initial_quiet_wait.as_secs()
-            );
+            last_error = "readiness checks were deferred during the initial startup window".to_string();
         }
     }
 
@@ -10662,7 +11967,7 @@ async fn wait_for_server_ready(
             last_progress_log_at = Instant::now();
         }
 
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::time::sleep(readiness_poll_interval(start.elapsed(), timeout)).await;
     }
 
     Err(format_server_startup_failure_message(
@@ -10674,8 +11979,25 @@ async fn wait_for_server_ready(
     ))
 }
 
-fn initial_server_ready_quiet_wait(timeout: Duration) -> Duration {
-    SERVER_READY_INITIAL_QUIET_WAIT.min(timeout)
+/// How long the first readiness probe waits after the backend was spawned.
+///
+/// Short by design: the probe is a localhost `GET /actuator/health`, so asking
+/// early costs nothing, while a fixed multi-second grace period hides an
+/// already-ready backend behind a blind wait (an AOT-accelerated start answers
+/// in ~2.2 s).  Capped by the caller's timeout so a tiny budget still works.
+fn first_readiness_probe_delay(timeout: Duration) -> Duration {
+    SERVER_READY_FIRST_PROBE_DELAY.min(timeout)
+}
+
+/// Poll cadence for the readiness loop: fast while the JVM is expected to be
+/// binding the port, slower afterwards so a long startup does not spin.
+fn readiness_poll_interval(elapsed: Duration, timeout: Duration) -> Duration {
+    let cadence = if elapsed < SERVER_READY_FAST_POLL_WINDOW {
+        SERVER_READY_FAST_POLL
+    } else {
+        SERVER_READY_SLOW_POLL
+    };
+    cadence.min(timeout.saturating_sub(elapsed))
 }
 
 /// How the readiness wait renders its progress.
@@ -10860,6 +12182,72 @@ mod tests {
     use super::*;
     use std::fs::{create_dir_all, write};
     use tempfile::TempDir;
+
+    /// `windows_listening_pid` parses `netstat -ano` instead of paying ~1.2 s
+    /// for `Get-NetTCPConnection` twice per start; these cases pin the shapes
+    /// netstat actually prints (IPv4, IPv6, established rows, other ports).
+    #[test]
+    fn parse_netstat_listen_pid_reads_listening_rows() {
+        let output = "\
+  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1020
+  TCP    0.0.0.0:8282           0.0.0.0:0              LISTENING       12345
+  TCP    127.0.0.1:8282         127.0.0.1:52000        ESTABLISHED     999
+  TCP    [::]:8282              [::]:0                 LISTENING       12345
+";
+        assert_eq!(Some(12345), parse_netstat_listen_pid(output, 8282));
+        assert_eq!(None, parse_netstat_listen_pid(output, 9999));
+    }
+
+    #[test]
+    fn parse_netstat_listen_pid_ignores_established_connections() {
+        // A client connection whose *peer* port happens to match must not be
+        // mistaken for the listener that owns the port.
+        let output = "  TCP    127.0.0.1:52000        127.0.0.1:8282         ESTABLISHED     999\n";
+        assert_eq!(None, parse_netstat_listen_pid(output, 8282));
+    }
+
+    #[test]
+    fn parse_netstat_listen_pid_handles_unbound_ports_and_noise() {
+        assert_eq!(None, parse_netstat_listen_pid("", 8282));
+        assert_eq!(None, parse_netstat_listen_pid("  UDP    0.0.0.0:8282    *:*    4321\n", 8282));
+        assert_eq!(None, parse_netstat_listen_pid("  TCP    0.0.0.0:8282   0.0.0.0:0\n", 8282));
+    }
+
+    /// The bundle build drops the plugin modules it never ships; a wrong entry
+    /// is a Maven error on every dev rebuild, so the list and its `-pl` shape
+    /// are pinned here.
+    #[test]
+    fn unbundled_plugin_exclusions_are_maven_style_module_paths() {
+        let exclusions = unbundled_plugin_exclusions();
+        let entries: Vec<&str> = exclusions.split(',').collect();
+        assert_eq!(UNBUNDLED_PLUGIN_MODULES.len(), entries.len());
+        for (module, entry) in UNBUNDLED_PLUGIN_MODULES.iter().zip(entries) {
+            assert_eq!(format!("!{module}"), entry);
+            assert!(module.starts_with("browser4-plugins/"), "{module}");
+        }
+    }
+
+    /// `mvn clean` is only required when a deletion or rename could leave an
+    /// orphaned class file behind; ordinary edits must stay incremental.
+    #[test]
+    fn status_line_removes_code_only_for_deletions_and_renames() {
+        assert!(status_line_removes_code(" D browser4-rest/src/main/kotlin/Gone.kt"));
+        assert!(status_line_removes_code("D  browser4-rest/src/main/kotlin/Gone.kt"));
+        assert!(status_line_removes_code("R  old.kt -> new.kt"));
+        assert!(!status_line_removes_code(" M browser4-rest/src/main/kotlin/Edited.kt"));
+        assert!(!status_line_removes_code("M  browser4-rest/src/main/kotlin/Edited.kt"));
+        assert!(!status_line_removes_code("A  browser4-rest/src/main/kotlin/Added.kt"));
+        assert!(!status_line_removes_code("?? browser4-rest/src/main/kotlin/Untracked.kt"));
+        assert!(!status_line_removes_code(""));
+    }
+
+    /// An unreadable tree (no git, not a repository) must ask for the clean
+    /// build rather than trust a status it could not read.
+    #[test]
+    fn bundle_build_needs_clean_is_conservative_outside_a_repository() {
+        let dir = TempDir::new().expect("temp dir");
+        assert!(bundle_build_needs_clean(dir.path()));
+    }
 
     /// The backend outlives the CLI invocation, so Windows must not leave it
     /// attached to the console the CLI ran in: closing that console
@@ -11076,7 +12464,14 @@ mod tests {
         }
         let _ = child.kill();
         let _ = child.wait();
-        assert!(!report.is_empty(), "the console probe did not run");
+        // The reported failure used to be only "the probe did not run", which said nothing about
+        // *why* (a spawn failure, a panicking probe child and a slow machine looked alike). The
+        // probe's own log is the evidence; it is small and lives in the temp dir.
+        let probe_log = fs::read_to_string(&log_path).unwrap_or_default();
+        assert!(
+            !report.is_empty(),
+            "the console probe did not run; probe log:\n{probe_log}"
+        );
         report
     }
 
@@ -11219,7 +12614,7 @@ mod tests {
             temp.path(),
             false,
         );
-        let pid = run_wmi_create_with_fallback(failing_script, &plain_script, &startup_log_path)
+        let pid = run_wmi_create_with_fallback(failing_script, &plain_script, Some(&startup_log_path))
             .expect("the plain attempt must create the backend after the hidden one fails");
 
         assert!(
@@ -11250,7 +12645,7 @@ mod tests {
             "$ErrorActionPreference = 'Stop'; [Console]::Error.Write('hidden rejected'); exit 1";
         let plain_script =
             "$ErrorActionPreference = 'Stop'; [Console]::Error.Write('plain rejected'); exit 1";
-        let error = run_wmi_create_with_fallback(hidden_script, plain_script, &startup_log_path)
+        let error = run_wmi_create_with_fallback(hidden_script, plain_script, Some(&startup_log_path))
             .expect_err("both attempts failing must be an error");
         let message = error.to_string();
         assert!(
@@ -11485,6 +12880,102 @@ mod tests {
             .output();
     }
 
+    /// #638: the background auto-update agent is a long-lived child too, and it
+    /// used a plain `spawn()` — so the prefetch download was killed with the
+    /// command's descendant tree in exactly the hosts above. Asserting the
+    /// shared escape (`spawn_outside_host_tree`) keeps the updater out of that
+    /// tree, and that the process outlives a tree kill that claims a plainly
+    /// spawned sibling.
+    ///
+    /// `ping` plays the agent; the host class is pinned with the documented
+    /// override because a GitHub runner carries no toolhost marker.
+    #[cfg(windows)]
+    #[test]
+    fn wmi_spawned_child_outside_host_tree_survives_a_process_tree_kill() {
+        let _env_guard = lock_env_mutex();
+        let _spawn_override = BackendSpawnOverride::set("wmi");
+        let temp = tempfile::TempDir::new().expect("temp dir");
+
+        let mut agent_command = Command::new("ping");
+        agent_command
+            .args(["-n", "30", "127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let agent_pid = spawn_outside_host_tree(&mut agent_command, temp.path(), None)
+            .expect("WMI spawn must succeed");
+        assert!(
+            windows_pid_is_alive(agent_pid),
+            "the WMI-created child (pid {agent_pid}) must be running"
+        );
+        assert_ne!(
+            windows_parent_pid(agent_pid),
+            std::process::id(),
+            "the child's parent must be WmiPrvSE (outside the caller's tree)"
+        );
+
+        // A plainly spawned sibling shares this process's tree and dies with it.
+        let mut tree_member = Command::new("ping")
+            .args(["-n", "30", "127.0.0.2"])
+            .spawn()
+            .expect("plain spawn");
+        let tree_member_pid = tree_member.id();
+        let _ = Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &tree_member_pid.to_string()])
+            .output();
+        let _ = tree_member.wait();
+        assert!(
+            !windows_pid_is_alive(tree_member_pid),
+            "the plainly spawned tree member (pid {tree_member_pid}) must die with the tree kill"
+        );
+        assert!(
+            windows_pid_is_alive(agent_pid),
+            "the WMI-created child (pid {agent_pid}) must survive the tree kill that \
+             claimed the plainly spawned process"
+        );
+
+        // Cleanup; a panicking assert above leaves only a 30-second ping behind.
+        let _ = Command::new("taskkill")
+            .args(["/F", "/PID", &agent_pid.to_string()])
+            .output();
+    }
+
+    /// `Win32_Process.Create` inherits no std handles, so a WMI-created child
+    /// with a log file must get an explicit `cmd /c ... >> log 2>&1` redirect.
+    /// The `loop` workers rely on that per-loop log (`#638` follow-up).
+    #[cfg(windows)]
+    #[test]
+    fn wmi_spawned_child_redirects_its_output_to_the_requested_log() {
+        let _env_guard = lock_env_mutex();
+        let _spawn_override = BackendSpawnOverride::set("wmi");
+        let temp = tempfile::TempDir::new().expect("temp dir");
+        let log_path = temp.path().join("child.log");
+        std::fs::write(&log_path, "").expect("create the log file");
+
+        let mut child = Command::new("cmd");
+        child
+            .args(["/c", "echo", "wmi-log-line"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        spawn_outside_host_tree(&mut child, temp.path(), Some(&log_path))
+            .expect("WMI spawn must succeed");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        loop {
+            let logged = std::fs::read_to_string(&log_path).unwrap_or_default();
+            if logged.contains("wmi-log-line") {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the WMI-created child wrote nothing to {}: {logged:?}",
+                log_path.display()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+
     /// `true` while the pid is a live process, via `tasklist` (fast, no WMI).
     #[cfg(windows)]
     fn windows_pid_is_alive(pid: u32) -> bool {
@@ -11527,17 +13018,7 @@ mod tests {
     /// The parent pid of a live process via WMI; `0` when it cannot be read.
     #[cfg(windows)]
     fn windows_parent_pid(pid: u32) -> u32 {
-        let script = format!(
-            "(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').ParentProcessId"
-        );
-        let output = Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-            .output()
-            .expect("powershell must be available on Windows");
-        String::from_utf8_lossy(&output.stdout)
-            .trim()
-            .parse()
-            .unwrap_or(0)
+        windows_parent_process_id(pid)
     }
 
     /// Acquire the shared environment lock, tolerating a poisoned lock from a
@@ -12179,6 +13660,34 @@ mod tests {
         release_aot_training_marker(KEY);
         assert!(!marker.exists(), "marker should be removed by release");
 
+        drop(env_guard);
+    }
+
+    #[test]
+    fn test_aot_cache_status_does_not_report_a_dead_run_as_training() {
+        // A marker left behind by a crashed run used to be reported as
+        // "training in progress" forever, so a user could not tell that the
+        // acceleration they were waiting for had already failed.
+        const KEY: &str = "dead-run-key";
+        let _guard = lock_env_mutex();
+        let tmp = test_temp_dir();
+        let env_guard = TestEnvGuard::lock(tmp.path());
+
+        assert!(acquire_aot_training_marker(KEY));
+        let unused_pid = if cfg!(windows) { u32::MAX } else { 4_000_000_000 - 1 };
+        write_aot_training_pid(KEY, unused_pid);
+
+        let status = aot_cache_status_line();
+        assert!(
+            status.contains("did not complete"),
+            "a dead training run must be reported as interrupted, got: {status}"
+        );
+        assert!(
+            !status.contains("training in progress"),
+            "a dead training run must not be advertised as progress, got: {status}"
+        );
+
+        release_aot_training_marker(KEY);
         drop(env_guard);
     }
 
@@ -13286,18 +14795,44 @@ mod tests {
     }
 
     #[test]
-    fn test_initial_server_ready_quiet_wait_uses_five_second_grace_period() {
+    fn test_first_readiness_probe_is_not_hidden_behind_a_grace_period() {
+        // A fixed multi-second wait made an AOT-ready backend (~2.2 s) look
+        // like a 5 s cold start; the first probe must go out almost at once.
         assert_eq!(
-            initial_server_ready_quiet_wait(Duration::from_secs(60)),
-            Duration::from_secs(5)
+            first_readiness_probe_delay(Duration::from_secs(60)),
+            Duration::from_millis(150)
         );
     }
 
     #[test]
-    fn test_initial_server_ready_quiet_wait_is_capped_by_timeout() {
+    fn test_first_readiness_probe_delay_is_capped_by_timeout() {
         assert_eq!(
-            initial_server_ready_quiet_wait(Duration::from_secs(3)),
-            Duration::from_secs(3)
+            first_readiness_probe_delay(Duration::from_millis(50)),
+            Duration::from_millis(50)
+        );
+    }
+
+    #[test]
+    fn test_readiness_poll_interval_is_fast_then_backs_off() {
+        assert_eq!(
+            readiness_poll_interval(Duration::ZERO, Duration::from_secs(120)),
+            Duration::from_millis(200)
+        );
+        assert_eq!(
+            readiness_poll_interval(Duration::from_secs(30), Duration::from_secs(120)),
+            Duration::from_secs(1)
+        );
+    }
+
+    #[test]
+    fn test_readiness_poll_interval_never_sleeps_past_the_timeout() {
+        assert_eq!(
+            readiness_poll_interval(Duration::from_secs(5), Duration::from_secs(5)),
+            Duration::ZERO
+        );
+        assert_eq!(
+            readiness_poll_interval(Duration::from_millis(4990), Duration::from_secs(5)),
+            Duration::from_millis(10)
         );
     }
 
@@ -15342,8 +16877,9 @@ mod tests {
         } else if path.starts_with("/json") && discovery_ok {
             let pages = (0..page_targets)
                 .map(|index| {
+                    // A query and a fragment on every page: `page_urls` must drop both.
                     format!(
-                        r#"{{"id":"p{index}","type":"page","title":"t","url":"about:blank"}}"#
+                        r#"{{"id":"p{index}","type":"page","title":"t","url":"https://example.test/p{index}?token=secret#frag"}}"#
                     )
                 })
                 .collect::<Vec<_>>()
@@ -15383,6 +16919,7 @@ mod tests {
             version_status,
             browser: browser.map(|value| value.to_string()),
             page_targets,
+            page_urls: Vec::new(),
             browser_ws_url: None,
         }
     }
@@ -15402,6 +16939,7 @@ mod tests {
             version_status: Some(404),
             browser: None,
             page_targets: None,
+            page_urls: Vec::new(),
             browser_ws_url: browser_ws_path.map(|path| format!("ws://localhost:{port}{path}")),
         }
     }
@@ -15652,10 +17190,347 @@ mod tests {
         assert_eq!(Some(200), probe.version_status);
         assert_eq!(Some("Chrome/Test".to_string()), probe.browser);
         assert_eq!(Some(2), probe.page_targets);
+        // The pages' URLs without query and fragment: what `discover` shows so an
+        // agent can tell which browser already has the target site open.
+        assert_eq!(
+            vec![
+                "https://example.test/p0".to_string(),
+                "https://example.test/p1".to_string()
+            ],
+            probe.page_urls
+        );
         assert!(probe.attachable());
         assert!(!probe.websocket_only());
         // The stub publishes no webSocketDebuggerUrl, so no socket is known.
         assert_eq!(None, probe.browser_ws_url);
+    }
+
+    #[test]
+    fn page_targets_of_counts_pages_and_keeps_five_stripped_urls() {
+        let listing = serde_json::json!([
+            {"type": "browser", "url": "devtools://devtools/bundled/inspector.html"},
+            {"type": "page", "url": "https://a.test/one?token=secret#top"},
+            {"type": "page", "url": "https://a.test/two#"},
+            {"type": "page", "url": "https://a.test/three?q=1"},
+            {"type": "service_worker", "url": "https://a.test/sw.js"},
+            {"type": "page", "url": "https://a.test/four"},
+            {"type": "page", "url": "https://a.test/five"},
+            {"type": "page", "url": "https://a.test/six"},
+            {"type": "page", "url": "   "},
+            {"type": "page"},
+        ]);
+
+        let (page_targets, page_urls) = page_targets_of(&listing);
+
+        assert_eq!(8, page_targets, "every page counts, the blank one included");
+        assert_eq!(
+            vec![
+                "https://a.test/one".to_string(),
+                "https://a.test/two".to_string(),
+                "https://a.test/three".to_string(),
+                "https://a.test/four".to_string(),
+                "https://a.test/five".to_string(),
+            ],
+            page_urls,
+            "at most five, query and fragment dropped, non-pages skipped"
+        );
+    }
+
+    #[test]
+    fn page_targets_of_cuts_a_long_url_on_a_character_boundary() {
+        let long = format!("https://a.test/{}", "é".repeat(DISCOVER_MAX_PAGE_URL_CHARS));
+        let (page_targets, page_urls) = page_targets_of(&serde_json::json!([
+            {"type": "page", "url": long}
+        ]));
+
+        assert_eq!(1, page_targets);
+        assert_eq!(DISCOVER_MAX_PAGE_URL_CHARS, page_urls[0].chars().count());
+        assert!(page_urls[0].starts_with("https://a.test/"));
+
+        // Not a JSON array: nothing listed.
+        assert_eq!((0, Vec::<String>::new()), page_targets_of(&serde_json::json!({})));
+    }
+
+    #[test]
+    fn page_urls_carry_no_credential_bearing_part() {
+        // These URLs are the user's own tabs and end up in an agent prompt and in
+        // logs: the query (session tokens), the fragment and embedded credentials
+        // must all be gone before they leave the machine.
+        assert_eq!(
+            Some("http://router.local/admin".to_string()),
+            page_url_without_query("http://admin:pw@router.local/admin?token=secret#top")
+        );
+        // An `@` later in the path is data, not userinfo.
+        assert_eq!(
+            Some("https://x.com/@someone/posts".to_string()),
+            page_url_without_query("https://x.com/@someone/posts")
+        );
+        // A URL with no scheme has no authority to rewrite.
+        assert_eq!(Some("about:blank".to_string()), page_url_without_query("about:blank"));
+        // Blank is nothing to report; an over-long path is still cut.
+        assert_eq!(None, page_url_without_query("   "));
+        let long = format!("https://u:p@a.test/{}", "x".repeat(DISCOVER_MAX_PAGE_URL_CHARS * 2));
+        let cut = page_url_without_query(&long).unwrap();
+        assert_eq!(DISCOVER_MAX_PAGE_URL_CHARS, cut.chars().count());
+        assert!(cut.starts_with("https://a.test/"), "userinfo must not eat the budget: {cut}");
+    }
+
+    /// A discovered browser as `discover_debuggable_browsers` reports it; only
+    /// the Chrome family answers on this endpoint.
+    fn a_discovered_browser(family: &'static str, port: u16) -> DiscoveredBrowser {
+        DiscoveredBrowser {
+            family,
+            port,
+            user_data_dir: None,
+            reachable: family == "chrome",
+            websocket_only: false,
+            headless: false,
+            browser_ws_url: None,
+            browser: Some("Chrome/141.0.7390.55".to_string()),
+            page_targets: Some(3),
+            page_urls: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn system_browser_process_names_covers_every_family() {
+        let names = system_browser_process_names();
+
+        for family in system_browser_families() {
+            for name in family.process_names {
+                assert!(names.contains(name), "{name} is missing from the OS query");
+            }
+        }
+    }
+
+    #[test]
+    fn discover_cache_ttl_defaults_and_can_be_disabled() {
+        // Unset and malformed values keep the short default; 0 disables the cache
+        // so `discover` never reuses a listing on a machine that changes fast.
+        assert_eq!(
+            Some(Duration::from_secs(DISCOVER_CACHE_TTL_SECS)),
+            discover_cache_ttl_from(None)
+        );
+        assert_eq!(
+            Some(Duration::from_secs(DISCOVER_CACHE_TTL_SECS)),
+            discover_cache_ttl_from(Some("not-a-number"))
+        );
+        assert_eq!(Some(Duration::from_secs(120)), discover_cache_ttl_from(Some("120")));
+        assert_eq!(None, discover_cache_ttl_from(Some("0")));
+        assert_eq!(None, discover_cache_ttl_from(Some(" 0 ")));
+    }
+
+    #[test]
+    fn discover_cache_freshness_is_bounded_by_the_ttl() {
+        let ttl = Duration::from_secs(15);
+        assert!(discover_cache_is_fresh(1_000, 1_500, ttl));
+        assert!(discover_cache_is_fresh(1_000, 16_000, ttl));
+        // Older than the TTL — re-scan, so a closed browser disappears.
+        assert!(!discover_cache_is_fresh(1_000, 16_001, ttl));
+        // A clock that moved backwards must not turn the cache into a miss loop.
+        assert!(discover_cache_is_fresh(2_000, 1_000, ttl));
+    }
+
+    #[test]
+    fn discovery_cache_round_trips_through_the_file() {
+        let temp = tempfile::TempDir::new().expect("temp dir");
+        let path = temp.path().join(DISCOVER_CACHE_FILE);
+        let process_lines = vec![
+            r#""C:\Chrome\chrome.exe" --remote-debugging-port=9222 --user-data-dir=C:\p"#.to_string(),
+        ];
+        let browsers = vec![DiscoveredBrowser {
+            family: "chrome",
+            port: 9222,
+            user_data_dir: Some(r"C:\p".to_string()),
+            reachable: true,
+            websocket_only: false,
+            headless: false,
+            browser_ws_url: Some(
+                "ws://localhost:9222/devtools/browser/8b91cacf-0000-0000-0000-000000000000"
+                    .to_string(),
+            ),
+            browser: Some("Chrome/141.0.7390.55".to_string()),
+            page_targets: Some(2),
+            page_urls: vec!["https://a.test/".to_string()],
+        }];
+
+        write_discovery_cache_to(&path, &process_lines, &browsers).expect("write cache");
+        let (cached_lines, cached_browsers, age) =
+            read_discovery_cache_from(&path, Duration::from_secs(60)).expect("fresh cache");
+
+        assert_eq!(process_lines, cached_lines);
+        assert_eq!(browsers, cached_browsers);
+        assert!(age < Duration::from_secs(60), "unexpected age: {age:?}");
+
+        // A schema bump invalidates rather than misreads the file.
+        let bumped = std::fs::read_to_string(&path)
+            .expect("read")
+            .replace(
+                &format!("\"version\":{}", DISCOVER_CACHE_VERSION),
+                &format!("\"version\":{}", DISCOVER_CACHE_VERSION + 1),
+            );
+        std::fs::write(&path, bumped).expect("write bumped");
+        assert!(read_discovery_cache_from(&path, Duration::from_secs(60)).is_none());
+    }
+
+    #[test]
+    fn discover_from_process_lines_dedupes_and_sorts_ports() {
+        let first = closed_local_port();
+        let second = closed_local_port();
+        let (low, high) = if first < second { (first, second) } else { (second, first) };
+        let lines = vec![
+            format!(r#""C:\Chrome\chrome.exe" --remote-debugging-port={high}"#),
+            // The same port twice: one entry, not two probes.
+            format!(r#""C:\Chrome\chrome.exe" --remote-debugging-port={high}"#),
+            format!(r#""C:\Chrome\chrome.exe" --remote-debugging-port={low}"#),
+        ];
+
+        let discovered = discover_debuggable_browsers_from(&lines);
+
+        // Probing is concurrent, but the listing stays deterministic and the
+        // closed ports are reported as not reachable rather than dropped.
+        let ports: Vec<u16> = discovered.iter().map(|browser| browser.port).collect();
+        assert_eq!(vec![low, high], ports);
+        assert!(discovered.iter().all(|browser| !browser.reachable));
+        assert!(discovered.iter().all(|browser| browser.family == "chrome"));
+    }
+
+    #[test]
+    fn parallel_probes_keep_input_order() {
+        let ports: Vec<u16> = (0..3).map(|_| closed_local_port()).collect();
+        let candidates: Vec<CdpCandidate> = ports
+            .iter()
+            .map(|port| CdpCandidate::new(*port, CdpCandidateSource::ProcessFlag))
+            .collect();
+
+        let probes = probe_cdp_ports_parallel(&candidates);
+
+        assert_eq!(ports.len(), probes.len());
+        for (port, probe) in ports.iter().zip(probes.iter()) {
+            assert_eq!(*port, probe.candidate.port);
+            assert!(!probe.http_discovery);
+        }
+    }
+
+    #[test]
+    fn headless_is_detected_from_argv_only() {
+        // `--headless=new` reports a normal Chrome UA, so UA sniffing cannot
+        // find it; the flag is the only reliable evidence.
+        assert!(is_headless_command_line(
+            r#""C:\chrome.exe" --headless=new --remote-debugging-port=9455"#
+        ));
+        assert!(is_headless_command_line("chrome --headless"));
+        // Near-miss flags must not count.
+        assert!(!is_headless_command_line("chrome --disable-headless"));
+        assert!(!is_headless_command_line("chrome --headless-shell-note"));
+    }
+
+    #[test]
+    fn pending_browsers_finds_built_in_debugging_without_a_flag() {
+        // Chrome ≥144's built-in "Allow remote debugging" toggle writes only
+        // `DevToolsActivePort` — no `--remote-debugging-port` anywhere — so the
+        // endpoint used to be invisible to `discover` although `attach --cdp
+        // chrome` already supported it.
+        let temp = tempfile::TempDir::new().expect("temp dir");
+        let profile = temp.path().join("User Data");
+        std::fs::create_dir_all(&profile).expect("profile dir");
+        std::fs::write(
+            profile.join("DevToolsActivePort"),
+            "4999\n/devtools/browser/8b91cacf-1111-2222-3333-444455556666\n",
+        )
+        .expect("write active port");
+
+        let lines = vec![r#""C:\Program Files\Google\Chrome\Application\chrome.exe""#.to_string()];
+        let pending = pending_browsers_with_roots(&lines, |family| {
+            if family == "chrome" {
+                vec![profile.clone()]
+            } else {
+                Vec::new()
+            }
+        });
+
+        assert_eq!(1, pending.len());
+        assert_eq!("chrome", pending[0].family);
+        assert_eq!(4999, pending[0].port);
+        assert!(!pending[0].from_flag, "a file-derived port must prove itself");
+        assert_eq!(
+            Some("/devtools/browser/8b91cacf-1111-2222-3333-444455556666"),
+            pending[0].browser_ws_path.as_deref()
+        );
+    }
+
+    #[test]
+    fn pending_browsers_does_not_borrow_another_familys_profile_root() {
+        // An Edge command line must not pick up Chrome's published port just
+        // because both roots exist on the machine.
+        let temp = tempfile::TempDir::new().expect("temp dir");
+        let chrome_root = temp.path().join("Chrome");
+        let edge_root = temp.path().join("Edge");
+        std::fs::create_dir_all(&chrome_root).expect("chrome root");
+        std::fs::create_dir_all(&edge_root).expect("edge root");
+        std::fs::write(chrome_root.join("DevToolsActivePort"), "5001\n").expect("write");
+
+        let lines = vec!["/opt/microsoft-edge/msedge --no-first-run".to_string()];
+        let pending = pending_browsers_with_roots(&lines, |family| match family {
+            "chrome" => vec![chrome_root.clone()],
+            "edge" => vec![edge_root.clone()],
+            _ => Vec::new(),
+        });
+
+        assert!(pending.is_empty(), "Edge must not report Chrome's port");
+    }
+
+    #[test]
+    fn channel_names_cover_every_discovered_family() {
+        assert_eq!(Some("chrome"), channel_name_for_family("chrome"));
+        assert_eq!(Some("msedge"), channel_name_for_family("edge"));
+        assert_eq!(Some("brave"), channel_name_for_family("brave"));
+        assert_eq!(Some("ego-lite"), channel_name_for_family("ego-lite"));
+        assert_eq!(None, channel_name_for_family("unknown"));
+    }
+
+    /// A localhost port nothing listens on, so a probe fails fast and
+    /// deterministically.
+    fn closed_local_port() -> u16 {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        drop(listener);
+        port
+    }
+
+    #[test]
+    fn system_browser_inventory_groups_the_given_inputs_by_family() {        let chrome = r#""C:\Program Files\Google\Chrome\Application\chrome.exe" --remote-debugging-port=9222 --user-data-dir=C:\profiles\chrome""#;
+        let edge = r#""C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --user-data-dir=C:\profiles\edge""#;
+        let debuggable = vec![
+            a_discovered_browser("chrome", 9222),
+            a_discovered_browser("unknown", 9333),
+        ];
+
+        let rows =
+            system_browser_inventory_from(&[chrome.to_string(), edge.to_string()], &debuggable);
+        let row = |family: &str| {
+            rows.iter()
+                .find(|row| row.family == family)
+                .unwrap_or_else(|| panic!("no {family} row"))
+        };
+
+        // The debug port lands on the family the command line names.
+        assert_eq!(row("chrome").debug_ports, vec![9222]);
+        assert!(row("chrome").cdp_reachable);
+        assert_eq!(
+            row("chrome").cdp_identity.as_deref(),
+            Some("Chrome/141.0.7390.55")
+        );
+        assert_eq!(row("edge").running_processes, 1);
+        assert!(row("edge").debug_ports.is_empty());
+        assert!(!row("edge").cdp_reachable);
+        assert_eq!(row("firefox").running_processes, 0);
+
+        // A browser no family claims gets a row of its own.
+        let unknown = rows.last().unwrap();
+        assert_eq!(unknown.family, "unknown");
+        assert_eq!(unknown.debug_ports, vec![9333]);
+        assert!(!unknown.cdp_reachable);
     }
 
     #[test]

@@ -334,7 +334,23 @@ open class InteractiveBrowserEmulator(
             // so a fetch refused more than once could only exhaust its retry budget (408) while
             // the caller watched it retry. Come back promptly instead.
             crawlRetryDelayFor(e)?.let { task.page.retryDelay = it }
-            response = ForwardingResponse.crawlRetry(task.page, e)
+            // A refusal that keeps repeating is not the momentary conflict the prompt retry
+            // was designed for: it is deterministic for this page (an engine that can never
+            // satisfy the guard, or a genuinely misattributed tab), and every attempt retires
+            // a driver while holding a pool slot. Retrying such a page burned 34 attempts and
+            // 46 driver slots in one crawl, after which the pool refused to create drivers and
+            // every later fetch in that session stalled. Stop while the failure can still be
+            // reported instead.
+            if (e is TabOriginMismatchException && task.page.fetchCount >= MAX_TAB_ORIGIN_MISMATCH_FETCHES) {
+                logger.warn(
+                    "Giving up on '{}' after {} fetch(es): the snapshot origin guard refused " +
+                        "its document on every attempt | {}",
+                    task.page.url.take(200), task.page.fetchCount, e.brief()
+                )
+                response = ForwardingResponse.failed(task.page, e)
+            } else {
+                response = ForwardingResponse.crawlRetry(task.page, e)
+            }
         } catch (e: TimeoutCancellationException) {
             logger.warn("[Timeout] Coroutine was cancelled, thrown by [withTimeout] | {}", e.stringify())
             response = ForwardingResponse.crawlRetry(task.page, e)
@@ -593,13 +609,14 @@ open class InteractiveBrowserEmulator(
 
         // The snapshot shows a different HTTP(S) document than the requested
         // URL.  Distinguish a redirect committed by this navigation from a tab
-        // that still shows an earlier fetch's document by the network record: a
-        // real commit (redirect included) always fires a main-document request
-        // on the navigation entry this fetch created via driver.navigate(), and
-        // the entry's typed URL is this fetch's URL.  A driver retired by an
-        // earlier fetch and reused keeps its old entry — its typed URL is the
-        // earlier fetch's URL, so it can never be mistaken for this fetch's
-        // redirect.
+        // that still shows an earlier fetch's document by the commit records on
+        // the navigation entry this fetch created via driver.navigate(): a real
+        // commit (redirect included) fires a main-document request
+        // (`Network.requestWillBeSent`) and/or a main-frame commit
+        // (`Page.frameNavigated`), and the entry's typed URL is this fetch's URL.
+        // A driver retired by an earlier fetch and reused keeps its old entry —
+        // its typed URL is the earlier fetch's URL, so it can never be mistaken
+        // for this fetch's redirect.
         val entry = driver.navigateEntry
         if (entry.userTypedUrl.isBlank() ||
             !urlsReferToSameDocument(entry.userTypedUrl, taskUrl)
@@ -618,26 +635,34 @@ open class InteractiveBrowserEmulator(
             logger.warn(message)
             throw TabOriginMismatchException(message, driver = driver)
         }
-        if (entry.mainRequestId.isNotBlank() ||
-            urlsReferToSamePageIgnoringQuery(committedUrl, taskUrl)
+        // Either record is proof that a document committed for this navigation:
+        // Chromium reports both, while a non-Chromium CDP engine (moli) reports
+        // only `Page.frameNavigated` — its `Network.requestWillBeSent` payload is
+        // missing a schema-required field and is dropped before it can reach the
+        // entry. Requiring the network record alone refused every redirect such an
+        // engine committed, one retry per refusal.
+        if (isSnapshotOriginVerified(
+                taskUrl, committedUrl, entry.mainRequestId.isNotBlank(), entry.mainFrameReceived
+            )
         ) {
             logger.debug(
                 "Snapshot origin verified: shows '{}' for fetch '{}' — a main-document " +
-                "request was issued for this navigation (redirect or committed error page)",
+                "request or a main-frame commit was recorded for this navigation " +
+                "(redirect or committed error page)",
                 committedUrl, taskUrl
             )
             return snapshot.html
         }
 
-        // This fetch's navigation entry exists but no main-document request was
-        // ever issued for it, and the snapshot shows another HTTP(S) document —
-        // it belongs to an earlier fetch.  Recording its content would silently
-        // attribute that document's title and content to this URL; fail loudly
-        // instead.
+        // This fetch's navigation entry exists but neither a main-document request
+        // nor a main-frame commit was recorded for it, and the snapshot shows
+        // another HTTP(S) document — it belongs to an earlier fetch.  Recording its
+        // content would silently attribute that document's title and content to
+        // this URL; fail loudly instead.
         val message = "Tab origin mismatch: refusing to capture '" +
             committedUrl.take(200) + "' for fetch '" + taskUrl.take(200) +
             "' — the snapshot still shows an earlier fetch's document and no " +
-            "main-document request was issued for this navigation"
+            "main-document request or main-frame commit was recorded for this navigation"
         logger.warn(message)
         throw TabOriginMismatchException(message, driver = driver)
     }
@@ -680,15 +705,6 @@ open class InteractiveBrowserEmulator(
      */
     private fun urlsReferToSameDocument(a: String, b: String): Boolean =
         UrlDocumentMatcher.referToSameDocument(a, b)
-
-    /**
-     * Compare two URLs as referring to the same page, ignoring the query string
-     * (variant/tracking redirects such as `?psc=1` -> `?th=1`).
-     *
-     * @see UrlDocumentMatcher.referToSamePageIgnoringQuery
-     */
-    private fun urlsReferToSamePageIgnoringQuery(a: String, b: String): Boolean =
-        UrlDocumentMatcher.referToSamePageIgnoringQuery(a, b)
 
     /**
      * Whether the committed document is the local file a local-file fetch asked
@@ -843,12 +859,32 @@ open class InteractiveBrowserEmulator(
             emit1(EmulateEvents.didScroll, page, driver)
         }
 
-//        if (result.state.isContinue && hasScript) {
-//            val selectors = task.page.options.waitNonBlank.split(",")
-//            if (selectors.isNotEmpty()) {
-//                waitForElementUntilNonBlank(task, selectors)
-//            }
-//        }
+        // Opt-in post-load waits.  `waitAfterLoad` gives a page that renders a final
+        // content burst time to finish; `requireNotBlank` then polls the same selector the
+        // parser validates later, so a late-rendered block (e.g. a review section) can be
+        // captured instead of invalidating and refetching the whole page.
+        if (result.state.isContinue && hasScript) {
+            // Opt-in interaction: click a reveal control once, then wait for the content it
+            // exposes.  A reveal control is what reaches content that scrolling alone never
+            // shows (e.g. an "expand reviews" button).
+            val clickSelector = task.page.options.clickBeforeCapture.trim()
+            if (clickSelector.isNotEmpty()) {
+                clickBeforeCapture(task, clickSelector)
+            }
+
+            val waitAfterLoad = task.page.options.waitAfterLoad
+            if (waitAfterLoad.toMillis() > 0) {
+                delay(waitAfterLoad.toMillis().milliseconds)
+            }
+
+            val requiredElements = task.page.options.requireNotBlank
+                .split(',')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            if (requiredElements.isNotEmpty()) {
+                waitForElementUntilNonBlank(task, requiredElements)
+            }
+        }
 
         // `hasScript` is only a snapshot of the wait above.  The on-demand re-injection
         // below can make the runtime available afterwards, and the feature computation
@@ -1138,6 +1174,52 @@ open class InteractiveBrowserEmulator(
         updateCaptureMetaLinks(page, driver)
     }
 
+    /**
+     * Pages whose reveal control has already been clicked. Keyed by page identity so a retried
+     * interact() on the same page does not click twice (a second click would collapse the very
+     * block the first one revealed), while a genuinely new fetch gets a new page and clicks again.
+     */
+    private val clickedCaptureTargets = java.util.WeakHashMap<WebPage, MutableSet<String>>()
+
+    /**
+     * Clicks a reveal control once before capture.
+     *
+     * The click goes through [WebDriver.click], so it is a trusted CDP input: the target is
+     * scrolled into view, and a missing or occluded target fails loudly instead of being
+     * silently skipped. A click that navigates to a different path is refused - capturing that
+     * page would return an unrelated document.
+     */
+    private suspend fun clickBeforeCapture(interactTask: InteractTask, selector: String) {
+        val page = interactTask.page
+        val firstClick = synchronized(clickedCaptureTargets) {
+            clickedCaptureTargets.getOrPut(page) { mutableSetOf() }.add(selector)
+        }
+        if (!firstClick) {
+            return
+        }
+
+        val before = interactTask.url
+        interactTask.driver.click(selector, 1)
+
+        val after = evaluate(interactTask, "location.href", false)?.toString() ?: return
+        if (pathOf(after) != pathOf(before)) {
+            throw IllegalStateException(
+                "clickBeforeCapture('$selector') navigated to $after (was $before); " +
+                    "refusing to capture an unrelated page"
+            )
+        }
+    }
+
+    private fun pathOf(url: String): String = url.substringBefore('?').substringBefore('#')
+
+    /**
+     * Polls until every required selector resolves to an element whose text is non-blank.
+     *
+     * The wait is bounded by the smaller of [InteractSettings.pageLoadTimeout] and
+     * [InteractSettings.scriptTimeout], so an element that never renders cannot stall a
+     * bulk crawl forever. Selectors are JSON-quoted before being embedded in the evaluated
+     * expression, so a quote in a selector cannot break the script.
+     */
     protected open suspend fun waitForElementUntilNonBlank(
         interactTask: InteractTask, requiredElements: List<String>,
     ) {
@@ -1145,16 +1227,37 @@ open class InteractiveBrowserEmulator(
             return
         }
 
-        val expressions = requiredElements.map { "!!document.querySelector('$it')" }
-        var scrollCount = 5
+        val settings = interactTask.interactSettings
+        val pollMillis = settings.scrollInterval.toMillis().coerceIn(200L, 2_000L)
+        val budgetMillis = minOf(settings.pageLoadTimeout.toMillis(), settings.scriptTimeout.toMillis())
+        val deadline = System.currentTimeMillis() + budgetMillis.coerceAtLeast(pollMillis)
 
-        val delayMillis = interactTask.interactSettings.scrollInterval.toMillis()
-        var exists: Any? = null
-        while (scrollCount-- > 0 && (exists == null || exists == false)) {
+        val expressions = requiredElements.map { selector ->
+            val quoted = pulsarObjectMapper().writeValueAsString(selector)
+            "(function(){var el=document.querySelector($quoted);" +
+                "return !!el && ((el.innerText||el.textContent||'')+'').trim().length>0;})()"
+        }
+
+        var ready = false
+        var round = 0
+        while (!ready && System.currentTimeMillis() < deadline && isActive &&
+            !interactTask.navigateTask.fetchTask.isCanceled
+        ) {
+            round++
             counterJsWaits.inc()
-            val verbose = false
-            exists = expressions.all { expression -> true == evaluate(interactTask, expression, verbose) }
-            delay(delayMillis.milliseconds)
+            ready = expressions.all { expression -> true == evaluate(interactTask, expression, false) }
+            if (!ready) {
+                delay(pollMillis.milliseconds)
+            }
+        }
+
+        if (!ready) {
+            logger.warn(
+                "Timeout after {} round(s) waiting for required element(s) to be non-blank: {} | {}",
+                round, requiredElements.joinToString(","), interactTask.url
+            )
+        } else if (round > 1) {
+            logger.debug("Required element(s) non-blank after {} round(s) | {}", round, interactTask.url)
         }
     }
 
@@ -1182,3 +1285,25 @@ open class InteractiveBrowserEmulator(
         private const val INITIAL_SCROLL_WHEN_SCROLL_ENABLED = 5
     }
 }
+
+/**
+ * Whether a snapshot whose document URL differs from the requested URL may still be
+ * recorded as that fetch's document.
+ *
+ * The two commit records come from different CDP domains and a CDP implementation may
+ * report only one of them: [mainRequestReceived] is `Network.requestWillBeSent` for the
+ * main document (Chromium always sends it, while an engine whose payload omits a
+ * schema-required field has the event dropped before it can reach the entry) and
+ * [mainFrameReceived] is `Page.frameNavigated` for the main frame (moli reports this
+ * one). Either record rules out the failure this guard exists for — "the tab still shows
+ * an earlier fetch's document" — so both are accepted. A page that only differs in its
+ * query string is accepted regardless: it is the same document under a variant or
+ * tracking redirect.
+ */
+internal fun isSnapshotOriginVerified(
+    taskUrl: String,
+    committedUrl: String,
+    mainRequestReceived: Boolean,
+    mainFrameReceived: Boolean,
+): Boolean = mainRequestReceived || mainFrameReceived ||
+    UrlDocumentMatcher.referToSamePageIgnoringQuery(committedUrl, taskUrl)

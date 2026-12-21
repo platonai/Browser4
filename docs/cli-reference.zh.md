@@ -11,7 +11,7 @@
 | 命令 | 说明 |
 |---|---|
 | `open [url]` | 打开浏览器会话，或重新连接已有会话。**默认为无头模式。** 支持 `--headed`（可视窗口）、`--headless`、`--profile <path>`、`--profile-mode <DEFAULT\|SYSTEM_DEFAULT\|SEQUENTIAL\|TEMPORARY>`、`--interact-level <FASTEST\|FAST\|DEFAULT>`。**注意：** `SYSTEM_DEFAULT` 已废弃，Chrome ≥ 143 不支持——复用系统浏览器状态请用 `attach` + `state save`/`state load`（见 [browser-state-import.md](../skills/browser4-cli/references/browser-state-import.md)）。 |
-| `attach` | 通过 CDP 或 Browser4 扩展附加到现有浏览器。支持 `--cdp <url\|port\|channel>` 与远程 endpoint 选项。channel 名会依次从浏览器的 `DevToolsActivePort`、`--remote-debugging-port` 与监听端口收集候选，并绑定第一个能承载页面的端点——走 `/json`，或走 Chrome 内置 `chrome://inspect/#remote-debugging` 开关发布的浏览器级 WebSocket（也可直接 `attach --cdp ws://127.0.0.1:<port>/devtools/browser/<uuid>`）。成功附加后 CLI 会打印实际连接的浏览器（`Connected browser: …` / `Attached to … at …`），当实际浏览器与请求的 channel 不符（如请求 msedge 却连到 Chrome）时会输出 ⚠ 告警——请在驱动会话前核对。 |
+| `attach` | 通过 CDP 或 Browser4 扩展附加到现有浏览器。支持 `--cdp <url\|port\|channel>` 与远程 endpoint 选项。channel 名会依次从浏览器的 `DevToolsActivePort`、`--remote-debugging-port` 与监听端口收集候选，并绑定第一个能承载页面的端点——走 `/json`，或走 Chrome 内置 `chrome://inspect/#remote-debugging` 开关发布的浏览器级 WebSocket（也可直接 `attach --cdp ws://127.0.0.1:<port>/devtools/browser/<uuid>`）。成功附加后 CLI 会打印实际连接的浏览器（`Connected browser: …` / `Attached to … at …`），当实际浏览器与请求的 channel 不符（如请求 msedge 却连到 Chrome）时会输出 ⚠ 告警——请在驱动会话前核对。**一个浏览器一个名字**：该端点已有命名会话时，未命名 `attach` 会失败并点名会话，给出可直接复制的 `-s <name> attach --cdp <endpoint>`（按该名字重挂也能恢复因 `ENDPOINT_NO_PAGE_TARGETS` 丢失的标签页）；`discover` 的 SESSION 列列出这些名字。端点可达但**没有任何 page target** 时默认拒绝；`--create-tab` 会在该端点里打开唯一一个空白标签页后继续（显式 opt-in，仅限 `--cdp`，响应里 `createdTab: true`）。若 WebSocket 走的是提供商自有路径（不含 `/devtools/browser` 段，如 `wss://provider/browser-run?token=…`），默认会被判定为页面级并退化为 host:port 探测；此时用 `--cdp-format browser` 声明按浏览器级 socket 直接驱动（保留路径与查询串）。加了该参数后，提供商路径会先用 `Browser.getVersion` 自证身份，随后整条链路都走这一条 socket：每个页面用 `Target.attachToTarget(flatten=true)` 附加，页面命令留在原连接上，因此只发布浏览器级 socket 的提供商也能正常使用 `tab list`、`snapshot`、`eval`、`goto`；Chrome 规范的 `/devtools/browser/<uuid>` 与 `/devtools/page/<id>` 路由保持原有传输不变。`page` 强制走 HTTP 发现，`auto` 保持默认路径推断。 |
 | `close` | 关闭当前活动浏览器会话。 |
 | `list` | 列出浏览器会话及其状态和下次打开行为。Connection 列优先显示后端上报的真实浏览器，并在 channel 冲突时标注（如 `requested msedge · actual Google Chrome`）。支持 `--all`：额外加一列 Workspace 并纳入其它 checkout 持久化的会话（`*` 标记当前所在 workspace；其它 workspace 的行显示 Unknown / `-` / Refresh，因为当前后端无法校验它们）。 |
 | `session default <name>` | 把一个命名会话设为默认未命名会话。 |
@@ -66,6 +66,11 @@ SWARM 会话的所有页面仅显示占位图。截图采用**异步加载**—�
 | `go forward` | 在浏览器历史中前进。 |
 | `reload` | 刷新当前页面。 |
 
+导航类命令（`goto`、`reload`、以及会触发跳转的点击）在页面**连续两次 DOM 采样一致**后返回；
+上限由 `browser.navigation.settle.ms`（环境变量 `BROWSER4_NAVIGATION_SETTLE_MS`，默认 `1000`，`0` 关闭）
+控制，仅用于兜住持续变化的页面（异步渲染、轮询看板）。它是"稳定等待"而不是"内容等待"：
+懒加载 SPA 可能在其后继续渲染，需要时再跟一条 `wait "<css>"`。
+
 ## 核心交互
 
 除非另有说明，所有交互命令都接受 snapshot ref（如 `e15`）或 CSS 选择器。多数命令还支持 `--no-snapshot`，用于跳过动作执行后的自动可访问性快照。
@@ -75,7 +80,7 @@ SWARM 会话的所有页面仅显示占位图。截图采用**异步加载**—�
 | `click <ref> [button]` | 点击元素。支持 `--modifiers`、`--follow`、`--auto-dismiss-dialogs`。 |
 | `dblclick <ref> [button]` | 双击元素。支持 `--modifiers`、`--follow`、`--auto-dismiss-dialogs`。 |
 | `hover <ref>` | 悬停到元素上。 |
-| `fill <ref> <text>` | 清空并填写可编辑字段。支持 `--submit`、`--verify`。 |
+| `fill <ref> <text>` | **替换**可编辑元素的全部内容——React/Vue 受控输入与富文本 `contenteditable`（Draft.js/ProseMirror/Lexical）同样可用，一次编辑器事务写入。支持 `--submit`。写入后会回读：页面丢弃时即使不加 `--verify` 也会失败；`--verify` 还会在编辑器改写文本时报错。 |
 | `type <text> [ref]` | 向当前焦点元素或指定目标元素输入文本。支持 `--submit`、`--verify`、`--focus`、`--interactable-timeout`，以及 `--method auto\|chars\|exec`（需同时给目标 ref：`auto` 默认——短文本逐字符输入，长文本/多行文本对 textarea/contenteditable 通过一次 `execCommand('insertText')` 批量插入；`chars` 强制逐字符；`exec` 强制批量插入）。 |
 | `press <key> [ref]` | 向当前焦点元素或指定目标元素发送按键。支持 `--verify`、`--follow`。 |
 | `select <ref> <value>` | 选择下拉框值。支持 `--verify`。 |
@@ -233,7 +238,7 @@ browser4-cli htmlsnapshot readability --text-only --all
 | `summarize [instruction]` | 总结当前页面内容。支持 `--selector`、`--filename`、`--raw`、`--stdout`。 |
 | `chat <message>` | 发送纯 AI chat 请求，不自动追加浏览器上下文。 |
 | `chat result <id>` | 获取异步 chat 任务结果。 |
-| `agent run <task>` | 提交一个自主浏览器任务，并立即获得任务 ID。支持 `--wait`（阻塞等待结果）和 `--wait-timeout <秒>`（默认 600）。`--follow` 实时输出每一步（工具调用、模型发言、慢/失败工具）并以结果收尾——Ctrl+C 会取消任务；`--ndjson` 把同一流输出为每行一个 JSON 对象。`-i` 进入交互会话，任务运行中键入的内容会注入该任务（steering，绝不会被排成第二个任务）；`/stats` 报告本次运行的 LLM 轮次/请求数、token 消耗（provider 上报时含 prompt cache 读取/写入量与命中率）与工具调用；每任务预算按**缓存未命中** token 计（默认 5M，prompt cache 读取不计费），预算耗尽时可直接选择“继续”（预算翻倍），每个任务结束 `-i` 会预测 2~3 条编号的后续**任务**（优先模型自己给出的后续建议，其次从结果里推导：未解决的问题、待评审/测试/提交的文件、可深挖的发现），而不是内部命令；同一 session 内任务互相继承上下文——每个任务都带上前序任务的**真实对话** `## Session context`（任务指令、模型发言、每次工具调用与结果、你的插话，以及每个任务的终态、文件与工作区）；转录超过 `browser4.agent.session.contextTokens`（默认 24000）后，由模型按专用压缩指令折叠成约 `browser4.agent.session.memoryTokens`（默认 2000）的会话记忆，保留指令原话、决策、路径、文件/工作区、数字与任务结局，不自行添加目标或优先级（`/new` 重新开始上下文；`browser4.agent.systemPrompt.*` 可注入外部指引）；该上下文按 session 落盘、后端重启后仍在，`browser4.agent.session.contextTtlMinutes` 默认 12 小时；不带 `-s` 的 `-i` 使用自己的 `interactive-<hash>` session，而不是后端 DEFAULT 池；任务结束时若还有插话尚未送达，会打印 `⚠ steering not delivered` 并留给下一任务；`/result [--json] [--full]` 可重新打印上次结果（`--json` 美化 JSON，`--full` 不再折叠）。后端抖动或某个步骤无法解析都不会中断实时输出：`-i` 会继续跟随仍在运行的任务，并跳过那一条无法解析的步骤。任务类型默认为浏览器任务；`--coding` 显式标记纯编码任务（不做自动判定）。`--access <预设>`（`full`/`write`/`read-build`/`read`）可收窄该任务的编码工具权限，任务结束后复位；`--unrestricted` 则以**你自己的 OS 权限**运行该任务（full 预设、无工作区/受保护路径护栏、不施加 OS 沙箱，shell 自身的规则也一并放开：命令白名单（`for` 循环、内联脚本在任何模式下都原样交给平台 shell 执行；该开关额外放开 PowerShell cmdlet 这类白名单外程序）），按任务审计、`--resume` 会继承；但 OS 凭据目录（`~/.ssh`、`~/.aws`、`~/.gnupg`、`~/.config/gcloud`）以及会杀死或重建后端的命令仍然拒绝；`--add-dir <目录>` 为该任务额外授权一个**已存在**的目录（可重复；可读、可写、可作为 shell 工作目录——`--access` 仍限制能否写入，凭据目录始终拒绝，`--resume` 会继承该授权；`-i` 会话内可用 `/add-dir <目录>` 随时追加、`/dirs [clear]` 列出或清空）；被拒的步骤不是死路——`coding.requestAccess` 会登记一个 pending 请求且不阻塞任务，操作员通过 `POST /api/agent/<taskId>/access/<requestId>/approve` 批准，而 `denyTools`、受保护路径与敏感路径永不批准；无 TTY 的任务（脚本、CI、提交式任务）默认派生 `full` 并允许出站网络，而非沿用服务端预设（`browser4.agent.access.unattended` 可收窄） |
+| `agent run <task>` | 提交一个自主浏览器任务，并立即获得任务 ID。支持 `--wait`（阻塞等待结果）和 `--wait-timeout <秒>`（默认 600）。`--follow` 实时输出每一步（工具调用、模型发言、慢/失败工具）并以结果收尾——Ctrl+C 会取消任务；`--ndjson` 把同一流输出为每行一个 JSON 对象。`-i` 进入交互会话，任务运行中键入的内容会注入该任务（steering，绝不会被排成第二个任务）；`/stats` 报告本次运行的 LLM 轮次/请求数、token 消耗（provider 上报时含 prompt cache 读取/写入量与命中率）与工具调用；每任务预算按**缓存未命中** token 计（默认 5M，prompt cache 读取不计费），预算耗尽时可直接选择“继续”（预算翻倍），每个任务结束 `-i` 会预测 2~3 条编号的后续**任务**（优先模型自己给出的后续建议，其次从结果里推导：未解决的问题、待评审/测试/提交的文件、可深挖的发现），而不是内部命令；同一 session 内任务互相继承上下文——每个任务都带上前序任务的**真实对话** `## Session context`（任务指令、模型发言、每次工具调用与结果、你的插话，以及每个任务的终态、文件与工作区）；转录超过 `browser4.agent.session.contextTokens`（默认 24000）后，由模型按专用压缩指令折叠成约 `browser4.agent.session.memoryTokens`（默认 2000）的会话记忆，保留指令原话、决策、路径、文件/工作区、数字与任务结局，不自行添加目标或优先级（`/new` 重新开始上下文；`browser4.agent.systemPrompt.*` 可注入外部指引）；该上下文按 session 落盘、后端重启后仍在，`browser4.agent.session.contextTtlMinutes` 默认 12 小时；不带 `-s` 的 `-i` 使用自己的 `interactive-<hash>` session，而不是后端 DEFAULT 池；任务结束时若还有插话尚未送达，会打印 `⚠ steering not delivered` 并留给下一任务；`/result [--json] [--full]` 可重新打印上次结果（`--json` 美化 JSON，`--full` 不再折叠）。后端抖动或某个步骤无法解析都不会中断实时输出：`-i` 会继续跟随仍在运行的任务，并跳过那一条无法解析的步骤。任务类型默认为浏览器任务；`--coding` 显式标记纯编码任务（不做自动判定）。`--access <预设>`（`full`/`write`/`read-build`/`read`）可收窄该任务的编码工具权限，任务结束后复位；`--unrestricted` 则以**你自己的 OS 权限**运行该任务（full 预设、无工作区/受保护路径护栏、不施加 OS 沙箱，shell 自身的规则也一并放开：命令白名单（`for` 循环、内联脚本在任何模式下都原样交给平台 shell 执行；该开关额外放开 PowerShell cmdlet 这类白名单外程序）），按任务审计、`--resume` 会继承；但 OS 凭据目录（`~/.ssh`、`~/.aws`、`~/.gnupg`、`~/.config/gcloud`）以及会杀死或重建后端的命令仍然拒绝；`--add-dir <目录>` 为该任务额外授权一个**已存在**的目录（可重复；可读、可写、可作为 shell 工作目录——`--access` 仍限制能否写入，凭据目录始终拒绝，`--resume` 会继承该授权；`-i` 会话内可用 `/add-dir <目录>` 随时追加、`/dirs [clear]` 列出或清空）；`--workspace <目录>` 让该任务**就地**运行在你指定的**已存在**目录里（不再使用每任务工作区：不复制、不合并、不归档、不清理；`--coding` 同样就地运行，因此不建 worktree、不做合并，后端自身的编码 checkout 会被拒绝），不能与 `--resume`、`--shared-workspace` 同时使用，`-i` 下对该会话的每个任务生效（banner 会显示该目录）；被拒的步骤不是死路——`coding.requestAccess` 会登记一个 pending 请求且不阻塞任务，操作员通过 `POST /api/agent/<taskId>/access/<requestId>/approve` 批准，而 `denyTools`、受保护路径与敏感路径永不批准；无 TTY 的任务（脚本、CI、提交式任务）默认派生 `full` 并允许出站网络，而非沿用服务端预设（`browser4.agent.access.unattended` 可收窄） |
 | `agent status <id>` | 查询任务状态——共享状态信封（`status`：queued/running/done/failed/cancelled，另有 `statusCode`、`message` 与 agent 步数）。 |
 | `agent result <id>` | 获取已完成任务的结果：摘要、`keyFindings`、`filesChanged`，以及产物所在的 workspace 目录。人类可读输出按段落渲染（`--json` 打印原始信封）。 |
 | `agent list` | 列出已跟踪的 agent 任务（状态与 `agent status` 一致，每次调用都会向服务端刷新）；`--clear` 可移除已结束的任务。 |
@@ -246,37 +251,28 @@ browser4-cli agent run "Go to amazon.com, compare the first 3 keyboards, write a
 browser4-cli agent status agent-task-1
 ```
 
-## Batch 与 loop 自动化
+## 脚本化序列与 loop 自动化
+
+需要重复执行的序列请写成脚本：每条命令都是一次独立调用，所以脚本就是一个装着
+`browser4-cli …` 行的文件，跑一次即可；而且与固定命令列表不同，脚本能根据上一步的返回值分支、对失败步骤重试。
 
 | 命令 | 说明 |
 |---|---|
-| `batch [command...]` | 在一次调用中执行多条命令。步骤在客户端逐条执行——每步一次后端调用，走与等价单命令完全相同的路径。支持 `--bail`（首个失败步骤即停）与从 stdin 读取命令数组的 `--json`；退出码 5 表示至少有一个步骤失败。 |
 | `loop [task]` | 周期性运行一个任务。支持 `--name`、`-i/--interval`、`-n/--count`、`-t/--timeout`、`--shell`、`--list`、`--pause`、`--resume`、`--pause-all`、`--resume-all`、`--stop`、`--stop-all`、`--status`、`--history`、`--keep-state`。 |
 
-可用于 batch 的命令：
-
-```text
-goto, go back, go forward, reload, press, key, keyboard, type, keydown, keyup,
-click, dblclick, hover, fill, select, upload, check, uncheck, drag, focus,
-mousemove, mousedown, mouseup, mousewheel, scroll, wait, get, eval,
-snapshot, screenshot, pdf, dialog accept, dialog dismiss, resize,
-tab list, tab new, window new, tab close, tab select, frame,
-htmlsnapshot, htmlsnapshot capture, htmlsnapshot get, htmlsnapshot get all
-```
-
 ```bash
-browser4-cli batch --bail "goto https://example.com" "snapshot" "screenshot"
+# .b4scratch/run.sh —— 每步一个进程，页面状态通过会话共享
+browser4-cli goto https://example.com
+browser4-cli snapshot -v 0
+browser4-cli click e12
 browser4-cli loop "load https://example.com and extract the title" -i 300 -n 10
 browser4-cli loop --shell "curl -s https://api.example.com/health" -i 60
 browser4-cli loop --list
 ```
 
-batch 的每个步骤都在客户端编译并执行，走的是与等价单命令相同的代码路径，
-因此步骤的行为与单独执行时一致：必要时自动开会话、恢复焦点元素与鼠标位置、
-遵守 `--timeout` 与 `--verify`，并各自输出快照。步骤**不会**被打包成一个后端
-请求——每一步都是一次独立调用。失败的步骤会在 stderr 上以
-`Batch command N failed (<command>): <reason>` 报出，批次继续执行后续步骤，
-除非显式传了 `--bail`。
+旧的 `batch [command...]` 命令仍然可用（步骤在客户端执行、支持 `--bail` 与
+`--json`、有步骤失败时退出码 5），但已**弃用**：它不再出现在 `--help` 与快速参考里，
+每次调用都会在 stderr 打印弃用提示。请改用脚本。
 
 ## 网络检查、HAR 录制与请求路由
 

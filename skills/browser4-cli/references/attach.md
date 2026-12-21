@@ -119,6 +119,10 @@ when it is a browser-level WebSocket:
 
 Both failures produce a loud error (naming the endpoint and how to fix it) instead of a silent success. After a successful attach, the CLI prints the target browser's real current page URL so you can confirm it is driving the browser you intended.
 
+### Zero-page endpoint: refuse by default, create on request
+
+A reachable browser with **no page target** (every tab closed, or a headless instance started without a URL) cannot be driven, so `attach` **refuses** it by default (`ENDPOINT_NO_PAGE_TARGETS`) and touches nothing — opening a visible tab in a browser Browser4 does not own is a state change the user must authorize. `--create-tab` opens exactly one blank tab there and continues (`--cdp` only: `--extension` already opens its own session tab, and a bare `--endpoint` only switches servers). A browser that already has a page gets no extra tab, a failed creation fails the attach loudly before the session is bound, and the response reports `createdTab: true` while `pageTargets`/`pageTargetUrls` stay the targets observed **before** the attach.
+
 **The endpoint is verified again after binding.** A debugging port can change hands between the
 probe and the actual attach (another Chrome instance grabs it, or the first one exits), which used to
 mean the session silently drove a different browser. The bound browser's product is therefore re-read
@@ -130,7 +134,7 @@ retry loop cannot spin on them:
 |---|---|---|
 | `ENDPOINT_UNREACHABLE` | 502 | nothing answered at the endpoint (connection refused/reset) |
 | `ENDPOINT_NOT_CDP` | 502 | something answered, but it is not a CDP/DevTools endpoint |
-| `ENDPOINT_NO_PAGE_TARGETS` | 409 | a CDP endpoint with no `page` target to drive |
+| `ENDPOINT_NO_PAGE_TARGETS` | 409 | a CDP endpoint with no `page` target to drive; retry with `--create-tab` to open one, or open a tab in that browser yourself |
 | `ENDPOINT_WRONG_BROWSER` | 409 | the endpoint answered as a different browser family than the requested `channel` (e.g. `--cdp msedge` → Chrome); nothing was bound |
 
 **An attached session never launches a browser of its own.** While the attached browser is not
@@ -146,9 +150,23 @@ reported rather than silent: a warning names the owning session, the attach resp
 `ownedBySessionId`, and `list` shows it on the row. Two sessions driving one browser share its tabs
 and profile, so closing one must not be expected to shut the other's browser down.
 
-The attach response is JSON, so scripts can branch on the observed facts instead of parsing prose:
-`{sessionId, browser, browserFamily, browserVersion, endpoint, port, pageTargets, pageTargetUrls,
-ownedBySessionId, reboundFromPort, warning?}`.
+**One browser, one name.** An *unnamed* CDP attach (`attach --cdp <endpoint>` without `-s`) checks
+the local session records for a name already bound to that endpoint before creating anything:
+
+- the unnamed slot already drives that very session → the attach re-uses that name and rebinds a
+  live tab, which is the recovery path after `ENDPOINT_NO_PAGE_TARGETS` (its tab was closed);
+- any other name is bound to the endpoint → the attach **fails** and names the session(s) with the
+  exact command to run (`browser4-cli -s ego attach --cdp http://localhost:9222`). It does not add a
+  second session for the same browser: the old refusal said `-s <name>` *with a placeholder*, and a
+  live agent answered it by inventing `ego2` — one browser, several names, and commands driving the
+  wrong tab for half an hour;
+- nothing is bound → the normal unnamed attach runs (the unnamed-slot guard still applies: an
+  already-live unnamed session must be reused with `-s` or closed first).
+
+The same names appear in `discover`'s SESSION column, so the reuse decision does not need a
+second command.
+
+The attach response is JSON, so scripts can branch on the observed facts instead of parsing prose: `{sessionId, browser, browserFamily, browserVersion, endpoint, port, pageTargets, pageTargetUrls, ownedBySessionId, reboundFromPort, createdTab, warning?}` (`createdTab` is true when `--create-tab` opened the first page).
 
 ### Verify the Actual Browser After Attach
 
@@ -157,9 +175,7 @@ ownedBySessionId, reboundFromPort, warning?}`.
 - **Extension attach (`--extension`)** prints `Extension connected and healthy!` followed by `Connected browser: Google Chrome 138`. Identity comes from the extension WebSocket handshake User-Agent — Chrome and Edge run the same extension id, and Edge advertises an `Edg/` UA token, so the User-Agent is the only reliable signal.
 - **CDP attach (`--cdp`)** prints `Attached to Google Chrome 138 at http://localhost:9222`. Identity comes from the browser's `GET /json/version` response.
 
-**Channel identity is enforced, not just warned about.** When an explicitly requested
-channel (`--cdp msedge`, `--extension msedge`) resolves to a browser of a different
-family, the attach **fails**.
+**Channel identity is enforced, not just warned about:** an explicitly requested channel that resolves to a different browser family fails the attach.
 
 For CDP the CLI sends the channel to the backend, which compares it with the product the
 endpoint reports **before binding anything** — no session, no driver, no claimed tab:
@@ -173,22 +189,10 @@ or pass that browser's exact endpoint so the wrong instance cannot be picked.
 ```
 
 For the extension transport the family is only knowable after the relay handshake, so the
-session has already been created when the mismatch is detected — it is then disconnected
-and forgotten:
-
-```text
-Error: Attached to the WRONG browser: the requested channel 'msedge' (extension)
-resolved to a browser that reports Google Chrome 138 (family: chrome).
-The session was disconnected and its local record removed, so no command will drive that browser.
-The connect page was opened in, or answered by, Google Chrome 138. Install and enable the
-Browser4 Extension in Microsoft Edge, then re-run `browser4-cli attach --extension msedge`.
-```
-
-Why a hard failure rather than a warning: Chrome and Edge share the conventional debug
-port 9222 and the same Web Store extension id, so a wrong-family bind looks exactly like a
-working one until the session reports missing login state. After a refused attach no command
-can drive the wrong browser; the external browser keeps running, and re-running the same
-attach in the right browser (or naming the right channel) is the fix — no `close` needed.
+session is created and then disconnected when the mismatch is detected; the error names both
+families and the fix. A hard failure, not a warning: Chrome and Edge share port 9222 and the
+Web Store extension id, so a wrong-family bind looks working until the login state is missing.
+The external browser keeps running; re-running the attach in the right browser is the fix — no `close` needed.
 
 With an explicit endpoint (`--cdp http://localhost:9222`, `--cdp 9222`, a WebSocket URL)
 there is no channel to compare against: `Attached to …` names the product that answered,
@@ -200,16 +204,15 @@ CLI never falls back to the other family, and never hands the URL to the OS defa
 handler, when a channel was requested. It also scans the profiles of that family first
 when resolving a locally loaded (unpacked) extension id, so Chrome's dev-mode id is never
 used to open an Edge connect page. If the requested browser is not installed, the CLI
-says so and prints the URL to open by hand:
+says so and prints the URL to open by hand (for example `⚠ Could not launch Microsoft Edge — open this URL in Microsoft Edge to authorize the connection: chrome-extension://<id>/connect.html?mcpRelayUrl=...`).
 
-```text
-⚠  Could not launch Microsoft Edge — open this URL in Microsoft Edge to authorize the connection:
-  chrome-extension://<id>/connect.html?mcpRelayUrl=...
-```
-
-A bare `attach --extension` (no channel) deliberately uses Chrome first, then Edge, then
-the OS default browser — nothing was requested, so the extension that answers decides.
-The channel recorded for the session is then the **actual** family, not a guess.
+A bare `attach --extension` (no channel) picks the family whose **profile actually holds
+the Browser4 Extension** (a browser the user is running right now wins, then Chrome, then
+Edge), and only falls back to Chrome → Edge → the OS default browser when no profile shows
+the extension. Nothing was requested, so the extension that answers still decides, and the
+channel recorded for the session is the **actual** family, not a guess. When the attach
+times out, the error names the browsers that do have the extension and the exact command to
+re-run (`attach --extension msedge`) instead of implying the extension is not installed.
 
 **Session listings also show the real browser:**
 
@@ -224,41 +227,20 @@ Re-attach to the same browser explicitly: `browser4-cli attach --extension msedg
 Then verify the connection shows the browser you expect (use `browser4-cli list`).
 ```
 
-**The error says WHICH link died.** Two failures look alike and are not: the browser process is gone, or the browser is fine and only the tab/driver link died (the tab was closed, the page crashed, or another session detached it). The first reads *"… is no longer reachable — it was closed or crashed"* (`ENDPOINT_UNREACHABLE`); the second reads *"… is still running — only the tab this session was driving is gone"* (`ENDPOINT_NO_PAGE_TARGETS`). Never start hunting for a crashed browser on the second message: `curl http://localhost:<port>/json/version` answers 200 and the browser is untouched.
+**The error says WHICH link died.** Two failures look alike and are not: the browser process is gone, or the browser is fine and only the tab/driver link died (the tab was closed, the page crashed, or another session detached it). The first reads *"… is no longer reachable — it was closed or crashed"* (`ENDPOINT_UNREACHABLE`); the second reads *"… is still running — only the tab this session was driving is gone"* (`ENDPOINT_NO_PAGE_TARGETS`). Never start hunting for a crashed browser on the second message: `curl http://localhost:<port>/json/version` answers 200 and the browser is untouched. A closed driven tab is not a dead session either: when the browser still offers a page tab, the next command rebinds the session's driver to it automatically (the same rebind `attach` performs, preferring the tab at the session's last URL), so `tab list` / `tab select` keep working; `ENDPOINT_NO_PAGE_TARGETS` remains only when no page tab could be bound — open one there and re-attach, or re-run the attach with `--create-tab` to have Browser4 open one blank tab.
 
-**Re-attach IS the recovery.** `attach` rebuilds an unhealthy bound driver on the browser it binds, so re-running the same attach command restores a session whose driven tab was lost — no `close` needed first; confirm with `list`. If the post-attach page read still fails, the browser itself is gone (or the port now answers as a different browser) and the failure says so.
+**Re-attach IS the recovery.** `attach` rebuilds an unhealthy bound driver on the browser it binds, so re-running the same attach command restores a session whose driven tab was lost — no `close` needed first; the tab at the session's last URL is preferred, so confirm the bound page with `list` / `page info`. If the post-attach page read still fails, the browser itself is gone (or the port now answers as a different browser) and the failure says so.
 
 ## Patterns
 
-### 0. Discover a Browser That Already Accepts CDP (`attach --list`)
+### 0. Discover a browser — `discover`, or the raw `attach --list` scan
 
-The browser you are logged in to is often already running with a debug port, but its port number is
-only visible in the process command line. `attach --list` enumerates those browsers for you — no
-backend, no session, nothing attached:
-
-```bash
-browser4-cli attach --list
-#
-#   PORT   BROWSER  PAGES  CDP IDENTITY              PROFILE
-#   9222   chrome   3      Chrome/141.0.7390.55      /home/me/.config/google-chrome-debug
-#
-# Attach to one of them:
-#   browser4-cli attach --cdp <port>            # e.g. browser4-cli attach --cdp 9222
-#   browser4-cli -s <name> attach --cdp <port>  # keep the binding under a named session
-```
-
-The scan reads every `chrome`/`chromium`/`msedge`/`ego` process command line for
-`--remote-debugging-port` (and, for `--remote-debugging-port=0`, the port published in
-`<user-data-dir>/DevToolsActivePort`), then probes each distinct port so a stale flag cannot look
-usable. `--json` reports the same rows under `browsers` (`port`, `endpoint`, `family`, `reachable`,
-`browser`, `page_targets`, `user_data_dir`). `--list` is client-side only — it never starts the
-backend, creates a session, or attaches — and cannot be combined with `--cdp`, `--endpoint` or
-`--extension`; combining them is refused rather than silently ignoring the transport flag.
-
-A browser that is **not** listed was started without the flag. Restart it with
-`--remote-debugging-port=<port>` (Chrome refuses the flag on its default profile, so add a separate
-`--user-data-dir`), and remember that a `--cdp` browser therefore has its own profile — use
-`attach --extension` when you need your everyday logins.
+`browser4-cli discover` is the one-shot entry point (CDP-ready browsers, family inventory,
+managed sessions, recommendation); `browser4-cli attach --list` is the raw client-side CDP
+scan it calls internally. Run `discover` before a task to reuse an existing browser instead of
+launching one. Columns (`PROFILE`, `AUTH`, `SESSION`), flags (`--for-host`, `--no-urls`,
+`--refresh`, `--no-recommend`, `--json`) and the JSON shape:
+[discover.md](discover.md).
 
 ### 1. Attach by Channel Name (Simplest)
 
@@ -302,6 +284,35 @@ Also accepts WebSocket URLs (`ws://localhost:9222/devtools/...`), bare ports (`-
 > over that socket (pages are discovered with `Target.getTargets`), which is what Chrome's built-in
 > remote debugging publishes. A *page-level* socket (`ws://…/devtools/page/<id>`) carries a single
 > tab and is treated as a host:port hint: page targets are resolved there over `GET /json`.
+>
+> **A provider socket under a nonstandard path needs `--cdp-format browser`.** The classification
+> above is a path heuristic: a hosted provider exposes its browser-level socket under its own route,
+> e.g. `wss://provider.example.com/browser-run?token=…`, which has no `/devtools/browser` segment.
+> Classified by path it would be reduced to `https://provider.example.com` and probed over `GET
+> /json`, so the attach times out with `ENDPOINT_UNREACHABLE` even though the socket is fine. State
+> the answer instead of leaving it to the path:
+>
+> ```bash
+> browser4-cli attach --cdp 'wss://provider.example.com/browser-run?token=…' --cdp-format browser
+> ```
+>
+> **Provider routes are driven over that one socket.** When the endpoint is a Chromium provider
+> under a nonstandard path, Browser4 stops opening a second `ws://host:port/devtools/page/<id>`
+> per tab: it attaches each page with `Target.attachToTarget(flatten=true)` and sends page commands
+> through the returned session on the issued connection. `tab list`, `snapshot`, `eval`, `goto` and
+> the rest therefore work even when the provider publishes **only** the browser-level socket and no
+> DevTools HTTP endpoints. Before claiming a provider route, the backend probes the socket with
+> `Browser.getVersion`; a socket that does not answer as Chromium falls back to the standard path
+> and its usual error. Two shapes are deliberately *not* claimed: Chrome's canonical routes
+> `/devtools/browser/<uuid>` / `/devtools/page/<id>` (unchanged) and a root-path socket such as
+> `ws://host:9222` (that is lightpanda's shape, handled by its own connector). A single-socket
+> session is bound to its socket: if the provider drops the connection, re-run `attach`.
+>
+> `--cdp-format` accepts `auto` (default; infer from the path), `browser` (drive the WebSocket as a
+> browser-level socket — path and query credential preserved) and `page` (reduce it to host:port and
+> discover pages over `GET /json`, which is what a page-level socket needs). It applies to a `ws://`
+> / `wss://` `--cdp` value only; a channel name, an `http(s)://` endpoint and a bare port are already
+> unambiguous. A `wss://` endpoint's HTTP fallback is `https://`, never `http://`.
 
 ### 3. Attach to a Remote Browser4 Server
 
@@ -404,8 +415,7 @@ When the env var is set, the CLI appends `&token=...` to the connect page URL �
 - Navigating to `chrome://` internal pages (e.g., `chrome://version/`) may disconnect the extension WebSocket. If the session goes stale, run `close` first, then re-attach with `attach --extension`.
 - When the default (unnamed) session slot is already occupied by another session, `attach --extension` requires `-s <name>` to create a named session.
 - The extension creates a blank tab for the relay — "current page: about:blank" is normal for a freshly attached extension session.
-- A `window.open` the popup blocker refuses (no user gesture) creates no tab: the relay drops the refused
-  `Page.windowOpen` event, so a popup test leaves no stray `about:blank`; real-gesture popups are unaffected.
+- A `window.open` the popup blocker refuses (no user gesture) creates no tab: the relay drops the refused `Page.windowOpen` event, so a popup test leaves no stray `about:blank`; real-gesture popups are unaffected.
 - `--extension` cannot be combined with `--endpoint`: the relay connects to the **local** Browser4 server. Switch servers with `attach --endpoint <url>` on its own, and run the extension attach against the local server.
 - "Timed out waiting for the extension to connect" names the browser the extension must be installed in; `--extension msedge` waiting means the Edge copy, not the Chrome one.
 
@@ -424,6 +434,26 @@ browser4-cli snapshot
 browser4-cli screenshot --filename remote-state.png
 ```
 
+### 7. Attach a Browser That Runs on Another Machine (no tunnel)
+
+When the Browser4 server itself can reach that machine, point `--cdp` at the browser's **IP
+address** — no tunnel needed:
+
+```bash
+browser4-cli attach --endpoint http://browser4-server:18182 --cdp http://192.168.1.20:9222
+```
+
+The backend verifies the endpoint over plain HTTP (`GET /json/version`, `GET /json`), then — because
+the endpoint is **not** loopback — drives it over the browser-level WebSocket that `/json/version`
+advertises (`webSocketDebuggerUrl`), the transport that carries the remote host
+(`http://127.0.0.1:<port>` keeps the plain HTTP/local path). An endpoint that advertises no socket is
+refused with `ENDPOINT_NOT_CDP`, never driven through the server's own loopback.
+
+**Use an IP, not a hostname.** A DevTools endpoint refuses a `Host:` header that is a *name*
+(DNS-rebinding protection) and answers it with **HTTP 500**, so `--cdp http://browser-host:9222`
+fails with `GET /json/version → HTTP 500` while `--cdp http://192.168.1.20:9222` succeeds. The
+error message says this when it detects that shape.
+
 ## Flags
 
 | Flag | Description |
@@ -436,31 +466,9 @@ browser4-cli screenshot --filename remote-state.png
 
 ## Errors & Recovery
 
-| Symptom | Recovery |
-|----------|---------|
-| Cannot find target browser | Verify remote debugging is enabled; check the browser is running. `attach --list` shows every local browser that does expose a debug port |
-| `attach --list does not combine with --cdp` | `--list` only enumerates local browsers; drop `--cdp`/`--endpoint`/`--extension`, then attach with a printed port |
-| `No local browser is running with --remote-debugging-port` | The browser was started without the flag (a running instance cannot gain one). Restart it with `--remote-debugging-port=<port>` — e.g. `chrome --remote-debugging-port=9222` or `ego --remote-debugging-port=9222` — then list again |
-| No matching channel found | Verify channel name spelling; try a CDP URL or port instead |
-| `Unknown browser channel for --extension: …` | The value must be one of the supported channels. A typo would otherwise behave like a default chrome request |
-| `ego lite is supported over CDP only: --extension ego-lite …` | Start ego lite with `--remote-debugging-port=<port>`, then run `attach --cdp ego-lite` — there is no extension transport for it |
-| `Could not find a running ego lite browser with remote debugging enabled` | ego lite writes no `DevToolsActivePort` and reports itself as Chrome over CDP, so it is found only through its own processes. Start it as `ego --remote-debugging-port=9222` (the normal profile works), then `attach --cdp ego-lite`; if it is already running without a debug port, restart it with one — a port cannot be enabled on a running instance |
-| `--cdp`/`--extension`/`--endpoint` "cannot be combined" | One transport per invocation — drop the extra flag |
-| `--cdp <channel>` "resolves a channel name on THIS machine, but --endpoint …" | Pass the CDP URL reachable from the server (`--cdp http://browser-host:9222`), or use the server's loopback URL if it runs on this machine |
-| No CDP endpoint listening | Verify the port is correct and not blocked by a firewall |
-| `CDP endpoint ... is not reachable` | Start the target browser with `--remote-debugging-port` and retry; the endpoint named in the error is not answering |
-| `... is reachable but is not a Chrome DevTools discovery endpoint (GET /json/version → HTTP 404)` | Something answered HTTP but not on the CDP discovery path — any ordinary (non-CDP) web server returns the same 404. One possibility is Chrome's built-in remote debugging (`chrome://inspect/#remote-debugging`); if that is the target, pass its browser-level socket instead: `attach --cdp ws://127.0.0.1:<port>/devtools/browser/<uuid>` (second line of `DevToolsActivePort`), or use `attach --extension` |
-| `Found a running chrome browser, but it serves no CDP HTTP discovery endpoint ... port 9222 (no /json)` | Built-in-mode endpoint whose socket URL could not be discovered automatically (it was found by the port sweep, not by `DevToolsActivePort`). Pass the browser-level WebSocket explicitly, or attach through the extension |
-| `CDP endpoint ws://… is not usable over its browser-level WebSocket` | The socket URL is stale or the browser is gone. Re-read the profile's `DevToolsActivePort` (the file survives the browser), or start a browser with `--remote-debugging-port` |
-| `... reachable but has no page targets` / `... it lists no page target` | Open a tab in the target browser, then retry attach — the browser has nothing to navigate yet; `attach --extension` also works |
-| Attached, but the reported page looks wrong | The CLI prints the real current page URL after attach; if it does not match the window you expect, the endpoint pointed at a different browser — target the correct port |
-| `[ENDPOINT_WRONG_BROWSER] attach refused: channel 'msedge' …` | The channel resolved a browser of the other family (Chrome and Edge share port 9222). Nothing was bound. Name the channel you meant, or start the target browser with `--remote-debugging-port=<port>` and pass its exact endpoint |
-| `Attached to the WRONG browser: the requested channel 'msedge' …` | Extension transport only: the browser that answered the relay differs from the requested channel. The session was disconnected and its local record removed; the browser keeps running. Install/enable the extension in the requested browser, then re-run the same attach |
-| `Could not launch Microsoft Edge — open this URL in Microsoft Edge …` | The requested browser's executable was not found. Open the printed `chrome-extension://` URL in that browser by hand; the CLI never substitutes the other family |
-| `Timed out waiting for the extension to connect` | Install/enable the Browser4 Extension in the browser named by the message, approve the connection there, and re-run |
-| Attached session went stale after a disconnect | The error states the session was NOT replaced with a new browser — re-run `attach --extension …` / `attach --cdp …` explicitly, then verify with `list` |
-| Extension session goes stale | Run `close` first, then re-attach with `attach --extension`; avoid navigating to chrome:// internal pages |
-| Extension not found / not installed | Install the Browser4 Chrome Extension in the target browser first |
+The full symptom → recovery table — unreachable and non-CDP endpoints, the `ENDPOINT_*` codes,
+channel/browser mismatches and stale extension sessions — is in
+[attach-errors.md](attach-errors.md).
 
 ## Close vs Disconnect
 
@@ -488,6 +496,4 @@ browser4-cli close       # or: browser4-cli disconnect
 > alive over HTTP, and a browser that was already closed obviously cannot survive —
 > in those cases `close` says so instead of claiming the browser is still running.
 
-The `disconnect` alias is available as a more accurate command name for attached sessions, but it's identical to `close` in behavior. Both report the tab they released: the CLI reads the session's tab (`guid` + URL) **before** closing — afterwards the relay is gone and the tab can no longer be named — prints `Detached from / Disconnected from <browser> (extension). Session tab <guid> (<url>) released.`, and exposes `session_tab_guid`, `session_tab_url` and `tab_close_confirmed` in `--json`.
-
-`tab_close_confirmed` is the honest bit: the backend accepting the close is not proof the tab is gone, because removing the session tab detaches the debugger, which cancels the pending `chrome.tabs.remove` request (`closeTab … CancellationException`). The backend treats that specific race as a successful detach (debug-level log) and reports anything else as a close warning, which the CLI prints. So `tab_close_confirmed: false` + a warning means *check the tab*, not *the disconnect failed*.
+The `disconnect` alias is available as a more accurate command name for attached sessions, but it's identical to `close` in behavior. Both report the tab they released: the CLI reads the session's tab (`guid` + URL) **before** closing — afterwards the relay is gone and the tab can no longer be named — prints `Detached from / Disconnected from <browser> (extension). Session tab <guid> (<url>) released.`, and exposes `session_tab_guid`, `session_tab_url` and `tab_close_confirmed` in `--json`. `tab_close_confirmed` is the honest bit: the backend accepting the close is not proof the tab is gone, because removing the session tab detaches the debugger, which cancels the pending `chrome.tabs.remove` request (`closeTab … CancellationException`). The backend treats that specific race as a successful detach (debug-level log) and reports anything else as a close warning, which the CLI prints. So `tab_close_confirmed: false` + a warning means *check the tab*, not *the disconnect failed*.

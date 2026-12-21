@@ -2,6 +2,7 @@ package ai.platon.pulsar.rest.mcp.controller
 
 import ai.platon.pulsar.agent.tool.UserCommandExecutor
 import ai.platon.pulsar.agentic.AgenticSession
+import ai.platon.pulsar.agentic.mcp.McpToolNames
 import ai.platon.pulsar.agentic.agents.BasicBrowserAgent
 import ai.platon.pulsar.agentic.model.*
 import ai.platon.pulsar.agentic.model.RateLimit
@@ -147,6 +148,45 @@ class MCPToolControllerTest {
     }
 
     @Test
+    fun sessionInfoReportsBoundBrowserWithoutLaunching() {
+        runBlocking {
+            `when`(agenticSession.boundDriver).thenReturn(null)
+
+            val result = controller.callTool(
+                MCPToolCallRequest(
+                    tool = "browser_session_info",
+                    arguments = mapOf("sessionId" to sessionId),
+                ),
+                response
+            )
+
+            assertEquals(HttpStatus.OK, result.statusCode)
+            val payload = objectMapper.readValue(result.body!!.content[0].text, Map::class.java)
+            assertEquals(false, payload["hasBoundDriver"])
+            Mockito.verify(agenticSession, Mockito.never()).getOrCreateBoundDriver()
+        }
+    }
+
+    @Test
+    fun channelStatsIsAReadOnlyAggregate() = runBlocking {
+        val result = controller.callTool(
+            MCPToolCallRequest(tool = "browser_channel_stats", arguments = emptyMap()),
+            response
+        )
+
+        assertEquals(HttpStatus.OK, result.statusCode)
+        val payload = objectMapper.readValue(result.body!!.content[0].text, Map::class.java)
+        assertNotNull(payload["selections"], "the report must state how many selections it saw")
+        assertNotNull(payload["shards_scanned"])
+        val channels = payload["channels"]
+        assertTrue(
+            channels == null || channels is List<*>,
+            "channels=${channels?.javaClass}: $payload",
+        )
+        assertNotNull(payload["by_login_verdict"])
+    }
+
+    @Test
     fun `test browser_window_state reports HIDDEN for a headless session`() = runBlocking {
         `when`(sessionManager.sessionBrowserFacts(sessionId))
             .thenReturn(SessionBrowserFacts(contextDir = null, port = 0, ownsBrowser = true))
@@ -202,6 +242,24 @@ class MCPToolControllerTest {
         assertEquals("TERMINATED", payload["browserTermination"])
         assertEquals(sessionId, payload["sessionId"])
         Mockito.verify(sessionManager).closeSession(sessionId)
+        Unit
+    }
+
+    @Test
+    fun `test closing an already closed swarm session is not an error`() = runBlocking {
+        // `swarm close` deletes the session through DELETE /api/swarm first, then sends this
+        // idempotent close for the same id. Reporting SESSION_NOT_FOUND made every normal
+        // swarm shutdown log a tool failure.
+        `when`(sessionManager.closeSession("SWARM")).thenReturn(null)
+
+        val result = controller.callTool(
+            MCPToolCallRequest(tool = "close_session", arguments = mapOf("sessionId" to "SWARM")),
+            response
+        )
+
+        assertEquals(HttpStatus.OK, result.statusCode)
+        assertEquals("Session already closed", result.body!!.content[0].text)
+        assertEquals(false, result.body!!.isError)
         Unit
     }
 
@@ -1660,6 +1718,33 @@ class MCPToolControllerTest {
 
         assertTrue(after.contains("navigate"), "the session's tools must appear, saw ${after.size} tools")
         assertTrue(after.containsAll(before), "the static segment must survive the merge")
+    }
+
+    // =========================================================================
+    // /mcp/ready — cheap cold-start probe
+    // =========================================================================
+
+    @Test
+    @DisplayName("ready reports the session domain wiring instead of building the catalog")
+    fun readyReportsSessionDomainWiring() {
+        // No plugin wiring in a unit context: the dispatch chain is not ready.
+        val notWired = controller.ready()
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, notWired.statusCode)
+        assertEquals(false, (notWired.body as Map<*, *>)["ready"])
+
+        val executor = StubToolExecutor(McpToolNames.SESSION_DOMAIN)
+        CustomToolRegistry.instance.register(executor)
+        try {
+            // A warmed catalog must not change the answer — the endpoint only
+            // reads the registry, which is what keeps the CLI probe cheap.
+            listedTools()
+
+            val wired = controller.ready()
+            assertEquals(HttpStatus.OK, wired.statusCode)
+            assertEquals(true, (wired.body as Map<*, *>)["ready"])
+        } finally {
+            CustomToolRegistry.instance.unregister(McpToolNames.SESSION_DOMAIN)
+        }
     }
 
     @Suppress("UNCHECKED_CAST")

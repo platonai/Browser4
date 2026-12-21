@@ -1,7 +1,9 @@
 package ai.platon.pulsar.agentic.agents
 
 import ai.platon.pulsar.agentic.*
+import ai.platon.pulsar.agentic.context.ChannelRunToken
 import ai.platon.pulsar.agentic.common.AgentPaths
+import ai.platon.pulsar.agentic.common.SecretRedactor
 import ai.platon.pulsar.agentic.event.AgentEventBus
 import ai.platon.pulsar.agentic.event.AgenticEvents
 import ai.platon.pulsar.agentic.inference.AgentTokenBudget
@@ -19,6 +21,7 @@ import ai.platon.pulsar.agentic.memory.external.ExternalMemoryConfig
 import ai.platon.pulsar.agentic.memory.external.MemoryExternalToolExecutor
 import ai.platon.pulsar.agentic.model.*
 import ai.platon.pulsar.agentic.tools.CustomToolRegistry
+import ai.platon.pulsar.agentic.tools.builtin.CHANNEL_ENVIRONMENT_HARD_TIMEOUT_MS
 import ai.platon.pulsar.agentic.tools.builtin.TaskCompletion
 import ai.platon.pulsar.agentic.tools.langchain4j.ToolExecutionCoordinator
 import ai.platon.pulsar.agentic.tools.langchain4j.ToolSpecificationConverter
@@ -60,6 +63,17 @@ private const val COMPACT_INLINE_INSTRUCTION_LENGTH = 100
 private const val CLI_CONTINUE_NUDGE =
     "If the task is fully finished, call system.taskComplete with the final report now. " +
         "Otherwise continue working with tools. Do not answer in plain text unless you are done."
+/**
+ * Directive appended after an overflowed round whose messages were carried in place.
+ *
+ * The cut round's tool calls and results are already in the conversation, so the
+ * multi-KB [overflowContinuationMessage] digest would only repeat them. One
+ * sentence is enough to say why the round ended and that the results are real.
+ */
+internal const val CLI_OVERFLOW_CONTINUE_NUDGE =
+    "The tool results above are the previous round, which hit the per-round iteration cap. " +
+        "They are real and already executed — continue the task from them and never " +
+        "re-run a tool whose result you can already see."
 /** How often the CLI tool loop emits a liveness event (every N tool executions). */
 private const val CLI_TOOL_PROGRESS_EVENT_INTERVAL = 5
 
@@ -85,6 +99,31 @@ private const val CLI_STEERING_PREFIX =
 private const val CLI_FOLLOW_UP_PREFIX =
     "[User follow-up — sent while this task was finishing. The task continues with it; " +
         "it is the next instruction in this same conversation.]"
+
+/**
+ * Server-side default of the per-task "next step intent" switch.
+ *
+ * `false` turns the feature off everywhere it has not been overridden — including the
+ * instruction below, so the prompt costs nothing when nobody reads the line.
+ */
+private const val STEP_INTENT_ENABLED_KEY = "browser4.agent.intent.enabled"
+
+/**
+ * System-prompt section that asks the model to state the purpose of each next step.
+ *
+ * The text accompanies a tool-calling response, which used to be discarded: the live views
+ * therefore showed only WHAT ran, never why. One short line is enough for that, and asking
+ * for it here (rather than in every tool description) keeps it in one place. It is only
+ * appended while the task's intent switch is on, so turning the feature off removes both
+ * the rendering and its token cost.
+ */
+private const val CLI_STEP_INTENT_INSTRUCTION =
+    "### Step intent (shown to the user)\n\n" +
+        "Before each tool call, write ONE plain-text line stating the next step and its reason:\n" +
+        "`Intent: <what you are about to do> — <why>`. At most 25 words, no markdown, no lists.\n" +
+        "State the purpose of the step, not its parameters. When the task is finished, call\n" +
+        "`system.taskComplete` (or answer) as usual — no `Intent:` line then."
+
 /**
  * Explicit tool domains exposed to the CLI engine (design v0.2 §4.4; memory §7.1).
  *
@@ -318,6 +357,24 @@ internal fun cliToolLoopMaxIterations(configured: Int, codingMode: Boolean): Int
     configured.coerceAtLeast(if (codingMode) 60 else 40)
 
 /**
+ * The purpose line a tool-calling response carries, or `null` when it has none.
+ *
+ * "Intent" means the text that accompanies a tool request: a model that alternates
+ * between `Intent: …` and a tool call explains WHY it is about to act, and that text
+ * used to be dropped (only a text-only answer became `model.text`). A response without
+ * tool calls is a closing report, and a response without text says nothing extra — both
+ * return `null`, so the intent step never duplicates `model.text`.
+ *
+ * The response is read defensively: this only feeds a live view, so an unexpected shape
+ * must degrade to "no intent" instead of failing the model request it describes.
+ */
+internal fun stepIntentOf(response: ChatResponse): String? {
+    val aiMessage = runCatching { response.aiMessage() }.getOrNull() ?: return null
+    if (aiMessage.toolExecutionRequests().isNullOrEmpty()) return null
+    return aiMessage.text()?.trim()?.takeIf { it.isNotEmpty() }
+}
+
+/**
  * The "progress so far" block appended to an overflow continuation.
  *
  * The block must survive being shipped in every continuation, so it is bounded by
@@ -336,6 +393,35 @@ internal fun progressDigestFromSummary(summary: String?, maxLines: Int = 20, max
         .take(maxLines)
         .joinToString("\n")
         .take(maxChars)
+}
+
+/**
+ * The tail of `.b4scratch/progress.txt`, for the overflow continuation.
+ *
+ * Naming the file is not enough: the 2026-12-03 run was cut eight times and spent
+ * ~13% of its tool calls re-orienting — re-reading `round-N.log` and
+ * `progress.txt` after every cut. The collected-item list is the state the next
+ * round needs first, so its tail ships inline; the file itself stays the source
+ * of truth for the full list.
+ *
+ * Bounded like [progressDigestFromSummary] because it rides along in every
+ * continuation. Returns `null` when there is no usable content, so the caller can
+ * keep the summary block alone.
+ *
+ * @param content the whole `progress.txt` (null when the file does not exist)
+ */
+internal fun progressFileDigest(content: String?, maxLines: Int = 12, maxChars: Int = 800): String? {
+    val lines = content
+        ?.lineSequence()
+        ?.map { it.trimEnd() }
+        ?.filter { it.isNotBlank() }
+        ?.toList()
+        .orEmpty()
+    if (lines.isEmpty()) return null
+    val tail = lines.takeLast(maxLines).joinToString("\n").take(maxChars)
+    val header = "### Collected work already on disk " +
+        "(.b4scratch/progress.txt, last ${minOf(lines.size, maxLines)} line(s))"
+    return "$header\n$tail"
 }
 
 /**
@@ -432,6 +518,89 @@ internal fun codingProgressNudge(readOnlyRounds: Int, limit: Int = CLI_CODING_RE
         "then run coding.verify on the module. If something genuinely blocks the edit, state exactly what it is."
 }
 
+/**
+ * The `detail` payload of a delivered [AgentRunEvent.STEER] / [AgentRunEvent.FOLLOW_UP] step.
+ *
+ * `POST /api/commands/{id}/input` answers `accepted=true` (plus an `inputId`) the moment
+ * the line enters the queue; the delivery happens later, at the agent's next model
+ * round-trip or stop point. Repeating the ids on the delivered step is what closes that
+ * loop: a caller can prove the `steer` step it observes is its own message instead of
+ * guessing from the text (issue #652, P1-5).
+ *
+ * A drain can carry several messages (they are injected as one user message), so the
+ * payload is a list; it is always non-empty (the caller returns early otherwise).
+ *
+ * @param pending the messages the agent just injected, oldest first
+ */
+internal fun deliveredInputDetail(pending: List<PendingUserMessage>): Map<String, Any?> =
+    mapOf("inputIds" to pending.map { it.id })
+
+/**
+ * One line of `cli-tool-trace.jsonl`: the full tool payload, **redacted on the way out**.
+ *
+ * The trace is the only place that keeps a tool's complete arguments and complete output, so it
+ * is also the only place a password typed into a form or a token passed to a shell command would
+ * sit in plaintext on the backend disk (issue #652, gap 5). The record keeps its shape — every
+ * existing reader of `cli-tool-trace.jsonl` keeps working — and only the credential-bearing
+ * values change.
+ *
+ * Built here rather than inline in the tracer so the rule can be asserted without a filesystem:
+ * the tracer's only remaining job is to append the map it returns.
+ */
+internal fun toolTracePayload(
+    seq: Int,
+    tool: String?,
+    argumentsJson: String?,
+    resultText: String?,
+    durationMs: Long,
+    timestamp: String,
+): Map<String, Any?> = mapOf(
+    "timestamp" to timestamp,
+    "seq" to seq,
+    "tool" to tool,
+    "arguments" to SecretRedactor.redactForTrace(tool, argumentsJson ?: "{}"),
+    "durationMs" to durationMs,
+    "resultText" to SecretRedactor.redactForTrace(tool, resultText),
+)
+
+/**
+ * One dumped conversation message, **redacted on the way out**.
+ *
+ * `cli-prompt/<ts>.<seq>.request.json` is the exact prompt the model saw — the most valuable
+ * forensic artifact of a run, and the one that carries everything: the system prompt, the user's
+ * task and steering lines, the model's tool requests, and every tool result in full. That is also
+ * why it cannot be written verbatim: a password typed into a login form appears in two places (the
+ * `fill` request and its result), and a token passed to `coding.shell` appears in the request.
+ *
+ * The shape of the dump is unchanged — `type`/`text`/`toolExecutionRequests` — so every existing
+ * reader keeps working; only credential-bearing values change. A tool request is redacted with its
+ * own tool name ([SecretRedactor.redactForTrace]), because a `fill`'s typed value is only
+ * recognisable as a credential through its selector.
+ */
+internal fun promptMessagePayload(message: ChatMessage): Map<String, Any?> = when (message) {
+    is SystemMessage -> mapOf("type" to "system", "text" to SecretRedactor.redactText(message.text()))
+    is UserMessage -> mapOf(
+        "type" to "user",
+        "text" to SecretRedactor.redactText(message.singleText() ?: message.toString()),
+    )
+    is AiMessage -> mapOf(
+        "type" to "ai",
+        "text" to SecretRedactor.redactText(message.text() ?: ""),
+        "toolExecutionRequests" to message.toolExecutionRequests().orEmpty().map { request ->
+            mapOf(
+                "name" to request.name(),
+                "arguments" to SecretRedactor.redactForTrace(request.name(), request.arguments() ?: "{}"),
+            )
+        },
+    )
+    is ToolExecutionResultMessage -> mapOf(
+        "type" to "tool_result",
+        "toolName" to message.toolName(),
+        "text" to SecretRedactor.redactForTrace(message.toolName(), message.text()),
+    )
+    else -> mapOf("type" to "unknown", "text" to SecretRedactor.redactText(message.toString()))
+}
+
 /** Budget percentage at which the run is told to wrap up ([budgetPressureNudge]). */
 internal const val CLI_BUDGET_FINISH_PERCENT = 80
 
@@ -515,6 +684,112 @@ internal fun cliRoundToolDigest(records: List<RoundToolRecord>): String? {
     val digest = ToolResultDigest.digest(entries, ROUND_DIGEST_MAX_CHARS)
     if (digest.isEmpty()) return null
     return "This round executed ${records.size} tool(s): $digest"
+}
+
+/**
+ * Fold one outer round's conversation back into the run's durable message list.
+ *
+ * The inner [AgentToolCallLoop] is handed `requestMessages` (= the durable list plus
+ * the request-only decorations: goal block, scratchpad, coding nudge) and returns the
+ * conversation it ended with. Two shapes are possible:
+ *
+ * - **append-only** (normal): the returned list starts with the exact request list, so
+ *   the durable list grows by everything past `requestMessages.size`;
+ * - **rewritten** ([AgentToolCallLoop.historyRewrittenInLastGenerate]): the inner
+ *   compressor folded older rounds into a `<compacted-summary>` checkpoint, and the
+ *   returned list can be SHORTER than the request it was given. Appending by size would
+ *   address it with a stale offset — silently dropping this round's own tool calls and
+ *   results, and discarding the checkpoint so the next round pays for another
+ *   summarization of the same prefix. The rewritten conversation is adopted instead,
+ *   minus the request-only messages (matched by IDENTITY: the decorations are rebuilt
+ *   every round, and equal text can legitimately be part of the conversation).
+ *
+ * Pure logic — no IO — so it is unit-testable without an agent session.
+ */
+internal fun carryRoundConversation(
+    durable: List<ChatMessage>,
+    requestMessages: List<ChatMessage>,
+    produced: List<ChatMessage>,
+    volatileMessages: List<ChatMessage>,
+    rewritten: Boolean,
+): List<ChatMessage> {
+    if (rewritten) {
+        return produced.filterNot { message -> volatileMessages.any { it === message } }
+    }
+    return durable + produced.drop(requestMessages.size)
+}
+
+/**
+ * Close a carried conversation with the overflow directive, keeping exactly ONE copy.
+ *
+ * The directive describes "the tool results ABOVE", so it is only meaningful as the tail
+ * of the round it closes. Appending it unconditionally makes it accumulate: the carried
+ * list already contains the previous round's copy, which then describes a round the model
+ * has since moved past (and, being a stale instruction, is also wrong). Measured on the
+ * 2026-12-14 run, the old always-append digest shape left 36 copies / ~125K chars in one
+ * request — 60% of the context. Dropping the stale copies keeps the cost of an overflow
+ * constant however many rounds get cut.
+ */
+internal fun withOverflowDirective(messages: List<ChatMessage>): List<ChatMessage> =
+    messages.filterNot { message ->
+        message is UserMessage &&
+            runCatching { message.singleText() }.getOrNull() == CLI_OVERFLOW_CONTINUE_NUDGE
+    } + UserMessage.from(CLI_OVERFLOW_CONTINUE_NUDGE)
+
+/**
+ * Conversation services shared by every outer round of ONE agent run.
+ *
+ * `buildCliToolLoop` runs once per outer round, and the services it used to build
+ * inline started empty every round:
+ *
+ * - [ToolLoopCompressor] lost the provider-measured context size
+ *   (`measuredContext`), so each round's pressure decision fell back to the
+ *   3.5 chars/token estimate the class itself documents as 2-4x low for CJK and
+ *   tool JSON — compaction could fire late (a real overflow) or early (a wasted
+ *   summarization);
+ * - [PageViewDeduper] lost its fingerprints and last-view text, so a page viewed
+ *   again in a later round re-entered the conversation in full instead of as a
+ *   reference or a diff.
+ *
+ * The [CompactionLedger] is deliberately NOT kept here: its entries are message
+ * indices of ONE message list, and the durable list is replaced between rounds
+ * (request-only decorations are dropped, compaction may rewrite it), so a shared
+ * ledger would resolve historical references against offsets that no longer
+ * exist. [bind] re-points the shared services at the round's own ledger instead,
+ * which keeps the disk-side audit trail complete.
+ */
+internal class CliLoopRunContext {
+    var compressor: ToolLoopCompressor? = null
+        private set
+
+    var pageViewDeduper: PageViewDeduper? = null
+        private set
+
+    private var built = false
+
+    /**
+     * Bind this round's [ledger], building the run-scoped services on the first
+     * round of the run.
+     *
+     * The services are built from the first round's configuration and tool specs:
+     * the spec set is scoped by the task's coding mode and access policy, both
+     * constant for the run, and re-reading the configuration every round is what
+     * made a disabled compressor/deduper look "new" each time. A `null` service
+     * (feature switched off) is remembered too.
+     */
+    fun bind(
+        ledger: CompactionLedger,
+        compressorFactory: (CompactionLedger) -> ToolLoopCompressor?,
+        deduperFactory: (CompactionLedger) -> PageViewDeduper?,
+    ) {
+        if (!built) {
+            built = true
+            compressor = compressorFactory(ledger)
+            pageViewDeduper = deduperFactory(ledger)
+        }
+        compressor?.ledger = ledger
+        pageViewDeduper?.ledger = ledger
+    }
 }
 
 open class RobustBrowserAgent(
@@ -649,7 +924,7 @@ open class RobustBrowserAgent(
      * also removes the queue when the task ends.
      */
     @Volatile
-    var steeringSource: (() -> List<String>)? = null
+    var steeringSource: (() -> List<PendingUserMessage>)? = null
 
     /**
      * Drain for the current run's FOLLOW-UP messages, set by the task runner.
@@ -661,7 +936,48 @@ open class RobustBrowserAgent(
      * interrupts the running step nor becomes a second task (pi's `followUp` queue).
      */
     @Volatile
-    var followUpSource: (() -> List<String>)? = null
+    var followUpSource: (() -> List<PendingUserMessage>)? = null
+
+    /**
+     * The goal of the run in progress, or null before the first run / after it ended.
+     *
+     * Engine state, never part of the message history: [AgentGoal.pinnedBlock] renders it
+     * into every request, so compaction, repair rounds and elapsed time cannot make the
+     * run forget what it was asked to do (docs-dev/copilot/agent-goal-mode.md).
+     */
+    @Volatile
+    var goalState: GoalState? = null
+        private set
+
+    /**
+     * Drain for the current run's OPERATOR goal amendments, set by the task runner.
+     *
+     * The only channel that may replace a goal while a task runs. A one-shot run has no
+     * operator behind it, so [goalAmendmentSource] stays null and the goal is immutable —
+     * which is the point of goal mode rather than a limitation of it.
+     */
+    @Volatile
+    var goalAmendmentSource: (() -> List<PendingGoalAmendment>)? = null
+
+    /**
+     * Sink for the run's live goal view, set by the task runner.
+     *
+     * The agent pushes rather than the runner polling: it is the only one that knows
+     * when the plan changed, and a supervisor then reads the goal from the task status
+     * (`/goal`, `command.status`, `agent supervise`) instead of scraping step details.
+     */
+    @Volatile
+    var goalListener: ((AgentGoalStatus) -> Unit)? = null
+
+    /**
+     * The plan revision the current run already exported as a `plan.update`.
+     *
+     * Per-run bookkeeping: `goal.plan` may be called once per step inside one round, and
+     * a supervisor wants one event per actual change, not one per round. Reset at every
+     * run start so a new task's first plan is always reported.
+     */
+    @Volatile
+    private var emittedPlanRevision: Int = 0
 
     /**
      * Test/runtime override of the agent memory root directory (defaults to
@@ -744,6 +1060,17 @@ open class RobustBrowserAgent(
         CliLoopTracer(uuid, startTime, config.logInferenceToFile, cliViewToolNames(session.sessionConfig))
     }
 
+    /**
+     * Where this agent's full run trace is (or will be) written, or `null` when tracing is off.
+     *
+     * Exposed because the trace directory is keyed by the agent's own uuid and start time, which
+     * a caller (the task runner) cannot compute: it records `taskId -> this directory` so a
+     * reviewer holding the task id can read the process behind it. Reading it creates the
+     * directory, which the first trace write would do anyway.
+     */
+    val traceRunDir: Path?
+        get() = if (config.logInferenceToFile) cliLoopTracer.runDirectory else null
+
     private val noopLimit: Int get() = (noopLimitOverride ?: config.consecutiveNoOpLimit).coerceAtLeast(1)
 
     /**
@@ -824,6 +1151,30 @@ open class RobustBrowserAgent(
     @Volatile
     override var codingMode: Boolean = false
 
+    /**
+     * Per-task override of the "next step intent" switch.
+     *
+     * Set by [ai.platon.pulsar.agentic.tools.advanced.agent.StatefulAgentRunner] from the
+     * task's `intent` argument (`command.run(intent=…)`, `POST /api/commands/plain?intent=`,
+     * the interactive `/intent` command). `null` keeps the server default
+     * ([STEP_INTENT_ENABLED_KEY], on by default); like the other per-task overrides it is
+     * reset when the task ends, because the companion agent is shared.
+     */
+    @Volatile
+    var stepIntentOverride: Boolean? = null
+
+    /**
+     * Whether this run asks the model for a one-line "what and why" before each tool call,
+     * and reports it as [AgentRunEvent.MODEL_INTENT].
+     *
+     * One switch for both halves on purpose: rendering a line the model was never asked to
+     * write shows nothing, and asking for a line nobody renders pays tokens for nothing.
+     */
+    val stepIntentEnabled: Boolean
+        get() = stepIntentOverride
+            ?: runCatching { session.sessionConfig.getBoolean(STEP_INTENT_ENABLED_KEY, true) }
+                .getOrDefault(true)
+
     private val closed = AtomicBoolean(false)
     val isClosed: Boolean get() = closed.get()
 
@@ -889,7 +1240,12 @@ open class RobustBrowserAgent(
         var runSessionId: String? = null
 
         try {
-            val ctx = agentScope.coroutineContext.minusKey(Job)
+            // Preserve the caller's channel-run token across the agent-scope switch below:
+            // replacing the context with agentScope.coroutineContext would otherwise drop it,
+            // and the tool loop would dispatch with no run token (gate disabled).
+            val channelRunToken = currentCoroutineContext()[ChannelRunToken]
+            val ctx = agentScope.coroutineContext.minusKey(Job) +
+                (channelRunToken ?: kotlin.coroutines.EmptyCoroutineContext)
 
             val result = withContext(ctx) { resolveProblemInCoroutine(action) }
             runSessionId = result.context.sessionId
@@ -1151,6 +1507,20 @@ open class RobustBrowserAgent(
             // notes ("todo: verify #price") must not ride into an unrelated task as the
             // strongest (tail) message of every round. A retry keeps them (same id).
             agentMemory.beginTaskScratchpad(taskId)
+            // Goal mode (docs-dev/copilot/agent-goal-mode.md): the task IS the goal — no
+            // flag, no opt-in, every `agent run` included. The goal is engine state from
+            // here on, so it is pinned into every request, no tool can replace it, and the
+            // finish gate checks the plan the run committed to. `-Dbrowser4.agent.goal.mode=off`
+            // restores the pre-goal-mode engine.
+            val runGoal = if (GoalConfig.enabled) {
+                GoalState(AgentGoal.fromInstruction(action.action)).also { state ->
+                    goalState = state
+                    ensureGoalToolRegistered(state)
+                    emitGoalPinned(state)
+                }
+            } else {
+                null
+            }
             // Provision the coding workspace mirror HERE, where [codingMode] is
             // definitely known. The mirror is otherwise attempted when the tool
             // manager is constructed, and that lazy init can happen BEFORE the task
@@ -1196,6 +1566,9 @@ open class RobustBrowserAgent(
                     sourceRepo = isolation?.repoRoot,
                 )
             }.getOrNull().orEmpty()
+            // Browser channel selection: the environment the channel is chosen from must be in
+            // the very first request, so it is collected before the system message is built.
+            collectBrowserEnvironment(context.sid)
             messages = buildList {
                 add(SystemMessage.from(cliAgentSystemPrompt() + inheritedSection + memorySection))
                 // The session's earlier conversation, exactly as the model saw it last
@@ -1216,6 +1589,7 @@ open class RobustBrowserAgent(
             runTimings.reset()
             repairLoop.reset()
             finishReportRepair.reset()
+            emittedPlanRevision = 0
             logger.info("🚀 cli-agent.start sid={} turns={} instr='{}'",
                 context.sid, maxTurns, Strings.compactInline(action.action, 100))
 
@@ -1265,23 +1639,90 @@ open class RobustBrowserAgent(
             // an outer round can be hundreds of steps long — a round-start check fired at
             // 90-95% of the budget (Run G 90.8%, Run H 94.8%), too late to change the plan.
             val announcedBudgetNudges = mutableSetOf<Int>()
+            // Conversation services shared by every outer round of THIS run. The tool
+            // loop is rebuilt per round (exposure, observers and the round's ledger all
+            // change), so services constructed inside it used to start empty every round:
+            // - the compressor forgot the provider-measured context size and fell back to
+            //   its 3.5 chars/token estimate, which its own KDoc calls 2-4x low for CJK
+            //   and tool JSON — so a compaction decision could fire late (a real
+            //   overflow) or early (a wasted summarization);
+            // - the page-view deduper forgot its fingerprints, so a page viewed again in
+            //   a later round re-entered the conversation in full instead of as a
+            //   reference — "the same page never enters twice" only held inside a round.
+            val loopRunContext = CliLoopRunContext()
             while (!isClosed && turn < maxTurns) {
                 val toolsBefore = toolExecutions.get()
-                emitRunEvent(AgentRunEvent(AgentRunEvent.ROUND_START, turn = turn + 1))
+                // Progress gauges (issue #652): the two numbers this very loop uses to
+                // decide the run is not converging (see [codingProgressNudge]) ride the
+                // round event, so a supervisor can compute "N tool calls / 0 file
+                // mutations" itself instead of comparing workspace mtimes by hand.
+                // They are gauges, not deltas: `mutationsSeen` is the newest cumulative
+                // count and `readOnlyCodingRounds` the current streak.
+                emitRunEvent(
+                    AgentRunEvent(
+                        AgentRunEvent.ROUND_START,
+                        turn = turn + 1,
+                        mutations = if (codingMode) mutationsSeen.toLong() else null,
+                        readOnlyRounds = if (codingMode) readOnlyCodingRounds else null,
+                    )
+                )
                 // User steering typed while this task runs (interactive session).
                 // Appended to the durable message list so it survives the next
                 // round's rebuild; the tool loop drains again before every
                 // inference for messages that arrive mid-round.
                 drainSteering { messages = messages + it }
+                // Operator goal change (`/goal`, `command.goal`): applied at the round
+                // boundary and announced to the model as a user turn. A one-shot run has
+                // no operator behind it, so this queue stays empty and the goal is
+                // immutable — which is the guarantee goal mode exists for.
+                drainGoalAmendment(runGoal, turn + 1)?.let { messages = messages + it }
                 // Per-round executed-tool records, populated by the loop's
                 // onToolResult callback and summarized into the continuation.
                 val roundToolRecords = mutableListOf<RoundToolRecord>()
+                // The goal: re-rendered from engine state into EVERY request. This is
+                // what makes a long run unable to drift — the instruction itself may have
+                // been compacted away at round 3, but the goal block is rebuilt here, at
+                // the tail (the strongest position), no matter how many rounds elapsed.
+                val goalBlock = runGoal?.let { state ->
+                    emitPlanUpdate(state)
+                    publishGoal(state, turn + 1)
+                    val reassert = shouldReassertGoal(turn)
+                    if (reassert) {
+                        logger.info("🎯 goal.reassert sid={} round={}", context.sid, turn + 1)
+                        cliLoopTracer.logEvent("goal.reassert", mapOf("round" to turn + 1))
+                        emitRunEvent(
+                            AgentRunEvent(
+                                AgentRunEvent.NUDGE,
+                                turn = turn + 1,
+                                detail = mapOf(
+                                    "kind" to AgentRunEvent.NUDGE_GOAL,
+                                    "reason" to "long run: re-anchor to the pinned goal",
+                                    "pendingPlan" to state.goal.openSteps.size,
+                                ),
+                            )
+                        )
+                    }
+                    state.goal.pinnedBlock(turn + 1, reassert = reassert)
+                }
                 // Working memory: re-inject the scratchpad as the tail message
                 // every round (replace-tail — all earlier prefixes stay intact
                 // for KV reuse, and the compressor never touches the tail).
                 val scratchpadText = agentMemory.scratchpad.render()
-                var roundMessages =
-                    if (scratchpadText != null) messages + UserMessage.from(scratchpadText) else messages
+                // Request-only decorations appended below. They are rebuilt every round,
+                // so the hand-back must never persist them; they are tracked by identity
+                // because a rewriting compressor shifts their positions.
+                val volatileMessages = mutableListOf<ChatMessage>()
+                var roundMessages = messages
+                if (goalBlock != null) {
+                    val goalMessage = UserMessage.from(goalBlock)
+                    volatileMessages += goalMessage
+                    roundMessages = roundMessages + goalMessage
+                }
+                if (scratchpadText != null) {
+                    val scratchpadMessage = UserMessage.from(scratchpadText)
+                    volatileMessages += scratchpadMessage
+                    roundMessages = roundMessages + scratchpadMessage
+                }
                 // Deterministic "stop surveying, start editing" nudge for coding
                 // runs that keep re-mapping the same file across rounds.
                 if (codingMode) {
@@ -1289,7 +1730,24 @@ open class RobustBrowserAgent(
                     if (nudge != null) {
                         logger.info("✋ coding.nudge after {} read-only round(s)", readOnlyCodingRounds)
                         cliLoopTracer.logEvent("coding.nudge", mapOf("readOnlyRounds" to readOnlyCodingRounds))
-                        roundMessages = roundMessages + UserMessage.from(nudge)
+                        // The engine just decided the run is surveying instead of
+                        // editing. Exporting the decision (not only the instruction it
+                        // injected) is what lets a supervisor see the course correction
+                        // and the model's reaction in the same stream.
+                        emitRunEvent(
+                            AgentRunEvent(
+                                AgentRunEvent.NUDGE,
+                                turn = turn + 1,
+                                detail = mapOf(
+                                    "kind" to AgentRunEvent.NUDGE_CODING,
+                                    "readOnlyRounds" to readOnlyCodingRounds,
+                                    "mutations" to mutationsSeen,
+                                ),
+                            )
+                        )
+                        val nudgeMessage = UserMessage.from(nudge)
+                        volatileMessages += nudgeMessage
+                        roundMessages = roundMessages + nudgeMessage
                         readOnlyCodingRounds = 0
                     }
                 }
@@ -1297,6 +1755,7 @@ open class RobustBrowserAgent(
                 // every inference, so it cannot be skipped by a long round.
                 val loop = buildCliToolLoop(
                     action.action, completionRef, toolExecutions,
+                    runContext = loopRunContext,
                     initialSpecsOverride = exposedSpecsThisRun,
                     toolRecords = roundToolRecords,
                     turn = turn + 1,
@@ -1410,15 +1869,40 @@ open class RobustBrowserAgent(
                 } else {
                     CLI_CONTINUE_NUDGE
                 }
-                messages = if (carryRoundMessages && response.modelError == null) {
+                messages = if (carryRoundMessages && loop.finalMessages.isNotEmpty()) {
                     // pi's loop keeps ONE message list for the whole run: the next
                     // outer round continues from exactly what the model just saw —
                     // assistant tool calls WITH their results — so it never re-executes
-                    // a tool whose output it already has. The per-round decorations
-                    // (scratchpad, coding nudge) are request-only, so only the messages
-                    // the loop appended beyond them are kept.
-                    val volatileTail = (roundMessages.size - messages.size).coerceAtLeast(0)
-                    messages + loop.finalMessages.drop(messages.size + volatileTail)
+                    // a tool whose output it already has. That holds for an OVERFLOWED
+                    // round as well: the inner loop hands its list back in
+                    // [AgentToolCallLoop.finalMessages] (compaction included), so the
+                    // cut round no longer has to be replayed as a lossy digest.
+                    val carried = carryRoundConversation(
+                        durable = messages,
+                        requestMessages = roundMessages,
+                        produced = loop.finalMessages,
+                        volatileMessages = volatileMessages,
+                        rewritten = loop.historyRewrittenInLastGenerate,
+                    )
+                    if (overflow) {
+                        // The cut round is IN the conversation now, so only the directive
+                        // is left. The old digest (~3.5K chars per cut, appended to the
+                        // durable list and never pruned) reached 36 stale copies / ~60% of
+                        // the context in the 2026-12-14 run. [withOverflowDirective] also
+                        // drops earlier copies of the directive itself, so the
+                        // per-overflow cost stays constant.
+                        //
+                        // No `dumpRoundLog` here: nothing points the model at the file any
+                        // more, and `cli-tool-trace.jsonl` already holds every tool call of
+                        // this round, so writing it would be a second, unread copy.
+                        cliLoopTracer.logEvent(
+                            "overflow",
+                            mapOf("modelError" to response.modelError, "carriedMessages" to carried.size),
+                        )
+                        withOverflowDirective(carried)
+                    } else {
+                        carried
+                    }
                 } else when {
                     // Overflow: the inner loop's message list dies with the
                     // generate() call, so without this hand-off the model would
@@ -1499,6 +1983,13 @@ open class RobustBrowserAgent(
             agentMemory.consolidator?.schedule(context.sid)
             throw handleResolutionFailure(e, context, startTime)
         } finally {
+            // The goal belonged to this run: a later task starts with its own. Without
+            // this, `goal.plan` on a finished run would keep mutating the previous plan
+            // and the status envelope would report a goal nobody is working on.
+            if (goalState != null) {
+                goalState = null
+                runCatching { agentToolManager.unregisterCustomTarget(GoalToolExecutor.DOMAIN) }
+            }
             // Hand the conversation this run produced back to the session (pi's
             // continuous conversation). The fresh system prompt is dropped — the next
             // task rebuilds it with its own workspace/memory sections. Non-suspending,
@@ -1509,6 +2000,144 @@ open class RobustBrowserAgent(
             }
         }
     }
+
+    // ─── Goal mode ───────────────────────────────────────────────────────────
+
+    /**
+     * Register the `goal` domain once and bind THIS run's state to it.
+     *
+     * The executor is stateless (one registration suffices process-wide); the target
+     * carries the per-agent [GoalState], exactly like `memory`'s
+     * [ai.platon.pulsar.agentic.memory.MemoryToolTarget]. The registration must happen
+     * before the first round, because the tool loop snapshots the custom registry.
+     */
+    private fun ensureGoalToolRegistered(state: GoalState) {
+        if (CustomToolRegistry.instance.get(GoalToolExecutor.DOMAIN) == null) {
+            val executor = GoalToolExecutor()
+            CustomToolRegistry.instance.register(executor, executor.getToolSpecs().values.toList())
+        }
+        agentToolManager.registerCustomTarget(GoalToolExecutor.DOMAIN, GoalToolTarget(state))
+    }
+
+    /** Push the goal to the task status, so its supervision surface stays current. */
+    private fun publishGoal(state: GoalState, round: Int? = null) {
+        val listener = goalListener ?: return
+        runCatching { listener(state.goal.statusView(round)) }
+            .onFailure { logger.debug("publishing the goal failed: {}", it.message) }
+    }
+
+    /** Export the pinned goal once per run (text redacted: the status stream is a read). */
+    private fun emitGoalPinned(state: GoalState) {
+        val view = state.goal.statusView(round = 1)
+        publishGoal(state, 1)
+        cliLoopTracer.logEvent(
+            "goal.pinned",
+            mapOf(
+                "chars" to state.goal.text.length,
+                "source" to state.goal.source,
+                "maxChars" to GoalConfig.maxChars(),
+            ),
+        )
+        emitRunEvent(
+            AgentRunEvent(
+                AgentRunEvent.GOAL_PINNED,
+                detail = mapOf(
+                    "text" to view.text,
+                    "source" to view.source,
+                    "revision" to view.revision,
+                    "maxChars" to GoalConfig.maxChars(),
+                ),
+            )
+        )
+    }
+
+    /**
+     * Export the plan the first time the run sees a revision it has not reported.
+     *
+     * Compared by `planRevision` rather than content: the model may call `goal.plan`
+     * many times per round (once per step), and one event per actual change is what a
+     * supervisor wants, not one per round.
+     */
+    private fun emitPlanUpdate(state: GoalState) {
+        val plan = state.goal
+        if (plan.planRevision == emittedPlanRevision) return
+        emittedPlanRevision = plan.planRevision
+        if (!plan.hasPlan) return
+        emitRunEvent(
+            AgentRunEvent(
+                AgentRunEvent.PLAN_UPDATE,
+                detail = mapOf(
+                    "steps" to plan.steps.size,
+                    "done" to plan.doneSteps.size,
+                    "pending" to plan.openSteps.size,
+                    "dropped" to plan.droppedSteps.size,
+                    "planRevision" to plan.planRevision,
+                    "next" to plan.openSteps.firstOrNull()?.text,
+                ),
+            )
+        )
+    }
+
+    /**
+     * Apply the operator's goal changes that arrived since the last round.
+     *
+     * @return the user message announcing the change, or null when nothing arrived
+     */
+    private fun drainGoalAmendment(state: GoalState?, round: Int): ChatMessage? {
+        val source = goalAmendmentSource ?: return null
+        val amendments = runCatching { source() }.getOrDefault(emptyList())
+        if (amendments.isEmpty() || state == null) return null
+        var last: AgentGoal? = null
+        amendments.forEach { amendment ->
+            last = state.amend(
+                amendment.text,
+                amendment.reason ?: "operator: /goal ${amendment.id}",
+            )
+        }
+        val goal = last ?: return null
+        val view = goal.statusView(round)
+        publishGoal(state, round)
+        cliLoopTracer.logEvent(
+            "goal.changed",
+            mapOf("revision" to view.revision, "source" to view.source),
+        )
+        emitRunEvent(
+            AgentRunEvent(
+                AgentRunEvent.GOAL_CHANGED,
+                detail = mapOf(
+                    "revision" to view.revision,
+                    "source" to view.source,
+                    "previous" to view.changedFrom,
+                    "reason" to view.changedReason,
+                    "text" to view.text,
+                ),
+            )
+        )
+        logger.info("🎯 cli-agent.goal.changed sid={} revision={}", session.uuid, view.revision)
+        // A real user turn: the model is told the target moved, in the same channel it
+        // hears steering in. The pinned block carries the new goal from the next round on.
+        return UserMessage.from(
+            "The operator replaced the goal of this task.\n\n" +
+                "New goal: ${goal.text}\n\n" +
+                "Your plan is unchanged (${goal.progressLabel()}): keep the work that still " +
+                "serves the new goal and drop what does not."
+        )
+    }
+
+    /**
+     * Whether this round should re-anchor the run to its goal.
+     *
+     * The block is pinned every round regardless; this adds the explicit "restate it and
+     * name your step" instruction every [GoalConfig.reassertEveryRounds] rounds, because
+     * a model that has been reading the same paragraph for 30 rounds stops acting on it.
+     */
+    private fun shouldReassertGoal(turn: Int): Boolean {
+        val every = GoalConfig.reassertEveryRounds()
+        if (every <= 0) return false
+        val round = turn + 1
+        return round > 1 && round % every == 0
+    }
+
 
     /**
      * Copy task inputs that live outside the workspace into `<workspace>/.b4inputs/`
@@ -1566,6 +2195,12 @@ open class RobustBrowserAgent(
         completionRef: AtomicReference<ActionDescription?>,
         toolExecutions: AtomicInteger,
         /**
+         * Conversation services shared by every outer round of this run (compressor,
+         * page-view deduper). Built on the first round; see [CliLoopRunContext] for
+         * why they must outlive the per-round rebuild.
+         */
+        runContext: CliLoopRunContext,
+        /**
          * P2-3: tools exposed by the model in earlier rounds of the SAME run.
          * When non-null it replaces the curated core as the initial set, so
          * `system.exposeTools` results survive across outer rounds instead of
@@ -1618,6 +2253,15 @@ open class RobustBrowserAgent(
             enabled = conf.getBoolean("browser4.agent.toolLoop.compactionLedgerEnabled", true),
             onEntry = { entry -> cliLoopTracer.logLedgerEntry(entry) },
         )
+        // The compressor and deduper live for the whole run (their state must survive
+        // this per-round rebuild); the ledger stays per round because its entries are
+        // positions in ONE message list. [CliLoopRunContext.bind] re-points the shared
+        // services at this round's ledger, so the disk-side audit stays complete.
+        runContext.bind(
+            compactionLedger,
+            compressorFactory = { cliToolLoopCompressor(toolSet.specs, it) },
+            deduperFactory = { cliPageViewDeduper(it) },
+        )
         logger.info(
             "cli-agent tools exposed: {} initial (of {} CLI-domain, disclosure={}, mode='{}', profile={})",
             initialSpecs.size, toolSet.specs.size, toolSet.disclosureSpecs.isNotEmpty(),
@@ -1647,11 +2291,12 @@ open class RobustBrowserAgent(
             maxOutputTokens = conf.getLong("browser4.agent.toolLoop.maxOutputTokens", 8_192L)
                 .toInt().coerceIn(256, 65_536),
             // One shared traceability ledger across compressor, deduper and
-            // loop (compaction-traceability-design.md).
-            compressor = cliToolLoopCompressor(toolSet.specs, compactionLedger),
+            // loop (compaction-traceability-design.md); compressor/deduper are
+            // shared by the run's rounds, the ledger by the round's list.
+            compressor = runContext.compressor,
             // Web-context optimization: repeated page views fold into
             // references/diffs instead of resending full snapshots.
-            pageViewDeduper = cliPageViewDeduper(compactionLedger),
+            pageViewDeduper = runContext.pageViewDeduper,
             maxOverflowRetries = conf.getLong("browser4.agent.toolLoop.maxOverflowRetries", 1L)
                 .toInt().coerceIn(0, 5),
             compactionLedger = compactionLedger,
@@ -1694,6 +2339,10 @@ open class RobustBrowserAgent(
                     }
                 }
                 emitUsageEvent(response, turn, budget = tokenBudget)
+                // Live view: the purpose the model stated for the tool calls it just
+                // requested. `model.text` only carries a text-only answer, so without this
+                // the reasoning behind each step never reached a follower.
+                emitStepIntent(response, turn)
             },
             onToolResult = { req, result, durationMs ->
                 // Live view: one event per executed tool (`agent run --follow`).
@@ -1706,6 +2355,9 @@ open class RobustBrowserAgent(
                         durationMs = durationMs,
                         text = resultText,
                         turn = turn,
+                        // The same id the `tool.call` step carried, so a follower pairs
+                        // them exactly instead of guessing by tool name (issue #652).
+                        callId = req.id(),
                     )
                 )
                 cliLoopTracer.logTool(req, result, durationMs)
@@ -1767,9 +2419,15 @@ open class RobustBrowserAgent(
                     )
                 }
             },
-            onToolRequest = { name, argsJson ->
+            onToolRequest = { name, argsJson, callId ->
                 emitRunEvent(
-                    AgentRunEvent(AgentRunEvent.TOOL_CALL, tool = name, arguments = argsJson, turn = turn)
+                    AgentRunEvent(
+                        AgentRunEvent.TOOL_CALL,
+                        tool = name,
+                        arguments = argsJson,
+                        turn = turn,
+                        callId = callId,
+                    )
                 )
                 if (name == taskCompleteName) {
                     runCatching {
@@ -1848,6 +2506,22 @@ open class RobustBrowserAgent(
                                 "percent" to percent,
                                 "consumed" to tokenBudget.consumedTotal,
                                 "limit" to tokenBudget.effectiveMaxTotalTokens,
+                            )
+                        )
+                        // The wrap-up instruction is a decision event too: a supervisor
+                        // that sees "94% of the budget, engine asked the model to wrap up"
+                        // can intervene before the abort, instead of learning the budget
+                        // was short from `task.failed` (issue #652).
+                        emitRunEvent(
+                            AgentRunEvent(
+                                AgentRunEvent.NUDGE,
+                                turn = turn,
+                                detail = mapOf(
+                                    "kind" to AgentRunEvent.NUDGE_BUDGET,
+                                    "percent" to percent,
+                                    "consumed" to tokenBudget.consumedTotal,
+                                    "limit" to tokenBudget.effectiveMaxTotalTokens,
+                                ),
                             )
                         )
                         innerMessages.add(
@@ -1929,6 +2603,27 @@ open class RobustBrowserAgent(
     }
 
     /**
+     * Report the model's stated purpose for the tool calls of one response.
+     *
+     * Only a response that BOTH requests tools and carries text has an intent to report:
+     * a text-only answer is the run's closing report ([AgentRunEvent.MODEL_TEXT]), and a
+     * text-less tool request says nothing extra. Off when the task's intent switch is off.
+     *
+     * Reading the response is guarded: a rendering aid must never fail the request it
+     * describes.
+     *
+     * @param response the provider's answer for this request
+     * @param turn 1-based outer round the request belongs to
+     */
+    private fun emitStepIntent(response: ChatResponse, turn: Int) {
+        if (!stepIntentEnabled) return
+        val intent = runCatching { stepIntentOf(response) }
+            .onFailure { logger.debug("intent step skipped: {}", it.message) }
+            .getOrNull() ?: return
+        emitRunEvent(AgentRunEvent(AgentRunEvent.MODEL_INTENT, text = intent, turn = turn))
+    }
+
+    /**
      * Drain queued user steering messages into [sink].
      *
      * Steering is drained at every model round-trip — at the top of the outer
@@ -1941,17 +2636,27 @@ open class RobustBrowserAgent(
      * @return the number of injected lines (0 when nothing was queued)
      */
     private fun drainSteering(sink: (ChatMessage) -> Unit): Int {
-        val lines = runCatching { steeringSource?.invoke() }
+        val pending = runCatching { steeringSource?.invoke() }
             .getOrNull()
-            ?.map { it.trim() }
-            ?.filter { it.isNotEmpty() }
+            ?.map { PendingUserMessage(it.id, it.text.trim()) }
+            ?.filter { it.text.isNotEmpty() }
             .orEmpty()
-        if (lines.isEmpty()) return 0
+        if (pending.isEmpty()) return 0
 
+        val lines = pending.map { it.text }
         val text = lines.joinToString("\n")
         runCatching { sink(UserMessage.from("$CLI_STEERING_PREFIX\n$text")) }
             .onFailure { logger.warn("cli-agent.steer injection failed: {}", it.message) }
-        emitRunEvent(AgentRunEvent(AgentRunEvent.STEER, text = text))
+        // The correlation ids travel with the delivered step: "accepted=true" only proved
+        // the line was QUEUED, so this is what lets a caller recognise its own message
+        // (issue #652, P1-5).
+        emitRunEvent(
+            AgentRunEvent(
+                AgentRunEvent.STEER,
+                text = text,
+                detail = deliveredInputDetail(pending),
+            )
+        )
         logger.info(
             "🧭 cli-agent.steer agent={} lines={} text='{}'",
             uuid, lines.size, Strings.compactInline(text, 100)
@@ -1971,22 +2676,28 @@ open class RobustBrowserAgent(
      * @return the number of delivered lines (0 when nothing was queued)
      */
     private fun drainFollowUps(sink: (ChatMessage) -> Unit): Int {
-        val lines = runCatching { followUpSource?.invoke() }
+        val pending = runCatching { followUpSource?.invoke() }
             .getOrNull()
-            ?.map { it.trim() }
-            ?.filter { it.isNotEmpty() }
+            ?.map { PendingUserMessage(it.id, it.text.trim()) }
+            ?.filter { it.text.isNotEmpty() }
             .orEmpty()
-        if (lines.isEmpty()) return 0
+        if (pending.isEmpty()) return 0
 
-        val text = lines.joinToString("\n")
+        val text = pending.joinToString("\n") { it.text }
         runCatching { sink(UserMessage.from("$CLI_FOLLOW_UP_PREFIX\n$text")) }
             .onFailure { logger.warn("cli-agent.followUp injection failed: {}", it.message) }
-        emitRunEvent(AgentRunEvent(AgentRunEvent.FOLLOW_UP, text = text))
+        emitRunEvent(
+            AgentRunEvent(
+                AgentRunEvent.FOLLOW_UP,
+                text = text,
+                detail = deliveredInputDetail(pending),
+            )
+        )
         logger.info(
             "↪ cli-agent.followUp agent={} lines={} text='{}'",
-            uuid, lines.size, Strings.compactInline(text, 100)
+            uuid, pending.size, Strings.compactInline(text, 100)
         )
-        return lines.size
+        return pending.size
     }
 
     /**
@@ -2024,13 +2735,25 @@ open class RobustBrowserAgent(
      * rewrites finished work — the 2026-10-27 run crawled the same 20 pages four times
      * across six overflows. `coding.changeSummary` is the authoritative list of files
      * this run wrote; it is bounded here because the block ships in every continuation.
+     *
+     * The collected-item list itself is included too (the tail of
+     * `.b4scratch/progress.txt`): naming the file still cost a re-read per cut in the
+     * 2026-12-03 run, which was cut eight times and spent ~13% of its tool calls
+     * re-orienting. The file remains the source of truth for the full list.
      */
-    private fun progressDigest(maxLines: Int = 20, maxChars: Int = 1_200): String =
-        progressDigestFromSummary(
+    private fun progressDigest(maxLines: Int = 20, maxChars: Int = 1_200): String {
+        val summary = progressDigestFromSummary(
             runCatching { agentToolManager.codingFs.changeSummary() }.getOrNull(),
             maxLines,
             maxChars,
         )
+        val progressText = runCatching {
+            val target = agentToolManager.codingFs.workspaceRoot.resolve(".b4scratch/progress.txt")
+            if (Files.isRegularFile(target)) Files.readString(target) else null
+        }.getOrNull()
+        val collected = progressFileDigest(progressText) ?: return summary
+        return "$summary\n\n$collected"
+    }
 
     /**
      * Complete-prompt + run tracing for the CLI engine.
@@ -2065,6 +2788,9 @@ open class RobustBrowserAgent(
             AgentPaths.resolveTraceRunDir(agentStartTime, agentUuid)
         }
 
+        /** Where this run's trace lives (`<data>/logs/agent/<time>/<uuid>`). */
+        val runDirectory: Path get() = runDir
+
         private val jsonlWriter by lazy { MultiSinkMessageWriter(runDir) }
         private val promptDir: Path by lazy {
             runDir.resolve("cli-prompt").also { Files.createDirectories(it) }
@@ -2093,7 +2819,7 @@ open class RobustBrowserAgent(
                             }.getOrElse { "{}" },
                         )
                     },
-                    "messages" to messages.map { serializeMessage(it) },
+                    "messages" to messages.map { promptMessagePayload(it) },
                     "messageCount" to messages.size,
                 )
                 // Fallback estimate persisted with the dump so token totals
@@ -2112,7 +2838,14 @@ open class RobustBrowserAgent(
                 // message stays in the conversation). Repair it instead.
                 Files.writeString(path, SafeText.sanitize(json))
             } catch (e: Exception) {
+                // Tracing is best effort: a dump that cannot be written or redacted must cost
+                // the trace, never the run.
                 logger.warn("Failed to write CLI prompt log: {}", e.message)
+            } catch (e: StackOverflowError) {
+                // `Error`, not `Exception`: a redaction rule that overflows the thread stack
+                // used to escape this handler and fail the whole task. Skip this dump instead,
+                // which is the one safe answer — the unredacted prompt must never be written.
+                logger.warn("Skipping CLI prompt log: tracing overflowed the thread stack")
             }
         }
 
@@ -2173,17 +2906,26 @@ open class RobustBrowserAgent(
             }
         }
 
-        /** Append one executed tool (arguments + full result text + duration). */
+        /**
+         * Append one executed tool (arguments + full result text + duration).
+         *
+         * The arguments and the result are **redacted** before they are written: this file is
+         * the one place that keeps a tool's complete payload, so a password typed into a form
+         * or a token handed to a shell command would otherwise sit in plaintext on the backend
+         * disk forever (issue #652, gap 5). Redaction is the shared rule set
+         * ([ai.platon.pulsar.agentic.common.SecretRedactor]); the shape of the record is
+         * unchanged, so every existing reader keeps working.
+         */
         fun logTool(request: ToolExecutionRequest, result: ToolExecutionResultMessage, durationMs: Long) {
             if (!enabled) return
             try {
-                val payload = mapOf(
-                    "timestamp" to AppPaths.fromNow(),
-                    "seq" to toolSeq.incrementAndGet(),
-                    "tool" to request.name(),
-                    "arguments" to (request.arguments() ?: "{}"),
-                    "durationMs" to durationMs,
-                    "resultText" to result.text(),
+                val payload = toolTracePayload(
+                    seq = toolSeq.incrementAndGet(),
+                    tool = request.name(),
+                    argumentsJson = request.arguments(),
+                    resultText = result.text(),
+                    durationMs = durationMs,
+                    timestamp = AppPaths.fromNow(),
                 )
                 jsonlWriter.writeTo(payload, runDir.resolve("cli-tool-trace.jsonl"))
             } catch (e: Exception) {
@@ -2224,11 +2966,13 @@ open class RobustBrowserAgent(
                     "tool" to tool,
                     "callId" to raw.id(),
                     "viewType" to viewType,
-                    "url" to extractPageUrl(request.arguments(), rawText),
+                    // A page URL can carry its credential in the query string
+                    // (`?access_token=…`); the timeline only needs to identify the request.
+                    "url" to SecretRedactor.redactUrl(extractPageUrl(request.arguments(), rawText)),
                     "title" to extractPageTitle(rawText),
                     "fingerprint" to PageViewDeduper.fingerprintOf(rawText),
                     "textChars" to rawText.length,
-                    "arguments" to (request.arguments() ?: "{}"),
+                    "arguments" to SecretRedactor.redactForTrace(tool, request.arguments() ?: "{}"),
                 )
                 jsonlWriter.writeTo(payload, runDir.resolve("page-timeline.jsonl"))
             } catch (e: Exception) {
@@ -2334,26 +3078,7 @@ open class RobustBrowserAgent(
             }
         }
 
-        private fun serializeMessage(message: ChatMessage): Map<String, Any?> = when (message) {
-            is SystemMessage -> mapOf("type" to "system", "text" to message.text())
-            is UserMessage -> mapOf("type" to "user", "text" to (message.singleText() ?: message.toString()))
-            is AiMessage -> mapOf(
-                "type" to "ai",
-                "text" to (message.text() ?: ""),
-                "toolExecutionRequests" to message.toolExecutionRequests().orEmpty().map { request ->
-                    mapOf(
-                        "name" to request.name(),
-                        "arguments" to (request.arguments() ?: "{}"),
-                    )
-                },
-            )
-            is ToolExecutionResultMessage -> mapOf(
-                "type" to "tool_result",
-                "toolName" to message.toolName(),
-                "text" to message.text(),
-            )
-            else -> mapOf("type" to "unknown", "text" to message.toString())
-        }
+        private fun serializeMessage(message: ChatMessage): Map<String, Any?> = promptMessagePayload(message)
     }
 
     /** Auto context compression for the CLI tool loop (long multi-step tasks). */
@@ -2425,6 +3150,10 @@ open class RobustBrowserAgent(
             digestChars = conf.getLong("browser4.agent.toolLoop.pageViewDigestChars", 300L)
                 .toInt().coerceAtLeast(100),
             duplicateFoldEnabled = conf.getBoolean("browser4.agent.toolLoop.duplicateFoldEnabled", true),
+            // How many references one content may produce before it is sent in full
+            // again: a copy pruned/folded by compaction must stay reachable.
+            maxFoldsPerContent = conf.getLong("browser4.agent.toolLoop.maxFoldsPerContent", 3L)
+                .toInt().coerceIn(0, 100),
             viewToolNames = cliViewToolNames(conf),
             ledger = ledger,
         )
@@ -2525,6 +3254,47 @@ open class RobustBrowserAgent(
         digest.take(8).joinToString("") { "%02x".format(it) }
     }.getOrDefault(Integer.toHexString(text.hashCode()))
 
+    /**
+     * Collect the browser environment for the channel-selection gate, before the first model
+     * round.
+     *
+     * Only a run that has the gate armed collects, and only once per run: the result is cached
+     * in the per-task state, so the retries inside this run reuse it instead of running
+     * `discover` again — also when an attempt ended in an `environment unavailable: …` line, so
+     * a hung `discover` is not retried either. The runner arms a fresh state for every task
+     * execution, so a resumed or re-run task collects again.
+     *
+     * Never fails the task. Anything but cancellation — the task being cancelled or steered —
+     * leaves an `environment unavailable: …` line in its place; the gate stays armed and the
+     * model selects on what little it has.
+     *
+     * @param taskId the task the environment is collected for (log attribution only)
+     */
+    private suspend fun collectBrowserEnvironment(taskId: String) {
+        if (codingMode) return
+        val state = agentToolManager.channelSelection ?: return
+        if (state.environment != null) return
+        val startedAt = System.currentTimeMillis()
+        val text = try {
+            // The command's own deadline (CHANNEL_ENVIRONMENT_TIMEOUT_SECONDS) is what usually
+            // ends a slow `discover`: the process manager kills it and returns what it printed.
+            // The outer bound only covers a teardown that hangs past that.
+            withTimeoutOrNull(CHANNEL_ENVIRONMENT_HARD_TIMEOUT_MS) {
+                agentToolManager.b4CliExecutor.channelEnvironment(agentToolManager.codingShell.workspaceRoot)
+            } ?: "environment unavailable: discover did not finish in time"
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn("Browser environment collection failed: {}", e.message)
+            "environment unavailable: ${e.message ?: e.javaClass.simpleName}"
+        }
+        state.environment = text
+        logger.info(
+            "browser environment collected for channel selection: task={} cost={}ms chars={}",
+            taskId, System.currentTimeMillis() - startedAt, text.length
+        )
+    }
+
     /** System prompt for the CLI tool-loop engine: role + resident quick reference + hygiene rules. */
     private fun cliAgentSystemPrompt(): String = buildString {
         val conf = session.sessionConfig
@@ -2571,11 +3341,52 @@ open class RobustBrowserAgent(
                 """.trimIndent()
             )
         }
+        // Browser channel selection: the environment collected before the first round plus the
+        // rules — only for a browsing task that has the gate armed. Coding runs are exempt, and
+        // a task without a gate (the switch is off) gets no block at all.
+        agentToolManager.channelSelection?.let { state ->
+            append("\n\n")
+            append(
+                CliAgentPrompt.channelSelection(
+                    codingMode = codingMode,
+                    environment = state.environment,
+                    selectedCommand = state.selection?.command,
+                    selectedReason = state.selection?.reason,
+                )
+            )
+        }
         append("\n\n")
         // The per-task policy, not the server default: `agent run --access read` must tell the
         // model about its boundaries in the first round, and a `--access full` task running on a
         // backend configured for `read` must not be told it is restricted.
         append(CliAgentPrompt.hygiene(codingMode, agentWorkspaceDir, agentToolManager.accessPolicy))
+        // The intent line is asked for only while a view renders it: with the switch off the
+        // model must not spend tokens writing a line nobody shows.
+        if (stepIntentEnabled) {
+            append("\n\n")
+            append(CLI_STEP_INTENT_INSTRUCTION)
+        }
+        // User language preference: inject an explicit output-language directive
+        // so the model's final answers respect what the profile recorded, not just
+        // the prompt's own English framing. A directive is only appended when the
+        // profile carries an explicit preference — no preference means the model
+        // follows the user's input language naturally.
+        agentMemory.profile.get("language")?.let { lang ->
+            val directive = when (lang.lowercase()) {
+                "zh", "zh-cn", "zh-hans" ->
+                    "你必须使用简体中文（zh-CN）输出所有最终报告、总结和回复。" +
+                        "中间思考过程和工具调用说明可以用英文。"
+                "zh-tw", "zh-hant" ->
+                    "你必須使用繁體中文（zh-TW）輸出所有最終報告、總結和回覆。"
+                "en", "en-us", "en-gb" ->
+                    "You MUST output all final reports, summaries, and replies in English."
+                else -> null
+            }
+            if (directive != null) {
+                append("\n\n")
+                append(directive)
+            }
+        }
         // Operator-supplied guidance goes last, after every engine-owned section.
         val externalAppend = CliAgentPrompt.externalAppend(conf)
         if (externalAppend.isNotEmpty()) {
@@ -2675,6 +3486,10 @@ open class RobustBrowserAgent(
                 // an honest report fails while hiding the file passes (issue 20261120-0156).
                 grantedRoots = agentToolManager.accessPolicy.additionalDirs
                     .map { it.toAbsolutePath().normalize() },
+                // Rule 9 (goal mode): the plan the run declared, so an unfinished one can
+                // reject a completion that quietly answered a smaller question.
+                plan = goalState?.goal?.statusView(round = context.step),
+                planCheck = config.finishPlanCheck,
             )
         )
     }
@@ -2709,6 +3524,23 @@ open class RobustBrowserAgent(
     ): FinishReconciliation {
         val sid = context.sessionId.take(8)
         val verdict = evaluateFinishReport(action, context)
+        val strict = config.finishGateCheck.equals("strict", ignoreCase = true)
+        // Every evaluation is exported, pass included (issue #652): "the gate ran and
+        // said fine" is evidence a supervisor needs, and inferring it from the absence
+        // of a failure makes an unrun gate look like a pass.
+        emitRunEvent(
+            AgentRunEvent(
+                AgentRunEvent.GATE_EVALUATED,
+                detail = mapOf(
+                    "passed" to verdict.passed,
+                    "strict" to strict,
+                    "violations" to verdict.violations,
+                    "unlistedFiles" to verdict.unlistedFiles,
+                    "warnings" to verdict.warnings,
+                    "requiredGates" to config.finishRequiredGates,
+                ),
+            )
+        )
         verdict.warnings.forEach { warning ->
             logger.warn("⚠ finish.report sid={} {}", sid, warning)
         }
@@ -2719,7 +3551,7 @@ open class RobustBrowserAgent(
         verdict.violations.forEach { violation ->
             logger.warn("⚠ finish.report sid={} {}", sid, violation)
         }
-        if (!config.finishGateCheck.equals("strict", ignoreCase = true)) {
+        if (!strict) {
             logger.warn(
                 "⚠ finish.report sid={} finishGateCheck=warn — accepting the completion despite {} violation(s)",
                 sid, verdict.violations.size,
@@ -2748,6 +3580,19 @@ open class RobustBrowserAgent(
                     "🔁 cli-agent.finish.repair.round sid={} round={}/{} missing={}",
                     sid, decision.round, finishReportRepair.maxRounds, verdict.unlistedFiles.size,
                 )
+                emitRunEvent(
+                    AgentRunEvent(
+                        AgentRunEvent.FINISH_REPAIR,
+                        detail = mapOf(
+                            "round" to decision.round,
+                            "maxRounds" to finishReportRepair.maxRounds,
+                            "missing" to verdict.unlistedFiles,
+                            // Rule 9 rides the same event: one repair round, whichever
+                            // bookkeeping it is asking to be fixed.
+                            "pendingPlan" to verdict.pendingPlan,
+                        ),
+                    )
+                )
                 FinishReconciliation(repairMessage = decision.message)
             }
 
@@ -2764,6 +3609,16 @@ open class RobustBrowserAgent(
                     "⚠ finish.report sid={} amended filesChanged: the run wrote {} file(s) the " +
                         "report omitted ({} listed now) — the mutation trace is authoritative",
                     sid, verdict.unlistedFiles.size, amended.size,
+                )
+                emitRunEvent(
+                    AgentRunEvent(
+                        AgentRunEvent.FINISH_AMEND,
+                        detail = mapOf(
+                            "added" to verdict.unlistedFiles,
+                            "source" to "mutation-trace",
+                            "filesChanged" to amended,
+                        ),
+                    )
                 )
                 FinishReconciliation(completion = action.copy(filesChanged = amended))
             }
@@ -2910,7 +3765,38 @@ open class RobustBrowserAgent(
                 (record.name.contains("verify", ignoreCase = true) &&
                     record.resultText.trimStart().startsWith("{"))
         } ?: return
-        VerificationReport.parseFromText(candidate.resultText)?.let { lastVerificationVerdict = it }
+        VerificationReport.parseFromText(candidate.resultText)?.let { verdict ->
+            lastVerificationVerdict = verdict
+            // Export the verdict the moment it is parsed (issue #652): the completion
+            // decision and the repair budget are driven by THIS object, and until now it
+            // existed only in memory plus a truncated tool-result preview. A supervisor
+            // can now read "which check is red, with which exit code" while the run is
+            // still going.
+            emitRunEvent(
+                AgentRunEvent(
+                    AgentRunEvent.VERIFY_VERDICT,
+                    detail = mapOf(
+                        "passed" to verdict.passed,
+                        "module" to verdict.module,
+                        "failureReason" to verdict.failureReason(),
+                        "checkedAt" to verdict.verifiedAt?.toString(),
+                        // Bounded: AgentTaskEventSanitizer.detail keeps ≤ 12 top-level keys,
+                        // ≤ 20 items per array and previews every string to 240 chars, so a
+                        // 6-check report fits comfortably.
+                        "checks" to verdict.checks.map { check ->
+                            mapOf(
+                                "name" to check.name,
+                                "target" to check.target,
+                                "ran" to check.ran,
+                                "ok" to check.ok,
+                                "required" to check.required,
+                                "exitCode" to check.exitCode,
+                            )
+                        },
+                    ),
+                )
+            )
+        }
     }
 
     /**
@@ -2935,13 +3821,41 @@ open class RobustBrowserAgent(
                     "🔁 cli-agent.repair.round sid={} round={}/{} reason={}",
                     context.sid, decision.round, repairLoop.maxRounds, reason,
                 )
+                // The repair round is a decision the supervisor has to see: it says the
+                // run is being held back because a check is red, and which one (#652).
+                emitRunEvent(
+                    AgentRunEvent(
+                        AgentRunEvent.REPAIR_ROUND,
+                        detail = mapOf(
+                            "round" to decision.round,
+                            "maxRounds" to repairLoop.maxRounds,
+                            "reason" to reason,
+                        ),
+                    )
+                )
                 decision.message
             }
 
-            RepairLoop.Action.EXHAUSTED -> throw IllegalStateException(
-                "Finish report rejected: verification still fails after " +
-                    "${repairLoop.roundsUsed} repair round(s) — ${verdict.failureReason()}"
-            )
+            RepairLoop.Action.EXHAUSTED -> {
+                // Emitted BEFORE the throw: the terminal `task.failed` step carries the
+                // failure prose, but the verdict is what names the red check. Without this
+                // event the terminal state could not answer "which rule, which check".
+                emitRunEvent(
+                    AgentRunEvent(
+                        AgentRunEvent.REPAIR_EXHAUSTED,
+                        detail = mapOf(
+                            "roundsUsed" to repairLoop.roundsUsed,
+                            "maxRounds" to repairLoop.maxRounds,
+                            "passed" to verdict.passed,
+                            "failureReason" to verdict.failureReason(),
+                        ),
+                    )
+                )
+                throw IllegalStateException(
+                    "Finish report rejected: verification still fails after " +
+                        "${repairLoop.roundsUsed} repair round(s) — ${verdict.failureReason()}"
+                )
+            }
 
             RepairLoop.Action.PASSED, RepairLoop.Action.DISABLED -> null
         }

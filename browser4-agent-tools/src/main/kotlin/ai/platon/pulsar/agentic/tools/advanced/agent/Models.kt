@@ -140,6 +140,18 @@ data class AgentTaskStatus(
     var submittedTask: String? = null
 
     /**
+     * A short, model-written name for this task — what an operator surface (the web
+     * console's task panel, a session list) shows in place of the often long
+     * [submittedTask].
+     *
+     * Written once by the runner's titling job shortly after the task starts and
+     * announced as a `task.titled` step. `null` when the model gave nothing usable or
+     * the feature is off (`browser4.agent.title.enabled`). It is decoration: nothing
+     * but a view reads it, and a missing title never fails a task.
+     */
+    var title: String? = null
+
+    /**
      * The reason for failure when the agent task does not complete successfully.
      */
     var failureReason: String? = null
@@ -154,6 +166,28 @@ data class AgentTaskStatus(
      * showing a user-requested cancel as an unexplained task failure.
      */
     var cancelled: Boolean = false
+
+    /**
+     * The transport session this task ran in (`command.run`'s `sessionId`) — the CLI's
+     * `-s <name>`, the interactive session's own id, the web console's `web-<hex>`, or
+     * `DEFAULT` for a session-less caller.
+     *
+     * Recorded so an operator surface (the web console's session sidebar,
+     * `agent list`) can group the tasks of one conversation and restore it, instead of
+     * guessing from timestamps. `null` on rows written before the field existed, which
+     * therefore cannot be attributed to a session.
+     */
+    var sessionId: String? = null
+
+    /**
+     * Whether [workspace] was named by the caller (`agent run --workspace <dir>`) rather
+     * than being the runner's own per-task scratch directory.
+     *
+     * The sidebar groups sessions by the directory their tasks used: an explicit
+     * workspace is a durable place the operator named, while a per-task directory under
+     * the agent data root is throw-away — "临时工作区".
+     */
+    var workspaceExplicit: Boolean = false
 
     /**
      * The directory this task's tools wrote into (the agent's isolated workspace).
@@ -254,6 +288,69 @@ data class AgentTaskStatus(
      * (`RobustBrowserAgent.lastRunTimings`) and carried to `agent result`.
      */
     var timings: Map<String, Any?>? = null
+
+    /**
+     * Structured failure evidence: which finish-gate rule objected
+     * (`finishGate.violations` / `unlistedFiles`), which verification check was red
+     * (`verdict.checks`), how many repair rounds were spent (`repair`), and what the
+     * isolation gate decided (`isolation`).
+     *
+     * Assembled by [StatefulAgentRunner.attachFailureDetail] from the task's own
+     * decision events and persisted with the terminal row, so `GET /api/commands/{id}/result`
+     * answers "why did this fail, what is missing, can it resume" **without reading the
+     * backend log** — the log a remote supervisor cannot reach (issue #652, P0-C).
+     * `null` for a successful task and for rows written before the field existed.
+     */
+    var failureDetail: Map<String, Any?>? = null
+
+    /**
+     * The verbatim full-length natural-language conclusion the model wrote last
+     * (`model.text`). Unlike the engine-composed `summary` / `agentHistory.last.summary`,
+     * this is the raw model answer including Markdown; set live while the run is in
+     * flight so `GET /api/commands/{id}/result` can return it even after the in-memory
+     * event log evicts the tail of older steps.
+     *
+     * Populated by [ai.platon.pulsar.agentic.tools.advanced.agent.StatefulAgentRunner]
+     * in its `runEventListener` on every [ai.platon.pulsar.agentic.agents.AgentRunEvent.MODEL_TEXT]
+     * event, so later model answers overwrite earlier ones — the last text is what the
+     * run ends with. `null` when the model never produced a text-only answer.
+     */
+    var finalModelText: String? = null
+
+    /**
+     * Live progress gauge: the run's cumulative file-mutation count as of its newest
+     * round (`null` = never reported, e.g. a browsing task).
+     *
+     * The engine already maintains this number — it drives the "stop surveying, start
+     * editing" nudge — but it was invisible outside the run. With [readOnlyRounds] it
+     * makes "175 tool calls / 0 files changed" readable from a 2-second
+     * `command.status` poll, instead of comparing workspace mtimes by hand
+     * (issue #652, P0-B).
+     */
+    var mutations: Long? = null
+
+    /**
+     * Live progress gauge: consecutive coding rounds that ran tools but recorded no file
+     * mutation (`null` = not reported). This is the streak the engine nudges on.
+     */
+    var readOnlyRounds: Int? = null
+
+    /**
+     * The goal this task is being run toward, plus the plan the run committed to
+     * (`docs-dev/copilot/agent-goal-mode.md`).
+     *
+     * Every task has one: the goal is the instruction it was submitted with, pinned by
+     * the engine into every request so compaction and elapsed time cannot dilute it, and
+     * replaceable only by an explicit operator call (`command.goal` / `/goal`), never by
+     * the model. A supervisor reads it here — `/goal`, `agent supervise`, a
+     * `command.status` poll — to answer "is this run still working on what it was asked
+     * to", which no amount of prose in the step log can.
+     *
+     * Published by the agent as the plan progresses (`goal.pinned` / `plan.update` /
+     * `goal.changed`) and kept after the run ends, so a finished task's goal survives in
+     * the persisted row.
+     */
+    var goal: ai.platon.pulsar.agentic.agents.AgentGoalStatus? = null
 
     /**
      * Machine-readable failure reason (`TOKEN_BUDGET`, `NOOP_LIMIT`, `CANCELLED`,
@@ -427,7 +524,13 @@ fun AgentTaskStatus.detachedSnapshot(includeHistory: Boolean = true): AgentTaskS
     snapshot.lastModifiedTime = lastModifiedTime
     snapshot.finishTime = finishTime
     snapshot.submittedTask = submittedTask
+    snapshot.title = title
     snapshot.failureReason = failureReason
+    // The session the row belongs to and whether its workspace was named by the caller:
+    // `copy()` resets body-declared fields, and without these the persisted row can no
+    // longer be attributed to a session or to a durable workspace.
+    snapshot.sessionId = sessionId
+    snapshot.workspaceExplicit = workspaceExplicit
     snapshot.workspace = workspace
     snapshot.sourceRepo = sourceRepo
     snapshot.isolatedWorkspace = isolatedWorkspace
@@ -448,5 +551,13 @@ fun AgentTaskStatus.detachedSnapshot(includeHistory: Boolean = true): AgentTaskS
     snapshot.timings = timings
     snapshot.errorCode = errorCode
     snapshot.resumable = resumable
+    // Failure evidence (P0-C) and the live progress gauges (P0-B): `copy()` resets every
+    // body-declared field, so without these three the persisted terminal row — the only
+    // thing left after a restart — would answer "failed" with no rule, no check and no
+    // "0 files changed".
+    snapshot.failureDetail = failureDetail
+    snapshot.mutations = mutations
+    snapshot.readOnlyRounds = readOnlyRounds
+    snapshot.goal = goal
     return snapshot
 }

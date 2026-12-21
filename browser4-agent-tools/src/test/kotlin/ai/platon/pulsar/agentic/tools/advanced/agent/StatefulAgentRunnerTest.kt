@@ -2,28 +2,44 @@ package ai.platon.pulsar.agentic.tools.advanced.agent
 
 import ai.platon.browser4.common.B4Constants
 import ai.platon.pulsar.agentic.AgenticSession
+import ai.platon.pulsar.agentic.agents.AgentGoal
+import ai.platon.pulsar.agentic.context.ChannelRunToken
 import ai.platon.pulsar.agentic.agents.AgentRunEvent
 import ai.platon.pulsar.agentic.agents.BasicBrowserAgent
+import ai.platon.pulsar.agentic.agents.GoalStep
+import ai.platon.pulsar.agentic.agents.GoalStepStatus
 import ai.platon.pulsar.agentic.agents.RobustBrowserAgent
 import ai.platon.pulsar.agentic.inference.TokenBudgetExceededException
 import ai.platon.pulsar.agentic.model.AgentHistory
 import ai.platon.pulsar.agentic.model.AgentState
+import ai.platon.pulsar.agentic.tools.AgentToolManager
+import ai.platon.pulsar.agentic.tools.builtin.ChannelSelection
 import ai.platon.pulsar.api.model.BrowserUseState
 import ai.platon.pulsar.common.ResourceStatus
 import ai.platon.pulsar.common.config.VolatileConfig
+import ai.platon.pulsar.coding.AccessApprovalEvent
+import ai.platon.pulsar.coding.AccessDecision
+import ai.platon.pulsar.coding.AccessRequest
+import ai.platon.pulsar.coding.Effect
+import ai.platon.pulsar.coding.Target
 import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.coVerifyOrder
 import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
 import io.mockk.Runs
 import io.mockk.slot
+import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.DisplayName
@@ -791,12 +807,15 @@ class StatefulAgentRunnerTest {
         try {
             val status = runner.create()
 
-            assertTrue(runner.enqueueInput(status.id, "  focus on the tests  "))
-            assertTrue(runner.enqueueInput(status.id, "then stop"))
-            assertEquals(
-                listOf("focus on the tests", "then stop"),
-                runner.drainInputs(status.id),
-            )
+            val firstId = assertNotNull(runner.enqueueInput(status.id, "  focus on the tests  "))
+            val secondId = assertNotNull(runner.enqueueInput(status.id, "then stop"))
+            assertNotEquals(firstId, secondId, "every accepted message gets its own correlation id")
+
+            val drained = runner.drainInputs(status.id)
+            assertEquals(listOf("focus on the tests", "then stop"), drained.map { it.text })
+            // The ids the caller was told travel with the message, so the delivered
+            // `steer` step can prove which line it is (issue #652, P1-5).
+            assertEquals(listOf(firstId, secondId), drained.map { it.id })
             assertTrue(runner.drainInputs(status.id).isEmpty(), "draining is destructive")
         } finally {
             runner.close()
@@ -812,19 +831,19 @@ class StatefulAgentRunnerTest {
 
             // Same endpoint, two delivery points: steering is injected at the next
             // model round, a follow-up only when the loop would stop.
-            assertTrue(
+            assertNotNull(
                 runner.enqueueInput(status.id, "steer me", deliverAs = StatefulAgentRunner.DELIVER_STEER)
             )
-            assertTrue(
+            assertNotNull(
                 runner.enqueueInput(status.id, "then this", deliverAs = StatefulAgentRunner.DELIVER_FOLLOW_UP)
             )
-            assertEquals(listOf("steer me"), runner.drainInputs(status.id))
-            assertEquals(listOf("then this"), runner.drainFollowUps(status.id))
+            assertEquals(listOf("steer me"), runner.drainInputs(status.id).map { it.text })
+            assertEquals(listOf("then this"), runner.drainFollowUps(status.id).map { it.text })
             assertTrue(runner.drainFollowUps(status.id).isEmpty(), "draining is destructive")
 
             // Delivery-mode casing/labels are forgiving (HTTP clients vary).
-            assertTrue(runner.enqueueInput(status.id, "more", deliverAs = "follow_up"))
-            assertEquals(listOf("more"), runner.drainFollowUps(status.id))
+            assertNotNull(runner.enqueueInput(status.id, "more", deliverAs = "follow_up"))
+            assertEquals(listOf("more"), runner.drainFollowUps(status.id).map { it.text })
         } finally {
             runner.close()
         }
@@ -838,7 +857,7 @@ class StatefulAgentRunnerTest {
             val status = runner.create()
             status.done()
 
-            assertFalse(runner.enqueueInput(status.id, "too late", deliverAs = StatefulAgentRunner.DELIVER_FOLLOW_UP))
+            assertNull(runner.enqueueInput(status.id, "too late", deliverAs = StatefulAgentRunner.DELIVER_FOLLOW_UP))
             assertTrue(runner.drainFollowUps(status.id).isEmpty())
         } finally {
             runner.close()
@@ -865,7 +884,7 @@ class StatefulAgentRunnerTest {
             withTimeout(5_000) {
                 while (status.startedTime == null) delay(10)
             }
-            assertTrue(runner.enqueueInput(status.id, "no, use CSV not XLSX"))
+            assertNotNull(runner.enqueueInput(status.id, "no, use CSV not XLSX"))
 
             gate.complete(Unit)
             withTimeout(5_000) {
@@ -966,10 +985,56 @@ class StatefulAgentRunnerTest {
             val status = runner.create()
             status.done()
 
-            assertFalse(runner.enqueueInput(status.id, "too late"), "a finished task has no drainer")
-            assertFalse(runner.enqueueInput("unknown-task", "hello"))
-            assertFalse(runner.enqueueInput(status.id, "   "))
+            assertNull(runner.enqueueInput(status.id, "too late"), "a finished task has no drainer")
+            assertNull(runner.enqueueInput("unknown-task", "hello"))
+            assertNull(runner.enqueueInput(status.id, "   "))
             assertTrue(runner.drainInputs(status.id).isEmpty())
+        } finally {
+            runner.close()
+        }
+    }
+
+    @Test
+    @DisplayName("a goal change is queued for a live task and refused for a dead one")
+    fun aGoalChangeIsQueuedOnlyForALiveTask() {
+        val runner = StatefulAgentRunner(mockSession(mockAgent(AgentHistory(), null)))
+        try {
+            val status = runner.create()
+
+            val amendmentId = assertNotNull(
+                runner.amendGoal(status.id, "  only the three cheapest offers  ", "operator: /goal")
+            )
+            val drained = runner.drainGoalAmendments(status.id)
+            assertEquals(1, drained.size)
+            assertEquals("only the three cheapest offers", drained.single().text)
+            assertEquals("operator: /goal", drained.single().reason)
+            assertEquals(amendmentId, drained.single().id, "the id the caller was told is the one delivered")
+            assertTrue(runner.drainGoalAmendments(status.id).isEmpty(), "draining is destructive")
+
+            assertNull(runner.amendGoal("unknown-task", "x"), "an unknown id has no drainer")
+            assertNull(runner.amendGoal(status.id, "   "), "a blank goal is not a goal")
+
+            status.done()
+            assertNull(runner.amendGoal(status.id, "too late"), "a finished task has no drainer")
+        } finally {
+            runner.close()
+        }
+    }
+
+    @Test
+    @DisplayName("the goal rides the status snapshot so a finished task still says what it was for")
+    fun theGoalRidesTheStatusSnapshot() {
+        val runner = StatefulAgentRunner(mockSession(mockAgent(AgentHistory(), null)))
+        try {
+            val status = runner.create()
+            val view = AgentGoal.fromInstruction("extract the price of the product")
+                .withPlan(listOf(GoalStep("open the page", GoalStepStatus.DONE), GoalStep("read the price")))
+                .statusView(round = 3)
+            status.goal = view
+
+            assertEquals(view, status.detachedSnapshot().goal, "the snapshot is what a restart rebuilds")
+            assertEquals(2, status.detachedSnapshot().goal?.steps?.size)
+            assertEquals(1, status.detachedSnapshot().goal?.pending)
         } finally {
             runner.close()
         }
@@ -1086,6 +1151,142 @@ class StatefulAgentRunnerTest {
     }
 
     @Test
+    @DisplayName("a long tool result keeps its tail so the failing line survives truncation")
+    fun longToolResultsKeepTheirTail() {
+        val runner = StatefulAgentRunner(mockSession(mockAgent(AgentHistory(), null)))
+        try {
+            val status = runner.create()
+            // A real coding tool result: a banner, a lot of output, then the verdict.
+            val output = "Session: devshell-3 " + "compile output ".repeat(60) +
+                "Tests run: 12, Failures: 1, Errors: 0"
+            runner.recordRunEvent(
+                status.id,
+                AgentRunEvent(AgentRunEvent.TOOL_RESULT, tool = "coding.mvnTest", ok = false, text = output),
+            )
+            // A model message keeps the head-only preview: its beginning is the point.
+            runner.recordRunEvent(
+                status.id,
+                AgentRunEvent(AgentRunEvent.MODEL_TEXT, text = "Plan: " + "step ".repeat(200)),
+            )
+
+            val events = runner.events(status.id)
+            val result = events.last { it.type == AgentRunEvent.TOOL_RESULT }
+            assertTrue(
+                result.text!!.endsWith("Tests run: 12, Failures: 1, Errors: 0"),
+                "the verdict at the tail must survive: ${result.text}",
+            )
+            assertTrue(result.text!!.length <= AgentTaskEventSanitizer.MAX_PREVIEW_CHARS, "${result.text!!.length}")
+
+            val modelText = events.last { it.type == AgentRunEvent.MODEL_TEXT }
+            assertTrue(modelText.text!!.startsWith("Plan:"), modelText.text)
+            assertTrue(modelText.text!!.endsWith("…"), "a model message is still head-truncated: ${modelText.text}")
+        } finally {
+            runner.close()
+        }
+    }
+
+    @Test
+    @DisplayName("an approval request and its decision become steps of the task's log")
+    fun accessRequestsReachTheLog() {
+        val runner = StatefulAgentRunner(mockSession(mockAgent(AgentHistory(), null)))
+        try {
+            val status = runner.create()
+            val request = AccessRequest(
+                id = "req-1",
+                effect = Effect.FS_WRITE,
+                target = Target.PathTarget(Path.of("/etc/hosts")),
+                reason = "the run needs to edit /etc/hosts",
+                ttlSeconds = null,
+                requestedAt = Instant.now(),
+            )
+
+            // "waiting for an operator" is a state a supervisor has to notice: an
+            // unattended run parked on an approval looks exactly like a slow tool.
+            runner.recordAccessEvent(status, AccessApprovalEvent(request, AccessDecision.REQUESTED))
+            runner.recordAccessEvent(
+                status,
+                AccessApprovalEvent(request, AccessDecision.DENIED, reason = "protected path"),
+            )
+
+            val pending = runner.events(status.id).last { it.type == AgentTaskEvent.TYPE_ACCESS_REQUESTED }
+            assertEquals("req-1", pending.detail!!["requestId"])
+            assertEquals("fs.write", pending.detail!!["effect"])
+            assertTrue(pending.text!!.contains("waiting for approval"), pending.text)
+
+            val resolved = runner.events(status.id).last { it.type == AgentTaskEvent.TYPE_ACCESS_RESOLVED }
+            assertEquals("denied", resolved.detail!!["decision"])
+            assertEquals("protected path", resolved.detail!!["reason"])
+        } finally {
+            runner.close()
+        }
+    }
+
+    @Test
+    @DisplayName("a task's steps survive a runner restart, not only its status row")
+    fun stepsSurviveARunnerRestart() {
+        // The status row was always durable; the PROCESS was not — a restart restored "failed"
+        // with no way to see how the run got there (issue #652 §4).
+        val first = StatefulAgentRunner(mockSession(mockAgent(AgentHistory(), null)))
+        val taskId: String
+        try {
+            taskId = first.create().id
+            first.recordRunEvent(
+                taskId,
+                AgentRunEvent(AgentRunEvent.ROUND_START, turn = 1, mutations = 2, readOnlyRounds = 0),
+            )
+            first.recordRunEvent(
+                taskId,
+                AgentRunEvent(
+                    AgentRunEvent.GATE_EVALUATED,
+                    detail = mapOf("passed" to false, "violations" to listOf("a file git does not show")),
+                ),
+            )
+        } finally {
+            // Closing flushes the write-behind queue: the shard is what a restart finds.
+            first.close()
+        }
+
+        // A fresh runner IS the restart: nothing is in memory, only the shard on disk.
+        val second = StatefulAgentRunner(mockSession(mockAgent(AgentHistory(), null)))
+        try {
+            val restored = second.events(taskId)
+            assertTrue(restored.isNotEmpty(), "the restart must not lose the process")
+            assertEquals(
+                listOf(AgentTaskEvent.TYPE_CREATED, AgentRunEvent.ROUND_START, AgentTaskEvent.TYPE_GATE_EVALUATED),
+                restored.map { it.type },
+            )
+            assertEquals(1L, restored.first().seq, "restored steps keep their sequence numbers")
+            assertEquals(false, restored[2].detail!!["passed"], "the decision payload survives")
+
+            // The counters are recomputed from the restored steps, so `/stats` answers too.
+            val stats = assertNotNull(second.stats(taskId))
+            assertEquals(1, stats.rounds)
+            assertEquals(2L, stats.mutations)
+
+            // A new step continues the persisted sequence instead of restarting it.
+            second.recordRunEvent(taskId, AgentRunEvent(AgentRunEvent.MODEL_TEXT, text = "after the restart"))
+            val appended = second.events(taskId).last()
+            assertEquals(AgentRunEvent.MODEL_TEXT, appended.type)
+            assertEquals(restored.size + 1L, appended.seq)
+        } finally {
+            second.close()
+        }
+    }
+
+    @Test
+    @DisplayName("an unknown task is not resurrected by reading its (absent) shard")
+    fun readingAnUnknownTaskDoesNotCreateALog() {
+        val runner = StatefulAgentRunner(mockSession(mockAgent(AgentHistory(), null)))
+        try {
+            assertNull(runner.eventsPage("ghost"))
+            assertNull(runner.stats("ghost"))
+            assertTrue(runner.events("ghost").isEmpty())
+        } finally {
+            runner.close()
+        }
+    }
+
+    @Test
     @DisplayName("a terminal task leaves no steering queue behind")
     fun terminalTaskDoesNotLeakSteeringQueue() = runBlocking {
         val agent = mockAgent(AgentHistory(), "run-1")
@@ -1095,8 +1296,419 @@ class StatefulAgentRunnerTest {
             val status = runner.execute("finish quickly")
             // The queue is dropped when the run ends, so a message typed after the
             // completion can never be drained by a later task of the same session.
-            assertFalse(runner.enqueueInput(status.id, "late"))
+            assertNull(runner.enqueueInput(status.id, "late"))
             assertTrue(runner.drainInputs(status.id).isEmpty())
+        } finally {
+            runner.close()
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Issue #652: supervision surface (decision events, gauges, cursor honesty)
+    // ─────────────────────────────────────────────────────────────────────
+
+    @Test
+    @DisplayName("a decision step reaches the log with its detail, and unknown types are harmless")
+    fun decisionEventsReachTheLog() {
+        val runner = StatefulAgentRunner(mockSession(mockAgent(AgentHistory(), null)))
+        try {
+            val status = runner.create()
+            runner.recordRunEvent(
+                status.id,
+                AgentRunEvent(
+                    AgentRunEvent.GATE_EVALUATED,
+                    detail = mapOf(
+                        "passed" to false,
+                        "strict" to true,
+                        "violations" to listOf("filesChanged lists a file git does not show"),
+                        "unlistedFiles" to listOf("ev.js"),
+                    ),
+                ),
+            )
+
+            val event = runner.events(status.id).last { it.type == AgentTaskEvent.TYPE_GATE_EVALUATED }
+            assertEquals(false, event.detail!!["passed"])
+            assertNotNull(event.schemaVersion, "new rows carry the model version")
+        } finally {
+            runner.close()
+        }
+    }
+
+    @Test
+    @DisplayName("a round gauge updates the live status the 2-second status poll reads")
+    fun roundGaugesReachTheStatus() {
+        val runner = StatefulAgentRunner(mockSession(mockAgent(AgentHistory(), null)))
+        try {
+            val status = runner.create()
+            runner.recordRunEvent(
+                status.id,
+                AgentRunEvent(AgentRunEvent.ROUND_START, turn = 3, mutations = 7, readOnlyRounds = 2),
+            )
+
+            assertEquals(7L, status.mutations, "the live status must carry the newest gauge")
+            assertEquals(2, status.readOnlyRounds)
+
+            val stats = runner.stats(status.id)!!
+            assertEquals(7L, stats.mutations)
+            assertEquals(2, stats.readOnlyRounds)
+        } finally {
+            runner.close()
+        }
+    }
+
+    @Test
+    @DisplayName("a failed task's failure detail names the rule, the files and the red check")
+    fun failureDetailIsAssembledFromDecisionEvents() {
+        val runner = StatefulAgentRunner(mockSession(mockAgent(AgentHistory(), null)))
+        try {
+            val status = runner.create()
+            runner.recordRunEvent(
+                status.id,
+                AgentRunEvent(
+                    AgentRunEvent.VERIFY_VERDICT,
+                    detail = mapOf(
+                        "passed" to false,
+                        "module" to "browser4-browser",
+                        "checks" to listOf(mapOf("name" to "compile", "ran" to true, "ok" to false, "exitCode" to 1)),
+                    ),
+                ),
+            )
+            runner.recordRunEvent(
+                status.id,
+                AgentRunEvent(
+                    AgentRunEvent.GATE_EVALUATED,
+                    detail = mapOf(
+                        "passed" to false,
+                        "strict" to true,
+                        "violations" to listOf("filesChanged lists 1 file(s) neither git nor this run's file trace shows: ev.js"),
+                        "unlistedFiles" to listOf("ev.js"),
+                    ),
+                ),
+            )
+            status.failed(ResourceStatus.SC_EXPECTATION_FAILED)
+            status.errorCode = AgentTaskStatus.ERROR_TOOL_ERROR
+            status.resumable = true
+            status.failureReason = "Finish report rejected: filesChanged lists 1 file(s) …"
+
+            runner.attachFailureDetail(status)
+
+            val detail = assertNotNull(status.failureDetail)
+            assertEquals(AgentTaskStatus.ERROR_TOOL_ERROR, detail["errorCode"])
+            assertEquals(true, detail["resumable"])
+            @Suppress("UNCHECKED_CAST")
+            val gate = detail["finishGate"] as Map<String, Any?>
+            assertEquals(listOf("ev.js"), gate["unlistedFiles"])
+            @Suppress("UNCHECKED_CAST")
+            val verdict = detail["verdict"] as Map<String, Any?>
+            assertEquals("browser4-browser", verdict["module"])
+            assertNotNull(detail["reason"], "the prose reason stays available for a human")
+        } finally {
+            runner.close()
+        }
+    }
+
+    @Test
+    @DisplayName("a successful task carries no failure detail, and the detached snapshot keeps it")
+    fun failureDetailOnlyOnFailureAndSurvivesTheSnapshot() {
+        val runner = StatefulAgentRunner(mockSession(mockAgent(AgentHistory(), null)))
+        try {
+            val status = runner.create()
+            runner.attachFailureDetail(status)
+            assertNull(status.failureDetail, "a healthy task has nothing to explain")
+
+            status.failed(ResourceStatus.SC_EXPECTATION_FAILED)
+            status.failureReason = "Task cancelled"
+            status.cancelled = true
+            runner.attachFailureDetail(status)
+            val detail = assertNotNull(status.failureDetail)
+            assertEquals(AgentTaskStatus.ERROR_CANCELLED, detail["errorCode"])
+
+            // The persisted row is what a restart reads: `copy()` resets every
+            // body-declared field, so the snapshot must carry it explicitly.
+            val snapshot = status.detachedSnapshot()
+            assertEquals(detail, snapshot.failureDetail)
+        } finally {
+            runner.close()
+        }
+    }
+
+    @Test
+    @DisplayName("the events page reports a resynced cursor instead of a silent gap")
+    fun eventsPageReportsResync() {
+        val runner = StatefulAgentRunner(mockSession(mockAgent(AgentHistory(), null)))
+        try {
+            val status = runner.create()
+            assertNull(runner.eventsPage("unknown-task"), "no log is not the same as an empty page")
+
+            val fromStart = assertNotNull(runner.eventsPage(status.id, afterSeq = 0))
+            assertEquals(1L, fromStart.firstRetainedSeq)
+            assertEquals(0L, fromStart.dropped)
+            assertFalse(fromStart.resynced)
+
+            val ahead = assertNotNull(runner.eventsPage(status.id, afterSeq = 99))
+            assertTrue(ahead.events.isEmpty())
+            assertEquals(99L, ahead.nextSeq, "an empty page must not move the cursor backwards")
+            assertFalse(ahead.resynced)
+        } finally {
+            runner.close()
+        }
+    }
+
+    @Test
+    @DisplayName("TR-2.1/TR-2.4 a successful task triggers auto skill summary and the event replays from the store")
+    fun successfulTaskTriggersAutoSkillSummaryAndReplays() {
+        // Default is OFF (conservative): opt in for this test only.
+        System.setProperty("browser4.agent.skill.summary.enabled", "true")
+        System.setProperty("browser4.agent.skill.summary.registerMode", "draft")
+        try {
+            runBlocking {
+                val agent = mockAgent(
+                    history = AgentHistory(mutableListOf(state(1, "summarize task", "run-s"))),
+                    lastRunSessionId = "run-s",
+                )
+                coEvery { agent.run(any<String>()) } returns AgentHistory(
+                    mutableListOf(state(1, "summarize task", "run-s"), state(2, "summarize task", "run-s"))
+                )
+                val runner = StatefulAgentRunner(mockSession(agent))
+                try {
+                    val status = AgentTaskStatus()
+                    runner.execute("summarize task", status)
+                    assertTrue(status.isDone, "task must finish successfully to trigger the summary hook")
+
+                    // triggerAutoSkillSummary runs on taskScope (async). Poll the replayable
+                    // event store until the skill.summarize event lands (TR-2.4).
+                    withTimeout(8000) {
+                        while (runner.events(status.id).none { it.type == AgentTaskEvent.TYPE_SKILL_SUMMARIZE }) {
+                            delay(50)
+                        }
+                    }
+                    val replay = runner.events(status.id)
+                    assertTrue(
+                        replay.any { it.type == AgentTaskEvent.TYPE_SKILL_SUMMARIZE },
+                        "a skill.summarize event must be present in the replayed stream (TR-2.1)",
+                    )
+                } finally {
+                    runner.close()
+                }
+            }
+        } finally {
+            System.clearProperty("browser4.agent.skill.summary.enabled")
+            System.clearProperty("browser4.agent.skill.summary.registerMode")
+        }
+    }
+
+    @Test
+    @DisplayName("AC-2 a failed task never triggers the auto skill summary hook")
+    fun failedTaskDoesNotTriggerAutoSkillSummary() {
+        System.setProperty("browser4.agent.skill.summary.enabled", "true")
+        System.setProperty("browser4.agent.skill.summary.registerMode", "draft")
+        try {
+            runBlocking {
+                val agent = mockAgent(
+                    history = AgentHistory(mutableListOf(state(1, "summarize task", "run-s"))),
+                    lastRunSessionId = "run-s",
+                )
+                coEvery { agent.run(any<String>()) } throws IllegalStateException("kaboom")
+                val runner = StatefulAgentRunner(mockSession(agent))
+                try {
+                    val status = AgentTaskStatus()
+                    runner.execute("summarize task", status)
+                    assertNotEquals(ResourceStatus.SC_OK, status.statusCode, "task must fail for this test")
+
+                    // The summary hook only fires on the success path. Give any stray async
+                    // emission a window to land, then assert it never did (AC-2).
+                    val landed = withTimeoutOrNull(2000) {
+                        while (runner.events(status.id).none { it.type == AgentTaskEvent.TYPE_SKILL_SUMMARIZE }) {
+                            delay(50)
+                        }
+                        true
+                    }
+                    assertNull(landed, "a failed task must not emit a skill.summarize event (AC-2)")
+                } finally {
+                    runner.close()
+                }
+            }
+        } finally {
+            System.clearProperty("browser4.agent.skill.summary.enabled")
+            System.clearProperty("browser4.agent.skill.summary.registerMode")
+        }
+    }
+
+    /**
+     * The event-type vocabulary is declared twice: `AgentRunEvent` (what the agent emits)
+     * and `AgentTaskEvent` (what the runner stores). The runner passes the string through,
+     * so a rename on one side would silently produce untyped rows — this pins the copy.
+     */
+    @Test
+    @DisplayName("every decision event type is spelled the same on both sides of the runner")
+    fun decisionEventTypesAgreeAcrossLayers() {
+        val pairs = mapOf(
+            AgentRunEvent.VERIFY_VERDICT to AgentTaskEvent.TYPE_VERIFY_VERDICT,
+            AgentRunEvent.GATE_EVALUATED to AgentTaskEvent.TYPE_GATE_EVALUATED,
+            AgentRunEvent.REPAIR_ROUND to AgentTaskEvent.TYPE_REPAIR_ROUND,
+            AgentRunEvent.REPAIR_EXHAUSTED to AgentTaskEvent.TYPE_REPAIR_EXHAUSTED,
+            AgentRunEvent.FINISH_REPAIR to AgentTaskEvent.TYPE_FINISH_REPAIR,
+            AgentRunEvent.FINISH_AMEND to AgentTaskEvent.TYPE_FINISH_AMEND,
+            AgentRunEvent.NUDGE to AgentTaskEvent.TYPE_NUDGE,
+            AgentRunEvent.ISOLATION_MERGE to AgentTaskEvent.TYPE_ISOLATION_MERGE,
+        )
+
+        pairs.forEach { (runEventType, taskEventType) ->
+            assertEquals(taskEventType, runEventType, "the agent and the task log must agree on '$runEventType'")
+        }
+    }
+
+    // -- browser channel selection ------------------------------------------
+    //
+    // Origin: the first `b4.run("goto …")` of a task launched a fresh headless Chrome by
+    // default. The gate makes the model choose the browser channel first (b4.selectChannel);
+    // the runner owns the gate's lifetime, so a companion agent shared across tasks never
+    // inherits a previous task's choice.
+
+    /** The switch is read from the session config, a relaxed mock here: say what it returns. */
+    private fun channelSelectionEnabled(session: AgenticSession, enabled: Boolean) {
+        every {
+            session.sessionConfig.getBoolean(StatefulAgentRunner.CHANNEL_SELECTION_ENABLED_KEY, any())
+        } returns enabled
+    }
+
+    /** A companion agent whose tool manager is a mock the test can verify against. */
+    private fun agentWithTools(sessionId: String): Pair<RobustBrowserAgent, AgentToolManager> {
+        val tools = mockk<AgentToolManager>(relaxed = true)
+        val agent = mockRobustAgent(history = AgentHistory(), lastRunSessionId = sessionId)
+        every { agent.agentToolManager } returns tools
+        coEvery { agent.run(any<String>()) } coAnswers { AgentHistory() }
+        return agent to tools
+    }
+
+    @Test
+    @DisplayName("the task run token reaches agent.run so the shared gate is run-scoped")
+    fun taskRunTokenReachesAgentRun() = runBlocking {
+        val (agent, _) = agentWithTools("run-token")
+        var observed: String? = null
+        coEvery { agent.run(any<String>()) } coAnswers {
+            observed = currentCoroutineContext()[ChannelRunToken]?.runId
+            AgentHistory()
+        }
+        val runner = StatefulAgentRunner(mockSession(agent))
+        try {
+            runner.execute("open example.com", AgentTaskStatus(id = "run-token"))
+            assertEquals("run-token", observed)
+        } finally {
+            runner.close()
+        }
+    }
+
+    @Test
+    @DisplayName("a browsing task arms the browser channel gate before the first round and clears it when the task ends")
+    fun browsingTaskArmsTheChannelGateAndClearsIt() = runBlocking {
+        val (agent, tools) = agentWithTools("run-channel-gate")
+        val session = mockSession(agent)
+        channelSelectionEnabled(session, enabled = true)
+        val runner = StatefulAgentRunner(session)
+        try {
+            // A named task id: the gate carries it into the structured decision record, so the
+            // verification pins both the call and the id instead of any-argument.
+            runner.execute("open example.com and report the title", AgentTaskStatus(id = "task-channel-gate"))
+
+            // Armed before the model's first round (so the environment can be collected before
+            // it), cleared when the task ends.
+            coVerifyOrder {
+                tools.armChannelSelection("task-channel-gate", any())
+                agent.run(any<String>())
+                tools.clearChannelSelection("task-channel-gate")
+            }
+        } finally {
+            runner.close()
+        }
+    }
+
+    @Test
+    @DisplayName("a failed task still clears the browser channel gate")
+    fun failedTaskStillClearsTheChannelGate() = runBlocking {
+        val (agent, tools) = agentWithTools("run-channel-failed")
+        coEvery { agent.run(any<String>()) } throws IllegalStateException("model unavailable")
+        val session = mockSession(agent)
+        channelSelectionEnabled(session, enabled = true)
+        val runner = StatefulAgentRunner(session)
+        try {
+            runner.execute("open example.com and report the title", AgentTaskStatus(id = "task-channel-failed"))
+
+            verify(exactly = 1) { tools.armChannelSelection("task-channel-failed", any()) }
+            verify(exactly = 1) { tools.clearChannelSelection("task-channel-failed") }
+        } finally {
+            runner.close()
+        }
+    }
+
+    @Test
+    @DisplayName("a coding task is exempt from the browser channel gate")
+    fun codingTaskDoesNotArmTheChannelGate() = runBlocking {
+        val (agent, tools) = agentWithTools("run-channel-coding")
+        val session = mockSession(agent)
+        every { session.sessionConfig.getBoolean("browser4.agent.workspace.isolation.enabled", any()) } returns false
+        channelSelectionEnabled(session, enabled = true)
+        val runner = StatefulAgentRunner(session)
+        try {
+            runner.execute("refactor the parser", AgentTaskStatus(), coding = true)
+
+            // Any task id: the assertion is that the gate is never armed, whatever it would carry.
+            verify(exactly = 0) { tools.armChannelSelection(any(), any()) }
+        } finally {
+            runner.close()
+        }
+    }
+
+    @Test
+    @DisplayName("the switch off keeps a browsing task ungated")
+    fun disabledSwitchKeepsABrowsingTaskUngated() = runBlocking {
+        val (agent, tools) = agentWithTools("run-channel-off")
+        val session = mockSession(agent)
+        channelSelectionEnabled(session, enabled = false)
+        val runner = StatefulAgentRunner(session)
+        try {
+            runner.execute("open example.com and report the title", AgentTaskStatus())
+
+            verify(exactly = 0) { tools.armChannelSelection(any(), any()) }
+        } finally {
+            runner.close()
+        }
+    }
+
+    @Test
+    @DisplayName("a channel selection lands on the task's step log with the decision")
+    fun channelSelectionIsRecordedOnTheTaskLog() = runBlocking {
+        val (agent, tools) = agentWithTools("run-channel-log")
+        val session = mockSession(agent)
+        channelSelectionEnabled(session, enabled = true)
+        val runner = StatefulAgentRunner(session)
+        try {
+            runner.execute("open example.com and report the title", AgentTaskStatus(id = "run-channel-log"))
+
+            // The gate carries a sink: the executor cannot reach this runner's log, so the
+            // decision is handed back instead of being written to the backend log only.
+            val onRecorded = slot<(ChannelSelection) -> Unit>()
+            coVerify { tools.armChannelSelection("run-channel-log", capture(onRecorded)) }
+
+            // What the executor does once the selecting command succeeded.
+            onRecorded.captured(
+                ChannelSelection(command = "attach --cdp 9222", reason = "the login lives there")
+            )
+
+            val event = runner.events("run-channel-log")
+                .single { it.type == AgentTaskEvent.TYPE_CHANNEL_SELECTED }
+            assertEquals("attach", event.detail?.get("action"))
+            assertEquals("cdp:9222", event.detail?.get("target"))
+            assertEquals("attach --cdp 9222", event.detail?.get("command"))
+            assertEquals("the login lives there", event.detail?.get("reason"))
+            assertEquals("1.0", event.detail?.get("policyVersion"))
+            // The durations are carried to the task log too (0 when not measured / `reuse`).
+            assertEquals(0L, event.detail?.get("durationMs"))
+            assertEquals(0L, event.detail?.get("discoverMs"))
+            assertTrue(
+                event.text.orEmpty().contains("browser channel: attach cdp:9222"),
+                event.text.orEmpty(),
+            )
         } finally {
             runner.close()
         }

@@ -15,7 +15,7 @@
     <parent>
         <groupId>ai.platon.pulsar</groupId>
         <artifactId>browser4</artifactId>
-        <version>4.16.11-SNAPSHOT</version>
+        <version>4.17.9-SNAPSHOT</version>
     </parent>
 
     <artifactId>browser4-agent-tools</artifactId>
@@ -34,6 +34,12 @@
         <dependency>
             <groupId>ai.platon.pulsar</groupId>
             <artifactId>browser4-agentic</artifactId>
+        </dependency>
+        <!-- SkillDraftGenerator validates generated SKILL.md via ArtifactValidator; declared
+             directly because browser4-coding is an optional/transitive dependency of agentic. -->
+        <dependency>
+            <groupId>ai.platon.pulsar</groupId>
+            <artifactId>browser4-coding</artifactId>
         </dependency>
 
 

@@ -13,6 +13,8 @@ import ai.platon.pulsar.agentic.cli.CliJobRegistry
 import ai.platon.pulsar.agentic.cli.CliProcessManager
 import ai.platon.pulsar.agentic.cli.CliResult
 import ai.platon.pulsar.agentic.cli.CliRunRequest
+import ai.platon.pulsar.agentic.common.SecretRedactor
+import ai.platon.pulsar.agentic.context.ChannelRunToken
 import ai.platon.pulsar.agentic.observability.CliMetrics
 import ai.platon.pulsar.common.getLogger
 import ai.platon.pulsar.common.serialize.json.pulsarObjectMapper
@@ -20,9 +22,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.nio.file.Path
+import java.time.Instant
+import kotlin.coroutines.coroutineContext
 import kotlin.reflect.KClass
 
 /**
@@ -36,6 +41,7 @@ import kotlin.reflect.KClass
  *
  * ## Supported Methods
  * - `run(args...)` — Execute browser4-cli with given arguments
+ * - `selectChannel(command, reason)` — Choose the browser channel a browsing task drives
  * - `version()` — Get the CLI version
  * - `help(command?)` — Get CLI help
  *
@@ -51,18 +57,52 @@ class B4CliToolExecutor(
     private val backendBaseUrl: String? = null,
     private val cliProcessManager: CliProcessManager = CliProcessManager(CliBinaryResolver()),
     /** Yield window before a long command escalates to a background job. */
-    private val jobYieldMs: Long = 10_000,
+    private val jobYieldMs: Long = 30_000,
     /**
      * The access policy in force for the current task, used to decide whether `b4.run`
      * may reach outside the agent workspace (D4). A supplier because the policy is
      * per-task while this executor outlives tasks.
      */
     private val accessPolicy: () -> AgentAccessPolicy = { AgentAccessPolicy.serverDefault },
+    /**
+     * Per-task state of the browser channel-selection gate, or `null` while no task has it
+     * armed (coding tasks, a task run with the switch off). A supplier for the same reason as
+     * [accessPolicy].
+     */
+    private val channelState: () -> ChannelSelectionState? = { null },
+    /**
+     * Run-scoped gate lookup. When the tool call carries a `ChannelRunToken`, this returns
+     * that run's state; otherwise [channelState] is the fallback (tests/direct calls).
+     */
+    private val channelStateForRun: ((String?) -> ChannelSelectionState?)? = null,
+    /**
+     * How long a collected `discover` listing may serve a later task, in ms.
+     *
+     * A parameter rather than the constant so a test can prove both reuse and expiry without
+     * waiting half a minute. 0 disables reuse.
+     */
+    private val channelEnvironmentTtlMs: Long = CHANNEL_ENVIRONMENT_CACHE_TTL_MS,
 ) : AbstractToolExecutor() {
 
     private val logger = getLogger(this)
     private val jobScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val jobRegistry = CliJobRegistry(cliProcessManager, jobScope)
+
+    /** A `discover` listing kept for a later task, and when it was collected. */
+    private data class CachedChannelEnvironment(val text: String, val collectedAtMs: Long)
+
+    /**
+     * Cross-task cache of the `discover` listing, keyed by backend.
+     *
+     * The preflight runs before the first model request of every browsing task and costs
+     * ~1.7 s; consecutive tasks on the same session would otherwise pay it each time. The
+     * working directory is deliberately NOT part of the key: each task gets its own
+     * workspace, so keying by it would make every task miss, while the listing itself does not
+     * depend on it — the client-side sections are machine-global and the managed sessions come
+     * from the backend. Only successful listings are cached (an `environment unavailable: …`
+     * line is not), and a task that binds or releases a browser clears the cache.
+     */
+    private val channelEnvironmentCache = java.util.concurrent.ConcurrentHashMap<String, CachedChannelEnvironment>()
 
     companion object {
         /**
@@ -74,6 +114,21 @@ class B4CliToolExecutor(
             """^\s*(agent\s+run|agent-run|act)\s""",
             RegexOption.IGNORE_CASE,
         )
+
+        /**
+         * What `b4.help(command)` accepts: one to three bare words of a command path
+         * (`attach`, `htmlsnapshot get`) — nothing a shell could read as syntax.
+         */
+        private val B4_HELP_COMMAND = Regex("""^[\w-]+( [\w-]+){0,2}$""")
+
+        /**
+         * Extra wait past a command's whole timeout before `launch(awaitFully = true)` gives up.
+         *
+         * Covers the CLI's own HTTP grace (`CliProcessConfig.cliTimeoutGraceSeconds`, 60s on top
+         * of the timeout when the CLI owns its deadline) and the process teardown, so a command
+         * the process manager still has time for is never cut short here.
+         */
+        private const val AWAIT_FULLY_GRACE_MS = 120_000L
     }
 
     override val domain = "b4"
@@ -88,7 +143,7 @@ class B4CliToolExecutor(
                 ToolSpec.Arg(
                     "stdin", "String", "null",
                     "Payload for a command that reads stdin (`eval --stdin`, " +
-                        "`htmlsnapshot inspect --stdin`, `fs write --stdin`, `batch --json`).",
+                        "`htmlsnapshot inspect --stdin`, `fs write --stdin`).",
                 ),
                 ToolSpec.Arg("timeoutSeconds", "Long", "300"),
                 ToolSpec.Arg("workingDir", "String", "null"),
@@ -116,8 +171,7 @@ class B4CliToolExecutor(
                 "text is still PowerShell syntax — quote @file references ('@query.sql' — an " +
                 "unquoted @file is PowerShell splatting) and do not use cmd.exe syntax " +
                 "(dir /b, %VAR%). " +
-                "Several commands in one call: see `b4.batch`, which saves one process and one " +
-                "MCP round trip per command. " +
+                "Several commands in one call: write a script (see MULTI-STEP). " +
                 "Keep one round to roughly 8 tool calls: a round that runs past the per-round cap " +
                 "is cut mid-flight, everything that lived only in the conversation is lost, and " +
                 "the continuation only sees a summary — write collected rows to .b4scratch/ as " +
@@ -131,45 +185,29 @@ class B4CliToolExecutor(
                 "`wait --selector <css> --timeout <ms>`, `wait --fn '<expr>' --timeout <ms>`, or " +
                 "poll with short evals. Pass timeoutSeconds for longer non-eval commands, or " +
                 "split a long batch (20 pages in 4 batches of 5). " +
+                "MULTI-STEP: a repeatable sequence belongs in a script — write one into the " +
+                "workspace (`.b4scratch/run.ps1` / `.sh`) with coding.write, run it once with " +
+                "coding.shell, and it can branch on an earlier step's output and retry; a fixed " +
+                "command list cannot. The CLI's `batch` subcommand is deprecated (it still runs, " +
+                "but is no longer advertised and says so on stderr). " +
+                "BULK COLLECTION: for more than a page or two of the same shape, use ONE `crawl` " +
+                "(`crawl --seed-file urls.txt -d 0 --sql @q.sql --format csv -o rows.csv --refresh`) " +
+                "or `swarm` call — the engine loads the pages in parallel and returns the rows " +
+                "directly. Do NOT collect page by page: one `eval` per page, and a Python driver " +
+                "that shells out to browser4-cli per page, are both far slower and lose everything " +
+                "at the next round cap. " +
+                "PUBLISHING: `snapshot -v 0` → `fill <ref> <text>` → `click <submit-ref>`, then read " +
+                "the resulting page URL immediately — the permalink is the success signal, not a " +
+                "toast scan and not a re-opened profile page. Do not hand-write framework state with " +
+                "`eval`: `fill` already writes through a React value tracker and rich-text editors. " +
                 "Commands that finish quickly return their result directly; commands still " +
-                "running after ~10s return a '[job: <id>]' handle — poll with b4.status(id=...), " +
+                "running after ~30s return a '[job: <id>]' handle — poll with b4.status(id=...), " +
                 "wait with b4.wait(id=..., timeoutSeconds=...), or cancel with b4.kill(id=...). " +
                 "NOTE: 'agent run', 'agent-run', and 'act' subcommands are blocked " +
-                "to prevent nested agent spawning."
-        )
-        toolSpec["batch"] = ToolSpec(
-            domain = domain, method = "batch",
-            arguments = listOf(
-                ToolSpec.Arg(
-                    name = "commands", type = "String",
-                    description = "Commands separated by newlines, one CLI command per line " +
-                        "(same syntax as b4.run's args).",
-                ),
-                ToolSpec.Arg("bail", "Boolean", "false", "Stop at the first failing command."),
-                ToolSpec.Arg("timeoutSeconds", "Long", "300"),
-                ToolSpec.Arg("workingDir", "String", "null"),
-            ),
-            returnType = "String",
-            description = "Run SEVERAL browser4-cli commands in ONE call — the cheap way to do " +
-                "a short scripted sequence (`click`, `type`, `snapshot`, …). Each command costs a " +
-                "process start plus an MCP round trip (~0.2-0.5 s); a batch pays that once. " +
-                "Example: b4.batch(commands=\"goto https://example.com\\nsnapshot -v 0\\n" +
-                "click e12\"). Commands run in order on the client, one backend call per step; " +
-                "every step's output is returned, a failing step is reported as " +
-                "`Batch command N failed (<command>): <reason>`, the batch then continues unless " +
-                "bail=true, and the exit code is 5 when at least one step failed. " +
-                "STEPS ARE PAGE/DOM ACTIONS plus `goto`. Session and harness commands are refused " +
-                "by the CLI in batch mode (`open`, `close`, `attach`, cookie/storage/state, " +
-                "snapshot-file, network, crawl/agent/…), so a batch cannot start a browser: open " +
-                "the page first with b4.run(args=\"open --headless <url>\"), then batch the actions " +
-                "on it (or make `goto <url>` the first step when a page is already up). " +
-                "TRADE-OFF: you get every step's output, but you cannot adapt between steps — " +
-                "a command whose arguments depend on what an earlier command returned must stay " +
-                "a separate b4.run call. A step cannot use `--stdin` (stdin carries the command " +
-                "list): put step payloads in a file (`eval --file x.js`) or quote them inline. " +
-                "The same refusals as b4.run apply, per step: lifecycle/installation commands, " +
-                "`code`/`tool call`/`plugin` under a narrowed preset, and paths outside the " +
-                "workspace are rejected before any step runs, and the message names the step."
+                "to prevent nested agent spawning. " +
+                "CHANNEL SELECTION: in a browsing task b4.run is refused (CHANNEL_NOT_SELECTED) " +
+                "until b4.selectChannel(command=..., reason=...) has chosen the browser channel; " +
+                "`attach` and `open` are reachable only through b4.selectChannel, never from here."
         )
         toolSpec["status"] = ToolSpec(
             domain = domain, method = "status",
@@ -183,7 +221,7 @@ class B4CliToolExecutor(
             domain = domain, method = "wait",
             arguments = listOf(
                 ToolSpec.Arg("id", "String"),
-                ToolSpec.Arg("timeoutSeconds", "Long", "60"),
+                ToolSpec.Arg("timeoutSeconds", "Long", "120"),
             ),
             returnType = "String",
             description = "Block (up to timeoutSeconds) for a cli job to finish; returns the job's " +
@@ -210,6 +248,47 @@ class B4CliToolExecutor(
             returnType = "String",
             description = "Get help for browser4-cli or a specific command"
         )
+        toolSpec["selectChannel"] = ToolSpec(
+            domain = domain, method = "selectChannel",
+            arguments = listOf(
+                ToolSpec.Arg(
+                    name = "command", type = "String",
+                    description = "`reuse`, `attach …` or `open …`, optionally preceded by a " +
+                        "global `-s <name>`.",
+                ),
+                ToolSpec.Arg(
+                    name = "reason", type = "String",
+                    description = "What in the task or the discovered environment makes this the channel.",
+                ),
+                ToolSpec.Arg(
+                    "requireLogin", "String", "null",
+                    "Optional task URL whose login the task depends on. After a successful bind, the " +
+                        "tool runs one read-only `auth check` and appends AUTH_UNVERIFIED (not measured) " +
+                        "or AUTH_INSUFFICIENT (confirmed absent) when the login is not verified.",
+                ),
+                ToolSpec.Arg("timeoutSeconds", "Long", "300"),
+                ToolSpec.Arg("workingDir", "String", "null"),
+            ),
+            returnType = "String",
+            description = "Choose the browser channel this task drives, before any other browser " +
+                "command. The system prompt carries the `browser4-cli discover` listing: read it " +
+                "with the task and pick the channel that meets the task's login needs at the lowest " +
+                "effective interference level. `command` is `reuse` (stay on the session the task " +
+                "was given — no browser is attached or opened), `attach …` or `open …`; `reason` is " +
+                "the audit record of the choice. When the task depends on an existing login, pass its " +
+                "URL as `requireLogin`: after a successful bind the tool verifies the login with one " +
+                "read-only `auth check` and appends `AUTH_UNVERIFIED` (unmeasured; a warning, not a " +
+                "denial) or `AUTH_INSUFFICIENT` (confirmed absent). Until a call succeeds, b4.run is " +
+                "refused (CHANNEL_NOT_SELECTED) except read-only probes and `close`. A failed " +
+                "command does not unlock them and its error is returned as is: fix the command and " +
+                "call again. `attach` and `open` run ONLY through this tool — for the first choice " +
+                "and for every later switch. The command is awaited to the end of its timeout, " +
+                "never handed back as a job. The session slot and endpoint a selection binds are " +
+                "leased to this run: another live run holding them makes the call fail with " +
+                "RESOURCE_BUSY before anything runs. When an attach reports " +
+                "ENDPOINT_NO_PAGE_TARGETS (the browser is alive but has no tab), retry the same " +
+                "channel once with `--create-tab` to have Browser4 open one blank tab there."
+        )
     }
 
     @Suppress("UNUSED_PARAMETER")
@@ -219,6 +298,10 @@ class B4CliToolExecutor(
     ): Any? {
         require(domain == this.domain) { "Unsupported domain: $domain" }
         require(receiver is CodingAgentShell) { "Target must be a CodingAgentShell" }
+        // Every tool call of a live run is a browser-resource lease heartbeat, including the ones
+        // that never read the gate (`b4.wait` on a long crawl): a task that is still working must
+        // not lose the browser it selected to stale reclamation.
+        coroutineContext[ChannelRunToken]?.runId?.let { BrowserResourceLeases.touch(it) }
 
         return when (functionName) {
             "run" -> {
@@ -244,39 +327,130 @@ class B4CliToolExecutor(
                 // subprocess, which carries no preset — the backend answers with its own
                 // server-wide policy. Under a narrowed preset those routes escape the task.
                 policyRefusal(cliArgs)?.let { return it }
+                // Channel selection: a browsing task drives a browser only after the model chose
+                // the channel with b4.selectChannel. Until then only read-only probes pass, and
+                // `attach`/`open` never pass here — they are what b4.selectChannel is for.
+                channelRefusal(cliArgs)?.let { return it }
+                noBrowserReuseRefusal(cliArgs)?.let { return it }
                 // The payload is invisible to the guards above: when the command is a
                 // batch, its steps are commands too and must pass the same checks.
                 stdinBatchRefusal(cliArgs, payload, shell)?.let { return it }
                 val timeout = paramLong(args, "timeoutSeconds", functionName, required = false, default = 300L) ?: 300L
                 val explicitWorkingDir = paramString(args, "workingDir", functionName, required = false, default = null)
-                launch(shell, cliArgs, payload, timeout, explicitWorkingDir, "run")
+                val result = launch(shell, cliArgs, payload, timeout, explicitWorkingDir, "run")
+                // `close` releases a session/browser, so a listing a later task would reuse must
+                // not claim it still exists; a failed close changed nothing and keeps the cache.
+                if (parseB4Invocation(cliArgs)?.command == "close" && b4FailureReason(result) == null) {
+                    invalidateChannelEnvironmentCache()
+                    // The resource is free now: holding its lease until task end would block
+                    // another task from binding the slot this task just released.
+                    channelLeaseOwner(runCatching { resolveChannelState() }.getOrNull())
+                        ?.let { BrowserResourceLeases.release(it) }
+                }
+                result
             }
-            "batch" -> {
+            "selectChannel" -> {
                 validateArgs(
                     args,
-                    allowed = setOf("commands", "bail", "timeoutSeconds", "workingDir"),
-                    required = setOf("commands"),
+                    allowed = setOf("command", "reason", "requireLogin", "timeoutSeconds", "workingDir"),
+                    required = setOf("command", "reason"),
                     functionName,
                 )
-                val commands = batchCommandLines(paramString(args, "commands", functionName)!!)
-                require(commands.isNotEmpty()) {
-                    "Parameter 'commands' for batch must contain at least one command line"
-                }
-                val bail = paramBool(args, "bail", functionName, required = false, default = false) ?: false
+                val command = paramString(args, "command", functionName)!!
+                val reason = paramString(args, "reason", functionName)!!
+                val state = runCatching { resolveChannelState() }.getOrNull()
+                val toolRequireLogin = paramString(args, "requireLogin", functionName, required = false, default = null)
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                // The task-level requirement (agent run --require-login) is the user's
+                // declaration, so it wins over a per-call value the model may have picked.
+                val requireLogin = (state?.requiredLoginUrl ?: toolRequireLogin)
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let(::validateRequireLoginUrl)
+                val strictLogin = state?.strictLogin == true && requireLogin != null
+                channelSelectionCommandRefusal(command, reason)?.let { return it }
                 val shell = receiver as CodingAgentShell
-                // Same guards as b4.run, one step at a time: a batch must not become a way
-                // to reach a command the single-command path refuses. The refusal names the
-                // step, and nothing runs when one is refused.
-                commands.forEachIndexed { index, commandLine ->
-                    batchStepRefusal(index, commandLine, shell)?.let { return it }
-                }
+                // Same guards as b4.run: selecting a channel must not become a way to run a
+                // command the single-command path refuses.
+                requireAgentNotSpawned(command)
+                externalPathRefusal(command, shell.workspaceRoot)?.let { return it }
+                b4CliLifecycleRefusal(command)?.let { return it }
+                policyRefusal(command)?.let { return it }
                 val timeout = paramLong(args, "timeoutSeconds", functionName, required = false, default = 300L) ?: 300L
                 val explicitWorkingDir = paramString(args, "workingDir", functionName, required = false, default = null)
-                val cliArgs = if (bail) "batch --json --bail" else "batch --json"
-                // E-2: the command list travels on stdin, so the command line stays the
-                // constant `batch --json` — no per-step quoting, no shell, and one process
-                // for the whole sequence.
-                launch(shell, cliArgs, commandsAsBatchJson(commands), timeout, explicitWorkingDir, "batch")
+                // Run-level lease over the browser resource this selection binds (the session
+                // slot, plus the endpoint for `attach`). Acquired BEFORE the command runs: a
+                // second task selecting the same slot must be refused before it can bind the
+                // same tab, not after both navigated it. A caller without a run identity is not
+                // leased, exactly like the channel gate.
+                val leaseOwner = channelLeaseOwner(state)
+                val leaseKeys = channelResourceKeys(command)
+                if (leaseOwner != null) {
+                    when (val acquired = BrowserResourceLeases.acquire(leaseOwner, leaseKeys)) {
+                        is BrowserResourceLeaseRegistry.AcquireResult.Busy -> return resourceBusyRefusal(acquired)
+                        is BrowserResourceLeaseRegistry.AcquireResult.Acquired -> Unit
+                    }
+                }
+                // A selection that did not succeed must not keep the new resources: the gate
+                // stays closed, and the run keeps the leases of the selection that is still
+                // recorded (if any).
+                fun releaseNewLeases() {
+                    leaseOwner?.let { BrowserResourceLeases.release(it, leaseKeys) }
+                }
+                val startedAtNanos = System.nanoTime()
+                if (parseB4Invocation(command)?.command == "reuse") {
+                    // No browser is bound by the selection, but a task that declared a login still
+                    // gets an honest measurement on the session it keeps. First ask the read-only
+                    // session probe whether a browser is already bound: if not, this task is in
+                    // no-browser reuse mode, and a later `goto` must not lazily launch Chrome.
+                    val hasBoundBrowser = state?.let {
+                        runCatching { sessionHasBoundBrowser(shell, timeout, explicitWorkingDir) }
+                            .getOrNull()
+                    }
+                    state?.reuseWithoutBrowser = hasBoundBrowser == false
+                    val login = requireLogin?.let { verifyLogin(shell, it, timeout, explicitWorkingDir) }
+                    if (strictLogin && login != null && login.verdict != "verified") {
+                        releaseNewLeases()
+                        return strictLoginRefusal(login)
+                    }
+                    recordChannelSelection(state, command, reason, elapsedMs = 0, login = login)
+                    leaseOwner?.let { BrowserResourceLeases.releaseExcept(it, leaseKeys) }
+                    val noBrowserNote = if (hasBoundBrowser == false) {
+                        "\n[no-browser reuse] no browser is bound; browser commands are refused " +
+                            "until you select `open …` or `attach …` with b4.selectChannel. " +
+                            "Browser-free tools (coding, file, webdb, swarm) keep working."
+                    } else {
+                        ""
+                    }
+                    "Browser channel selected: `reuse` — the task keeps the session it was given; " +
+                        "no browser is attached or opened." + loginCheckAnnotation(login) + noBrowserNote
+                } else {
+                    // Awaited to the end of its timeout: a `[job: …]` handle could never unlock
+                    // the gate, because only the command's own outcome decides the selection.
+                    val result = launch(shell, command, null, timeout, explicitWorkingDir, "selectChannel", awaitFully = true)
+                    val elapsedMs = (System.nanoTime() - startedAtNanos) / 1_000_000
+                    // Only a command that succeeded unlocks the gate. A failed attach (slot taken,
+                    // port closed) leaves the task unselected and returns the CLI's error as is —
+                    // plus one typed line, so the model retries the cause instead of swapping
+                    // browsers to "get past" an authorization failure.
+                    if (b4FailureReason(result) == null) {
+                        val login = requireLogin?.let { verifyLogin(shell, it, timeout, explicitWorkingDir) }
+                        if (strictLogin && login != null && login.verdict != "verified") {
+                            releaseNewLeases()
+                            return strictLoginRefusal(login)
+                        }
+                        // A successful open/attach binds a browser; leave no-browser reuse mode.
+                        state?.reuseWithoutBrowser = false
+                        recordChannelSelection(state, command, reason, elapsedMs, login)
+                        // The new binding replaces whatever the previous selection held.
+                        leaseOwner?.let { BrowserResourceLeases.releaseExcept(it, leaseKeys) }
+                        result + loginCheckAnnotation(login)
+                    } else {
+                        releaseNewLeases()
+                        result + channelSelectionFailureAnnotation(result)
+                    }
+                }
             }
             "status" -> {
                 validateArgs(args, allowed = setOf("id"), required = setOf("id"), functionName)
@@ -294,7 +468,7 @@ class B4CliToolExecutor(
             "wait" -> {
                 validateArgs(args, allowed = setOf("id", "timeoutSeconds"), required = setOf("id"), functionName)
                 val id = paramString(args, "id", functionName)!!
-                val timeout = paramLong(args, "timeoutSeconds", functionName, required = false, default = 60L) ?: 60L
+                val timeout = paramLong(args, "timeoutSeconds", functionName, required = false, default = 120L) ?: 120L
                 val result = jobRegistry.await(id, timeout * 1000)
                 if (result != null) {
                     // The terminal state decides how to read the text: a COMPLETED job's
@@ -328,7 +502,14 @@ class B4CliToolExecutor(
             }
             "help" -> {
                 validateArgs(args, allowed = setOf("command"), required = emptySet(), functionName)
-                val command = paramString(args, "command", functionName, required = false)
+                val command = paramString(args, "command", functionName, required = false)?.trim()?.takeIf { it.isNotEmpty() }
+                // A bare command path only (`attach`, `htmlsnapshot get`). The text is appended to
+                // a command line, so a metacharacter would turn the call into something else:
+                // `attach --cdp 9222 #` comments the `--help` out and attaches a browser.
+                require(command == null || B4_HELP_COMMAND.matches(command)) {
+                    "b4.help takes a bare command name such as \"attach\" or \"htmlsnapshot get\", " +
+                        "got: \"$command\""
+                }
                 val helpArgs = if (command != null) "$command --help" else "--help"
                 cliProcessManager.run(
                     CliRunRequest(args = helpArgs, timeoutSeconds = 10),
@@ -348,12 +529,16 @@ class B4CliToolExecutor(
     /**
      * Resolve the working directory and run one CLI invocation with job escalation.
      *
-     * Shared by `run` and `batch` so both get the same cwd binding, the same
-     * long-command behaviour and the same failure classification — a second copy
-     * of this logic is how the cwd note below stops being true for one of them.
+     * Every `b4.run` goes through here — including a `batch --json` whose command list
+     * arrived on stdin — so all of them get the same cwd binding, the same long-command
+     * behaviour and the same failure classification; a second copy of this logic is how
+     * the cwd note below stops being true for one of them.
      *
      * @param stdin payload for the child's stdin, or null to close it (EOF)
-     * @param method `run` / `batch`, used for the `b4.<method> [fail]` first line
+     * @param method the b4 method name, used for the `b4.<method> [fail]` first line
+     * @param awaitFully wait for the command's whole timeout instead of escalating to a job
+     *   after the yield window (the channel-selection call: its outcome must be known before
+     *   the gate can open, so a `[job: …]` handle is of no use there)
      */
     private suspend fun launch(
         shell: CodingAgentShell,
@@ -362,6 +547,7 @@ class B4CliToolExecutor(
         timeout: Long,
         explicitWorkingDir: String?,
         method: String,
+        awaitFully: Boolean = false,
     ): String {
         // The cwd must be the workspace the coding tools are writing into, not a
         // directory captured when this executor was built: the task runner rebinds
@@ -392,19 +578,42 @@ class B4CliToolExecutor(
             stdin = stdin,
         )
         val jobId = jobRegistry.start(request, backendBaseUrl)
-        val result = jobRegistry.await(jobId, jobYieldMs)
-        return if (result != null) {
-            classifyCliResult(result, method, workingDir, timingVisible())
-        } else {
-            CliMetrics.recordJobEscalation()
-            "[job: $jobId] Command still running after ${jobYieldMs / 1000}s. " +
-                "Poll with b4.status(id=\"$jobId\"), wait with b4.wait(id=\"$jobId\", " +
-                "timeoutSeconds=...), or cancel with b4.kill(id=\"$jobId\")."
+        // A channel command that loses its caller (the tool call is cancelled mid-await) must
+        // not keep attaching in the background, unrecorded: the next attempt would find the slot
+        // taken. `b4.run` is different on purpose — its job handle outlives the call.
+        val result = try {
+            jobRegistry.await(jobId, if (awaitFully) timeout * 1000 + AWAIT_FULLY_GRACE_MS else jobYieldMs)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            if (awaitFully) jobRegistry.kill(jobId)
+            throw e
+        }
+        return when {
+            result != null -> classifyCliResult(result, method, workingDir, timingVisible())
+            // Only a teardown that outlives the command's whole deadline gets here.
+            awaitFully -> {
+                jobRegistry.kill(jobId)
+                // Not "had no effect": an attach can finish server-side before its process
+                // exits, so the outcome is unknown, and saying otherwise would send the model
+                // straight into an open/attach that collides with a slot left bound.
+                b4FailureText(
+                    method,
+                    "still running ${timeout}s after its deadline",
+                    "the command was cancelled; whether it took effect is unknown — re-probe " +
+                        "with `discover` / `attach --list` before retrying, and `close` the slot " +
+                        "if the selection left one bound",
+                )
+            }
+            else -> {
+                CliMetrics.recordJobEscalation()
+                "[job: $jobId] Command still running after ${jobYieldMs / 1000}s. " +
+                    "Poll with b4.status(id=\"$jobId\"), wait with b4.wait(id=\"$jobId\", " +
+                    "timeoutSeconds=...), or cancel with b4.kill(id=\"$jobId\")."
+            }
         }
     }
 
     /**
-     * Show the CLI's `[timing]` line in `b4.run`/`b4.batch` output.
+     * Show the CLI's `[timing]` line in `b4.run` output.
      *
      * Off by default: it is three numbers about the harness, not about the page,
      * and it would ride along in every result. `-Dbrowser4.agent.b4.timing=true`
@@ -414,7 +623,12 @@ class B4CliToolExecutor(
         System.getProperty(B4_TIMING_PROPERTY)?.trim().equals("true", ignoreCase = true)
 
     /**
-     * Refusal for a step of a batch — same guards as `b4.run`, naming the step.
+     * Refusal for a step of a `batch --json` payload — same guards as `b4.run`, naming the step.
+     *
+     * The CLI's `batch` command is deprecated (it still runs, but it is not advertised in
+     * `--help`, the quick reference, the skill docs or the agent prompt), so this guard is
+     * what keeps the still-supported shape from becoming a way around the single-command
+     * refusals. It stays until the command itself is removed.
      *
      * The result carries [PermissionAudit]'s own envelope, because that is what makes
      * a refusal render as `[fail]` (`ToolOutcome.isRefusal` matches the *leading*
@@ -422,15 +636,16 @@ class B4CliToolExecutor(
      * batch that ran. The step's own refusal text goes into `detail`, so nothing the
      * single-command path says is lost.
      */
-    private fun batchStepRefusal(index: Int, commandLine: String, shell: CodingAgentShell): String? {
+    private suspend fun batchStepRefusal(index: Int, commandLine: String, shell: CodingAgentShell): String? {
         val stepRefusal = runCatching { requireAgentNotSpawned(commandLine) }.exceptionOrNull()?.message
             ?: externalPathRefusal(commandLine, shell.workspaceRoot)
             ?: b4CliLifecycleRefusal(commandLine)
             ?: policyRefusal(commandLine)
+            ?: channelRefusal(commandLine)
             ?: return null
         val reason = stepRefusal.lineSequence().firstOrNull { it.isNotBlank() } ?: stepRefusal
         return PermissionAudit.format(
-            tool = "b4.batch",
+            tool = "b4.run",
             code = PermissionAudit.CODE_COMMAND_NOT_ALLOWED,
             detail = "command ${index + 1} ($commandLine) was refused: $reason",
             hint = "nothing ran: fix or drop that command and re-send the batch",
@@ -438,15 +653,14 @@ class B4CliToolExecutor(
     }
 
     /**
-     * Guard a `b4.run` whose payload is on stdin.
+     * Guard the steps of a `batch --json` payload carried on `b4.run`'s stdin.
      *
-     * `b4.run(args="batch --json", stdin="…")` is the same capability as
-     * `b4.batch`, so the steps it carries must pass the same checks: without this,
-     * moving a command list from `args` to `stdin` would hide `stop` or `install`
+     * The command line is always the constant `batch --json`, so nothing else can see
+     * the steps: without this, a command list on `stdin` would hide `stop` or `install`
      * from [b4CliLifecycleRefusal]. A payload that is not a command list cannot run
      * anything (the CLI rejects it), so it is left to the CLI's own error.
      */
-    private fun stdinBatchRefusal(cliArgs: String, payload: String?, shell: CodingAgentShell): String? {
+    private suspend fun stdinBatchRefusal(cliArgs: String, payload: String?, shell: CodingAgentShell): String? {
         if (payload == null) return null
         if (parseB4Invocation(cliArgs)?.command != "batch") return null
         val commands = batchPayloadCommands(payload) ?: return null
@@ -508,7 +722,276 @@ class B4CliToolExecutor(
         val policy = runCatching { accessPolicy() }.getOrNull() ?: AgentAccessPolicy.serverDefault
         return b4CliPolicyRefusal(cliArgs, policy)
     }
+
+    /**
+     * The channel-selection gate for one `b4.run` command (including a `batch --json` payload
+     * on its stdin) of the current task.
+     *
+     * Decides only when a task has the gate armed: without one (a coding task, the switch
+     * turned off, a chat session) nothing is refused, which is why the armed state — not the
+     * selection — is what is read first.
+     */
+    private suspend fun resolveChannelState(): ChannelSelectionState? {
+        val token = coroutineContext[ChannelRunToken]?.runId
+        val state = if (token != null && channelStateForRun != null) {
+            channelStateForRun.invoke(token)
+        } else {
+            channelState()
+        }
+        // Every tool call of a live run refreshes its resource leases. Stale reclamation only
+        // exists to unblock a run that stopped calling tools (crashed, killed); a task that keeps
+        // working must never lose the browser it is driving to a timeout.
+        channelLeaseOwner(state)?.let { BrowserResourceLeases.touch(it) }
+        return state
+    }
+
+    /**
+     * The run id that owns this run's browser-resource leases, or null when the caller has no
+     * run identity (a direct/chat call): those are not leased, exactly like the channel gate.
+     */
+    private suspend fun channelLeaseOwner(state: ChannelSelectionState?): String? =
+        coroutineContext[ChannelRunToken]?.runId ?: state?.taskId
+
+    private suspend fun channelRefusal(cliArgs: String): String? {
+        val state = runCatching { resolveChannelState() }.getOrNull() ?: return null
+        return b4CliChannelRefusal(cliArgs, state.selection)
+    }
+
+    /**
+     * Ask the backend whether the active session already has a browser.
+     *
+     * `session info` reads `agenticSession.boundDriver` and never calls
+     * `getOrCreateBoundDriver()`, so it cannot start Chrome. Returns null when the probe is
+     * unavailable (an older CLI, an unreachable backend): "unknown" must not be treated as
+     * "no browser", or an upgrade would turn every `reuse` into a refusal.
+     */
+    private suspend fun sessionHasBoundBrowser(
+        shell: CodingAgentShell,
+        timeout: Long,
+        workingDir: String?,
+    ): Boolean? {
+        val result = runCatching {
+            launch(
+                shell, "session info", null, timeout.coerceIn(5L, 15L), workingDir,
+                "sessionInfo", awaitFully = true,
+            )
+        }.getOrNull() ?: return null
+        val text = result
+        return when {
+            Regex("\"hasBoundDriver\"\\s*:\\s*false").containsMatchIn(text) -> false
+            Regex("\"hasBoundDriver\"\\s*:\\s*true").containsMatchIn(text) -> true
+            else -> null
+        }
+    }
+
+    /**
+     * Refuse a browser command after `reuse` selected a session with no bound browser.
+     *
+     * The alternative is a lazy headless-Chrome launch on the first `goto`, which is the exact
+     * side effect `reuse` promises to avoid. Browser-free work (coding/file tools), probes and
+     * self-managed `swarm` / `webdb` stay available; the repair is a new `selectChannel` with
+     * `open …` or `attach …`.
+     */
+    private suspend fun noBrowserReuseRefusal(cliArgs: String): String? {
+        val state = runCatching { resolveChannelState() }.getOrNull() ?: return null
+        if (!state.reuseWithoutBrowser) return null
+        val command = parseB4Invocation(cliArgs)?.command ?: return null
+        val browserFree = command in B4_CHANNEL_PROBE_COMMANDS ||
+            command in setOf("close", "session", "swarm", "webdb", "auth", "auth-check")
+        if (browserFree) return null
+        return PermissionAudit.format(
+            tool = "b4.run",
+            code = PermissionAudit.CODE_NO_BROWSER_REUSE,
+            detail = "reuse was selected for a session with no bound browser; '$command' would " +
+                "lazily launch a browser, so it was refused before any process started.",
+            hint = "choose a real channel with b4.selectChannel(command=\"open …\" or " +
+                "\"attach …\", reason=…) before running browser commands. Browser-free tools " +
+                "(coding, file, webdb, swarm) remain available.",
+        )
+    }
+
+    /**
+     * Record the channel the model just selected for the current task.
+     *
+     * Called only after the selecting command succeeded, so a failed `attach` never unlocks
+     * the gate. A task without the gate armed (a chat session, a coding task) still gets the
+     * log line — the choice was made — but nothing to unlock.
+     *
+     * `reason` is model prose and may quote the user, a URL parameter or a credential line, so
+     * it is redacted before either sink sees it (the JSON line and the task's step log).
+     */
+    private fun recordChannelSelection(
+        state: ChannelSelectionState?,
+        command: String,
+        reason: String,
+        elapsedMs: Long,
+        login: LoginSelection? = null,
+    ) {
+        val selection = ChannelSelection(
+            command = command,
+            reason = SecretRedactor.redactProse(reason),
+            durationMs = elapsedMs,
+            discoverMs = state?.environmentDurationMs,
+            login = login,
+        )
+        state?.selection = selection
+        // Binding a browser changes what a later task's listing would say; a `reuse` selection
+        // binds nothing, so the cached listing stays valid for the next task.
+        if (selection.action == "attach" || selection.action == "open") {
+            invalidateChannelEnvironmentCache()
+        }
+        // One stable JSON line per decision: the audit trail a policy regression or a
+        // per-channel success-rate count can be built from, without parsing prose.
+        val record = runCatching {
+            pulsarObjectMapper().writeValueAsString(channelSelectionRecord(state?.taskId, selection))
+        }.getOrElse { """{"policyVersion":"$CHANNEL_POLICY_VERSION","error":"record serialization failed"}""" }
+        logger.info("browser.channel.selection {}", record)
+        // The task-scoped sink: the same decision on the run's own step log, where a supervisor
+        // or `agent trace` can read it next to the tool calls it explains. A sink that fails
+        // must never fail the selection — the gate has already opened.
+        state?.onRecorded?.let { sink ->
+            runCatching { sink(selection) }
+                .onFailure { logger.warn("recording the channel selection failed: {}", it.message) }
+        }
+    }
+
+    /**
+     * Validate the optional `requireLogin` URL before it becomes part of a CLI command line.
+     *
+     * Spaces/quotes would let the URL change the command (the arguments are forwarded to the
+     * CLI), so they are rejected rather than escaped; a query string is fine.
+     */
+    private fun validateRequireLoginUrl(raw: String): String {
+        require(raw.matches(Regex("""^https?://[^\s"'`$]+$"""))) {
+            "requireLogin must be an absolute http(s) URL without spaces or quotes"
+        }
+        require(!runCatching { URI(raw).host }.getOrNull().isNullOrBlank()) {
+            "requireLogin has no host"
+        }
+        return raw
+    }
+
+    /**
+     * Run one read-only `auth check` on the browser the selection just bound.
+     *
+     * Runs through the same process manager as the selecting command, on the same session. A
+     * failed/timed-out check is not a selection failure: it becomes `unknown` + a cause, so the
+     * caller gets `AUTH_UNVERIFIED` instead of a silent claim that the login is fine.
+     */
+    private suspend fun verifyLogin(
+        shell: CodingAgentShell,
+        url: String,
+        timeout: Long,
+        explicitWorkingDir: String?,
+    ): LoginSelection {
+        val host = runCatching { URI(url).host }.getOrNull().orEmpty()
+        val loginTimeout = timeout.coerceIn(5L, 30L)
+        val result = launch(
+            shell,
+            "auth check --url \"$url\"",
+            null,
+            loginTimeout,
+            explicitWorkingDir,
+            "authCheck",
+            awaitFully = true,
+        )
+        val verdict = LOGIN_VERDICT_RE.find(result)?.groupValues?.get(1)
+        val confidence = LOGIN_CONFIDENCE_RE.find(result)?.groupValues?.get(1) ?: "low"
+        val level = LOGIN_LEVEL_RE.find(result)?.groupValues?.get(1)
+        val error = if (verdict == null) {
+            "auth check did not return a verdict: " +
+                result.lineSequence().firstOrNull { it.isNotBlank() }?.take(160)
+        } else {
+            null
+        }
+        return LoginSelection(host, verdict ?: "unknown", confidence, level, error)
+    }
+
+    /**
+     * The browser environment of the current task: the `browser4-cli discover` listing.
+     *     * Cached twice, for two different reasons:
+     *  - per task ([ChannelSelectionState.environment]): the retries inside one run reuse it,
+     *    including an `environment unavailable: …` line, so a hung `discover` is not repeated;
+     *  - across tasks ([channelEnvironmentCache]): the listing costs ~1.7 s and is collected
+     *    before the first model request of every browsing task, so consecutive tasks on the
+     *    same session reuse it for [channelEnvironmentTtlMs]. A task that binds (`attach`,
+     *    `open`) or releases (`close`) a browser clears it; a failed listing is not cached.
+     *
+     * It goes through the same [CliProcessManager] and backend as `b4.run`, and runs in the
+     * same working directory, so the session slots it lists are the ones this task will see.
+     *
+     * @return the text for the system prompt, or null when no task has the gate armed
+     */
+    suspend fun channelEnvironment(workingDir: Path?): String? {
+        val state = runCatching { resolveChannelState() }.getOrNull() ?: return null
+        state.environment?.let { return it }
+
+        val key = channelEnvironmentCacheKey()
+        cachedChannelEnvironment(key)?.let { cached ->
+            state.environment = cached
+            // A cache hit costs nothing measurable; recording it as 0 is what a task actually
+            // paid, which is the number the preflight budget is about.
+            state.environmentDurationMs = 0
+            return cached
+        }
+
+        val startedAtMs = System.currentTimeMillis()
+        val text = collectChannelEnvironment(workingDir)
+        val elapsedMs = System.currentTimeMillis() - startedAtMs
+        state.environment = text
+        state.environmentDurationMs = elapsedMs
+        // A failure is retried by the next task (cheap when the backend is down, and a recovered
+        // backend must not stay hidden for the whole TTL); a successful listing is shared.
+        if (!text.startsWith(ENVIRONMENT_UNAVAILABLE_PREFIX)) {
+            channelEnvironmentCache[key] = CachedChannelEnvironment(text, System.currentTimeMillis())
+        }
+        return text
+    }
+
+    /** Cache key: the listing is this backend's view of the machine. */
+    private fun channelEnvironmentCacheKey(): String = backendBaseUrl.orEmpty()
+
+    private fun cachedChannelEnvironment(key: String): String? {
+        val entry = channelEnvironmentCache[key] ?: return null
+        // `<= 0` is the documented "no reuse" setting, and it must not depend on two calls
+        // landing in different milliseconds.
+        if (channelEnvironmentTtlMs <= 0 ||
+            System.currentTimeMillis() - entry.collectedAtMs > channelEnvironmentTtlMs
+        ) {
+            channelEnvironmentCache.remove(key)
+            return null
+        }
+        return entry.text
+    }
+
+    private fun invalidateChannelEnvironmentCache() {
+        if (channelEnvironmentCache.isNotEmpty()) channelEnvironmentCache.clear()
+    }
+
+    /**
+     * Run `browser4-cli discover` and turn its outcome into the environment text.
+     *
+     * The request carries its own deadline, so a slow listing is killed by the process manager
+     * and whatever it printed so far is kept (see [channelEnvironmentText]). No `--json`: the
+     * CLI prints nothing in JSON mode here. `--no-recommend` drops the static recommendation
+     * block: the prompt already carries the decision order it restates, and the block was
+     * ~1.4 KB (~350 tokens) in every request.
+     */
+    private suspend fun collectChannelEnvironment(workingDir: Path?): String {
+        val result = cliProcessManager.run(
+            CliRunRequest(
+                args = "discover --no-recommend",
+                timeoutSeconds = CHANNEL_ENVIRONMENT_TIMEOUT_SECONDS,
+                workingDir = workingDir,
+            ),
+            backendBaseUrl = backendBaseUrl,
+        )
+        return channelEnvironmentText(result)
+    }
 }
+
+/** Prefix [channelEnvironmentText] uses when the listing could not be obtained at all. */
+private const val ENVIRONMENT_UNAVAILABLE_PREFIX = "environment unavailable"
 
 /**
  * A CLI invocation that failed by its own report (exit code, JSON `status:error`,
@@ -536,30 +1019,8 @@ internal fun b4FailureText(method: String, reason: String, detail: String = ""):
     if (detail.isNotBlank()) append('\n').append(detail.trim())
 }
 
-/** System property that puts the CLI's `[timing]` line into `b4.run`/`b4.batch` output. */
+/** System property that puts the CLI's `[timing]` line into `b4.run` output. */
 internal const val B4_TIMING_PROPERTY = "browser4.agent.b4.timing"
-
-/**
- * Split `b4.batch`'s `commands` argument into one command line per step.
- *
- * Newline-separated is the whole format — the model writes a short sequence, not
- * a serialization. Empty lines are dropped, and a leading list marker (`- `, `* `,
- * `1. `) is stripped because models routinely bullet a list they were asked to
- * write as lines; without this, `- goto https://x` would reach the CLI and fail on
- * an unknown command name.
- */
-internal fun batchCommandLines(raw: String): List<String> =
-    raw.lines()
-        .map { it.trim() }
-        .map { it.replace(LEADING_LIST_MARKER, "") }
-        .filter { it.isNotEmpty() }
-
-/** `- `, `* `, `• ` or `1. ` in front of a bulleted command line. */
-private val LEADING_LIST_MARKER = Regex("""^(?:[-*•]|\d+[.)])\s+""")
-
-/** Encode [commands] as the JSON array `batch --json` reads from stdin. */
-internal fun commandsAsBatchJson(commands: List<String>): String =
-    pulsarObjectMapper().writeValueAsString(commands)
 
 /**
  * The command lines of a `batch --json` payload, or null when [payload] is not one.
@@ -653,7 +1114,8 @@ internal fun classifyCliResult(
         if (result.timedOut) {
             add(
                 "the command did not finish in ${result.durationMs}ms: raise timeoutSeconds " +
-                    "(max 600) or split it into batches (e.g. 20 pages as 4 batches of 5)"
+                    "(max 600), or split the work into shorter commands (or one script) that " +
+                    "each finish sooner"
             )
         }
         if (result.exitCode != null && result.exitCode != 0 && looksLikeMissingPath(text)) {
@@ -809,7 +1271,7 @@ private val B4_OPERATOR_MCP_TOOLS = setOf("skill_install", "skill_uninstall", "s
 private val B4_DIRECT_MCP_COMMANDS = setOf("code", "tool", "tool-call", "plugin")
 
 /** Global CLI flags that consume the next token, so it is not mistaken for the subcommand. */
-private val B4_GLOBAL_FLAGS_WITH_VALUE = setOf("-s", "--session", "--server", "--timeout")
+internal val B4_GLOBAL_FLAGS_WITH_VALUE = setOf("-s", "--session", "--server", "--timeout", "--proxy")
 
 /** `tool call` flags that consume the next token, so the tool name is not mistaken for a flag. */
 private val B4_TOOL_CALL_VALUE_FLAGS = setOf("--json")
@@ -817,16 +1279,48 @@ private val B4_TOOL_CALL_VALUE_FLAGS = setOf("--json")
 /** The subcommand of a `b4.run` argument string, plus the tokens that follow it. */
 private data class B4Invocation(val command: String, val rest: List<String>)
 
+/**
+ * The shell tokens of a command string: cut at whitespace outside quotes, quotes kept.
+ *
+ * A quoted payload stays one token — `type e5 "see --help"` holds no `--help` token, the same
+ * argv the CLI itself sees — and a value with spaces stays one too (`-s "my session"`).
+ */
+internal fun shellTokens(text: String): List<String> {
+    val tokens = mutableListOf<String>()
+    val current = StringBuilder()
+    var quote: Char? = null
+    fun endToken() {
+        if (current.isNotEmpty()) tokens += current.toString()
+        current.setLength(0)
+    }
+    for (c in text) {
+        when {
+            quote != null -> {
+                if (c == quote) quote = null
+                current.append(c)
+            }
+            c == '\'' || c == '"' -> {
+                quote = c
+                current.append(c)
+            }
+            c.isWhitespace() -> endToken()
+            else -> current.append(c)
+        }
+    }
+    endToken()
+    return tokens
+}
+
 private fun parseB4Invocation(args: String): B4Invocation? {
-    val words = args.trim().split(Regex("""\s+""")).filter { it.isNotEmpty() }
-    var i = 0
     // Global flags (e.g. `-s work1`) precede the subcommand; skip them and their values.
+    val words = shellTokens(args).map { it.trim('"', '\'') }
+    var i = 0
     while (i < words.size && words[i].startsWith("-")) {
         if (words[i] in B4_GLOBAL_FLAGS_WITH_VALUE) i++
         i++
     }
-    val command = words.getOrNull(i)?.trim('"', '\'')?.lowercase() ?: return null
-    return B4Invocation(command, words.drop(i + 1).map { it.trim('"', '\'') })
+    val command = words.getOrNull(i)?.lowercase() ?: return null
+    return B4Invocation(command, words.drop(i + 1))
 }
 
 /** Positional tokens after the subcommand, skipping flags and the values they consume. */
@@ -931,6 +1425,603 @@ internal fun b4CliPolicyRefusal(args: String, policy: AgentAccessPolicy): String
             "under this preset)",
     )
 }
+
+/**
+ * Per-task state of the browser channel-selection gate.
+ *
+ * A browsing task picks the browser channel it drives with `b4.selectChannel` before
+ * `b4.run` may run anything but read-only probes ([b4CliChannelRefusal]). The
+ * task runner arms one instance when the task starts and clears it when the task ends: the
+ * companion agent is shared, so a previous task's choice must never unlock the next one.
+ *
+ * @property environment the `browser4-cli discover` listing placed in the system prompt before
+ *   the first model round; null until it was collected. A listing that could not be obtained
+ *   is stored as `environment unavailable: …`, not as null, so it is not retried.
+ * @property selection the channel the model selected, recorded once its command succeeded;
+ *   null until then
+ * @property taskId the task this state belongs to, used to key the structured decision record;
+ *   null when the caller does not name one
+ * @property onRecorded called once per successful selection, so the task's own step log gets
+ *   the decision next to its tool calls. A callback rather than a dependency: this module
+ *   cannot see the task runner that owns the log. Exceptions are swallowed — an audit sink
+ *   that fails must not fail the task's browser call.
+ */
+class ChannelSelectionState(
+    val taskId: String? = null,
+    val onRecorded: ((ChannelSelection) -> Unit)? = null,
+    /** Task-level login requirement (`agent run --require-login`), applied when selectChannel omits one. */
+    val requiredLoginUrl: String? = null,
+    /** With [requiredLoginUrl]: refuse to unlock the gate unless the login is verified. */
+    val strictLogin: Boolean = false,
+) {
+    @Volatile
+    var environment: String? = null
+
+    /**
+     * Time this task spent collecting [environment], ms (0 on a cross-task cache hit); null
+     * until the collection ran. Recorded with the selection so the preflight cost is measurable
+     * per task instead of inferred from logs.
+     */
+    @Volatile
+    var environmentDurationMs: Long? = null
+
+    @Volatile
+    var selection: ChannelSelection? = null
+
+    /**
+     * True when this task selected `reuse` on a session with no bound browser.
+     *
+     * In that state a browser command would lazily launch headless Chrome, exactly what
+     * `reuse` promises not to do; [B4CliToolExecutor] refuses those commands until the model
+     * selects `open …` / `attach …`. Set by `selectChannel(reuse)` from the read-only
+     * `session info` probe; cleared by any later successful `open`/`attach` selection.
+     */
+    @Volatile
+    var reuseWithoutBrowser: Boolean = false
+}
+
+/**
+ * The login measurement attached to a channel selection made with `requireLogin`.
+ *
+ * `verdict`/`confidence`/`level` are copied from `auth check`; `error` explains a measurement
+ * that never produced a JSON verdict, so the model is not told "unknown" without a cause.
+ */
+data class LoginSelection(
+    val host: String,
+    val verdict: String,
+    val confidence: String,
+    val level: String? = null,
+    val error: String? = null,
+)
+
+/**
+ * A browser channel the model selected for a task.
+ *
+ * @property command the selecting command as given to `b4.selectChannel`
+ *   (`reuse`, `attach …`, `open …`)
+ * @property reason the model's statement of what in the task or the discovered environment
+ *   makes this the channel — the audit record of the choice. Redacted before it reaches any
+ *   sink ([SecretRedactor.redactProse]): the text is model prose and may quote the user, a URL
+ *   parameter or a credential line.
+ * @property action the operation, parsed from [command]: `reuse`, `attach` or `open`
+ * @property target what the operation binds, parsed from [command] (a port, a channel, an
+ *   endpoint); null for `reuse`, which binds nothing new
+ * @property at when the selecting command succeeded
+ * @property policyVersion the channel policy the decision was made under, carried along so
+ *   every sink (the JSON log line, the task's step log) records the same fact
+ * @property durationMs wall time of the selecting command, ms (0 for `reuse`, which runs
+ *   nothing). Measured around the command, not reported by the model.
+ * @property discoverMs time the task spent collecting the environment before the decision, ms;
+ *   0 on a cache hit, null when it was not collected (e.g. a chat session)
+ * @property login the read-only login measurement when the task declared `requireLogin`; null
+ *   when it did not
+ */
+data class ChannelSelection(
+    val command: String,
+    val reason: String,
+    val action: String = channelSelectionAction(command),
+    val target: String? = channelSelectionTarget(command),
+    val at: Instant = Instant.now(),
+    val policyVersion: String = CHANNEL_POLICY_VERSION,
+    val durationMs: Long = 0,
+    val discoverMs: Long? = null,
+    val login: LoginSelection? = null,
+)
+
+/** Version of the channel-selection policy a decision was made under. */
+internal const val CHANNEL_POLICY_VERSION = "1.0"
+
+/** The operation a selecting command performs: `reuse`, `attach`, `open` or `unknown`. */
+internal fun channelSelectionAction(command: String): String =
+    parseB4Invocation(command)?.command ?: "unknown"
+
+/**
+ * What a selecting command binds, as `<kind>:<value>` — `cdp:34265`,
+ * `extension:msedge`, `managed:chrome` — or null when it binds nothing new (`reuse`).
+ *
+ * Derived from the command instead of being declared by the model: the record has to describe
+ * what actually ran, not what the model said it meant.
+ */
+internal fun channelSelectionTarget(command: String): String? {
+    val invocation = parseB4Invocation(command) ?: return null
+    val rest = invocation.rest
+
+    fun valueOf(flag: String): String? {
+        val index = rest.indexOf(flag)
+        return if (index >= 0) rest.getOrNull(index + 1)?.takeIf { !it.startsWith("-") } else null
+    }
+
+    return when (invocation.command) {
+        "attach" -> when {
+            "--cdp" in rest -> "cdp:" + (valueOf("--cdp") ?: "default")
+            "--endpoint" in rest -> "endpoint:" + (valueOf("--endpoint") ?: "default")
+            "--extension" in rest -> "extension:" + (valueOf("--extension") ?: "default")
+            else -> null
+        }
+        "open" -> "managed:" + (valueOf("--channel") ?: "chrome")
+        else -> null
+    }
+}
+
+/**
+ * The structured decision record of one channel selection, as a JSON line.
+ *
+ * `reason` is free text and cannot be counted; the record adds the parts a policy regression or
+ * an audit can group by (action, target, policy version, task). Nothing here is inferred about
+ * the task — fields the runtime cannot observe are left out rather than guessed.
+ */
+internal fun channelSelectionRecord(
+    taskId: String?,
+    selection: ChannelSelection,
+): Map<String, Any> = linkedMapOf(
+    "policyVersion" to selection.policyVersion,
+    "taskId" to (taskId ?: ""),
+    "selection" to linkedMapOf<String, Any>(
+        "action" to selection.action,
+        "target" to (selection.target ?: ""),
+        "command" to selection.command,
+        "durationMs" to selection.durationMs,
+    ).apply {
+        selection.login?.let { login ->
+            put(
+                "login",
+                linkedMapOf<String, Any>(
+                    "host" to login.host,
+                    "verdict" to login.verdict,
+                    "confidence" to login.confidence,
+                    "level" to (login.level ?: ""),
+                ),
+            )
+        }
+    },
+    "reason" to selection.reason,
+    "at" to selection.at.toString(),
+    "discoverMs" to (selection.discoverMs ?: 0L),
+)
+
+/**
+ * Seconds the `discover` run that collects the browser environment may take.
+ *
+ * The process manager enforces it as the command's own deadline: a slow listing is killed
+ * and whatever it printed so far is kept.
+ */
+internal const val CHANNEL_ENVIRONMENT_TIMEOUT_SECONDS = 30L
+
+/**
+ * Outer bound on collecting the browser environment, past the command's own deadline.
+ *
+ * Covers the process teardown, so a `discover` killed at its deadline still delivers its
+ * partial listing, and guarantees the first model round is never delayed indefinitely.
+ */
+internal const val CHANNEL_ENVIRONMENT_HARD_TIMEOUT_MS = 45_000L
+
+/**
+ * Characters of the `discover` listing kept for the system prompt.
+ *
+ * The agent preflight asks for `--no-recommend`, so the cut no longer has to reserve room for
+ * the recommendation block; the cap is a token budget, not a guarantee, so the rules stay
+ * well-formed when it still cuts. Each CDP browser contributes a `CDP`/`SITE_AUTH` line plus
+ * up to three printed open-page URLs (`SITE_AUTH` still sees the five collected ones), and
+ * 4,000 characters were exhausted by three browsers.
+ */
+internal const val CHANNEL_ENVIRONMENT_MAX_CHARS = 6_000
+
+/**
+ * How long a collected `discover` listing may serve a later task in the same session.
+ *
+ * The listing costs ~1.7 s on a machine with a couple of CDP browsers, and it is collected
+ * before the first model request of every browsing task. A short TTL is enough to make
+ * consecutive tasks pay it once, while staying fresh enough for channel selection: browsers
+ * and managed sessions change on a human timescale, not a sub-minute one. The cache is also
+ * invalidated whenever a task binds or releases a browser (`attach`, `open`, `close`).
+ */
+internal const val CHANNEL_ENVIRONMENT_CACHE_TTL_MS = 30_000L
+
+/** Read-only CLI probes a task may run before it has selected its browser channel. */
+private val B4_CHANNEL_PROBE_COMMANDS = setOf("discover", "list", "status", "version", "help", "session")
+
+/** `auth check` prints JSON; these read only the three fields the selection record needs. */
+private val LOGIN_VERDICT_RE = Regex("\"verdict\"\\s*:\\s*\"(verified|absent|unknown)\"")
+private val LOGIN_CONFIDENCE_RE = Regex("\"confidence\"\\s*:\\s*\"(high|medium|low)\"")
+private val LOGIN_LEVEL_RE = Regex("\"level\"\\s*:\\s*\"(L0|L1|L2)\"")
+
+/**
+ * The typed `[channel-failure code=…]` line appended to a failed `b4.selectChannel` result.
+ *
+ * Why: a model that reads only "attach failed" retries by trying a different browser, which is
+ * exactly the substitution the policy forbids — a technical connection failure may be retried on
+ * the same channel, an authorization failure may not be routed around. The classification is
+ * derived from the CLI's own output; when nothing matches, the code is generic rather than
+ * guessed.
+ *
+ * @param failureText the failed selection result, as returned to the model
+ * @return the appended block, always non-empty for a failure
+ */
+internal fun channelSelectionFailureAnnotation(failureText: String): String {
+    val text = failureText.lowercase()
+    val (code, guidance) = when {
+        text.contains("already exists") || text.contains("already in use") ||
+            text.contains("is busy") || text.contains("session slot") ->
+            "RESOURCE_BUSY" to "release the slot with `close`, or bind a named session (`-s <name>`) " +
+                "and select that"
+        // Only an explicit "missing there" is a confirmed-absent relay. A bare
+        // word like "installed" must NOT count: an attach timeout used to say
+        // "must be installed and enabled in <browser>" and was therefore
+        // reported as AUTH_INSUFFICIENT even when the extension was installed
+        // and merely did not answer (issue #669).
+        text.contains("extension") && (text.contains("not detected") ||
+            text.contains("not installed") || text.contains("not found") ||
+            text.contains("no browser profile")) ->
+            "AUTH_INSUFFICIENT" to "the extension relay is missing in that browser; the error " +
+                "names any browser that does have it (`attach --extension <channel>`), otherwise " +
+                "install the Browser4 Extension there or choose a channel that already holds the login"
+        text.contains("unsupported") || text.contains("unknown channel") ||
+            text.contains("not a supported") || text.contains("no such browser") ->
+            "CHANNEL_NOT_FOUND" to "run `discover` again and choose from what the new listing shows"
+        text.contains("refused") || text.contains("timed out") || text.contains("timeout") ||
+            text.contains("could not connect") || text.contains("failed to connect") ||
+            text.contains("unreachable") || text.contains("connection") ->
+            "CDP_CONNECTION_FAILED" to "technical: re-probe with `discover`, then retry the same " +
+                "channel — never substitute another browser for one the task or the user named"
+        else -> "CHANNEL_SELECTION_FAILED" to "read the error above and fix the command; the gate " +
+            "stays closed until a selection succeeds"
+    }
+    return "\n[channel-failure code=$code] $guidance. The gate stays closed until this call succeeds."
+}
+
+/**
+ * The typed `[login-check code=…]` line appended to a successful selection made with
+ * `requireLogin`.
+ *
+ * `AUTH_UNVERIFIED` is a warning: the browser was bound, but the login state was not measured
+ * (or was ambiguous). It must not be read as "logged out", and it must not make the model swap
+ * browsers to make the warning go away. `AUTH_INSUFFICIENT` is the confirmed-absent case.
+ */
+internal fun loginCheckAnnotation(login: LoginSelection?): String {
+    if (login == null || login.verdict == "verified") return ""
+    val insufficient = login.verdict == "absent" && login.confidence == "high"
+    val code = if (insufficient) {
+        PermissionAudit.CODE_AUTH_INSUFFICIENT
+    } else {
+        PermissionAudit.CODE_AUTH_UNVERIFIED
+    }
+    val level = login.level?.let { " level=$it" }.orEmpty()
+    val cause = login.error?.takeIf { it.isNotBlank() }
+        ?.let { " cause=${SecretRedactor.redactProse(it)}" }
+        .orEmpty()
+    val guidance = if (insufficient) {
+        "the browser is confirmed not logged in; choose a channel that already holds the login " +
+            "(with a new reason) or report it. Do not drive this one as authenticated."
+    } else {
+        "the task declared a login on ${login.host}, but the state is " +
+            "${login.verdict}/${login.confidence}. This is a warning, not a denial: do not claim " +
+            "the browser is logged in; verify with `b4.run(\"auth check --url ... --probe-url ...\")` " +
+            "or by running the task; do not silently swap browsers."
+    }
+    return "\n[login-check code=$code host=${login.host} verdict=${login.verdict} " +
+        "confidence=${login.confidence}$level]$cause $guidance"
+}
+
+/**
+ * The strict-mode refusal for a selection whose declared login is not verified.
+ *
+ * The bind command itself succeeded, but the task declared that it cannot run without a
+ * login; recording the selection would open the gate. The gate therefore stays closed until
+ * the caller chooses a channel that holds the login (or explicitly changes the requirement).
+ */
+internal fun strictLoginRefusal(login: LoginSelection): String {
+    val insufficient = login.verdict == "absent" && login.confidence == "high"
+    val code = if (insufficient) {
+        PermissionAudit.CODE_AUTH_INSUFFICIENT
+    } else {
+        PermissionAudit.CODE_AUTH_UNVERIFIED
+    }
+    val cause = login.error?.takeIf { it.isNotBlank() }
+        ?.let { " cause=${SecretRedactor.redactProse(it)}" }
+        .orEmpty()
+    return PermissionAudit.format(
+        tool = "b4.selectChannel",
+        code = code,
+        detail = "the task requires a verified login on ${login.host}, but the selected browser " +
+            "reports ${login.verdict}/${login.confidence}$cause. The selection was not recorded, " +
+            "so the channel gate stays closed.",
+        hint = "close the browser just bound if you do not need it, then choose a channel that " +
+            "already holds the login with a new reason; or verify this one with " +
+            "`b4.run(\"auth check --url ... --probe-url ...\")` before retrying. Do not proceed " +
+            "as if it were authenticated.",
+    )
+}
+
+/**
+ * The program `b4.run` forwards to: a second one on the line is a second command. `b4` is the
+ * short name the installers create next to the binary.
+ */
+private val B4_PROGRAM_NAMES = setOf("browser4-cli", "b4w", "b4")
+
+/**
+ * Refuse a `b4.run` step (or a step of the `batch --json` payload on its stdin) that must not
+ * run before the task selected its browser
+ * channel.
+ *
+ * Why: the first `b4.run("goto …")` of a task used to launch a fresh headless Chrome on the
+ * unnamed session slot — whether to attach first, and which session already held the login,
+ * was left to the model remembering to discover the environment. Two rules now apply:
+ *
+ * - until `b4.selectChannel` succeeded, everything is refused except read-only probes
+ *   (`discover`, `attach --list`, `list`, `status`, `version`, `help`, `auth check`, any
+ *   `--help`) and `close` (the documented way to release the unnamed slot before a switch);
+ * - `attach` (other than `--list`) and `open` are refused **always**, before and after a
+ *   selection: binding a browser is what `b4.selectChannel` is for, so the first choice and
+ *   every later switch carry a reason.
+ *
+ * Both rules hold for a command chain too. `b4.run` hands its arguments to a shell when they
+ * contain shell metacharacters, so `discover ; browser4-cli goto …` is a probe to a guard that
+ * reads only the first command and two commands to the shell. The line is therefore cut into
+ * segments first ([shellSegments]) and every CLI invocation on it is judged; before a
+ * selection a chain is refused outright, after one it runs as usual unless one of its commands
+ * binds a browser.
+ *
+ * This function decides only for a task that has the gate armed; a task without one (coding
+ * tasks, the switch turned off) must not call it — there, a `null` selection would read as
+ * "not selected yet" and refuse everything.
+ *
+ * @param args the raw command string, as forwarded to the CLI
+ * @param selection the channel the model selected for the current task, or null when it did not
+ * @return a structured `PERMISSION_DENIED` refusal, or null when the command is allowed
+ */
+internal fun b4CliChannelRefusal(args: String, selection: ChannelSelection?): String? {
+    val segments = shellSegments(args)
+    val words = segments.flatMap(::shellTokens).map { it.trim('"', '\'') }
+    val invocations = segments.flatMap(::b4InvocationsOf)
+    val chained = segments.size > 1 || invocations.size > 1
+
+    fun bindingRefusal(command: String): String = PermissionAudit.format(
+        tool = "b4.run",
+        code = PermissionAudit.CODE_COMMAND_NOT_ALLOWED,
+        detail = "'$command' is refused inside an agent run: binding a browser is what " +
+            "b4.selectChannel does, and it must carry a reason",
+        hint = "call b4.selectChannel(command=\"$command …\", reason=\"<what in the task or " +
+            "the environment makes this the channel>\") instead — the first choice and every " +
+            "later switch go through it",
+    )
+
+    if (!chained) {
+        val invocation = invocations.singleOrNull()
+        val command = invocation?.command
+        val rest = invocation?.rest ?: emptyList()
+        // Asking what a command does is read-only, whatever the command is. Only a real
+        // `--help` token counts: inside a quoted payload it is text.
+        val asksForHelp = words.any { it.equals("--help", ignoreCase = true) || it == "-h" }
+        val listOnly = rest.any { it.equals("--list", ignoreCase = true) }
+        // `auth check` is the read-only login probe; its kebab spelling is the same command.
+        // A bare `auth` is not a whitelisted prefix, so an unknown/future `auth *` subcommand
+        // stays refused.
+        val authCheckOnly = command == "auth-check" ||
+            (command == "auth" && rest.firstOrNull()?.equals("check", ignoreCase = true) == true)
+        if (!asksForHelp && (command == "open" || (command == "attach" && !listOnly))) {
+            return bindingRefusal(command!!)
+        }
+        if (selection != null) return null
+        // `attach --list` describes the machine without binding anything: a probe.
+        val probe = command == null || asksForHelp || command in B4_CHANNEL_PROBE_COMMANDS ||
+            command == "close" || (command == "attach" && listOnly) || authCheckOnly
+        if (probe) return null
+        return PermissionAudit.format(
+            tool = "b4.run",
+            code = PermissionAudit.CODE_CHANNEL_NOT_SELECTED,
+            detail = "no browser channel has been selected for this task, so '$command' cannot run yet",
+            hint = "call b4.selectChannel(command=…, reason=…) first — `reuse` to stay on the task's " +
+                "session, or `attach …` / `open …` to bind another browser — then continue. Until it " +
+                "succeeds only read-only probes run: discover, attach --list, list, status, version, " +
+                "auth check, help, any --help, and close",
+        )
+    }
+
+    // A chain: every command on the line is judged, wherever it stands.
+    invocations.firstOrNull { it.command == "open" || (it.command == "attach" && it.rest.none { flag -> flag.equals("--list", true) }) }
+        ?.let { return bindingRefusal(it.command) }
+    if (selection != null) return null
+    return PermissionAudit.format(
+        tool = "b4.run",
+        code = PermissionAudit.CODE_CHANNEL_NOT_SELECTED,
+        detail = "no browser channel has been selected for this task, so the command chain " +
+            "'${invocations.firstOrNull()?.command ?: args.trim()}' … cannot run yet",
+        hint = "call b4.selectChannel(command=…, reason=…) first, then one command per b4.run call — " +
+            "a chain (`;`, `&`, `|` or `( … )`) hides its later commands from the gate, so it is " +
+            "refused until the channel is selected; a `batch --json` command list on b4.run's stdin runs several commands",
+    )
+}
+
+/**
+ * The shell command segments of a `b4.run` argument string.
+ *
+ * Segments are cut at an unquoted `;`, `|`, `&`, `(`, `)` or line break, and an unquoted `#`
+ * that starts a token comments out the rest of its line (PowerShell syntax, which is what
+ * `b4.run` hands its arguments to on Windows; a parenthesised line runs as a command there,
+ * `eval (browser4-cli open …)` included). Quotes are tracked — `'` and `"` — so a separator
+ * inside a quoted payload (`eval "a || b"`) stays data. A backtick is not an escape here: the
+ * process manager neutralises every backtick before the shell sees the line, so one is always
+ * literal, and reading it as an escape could keep a string open past its real closing quote.
+ *
+ * @param args the raw command string
+ * @return the non-blank segments in order; a plain command yields exactly one
+ */
+internal fun shellSegments(args: String): List<String> {
+    val segments = mutableListOf<String>()
+    val current = StringBuilder()
+    var quote: Char? = null
+    fun endSegment() {
+        val text = current.toString().trim()
+        if (text.isNotEmpty()) segments += text
+        current.setLength(0)
+    }
+    var i = 0
+    while (i < args.length) {
+        val c = args[i]
+        when {
+            quote != null -> {
+                if (c == quote) quote = null
+                current.append(c)
+            }
+            c == '\'' || c == '"' -> {
+                quote = c
+                current.append(c)
+            }
+            c == ';' || c == '|' || c == '&' || c == '(' || c == ')' || c == '\n' || c == '\r' -> endSegment()
+            c == '#' && (current.isEmpty() || current.last().isWhitespace()) -> {
+                endSegment()
+                while (i < args.length && args[i] != '\n' && args[i] != '\r') i++
+                continue
+            }
+            else -> current.append(c)
+        }
+        i++
+    }
+    endSegment()
+    return segments
+}
+
+/**
+ * Every CLI invocation a command segment holds: its first command — or, when the segment
+ * starts with a literal program name (`browser4-cli goto …`), the command after it — plus every
+ * command a literal program name starts further down (`… ; b4 open …` on one line,
+ * `pwsh -c "browser4-cli attach …"`, the name inside a quoted payload included).
+ *
+ * A program name right after a global flag is that flag's value, not a second command:
+ * `-s b4 discover` names a session `b4` and runs `discover`.
+ */
+private fun b4InvocationsOf(segment: String): List<B4Invocation> {
+    val words = segment.split(Regex("""\s+""")).filter { it.isNotEmpty() }
+    val invocations = mutableListOf<B4Invocation>()
+    if (programNameOf(words.firstOrNull() ?: "") !in B4_PROGRAM_NAMES) {
+        parseB4Invocation(segment)?.let { invocations += it }
+    }
+    words.forEachIndexed { index, word ->
+        val flagValue = index > 0 && words[index - 1] in B4_GLOBAL_FLAGS_WITH_VALUE
+        if (programNameOf(word) in B4_PROGRAM_NAMES && !flagValue) {
+            parseB4Invocation(words.drop(index + 1).joinToString(" "))?.let { invocations += it }
+        }
+    }
+    return invocations
+}
+
+/** A word as a program name: unquoted, without its directory and script/binary suffix. */
+private fun programNameOf(word: String): String =
+    word.trim('"', '\'').lowercase()
+        .substringAfterLast('/').substringAfterLast('\\')
+        .replace(Regex("""\.(exe|cmd|bat|ps1|sh)$"""), "")
+
+/**
+ * Refuse a `b4.selectChannel` call whose command is not a channel selection, or whose reason
+ * is missing.
+ *
+ * A selection is `reuse`, `open …` or `attach …` (a global flag such as `-s <name>` may
+ * precede it). `attach --list` describes the machine without binding anything: it is a probe
+ * that belongs in `b4.run`, not a channel. The reason is mandatory because it is the audit
+ * record of the choice.
+ *
+ * @param command the raw `command` argument
+ * @param reason the raw `reason` argument
+ * @return a structured `PERMISSION_DENIED` refusal, or null when both are acceptable
+ */
+internal fun channelSelectionCommandRefusal(command: String, reason: String?): String? {
+    fun invalid(detail: String, hint: String): String =
+        PermissionAudit.format(tool = "b4.selectChannel", code = PermissionAudit.CODE_COMMAND_NOT_ALLOWED, detail = detail, hint = hint)
+
+    val trimmed = command.trim()
+    if (trimmed.isEmpty()) {
+        return invalid(
+            detail = "the channel command is empty",
+            hint = "pass `reuse`, `attach …` or `open …`, optionally preceded by a global `-s <name>`",
+        )
+    }
+    if (reason.isNullOrBlank()) {
+        return invalid(
+            detail = "the reason is empty — every channel choice is an audited decision",
+            hint = "state what in the task or the discovered environment makes this the channel",
+        )
+    }
+    val invocation = parseB4Invocation(trimmed) ?: return invalid(
+        detail = "'$trimmed' does not select a browser channel",
+        hint = "b4.selectChannel takes `reuse`, `attach <target> …` or `open <url> …` only",
+    )
+    val rest = invocation.rest
+    // One channel command, no chain: `attach … ; browser4-cli stop` is two commands.
+    val chained = shellSegments(trimmed).size > 1 || b4InvocationsOf(trimmed).size > 1
+    val listOnly = rest.any { it.equals("--list", ignoreCase = true) }
+    // Asking what a command does selects nothing.
+    val asksForHelp = rest.any { it.equals("--help", ignoreCase = true) || it == "-h" }
+    val selects = when (invocation.command) {
+        "reuse" -> rest.isEmpty()
+        "open" -> !asksForHelp && !chained
+        "attach" -> !listOnly && !asksForHelp && !chained
+        else -> false
+    }
+    if (!selects) {
+        return invalid(
+            detail = "'$trimmed' does not select a browser channel",
+            hint = "b4.selectChannel takes ONE command: `reuse`, `attach <target> …` or `open <url> …`, " +
+                "without `;`, `&`, `|`, `( … )` or a second call of the CLI — a URL with `&` or `;` " +
+                "goes in quotes; `attach --list`, `--help` and other probes belong in b4.run",
+        )
+    }
+    return null
+}
+
+/**
+ * The system-prompt text for one `discover` outcome.
+ *
+ * A failure never costs the task its gate: the listing is replaced by a single
+ * `environment unavailable: …` line and the model still has to select. A run killed at its
+ * deadline keeps what it printed, marked as possibly partial.
+ */
+internal fun channelEnvironmentText(result: CliResult?): String {
+    if (result == null) return "environment unavailable: discover did not finish in time"
+    result.infraFailure?.let { return "environment unavailable: $it" }
+    if (result.rejected) return "environment unavailable: too many concurrent b4.run calls"
+    val text = clipEnvironment(result.toModelText().trim())
+    // A run that failed with output (a panic on stderr) is not a listing: the failure is named
+    // first, and what was printed follows for diagnosis. A run killed at its deadline is the
+    // exception — what it printed is a listing, merely incomplete.
+    if (!result.timedOut) {
+        cliFailureReason(result)?.let { reason ->
+            return "environment unavailable: $reason" + if (text.isEmpty()) "" else "\n$text"
+        }
+    }
+    if (text.isEmpty()) {
+        val exit = result.exitCode?.let { " (exit code $it)" } ?: ""
+        return "environment unavailable: discover printed nothing$exit"
+    }
+    return if (result.timedOut) {
+        "$text\n[discover timed out after ${CHANNEL_ENVIRONMENT_TIMEOUT_SECONDS}s — the listing may be partial]"
+    } else {
+        text
+    }
+}
+
+/** What `discover` printed, cut to [CHANNEL_ENVIRONMENT_MAX_CHARS] for the system prompt. */
+private fun clipEnvironment(text: String): String =
+    if (text.length > CHANNEL_ENVIRONMENT_MAX_CHARS) text.take(CHANNEL_ENVIRONMENT_MAX_CHARS) + "\n…[truncated]" else text
 
 /** `file:///D:/x`, `file://server/share/x` and plain paths, URL-decoded. */
 private fun pathOfFileReference(raw: String): Path? {

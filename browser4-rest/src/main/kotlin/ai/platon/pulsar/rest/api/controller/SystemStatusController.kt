@@ -4,14 +4,17 @@ import ai.platon.pulsar.agentic.context.AgenticContext
 import ai.platon.pulsar.agentic.skills.DefinitionBackedSkill
 import ai.platon.pulsar.agentic.skills.SkillRegistry
 import ai.platon.pulsar.agentic.tools.builtin.TabActivity
+import ai.platon.pulsar.agentic.tools.advanced.crawl.SwarmFacadeRegistry
 import ai.platon.pulsar.api.AbstractWebDriver
 import ai.platon.pulsar.boot.plugin.PluginCompatibility
 import ai.platon.pulsar.boot.plugin.PluginService
 import ai.platon.pulsar.boot.skill.SkillService
 import ai.platon.pulsar.browser.privacy.PrivacyManager
 import ai.platon.pulsar.external.ChatModelFactory
+import ai.platon.pulsar.common.config.ImmutableConfig
+import ai.platon.pulsar.common.config.AppConstants
 import ai.platon.pulsar.protocol.browser.driver.WebDriverPoolManager
-import ai.platon.pulsar.rest.api.service.ScrapeService
+import ai.platon.pulsar.protocol.browser.resolver.BrowserBinaryResolverRegistry
 import ai.platon.pulsar.rest.session.ManagedSession
 import ai.platon.pulsar.rest.session.PulsarSessionManager
 import ai.platon.pulsar.rest.session.SessionKind
@@ -22,6 +25,7 @@ import com.codahale.metrics.Counter
 import com.codahale.metrics.Gauge
 import com.codahale.metrics.Histogram
 import com.codahale.metrics.Meter
+import com.codahale.metrics.SharedMetricRegistries
 import com.codahale.metrics.Timer
 import kotlinx.coroutines.withTimeoutOrNull
 import org.slf4j.LoggerFactory
@@ -57,7 +61,6 @@ class SystemStatusController(
     val agenticContext: AgenticContext,
     val pluginService: PluginService,
     val skillService: SkillService,
-    val scrapeService: ScrapeService,
     val gitProperties: GitProperties? = null,
     @Value("\${logging.dir:logs}") private val loggingDir: String = "logs",
 ) {
@@ -214,11 +217,6 @@ class SystemStatusController(
      */
     private fun swarmInfo(): Map<String, Any?> {
         val swarmSession = sessionManager.getAllSessions().firstOrNull { it.kind == SessionKind.SWARM }
-        val taskSummary = try {
-            scrapeService.summary()
-        } catch (e: Exception) {
-            null
-        }
         return mapOf(
             "session" to swarmSession?.let { s ->
                 mapOf(
@@ -230,8 +228,26 @@ class SystemStatusController(
                     "lastAccessedAt" to s.lastAccessedAt,
                 )
             },
-            "tasks" to taskSummary,
+            "tasks" to swarmTaskStats(),
         )
+    }
+
+    /**
+     * Task-store snapshot published by the swarm plugin.
+     *
+     * This used to read `ScrapeService.summary()`, which describes the `/api/scrape`
+     * store, not the swarm tasks — the panel showed numbers unrelated to the swarm.
+     * Returns an empty map when the plugin is not installed: the status endpoint
+     * must stay available without it.
+     */
+    private fun swarmTaskStats(): Map<String, Any> {
+        val facade = SwarmFacadeRegistry.instance.get() ?: return emptyMap()
+        return try {
+            facade.cacheStats()
+        } catch (e: Exception) {
+            logger.warn("Failed to read swarm task stats: {}", e.message)
+            emptyMap()
+        }
     }
 
     /**
@@ -311,6 +327,66 @@ class SystemStatusController(
         )
     }
 
+    /**
+     * 所有已注册浏览器通道的元数据 —— 来自 [BrowserBinaryResolverRegistry]。
+     *
+     * 每条记录包含：
+     * - [resolver id]、接受的 channel aliases
+     * - 是否允许 Browser4 注入 stealth 层
+     * - 解析出的二进制路径（若可判定）和文件是否存在
+     * - 是否为配置驱动的 resolver
+     *
+     * 这是纯内存查询，没有 CDP 往返。
+     */
+    @GetMapping("browsers")
+    fun browsers(): Map<String, Any?> {
+        val globalConf = ImmutableConfig(loadDefaults = true)
+        val items = BrowserBinaryResolverRegistry.all().map { resolver ->
+            val binaryPath = runCatching { resolver.resolveBinary(globalConf) }.getOrNull()
+            val pathStr = binaryPath?.toString()
+            val pathExists = binaryPath?.let { java.nio.file.Files.isExecutable(it) }
+            mapOf(
+                "id" to resolver.id,
+                "aliases" to resolver.channelAliases.sorted(),
+                "stealthInjectable" to resolver.stealthInjectable,
+                "binaryPath" to pathStr,
+                "binaryExists" to pathExists,
+                "source" to when (resolver::class.simpleName) {
+                    "ConfigDrivenBrowserResolver" -> "config"
+                    "DefaultChromiumBinaryResolver" -> "builtin"
+                    else -> "service-loader" // 独立 jar，通过 ServiceLoader 发现
+                },
+            )
+        }
+
+        // Browser4 Extension 已连接的浏览器 —— 通过 WebSocket relay 接入，
+        // 不走本地二进制解析路径，所以单独列出。
+        val extSummary = sessionManager.listExtensionBrowserInfo()
+        val extItems = extSummary.items.map { e ->
+            mapOf(
+                "sessionId" to e.sessionId,
+                "status" to e.status,
+                "connected" to e.connected,
+                "family" to e.family,
+                "name" to e.name,
+                "version" to e.version,
+                "attachChannel" to e.attachChannel,
+                "createdAt" to e.createdAt,
+            )
+        }
+
+        return mapOf(
+            "total" to items.size,
+            "items" to items,
+            "extension" to mapOf(
+                "connectedCount" to extSummary.connectedCount,
+                "pendingCount" to extSummary.pendingCount,
+                "total" to extSummary.items.size,
+                "items" to extItems,
+            ),
+        )
+    }
+
     private suspend fun sessionTabs(s: ManagedSession): Map<String, Any?>? {
         val browser = s.agenticSession.boundBrowser ?: return null
         return withTimeoutOrNull(TABS_QUERY_TIMEOUT_MS) {
@@ -376,7 +452,22 @@ class SystemStatusController(
             "meters" to metrics.values.count { it is Meter },
             "histograms" to metrics.values.count { it is Histogram },
             "timers" to metrics.values.count { it is Timer },
+            // CDP events dropped because the engine's payload did not match the client's protocol
+            // types (moli omits `Network.request.initialPriority`). The transport counts them in
+            // its own registry, so the summary reports the value explicitly — otherwise the loss
+            // is invisible on this endpoint (issue #664 / I2-C).
+            "droppedCdpEvents" to cdpDroppedEvents(),
         )
+    }
+
+    /** Total dropped CDP events, read from the transport's registry. */
+    private fun cdpDroppedEvents(): Long {
+        return runCatching {
+            val transport = SharedMetricRegistries.getOrCreate(AppConstants.DEFAULT_METRICS_NAME)
+            transport.counters
+                .filterKeys { it.startsWith("c.i.BasicDevTools.") && it.endsWith(".dropped_events") }
+                .values.sumOf { it.count }
+        }.getOrDefault(0L)
     }
 
     private fun logFilesInfo(): Map<String, Any?> {

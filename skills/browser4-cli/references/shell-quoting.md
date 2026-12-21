@@ -118,8 +118,25 @@ Three consequences:
   the JavaScript with `eval --stdin` + the `stdin` argument, `eval --file <path>`, or as a
   quoted positional expression.
 
-For a fixed sequence of commands, `b4.batch(commands="…\n…")` runs them all in one process
-(the list travels on stdin, so no step needs quoting either).
+For a fixed sequence of commands, write a script into the workspace and run it once instead
+of chaining the commands on one line: each step keeps its own quoting and its own stdin, and
+the script can branch on an earlier step's output. The CLI's own `batch` subcommand is
+deprecated — it still runs, but it is not advertised and says so on stderr.
+
+A **multi-line or large** script should not be inlined at all: `coding.shell(script=…,
+scriptPath=".b4scratch/job.sh")` writes it and runs the file in one call (`code shell --script
+"…"` / `--script-file job.py` from the CLI). The text never touches the command line, so
+Windows' ~8 KB limit does not apply and `cmd.exe /c` no longer executes only the first line
+while reporting success. The extension selects the interpreter (`.sh`, `.py`, `.js`, `.ps1`,
+`.bat/.cmd`), and `interpreter=…` overrides it. A leading BOM is stripped; on POSIX a CRLF
+script is normalized to LF for sh/bash; on Windows keep `.cmd`/`.bat` ASCII-only (cmd.exe
+decodes batch files with the OEM code page, so non-ASCII text is refused). A `.ps1` target is
+written with a UTF-8 BOM so Windows PowerShell 5.1 reads non-ASCII text correctly (pwsh 7
+accepts it too), a `scriptPath` containing `%` is refused on Windows (cmd.exe expands `%VAR%`
+even inside quotes), and trailing spaces/dots are ignored when the extension picks the
+interpreter. Quote an interpreter path that contains a space — `interpreter='"C:\Program
+Files\PowerShell\7\pwsh.exe" -NoProfile -File'`; an unquoted one is refused instead of being
+split at the space.
 
 ## Errors & Recovery
 
@@ -205,9 +222,9 @@ fails in the other:
 |---|---|---|
 | `b4.run(args=…)` | `pwsh -Command "& browser4-cli …"` — unless the line has no quoting and no metacharacters, in which case it goes straight to the binary (no shell, ~200 ms cheaper) | PowerShell parses `args`: quote `@file` (`'--sql @q.sql'`), `&&` works, `dir /b` does not |
 | `b4.run(args=…, stdin=…)` | the same, but the payload is written to the child's stdin | nothing parses the payload: `b4.run(args="eval --stdin --json", stdin="document.title")` needs no quoting at all, and the command line stays in the no-shell subset. Prefer this over inlining a script/quoted argument |
-| `b4.batch(commands=…)` | one `batch --json` process, the command list on stdin | newline-separated commands, same syntax as `args`; a command with its arguments still determined up front. A step cannot use `--stdin` (stdin carries the list) |
 | `coding.shell` | `cmd.exe` | POSIX tools (`head`, `sed`) and `$()` fail; pipes/redirection are restricted |
 | `coding.shell` inline scripts | allowed — the body is a script, not a command line | `powershell -Command …` / `bash -c …` run as written in every mode; the body is still checked for blocked patterns, deny lists, credential paths, protected writes and the runtime vetoes (`--unrestricted` lifts the tier on the command line as well) |
+| `coding.shell(script=…)` | the script file is executed by its interpreter | multi-line and large scripts run in full; the command line only carries the interpreter + path, so the ~8 KB Windows limit and the first-line-only behaviour do not apply |
 
 Observed 2026-10-28 (20-product supervision run): an unquoted `@.b4scratch/x-asin.sql`
 inside `b4.run` produced 18 `ParserError`s — and the Chinese parse error came back as

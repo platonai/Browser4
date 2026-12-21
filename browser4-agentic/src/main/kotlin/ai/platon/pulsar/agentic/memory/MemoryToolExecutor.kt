@@ -27,7 +27,20 @@ import kotlin.reflect.KClass
  */
 class MemoryToolExecutor(
     private val fallbackMemory: AgentMemory? = null,
+    /**
+     * Creates [fallbackMemory] on the first MCP-level call.
+     *
+     * The Spring mount wires this executor during plugin registration, i.e.
+     * before `ApplicationReady`, and resolving the shared [AgentMemory] there
+     * built the SQLite query index and the PEM knowledge store (~100 ms) in
+     * front of every cold start — for a backend most commands never touch.
+     * Registration only reads the (static) tool specs, so the backend can wait
+     * until a `memory.*` call actually needs it.
+     */
+    fallbackMemoryProvider: (() -> AgentMemory?)? = null,
 ) : AbstractToolExecutor(), ToolCallSpecificationProvider {
+
+    private val lazyFallbackMemory: AgentMemory? by lazy { fallbackMemoryProvider?.invoke() }
 
     override val domain = "memory"
     override val receiverClass: KClass<*> = MemoryToolTarget::class
@@ -138,6 +151,7 @@ class MemoryToolExecutor(
 
         val memory = (receiver as? MemoryToolTarget)?.memory
             ?: fallbackMemory
+            ?: lazyFallbackMemory
             ?: throw IllegalStateException("No memory backend available for domain 'memory'")
 
         return when (functionName) {

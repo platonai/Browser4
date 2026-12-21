@@ -16,6 +16,7 @@
 package ai.platon.pulsar.protocol.browser.emulator
 
 import ai.platon.pulsar.api.WebDriver
+import ai.platon.pulsar.api.model.BrowserUnavailableException
 import ai.platon.pulsar.api.model.WebDriverException
 import java.time.Duration
 
@@ -33,6 +34,18 @@ import java.time.Duration
  * task that was still "retrying" when it gave up.
  * */
 val TAB_ORIGIN_MISMATCH_RETRY_DELAY: Duration = Duration.ofSeconds(10)
+
+/**
+ * How many fetches of one page may end in a snapshot-origin refusal before the page fails.
+ *
+ * The prompt retry above assumes the refusal is momentary: a fresh driver/tab clears the
+ * conflict. When the same page is refused on every attempt the cause is deterministic
+ * (an engine that can not satisfy the guard for this URL, or a tab that is genuinely
+ * serving another fetch), and each attempt retires a driver while holding a pool slot.
+ * Two retries is enough for the momentary case; beyond that the page is failed with the
+ * refusal as its diagnostic instead of retrying until the task budget runs out.
+ * */
+const val MAX_TAB_ORIGIN_MISMATCH_FETCHES: Int = 3
 
 /**
  * The snapshot origin guard refused to record a document: the tab showed a document other
@@ -73,6 +86,22 @@ class NavigateTaskCancellationException : IllegalStateException {
     constructor(cause: Throwable) : super(cause) {
     }
 }
+
+/**
+ * The browser could not be launched after several consecutive attempts, so the driver pool
+ * stopped trying.
+ *
+ * A launch failure is not a per-page failure: when the profile is locked or the binary is
+ * gone, every page of the crawl would fail the same way.  Retrying each page with the normal
+ * backoff only burns the task timeout, so the pool latches this terminal failure and every
+ * later fetch fails immediately with the launch error as its reason.  It extends
+ * [BrowserUnavailableException] so the fetch layer can tell it apart from a temporary
+ * driver-level failure.
+ * */
+class BrowserLaunchExhaustedException(
+    message: String,
+    cause: Throwable? = null,
+) : BrowserUnavailableException(message, cause)
 
 open class WebDriverPoolException(
     val browserId: String,

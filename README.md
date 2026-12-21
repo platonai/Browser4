@@ -23,7 +23,9 @@ English | [简体中文](README.zh.md) | [中国镜像](https://gitee.com/platon
   - [🌟 Introduction](#-introduction)
     - [✨ Key Capabilities](#-key-capabilities)
   - [Quick Start](#quick-start)
-  - [DeepSeek Harness integration](#deepseek-harness-integration)
+  - [🖥️ Two Ways to Interact](#️-two-ways-to-interact)
+    - [Option 1: Web UI](#option-1-web-ui)
+    - [Option 2: Interactive Terminal Session (`agent run -i`)](#option-2-interactive-terminal-session-agent-run--i)
   - [🧭 Tool Selection Guide](#-tool-selection-guide)
     - [How to Interact with a Page](#how-to-interact-with-a-page)
     - [How to Extract Data](#how-to-extract-data)
@@ -32,7 +34,6 @@ English | [简体中文](README.zh.md) | [中国镜像](https://gitee.com/platon
   - [📦 Installation](#-installation)
   - [💡 CLI Guide for Humans](#-cli-guide-for-humans)
     - [Quick start](#quick-start-1)
-    - [Mental model](#mental-model)
     - [Global options](#global-options)
     - [Key concepts before the command list](#key-concepts-before-the-command-list)
     - [Command cheat sheet](#command-cheat-sheet)
@@ -44,24 +45,33 @@ English | [简体中文](README.zh.md) | [中国镜像](https://gitee.com/platon
   - [🧩 Programming-Agent Kernel (browser4-coding)](#-programming-agent-kernel-browser4-coding)
   - [🧪 Test Fixture Server (MockSite)](#-test-fixture-server-mocksite)
   - [🤝 Support & Community](#-support--community)
+    - [Contact Us](#contact-us)
   - [📜 Documentation](#-documentation)
-  - [🔧 Proxy Configuration](#-proxy-configuration---unblock-website-access)
+  - [🔧 Proxy Configuration - Unblock Website Access](#-proxy-configuration---unblock-website-access)
   - [License](#license)
-  - [Links](#links)
 <!-- /TOC -->
 
 ## 🌟 Introduction
 
-💖 **Browser4 — an AI-native browser engine for autonomous agents, intelligent extraction, and large-scale web automation.** 💖
+💖 **Browser4 — One Agent. All Browsers. Intelligent Extraction at Scale.** 💖
+
+> **One agent that drives every browser.** Same Rust CLI, same MCP tools, same skill — Browser4 covers every browser it knows how to reach:
+
+- **Managed launch** — Chrome, Brave, ego-lite, CloakBrowser, Lightpanda, Moli, Obscura
+- **CDP attach** — Chrome and Edge (stable, beta, dev, canary), Brave (stable, beta), ego-lite, Electron, cloud browsers, or any already-running Chromium endpoint
+- **Extension relay** — Chrome and Edge (stable, beta, dev, canary)
+
+Write the workflow once; the browser is a flag, not a rewrite.
 
 ### ✨ Key Capabilities
 
-* 🤖 **Agent Browser** — AI agents and humans drive real browsers via a Rust CLI, MCP, and an agentic backend: navigate, click, fill, snapshot, batch, and loop.
+* 🤖 **Agent Browser — one agent, all browsers** — AI agents and humans drive real browsers through one CLI, one MCP surface, and one agentic backend: navigate, click, fill, snapshot, crawl, and loop. Every browser above — launched by Browser4 or attached to — exposes the same tool set.
 * 🧬 **Zero-Token Extraction** — X-SQL + CSS selectors for deterministic extraction from live pages or stored HTML snapshots; WebMiner ML clustering turns HTML corpora into spreadsheet and report views with no LLM tokens.
 * 🧠 **Hybrid Intelligence** — Combine LLM extraction, ML clustering, X-SQL, and a progressive experience store that reuses learned selectors and blockers.
 * ⚡ **High-Performance Runtime** — Coroutine-safe, CDP-native engine designed for 100k–200k complex page visits per machine per day via swarm/crawl scale-out.
 * 📦 **Enterprise-Scale Automation** — Swarm crawling, batch/loop jobs, stateful sessions, plugins, runtime skills, browser extension, and an opt-in MCP-over-HTTP endpoint.
-* 🛠️ **Programming-Agent Kernel** — 50+ `coding.*` tools (sandboxed shell/fs, scaffolding, validation, self-development) for agents building Browser4 artifacts — or Browser4 itself.
+* 🛠️ **Programming-Agent Kernel** — Coding tools (sandboxed shell/fs, scaffolding, validation, self-development) for agents building Browser4 artifacts — or Browser4 itself.
+* 🖥️ **Web Agent Console** — A zero-setup web UI shipped with the backend for running tasks, watching every step live, steering mid-execution, and reading formatted results.
 
 ## Quick Start
 
@@ -82,14 +92,28 @@ Read https://browser4.io/SKILL.md, install or upgrade browser4-cli for browser a
 have the checkout, point the agent at that local path instead so it reads the version matching
 your code.
 
-## DeepSeek Harness integration
+## 🖥️ Two Ways to Interact
 
-https://github.com/platonai/dsh-browser4
+Both modes share the same engine and session store — mix them freely.
 
+### Option 1: Web UI
+
+A zero-setup web UI served by the backend at `http://127.0.0.1:18182/`. Sessions sidebar, task composer, live intent/tool trace, and formatted result cards.
+
+```bash
+browser4-cli status                        # confirm backend is running
+start "http://127.0.0.1:18182/"         # open in browser (Windows)
 ```
-dsh plugin --profile web add dsh-browser4                  # npm registry
-dsh plugin --profile web add github:platonai/dsh-browser4  # GitHub
+
+### Option 2: Interactive Terminal Session (`agent run -i`)
+
+```bash
+browser4-cli agent run -i                  # start interactive session
+# ▸ type your task, /help for commands, Ctrl+C to cancel
+# ▸ /status /stats /tasks /result /quit    # most useful commands
 ```
+
+---
 
 ## 🧭 Tool Selection Guide
 
@@ -97,7 +121,7 @@ Choosing the right tool for your task:
 
 ### How to Interact with a Page
 
-Use `snapshot -i --boxes` to see clickable/typeable elements with refs like `e15`, then `click <ref>`, `fill <ref> "<text>"`, `type`/`press`, `select`, `hover`/`drag`/`scroll`, and `wait` to drive the page. All interaction commands accept CSS selectors too. Chain multiple steps with `batch` — every step runs on the client through the same path as the equivalent standalone command.
+Use `snapshot -i --boxes` to see clickable/typeable elements with refs like `e15`, then `click <ref>`, `fill <ref> "<text>"`, `type`/`press`, `select`, `hover`/`drag`/`scroll`, and `wait` to drive the page. All interaction commands accept CSS selectors too. For a repeatable sequence, write the steps into a script and run it once — each step is still its own invocation, and the script can branch on what an earlier step returned.
 
 Content embedded in `<iframe>`s (payment forms, editors, widgets) is reached with the built-in frame switching: `frames` lists the frame tree, `frame "<iframe selector>"` scopes subsequent element commands into that frame (same-origin iframes fully supported), and `frame main` returns to the main document — no manual `contentDocument` eval needed.
 
@@ -232,13 +256,6 @@ browser4-cli screenshot --full-page --filename page.jpg
 browser4-cli pdf --filename page.pdf
 ```
 
-### Mental model
-
-1. **Session-oriented**: commands work against the current browser session; use `-s <name>` for isolated named sessions.
-2. **Two page views**: `snapshot` is for interactive work with element refs like `e15`; `htmlsnapshot` is for DOM/X-SQL extraction with CSS selectors.
-3. **Interactive vs static extraction**: use `click`, `fill`, `type`, `press`, `wait` when the page must be manipulated first; use `htmlsnapshot query` when you need structured extraction from the DOM.
-4. **Synchronous vs async jobs**: `agent`, `swarm`, `crawl`, and async chat-style commands return task IDs you poll later.
-
 ### Global options
 
 These flags can appear before any command.
@@ -285,7 +302,11 @@ AI-powered commands such as `extract`, `summarize`, `chat`, `agent run`, and X-S
 | Aliyun Qwen | `OPENAI_API_KEY`, `OPENAI_MODEL_NAME`, `OPENAI_BASE_URL` |
 
 ```bash
+# Linux / macOS
 export DEEPSEEK_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
+
+# Windows PowerShell
+$env:DEEPSEEK_API_KEY = "sk-xxxxxxxxxxxxxxxxxxxxxxxx"
 ```
 
 ### Command cheat sheet
@@ -303,7 +324,7 @@ command, option and platform note. This table is the day-to-day subset.
 | Inspection & extraction | `get`, `eval`, `console`, `cdp`, `screenshot`, `pdf`, `htmlsnapshot`, `generate locator`, `resize`, `dialog accept`, `dialog dismiss` |
 | Tabs & storage | `tab list`, `tab new`, `tab close`, `tab select`, `state save`, `state load`, `cookie`, `localstorage`, `sessionstorage`, `webdb` |
 | AI (needs an LLM key) | `extract`, `summarize`, `chat`, `chat result`, `agent run`, `agent status`, `agent result`, `agent list` |
-| Automation at scale | `batch`, `loop`, `swarm`, `crawl`, `webminer` |
+| Automation at scale | `loop`, `swarm`, `crawl`, `webminer` |
 | Network | `network requests`, `network request`, `network har`, `network route`, `network unroute` |
 | Plugins, tools & skills | `plugin`, `tool list`, `tool call`, `skills`, `skill-*` |
 | Experience memory | `experience save`, `experience query`, `experience list`, `experience deep learn` |
@@ -316,7 +337,6 @@ browser4-cli open --headed https://example.com     # headless is the default
 browser4-cli snapshot -i --boxes                   # refs for the next steps
 browser4-cli fill e4 "john@example.com" --submit
 browser4-cli htmlsnapshot query --sql @query.sql
-browser4-cli batch --bail "goto https://example.com" "snapshot" "screenshot"
 browser4-cli crawl "https://example.com" --depth 2 --out-link-selector "a[href]"
 browser4-cli agent run "compare the first 3 keyboards" --wait
 ```
@@ -326,9 +346,9 @@ Four rules that catch most people out:
 - **`htmlsnapshot` reads the live tab.** Every read captures the active tab first, so
   rerunning a read sees the page as it is now; add `--expires 1d` to read the stored
   copy instead and leave the tab untouched.
-- **`batch` runs on the client.** Each step is its own backend call that behaves like
-  the standalone command; a failed step is reported and the batch continues unless
-  `--bail`, and the exit code is `5` when any step failed.
+- **Multi-step sequences belong in a script.** Every command is its own invocation and
+  the page state lives in the session, so a repeatable sequence is a file of
+  `browser4-cli …` lines run once — which can also branch and retry.
 - **`networkidle` is not "results rendered".** It only proves the network went quiet —
   poll the element (`wait "<result-selector>"`) for late-rendered content.
 - **`--proxy` is a download proxy.** It covers install/upgrade only and never routes
@@ -346,6 +366,13 @@ Four rules that catch most people out:
 export BROWSER4_CLI_INPUT_TIMEOUT_SECS=180
 export BROWSER4_CLI_NAVIGATION_TIMEOUT_SECS=300
 ```
+
+Navigation *settling* is backend-side and uses milliseconds: after `goto`, `open <url>`,
+`reload`, history moves and interactions that navigate, the driver returns as soon as two
+consecutive DOM samples match, capped by `BROWSER4_NAVIGATION_SETTLE_MS` (default `1000`,
+`0` disables the wait). The CLI passes its environment to the backend it starts; for an
+already-running or external backend use the JVM property form instead:
+`BROWSER4_SERVER_OPTS="-Dbrowser.navigation.settle.ms=3000"`.
 
 ### State persistence
 
@@ -371,7 +398,13 @@ The runtime bundle is stored separately in a platform-conventional application-d
 
 2. **Configure your LLM API key**
 
-   > Edit [application.properties](application.properties) and add your API key, or set environment variables. See [LLM Configuration](#llm-configuration) for supported providers and variable names.
+   > Set the key in the environment of the process that starts the backend, or write it to the
+   > config file the backend reads. A source checkout can use the project-root
+   > [application.properties](application.properties); an installed CLI should use
+   > `~/.browser4/config/conf-enabled/application-private.properties` — `browser4-cli doctor --fix`
+   > creates a commented template there. The backend reads configuration once at startup, so
+   > restart it after editing a file. See [LLM Configuration](#llm-configuration) for supported
+   > providers and variable names.
 
 3. **Build the project**
    ```shell
@@ -426,6 +459,7 @@ browser4-cli (Rust) ──MCP over HTTP──▶ browser4-rest (Kotlin/Spring) �
 - **CLI** (`cli/browser4-cli`) — native Rust binary, talks to the backend via MCP tool calls
 - **Backend** (`browser4-rest`) — Spring Boot server, dispatches MCP tools to browser drivers
 - **Browser driver** (`browser4-core/browser4-browser`) — wraps Chrome DevTools Protocol
+- **Replaceable browser behavior** (`browser4-core/browser4-behavior-api` + `browser4-behavior-default`) — stealth and interaction-humanization SPI; the current implementation is the default (community) edition, and a professional/custom edition replaces the module — see [browser-behavior-modules.md](docs/browser-behavior-modules.md)
 - **Agent tools** (`browser4-agentic`) — maps MCP tool names to browser automation methods
 - **Programming kernel** (`browser4-coding`) — dependency-light agent toolkit (sandboxed shell/filesystem, scaffolding, validation, self-development tools) — see [below](#-programming-agent-kernel-browser4-coding)
 
@@ -503,7 +537,7 @@ We welcome contributions! See [CONTRIBUTING.md](CONTRIBUTING.md) for details.
 - 💬 WeChat: galaxyeye
 - 🌐 Weibo: [galaxyeye](https://weibo.com/galaxyeye)
 - 📧 Email: galaxyeye@live.cn, ivincent.zhang@gmail.com
-- 🐦 Twitter: galaxyeye8
+- 🐦 X: galaxyeye8
 
 <div style="display: flex;">
   <img src="docs/images/wechat-author.png" width="300" height="365" alt="WeChat QR Code" />
@@ -541,9 +575,3 @@ Note that `browser4-cli --proxy` is a *download* proxy — it does not route pag
 ## License
 
 Apache 2.0 License. See [LICENSE](LICENSE) for details.
-
-## Links
-
-* [omdsh-dev/dsh-data-agent](https://github.com/omdsh-dev/dsh-data-agent) - DSH Data Agent · Analyze data through conversation
-* [ccch1mneyyy/dsh-TUI](https://github.com/ccch1mneyyy/dsh-TUI) - DSH TUI · Text-based User Interface
-

@@ -1,5 +1,7 @@
 package ai.platon.pulsar.chrome
 
+import ai.platon.browser4.behavior.humanization.MoveWaypoint
+import ai.platon.browser4.behavior.humanization.PointerMovePlan
 import ai.platon.pulsar.api.BrowserProtocol
 import ai.platon.pulsar.api.model.BrowserSettings
 import ai.platon.pulsar.api.model.BrowserTab
@@ -12,7 +14,6 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
-import org.junit.jupiter.api.Assertions.fail
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 import org.mockito.kotlin.mock
@@ -149,6 +150,91 @@ class Browser4WebDriverTest {
         val js = Browser4WebDriver.fillValueJs("x")
         assertTrue(js.contains("new Event('input'"), "expected input event")
         assertTrue(js.contains("new Event('change'"), "expected change event")
+    }
+
+    @Test
+    @DisplayName("fillValueJs writes through the prototype value setter (framework value trackers)")
+    fun fillValueJsBypassesFrameworkValueTrackers() {
+        // React (and copies of its inputValueTracking) redefine `value` on the
+        // ELEMENT so a programmatic assignment updates the tracker; the following
+        // input event then looks like "nothing changed" and the framework state —
+        // e.g. the send button bound to a composer — never updates.  Measured on
+        // the 2026-12-03 run, where the agent had to hand-write this in page JS.
+        val js = Browser4WebDriver.fillValueJs("hello")
+        assertTrue(
+            js.contains("Object.getOwnPropertyDescriptor(proto, 'value')"),
+            "expected a native value-setter lookup: $js",
+        )
+        assertTrue(js.contains("desc.set.call(el, val)"), "expected the prototype setter call: $js")
+        assertTrue(
+            js.contains("window.HTMLTextAreaElement.prototype"),
+            "expected the textarea prototype: $js",
+        )
+        assertTrue(
+            js.contains("window.HTMLInputElement.prototype"),
+            "expected the input prototype: $js",
+        )
+    }
+
+    @Test
+    @DisplayName("fillValueJs replaces contenteditable content in one editor transaction")
+    fun fillValueJsReplacesContenteditableInOneTransaction() {
+        // textContent replacement destroys a rich editor's internal model
+        // (Draft.js/ProseMirror/Lexical) and produces no edit the framework sees.
+        val js = Browser4WebDriver.fillValueJs("hello")
+        assertTrue(js.contains("document.execCommand('insertText', false, val)"), "expected execCommand: $js")
+        assertTrue(js.contains("range.selectNodeContents(el)"), "expected the content selection: $js")
+        // textContent remains only as the fallback when the editor refuses the command.
+        assertTrue(js.contains("if (!inserted) { el.textContent = val; }"), "expected a fallback: $js")
+    }
+
+    @Test
+    @DisplayName("fillValueJs returns the content read back from the page")
+    fun fillValueJsReturnsReadBack() {
+        val js = Browser4WebDriver.fillValueJs("hello")
+        assertTrue(js.contains("return { ok: true"), "expected an ok result: $js")
+        assertTrue(js.contains("text: actual"), "expected the read-back in the result: $js")
+        assertTrue(js.contains("maxLength: maxLen > 0 ? maxLen : -1"), "expected maxlength in the result: $js")
+    }
+
+    // -------------------------------------------------------------------------
+    // fill read-back verification
+    // -------------------------------------------------------------------------
+
+    @Test
+    @DisplayName("fillVerificationError accepts a matching write")
+    fun fillVerificationErrorAcceptsAMatchingWrite() {
+        assertNull(Browser4WebDriver.fillVerificationError("#e", "hello", "hello", true))
+    }
+
+    @Test
+    @DisplayName("fillVerificationError ignores the editor's trailing newline")
+    fun fillVerificationErrorIgnoresTrailingWhitespace() {
+        // Rich editors append a newline/zero-width space; that is not a mismatch.
+        assertNull(Browser4WebDriver.fillVerificationError("#e", "hello", "hello\n", true))
+        assertNull(Browser4WebDriver.fillVerificationError("#e", "a\r\nb", "a\nb\n", true))
+    }
+
+    @Test
+    @DisplayName("fillVerificationError reports a write the page dropped, even without verify")
+    fun fillVerificationErrorReportsADroppedWrite() {
+        val error = Browser4WebDriver.fillVerificationError("#composer", "hello", "", false)
+
+        assertNotNull(error)
+        assertTrue(error!!.startsWith("fill: [#composer] is still empty after writing 5 character(s)"), error)
+        assertTrue(error.contains("snapshot"), "the remedy must point at re-reading the page: $error")
+    }
+
+    @Test
+    @DisplayName("fillVerificationError only compares the whole content when verify is set")
+    fun fillVerificationErrorComparesOnlyWhenVerifyIsSet() {
+        assertNull(Browser4WebDriver.fillVerificationError("#e", "hello", "hell", false))
+
+        val error = Browser4WebDriver.fillVerificationError("#e", "hello", "hell", true)
+        assertNotNull(error)
+        assertTrue(error!!.startsWith("fill: verification failed"), error)
+        assertTrue(error.contains("expected (suffix): ...hello"), error)
+        assertTrue(error.contains("actual   (suffix): ...hell"), error)
     }
 
     // -------------------------------------------------------------------------
@@ -624,84 +710,6 @@ class Browser4WebDriverTest {
     }
 
     // -------------------------------------------------------------------------
-    // Pointer jitter (click-family pointer moves)
-    // -------------------------------------------------------------------------
-
-    @Test
-    @DisplayName("jitteredPointerPosition stays inside a large element")
-    fun jitteredPointerPositionStaysInsideLargeElement() {
-        // 200x40 element: the full ±2 px jitter is allowed (half of 40 px minus the 1 px inset).
-        val (x, y) = Browser4WebDriver.jitteredPointerPosition(100.0, 50.0, 200.0, 40.0) { range ->
-            assertEquals(Browser4WebDriver.POINTER_JITTER_PX, range)
-            -range
-        }
-        assertEquals(98.0, x)
-        assertEquals(48.0, y)
-    }
-
-    @Test
-    @DisplayName("jitteredPointerPosition shrinks the offset for a small element")
-    fun jitteredPointerPositionShrinksOffsetForSmallElement() {
-        // 4x4 element: half of the box minus the 1 px inset leaves 1 px instead of 2 px.
-        val (x, y) = Browser4WebDriver.jitteredPointerPosition(10.0, 10.0, 4.0, 4.0) { range ->
-            assertEquals(1.0, range)
-            range
-        }
-        assertEquals(11.0, x)
-        assertEquals(11.0, y)
-    }
-
-    @Test
-    @DisplayName("jitteredPointerPosition keeps the exact center when the box is unknown")
-    fun jitteredPointerPositionKeepsCenterWithoutBox() {
-        val (x, y) = Browser4WebDriver.jitteredPointerPosition(7.0, 9.0, 0.0, 0.0) { range ->
-            fail("no offset may be drawn without an element box, got range=$range")
-        }
-        assertEquals(7.0, x)
-        assertEquals(9.0, y)
-    }
-
-    @Test
-    @DisplayName("jitteredPointerPosition never leaves the element box")
-    fun jitteredPointerPositionNeverLeavesTheBox() {
-        val boxes = listOf(
-            200.0 to 40.0,
-            13.0 to 13.0,
-            6.0 to 6.0,
-            5.0 to 40.0,
-            1000.0 to 8.0,
-        )
-
-        boxes.forEach { (width, height) ->
-            repeat(200) {
-                val (x, y) = Browser4WebDriver.jitteredPointerPosition(500.0, 500.0, width, height)
-                assertTrue(
-                    x >= 500.0 - width / 2 && x <= 500.0 + width / 2,
-                    "x=$x escaped a ${width}x$height box",
-                )
-                assertTrue(
-                    y >= 500.0 - height / 2 && y <= 500.0 + height / 2,
-                    "y=$y escaped a ${width}x$height box",
-                )
-            }
-        }
-    }
-
-    @Test
-    @DisplayName("jitteredPointerPosition varies between calls")
-    fun jitteredPointerPositionVariesBetweenCalls() {
-        val positions = (1..20).map { Browser4WebDriver.jitteredPointerPosition(100.0, 100.0, 200.0, 40.0) }
-        assertTrue(positions.any { it != positions.first() }, "the pointer position must not be constant")
-        positions.forEach {
-            assertTrue(
-                kotlin.math.abs(it.first - 100.0) <= Browser4WebDriver.POINTER_JITTER_PX &&
-                    kotlin.math.abs(it.second - 100.0) <= Browser4WebDriver.POINTER_JITTER_PX,
-                "offset out of range: $it",
-            )
-        }
-    }
-
-    // -------------------------------------------------------------------------
     // pointerMoveSteps — the step count shared by mouseMove and the
     // wheel-over-element glide
     // -------------------------------------------------------------------------
@@ -723,13 +731,13 @@ class Browser4WebDriverTest {
     }
 
     // -------------------------------------------------------------------------
-    // pointerMovePlan — the page may only receive in-viewport coordinates
+    // offViewportPointerPlan — the page may only receive in-viewport coordinates
     // -------------------------------------------------------------------------
 
     @Test
     @DisplayName("an in-viewport move is a plain trail and touches nothing else")
-    fun pointerMovePlanKeepsAnInsideMoveUnchanged() {
-        val plan = Browser4WebDriver.pointerMovePlan(200.0, 200.0, 0.0, 0.0, 1280.0, 900.0)
+    fun offViewportPointerPlanKeepsAnInsideMoveUnchanged() {
+        val plan = Browser4WebDriver.offViewportPointerPlan(200.0, 200.0, 0.0, 0.0, 1280.0, 900.0)
 
         assertEquals(200.0, plan.trailX)
         assertEquals(200.0, plan.trailY)
@@ -741,10 +749,10 @@ class Browser4WebDriverTest {
 
     @Test
     @DisplayName("a move below the viewport trails to the last pixel and exits as one dispatch")
-    fun pointerMovePlanSplitsAnOffViewportMove() {
+    fun offViewportPointerPlanSplitsAnOffViewportMove() {
         // The coordinate-space scenario: `mousemove 640 1200` on a 1280x900 viewport
         // must make the page see the pointer leave, never `clientY = 1200`.
-        val plan = Browser4WebDriver.pointerMovePlan(640.0, 1200.0, 0.0, 0.0, 1280.0, 900.0)
+        val plan = Browser4WebDriver.offViewportPointerPlan(640.0, 1200.0, 0.0, 0.0, 1280.0, 900.0)
 
         assertEquals(640.0, plan.trailX)
         assertEquals(899.0, plan.trailY)
@@ -755,10 +763,10 @@ class Browser4WebDriverTest {
 
     @Test
     @DisplayName("a negative coordinate is snapped clear of the edge's rounding band")
-    fun pointerMovePlanSnapsNegativeCoordinates() {
+    fun offViewportPointerPlanSnapsNegativeCoordinates() {
         // `-0.6` rounds to `-1`, which Chrome delivers as an in-page coordinate; the
         // exit dispatch must stay unambiguous.
-        val plan = Browser4WebDriver.pointerMovePlan(-0.6, -20.0, 473.0, 898.0, 1280.0, 900.0)
+        val plan = Browser4WebDriver.offViewportPointerPlan(-0.6, -20.0, 473.0, 898.0, 1280.0, 900.0)
 
         assertEquals(0.0, plan.trailX)
         assertEquals(0.0, plan.trailY)
@@ -769,8 +777,8 @@ class Browser4WebDriverTest {
 
     @Test
     @DisplayName("a move past the last pixel exits above the viewport instead of landing on it")
-    fun pointerMovePlanHandlesTheUpperEdge() {
-        val plan = Browser4WebDriver.pointerMovePlan(1279.6, 899.6, 10.0, 10.0, 1280.0, 900.0)
+    fun offViewportPointerPlanHandlesTheUpperEdge() {
+        val plan = Browser4WebDriver.offViewportPointerPlan(1279.6, 899.6, 10.0, 10.0, 1280.0, 900.0)
 
         assertEquals(1279.0, plan.trailX)
         assertEquals(899.0, plan.trailY)
@@ -780,16 +788,16 @@ class Browser4WebDriverTest {
 
     @Test
     @DisplayName("exactly half a pixel past the edge already rounds back out of the page")
-    fun pointerMovePlanSplitsAtTheHalfPixel() {
+    fun offViewportPointerPlanSplitsAtTheHalfPixel() {
         // `1279.4` rounds to the last pixel and stays in-page; `1279.5` rounds to
         // `1280` (`w`) — an off-viewport coordinate delivered as an in-page one, the
         // same failure the negative side had.
-        val inside = Browser4WebDriver.pointerMovePlan(1279.4, 400.0, 10.0, 10.0, 1280.0, 900.0)
+        val inside = Browser4WebDriver.offViewportPointerPlan(1279.4, 400.0, 10.0, 10.0, 1280.0, 900.0)
         assertEquals(1279.4, inside.trailX)
         assertNull(inside.exitX)
         assertFalse(inside.leavesViewport)
 
-        val outside = Browser4WebDriver.pointerMovePlan(1279.5, 400.0, 10.0, 10.0, 1280.0, 900.0)
+        val outside = Browser4WebDriver.offViewportPointerPlan(1279.5, 400.0, 10.0, 10.0, 1280.0, 900.0)
         assertEquals(1279.0, outside.trailX)
         assertEquals(1281.0, outside.exitX)
         // The other axis is inside, so it is dispatched as the caller asked.
@@ -799,14 +807,14 @@ class Browser4WebDriverTest {
         // A pointer resting exactly on the boundary is outside as well, so the trail
         // back onto the page must be the single re-entry step.
         assertTrue(
-            Browser4WebDriver.pointerMovePlan(200.0, 200.0, 1279.5, 400.0, 1280.0, 900.0).reenter
+            Browser4WebDriver.offViewportPointerPlan(200.0, 200.0, 1279.5, 400.0, 1280.0, 900.0).reenter
         )
     }
 
     @Test
     @DisplayName("an unknown viewport still keeps the trail out of the negative quadrant")
-    fun pointerMovePlanWorksWithoutTheViewportSize() {
-        val plan = Browser4WebDriver.pointerMovePlan(-20.0, 5000.0, 0.0, 0.0, null, null)
+    fun offViewportPointerPlanWorksWithoutTheViewportSize() {
+        val plan = Browser4WebDriver.offViewportPointerPlan(-20.0, 5000.0, 0.0, 0.0, null, null)
 
         assertEquals(0.0, plan.trailX)
         // Without a viewport height the upper bound is unknown, so a large positive
@@ -818,17 +826,17 @@ class Browser4WebDriverTest {
 
     @Test
     @DisplayName("a pointer resting off-viewport re-enters in one step")
-    fun pointerMovePlanReentersFromOutside() {
+    fun offViewportPointerPlanReentersFromOutside() {
         // A multi-step trail from (-20, -20) crosses the same rounding band, so the
         // move back onto the page must be a single dispatch.
-        val plan = Browser4WebDriver.pointerMovePlan(200.0, 200.0, -20.0, -20.0, 1280.0, 900.0)
+        val plan = Browser4WebDriver.offViewportPointerPlan(200.0, 200.0, -20.0, -20.0, 1280.0, 900.0)
 
         assertEquals(200.0, plan.trailX)
         assertEquals(200.0, plan.trailY)
         assertTrue(plan.reenter)
         assertFalse(plan.leavesViewport)
 
-        val afterExit = Browser4WebDriver.pointerMovePlan(200.0, 200.0, 640.0, 1200.0, 1280.0, 900.0)
+        val afterExit = Browser4WebDriver.offViewportPointerPlan(200.0, 200.0, 640.0, 1200.0, 1280.0, 900.0)
         assertTrue(afterExit.reenter, "the exit dispatch leaves the pointer below the viewport")
     }
 
@@ -1426,6 +1434,31 @@ class Browser4WebDriverTest {
         assertTrue(statuses.none { it.isBlank() }, "statuses must not be blank: $statuses")
     }
 
+    @Test
+    @DisplayName("pointerDispatchFor interpolates when the plan has no waypoints")
+    fun pointerDispatchForInterpolatesWithoutWaypoints() {
+        val dispatch = pointerDispatchFor(120.0, 80.0, PointerMovePlan(steps = 7, delayMillis = 9))
+        assertEquals(PointerDispatch.Interpolate(120.0, 80.0, 7, 9), dispatch)
+    }
+
+    @Test
+    @DisplayName("pointerDispatchFor walks the waypoints verbatim")
+    fun pointerDispatchForWalksWaypointsVerbatim() {
+        val waypoints = listOf(
+            MoveWaypoint(10.0, 20.0, 3),
+            MoveWaypoint(40.0, 60.0, 5),
+            MoveWaypoint(90.0, 100.0, 0),
+        )
+        // `steps`/`delayMillis` are ignored once waypoints exist: the planned trajectory, with
+        // its overshoot and variable pacing, has to reach the page unchanged and in order.
+        val dispatch = pointerDispatchFor(
+            90.0,
+            100.0,
+            PointerMovePlan(steps = 2, delayMillis = 50, waypoints = waypoints),
+        )
+        assertEquals(PointerDispatch.Waypoints(waypoints), dispatch)
+    }
+
     private fun dialogDriver(protocol: BrowserProtocol = mock()): Browser4WebDriver {
         val browser = mock<PulsarBrowser>()
         whenever(browser.settings).thenReturn(BrowserSettings())
@@ -1436,5 +1469,33 @@ class Browser4WebDriverTest {
         val field = driver.dialogHandler.javaClass.getDeclaredField("pendingDialogs")
         field.isAccessible = true
         return field.get(driver.dialogHandler) as Queue<DialogEvent>
+    }
+
+    // -------------------------------------------------------------------------
+    // resolveSettleBudget — the DOM-quiet budget that replaced the fixed 1 s sleep
+    // -------------------------------------------------------------------------
+
+    @Test
+    @DisplayName("settle budget defaults to 1 s when nothing is configured")
+    fun settleBudgetDefaultsToOneSecond() {
+        assertEquals(1_000L, Browser4WebDriver.resolveSettleBudget(null, null))
+        assertEquals(1_000L, Browser4WebDriver.resolveSettleBudget("", ""))
+        assertEquals(1_000L, Browser4WebDriver.resolveSettleBudget("not-a-number", null))
+    }
+
+    @Test
+    @DisplayName("settle budget comes from the system property first, then the environment")
+    fun settleBudgetPrefersPropertyOverEnvironment() {
+        assertEquals(300L, Browser4WebDriver.resolveSettleBudget("300", "900"))
+        assertEquals(250L, Browser4WebDriver.resolveSettleBudget(null, "250"))
+        // A malformed property falls back to the environment, not to the default.
+        assertEquals(250L, Browser4WebDriver.resolveSettleBudget("oops", "250"))
+    }
+
+    @Test
+    @DisplayName("settle budget accepts 0 (wait disabled) and rejects negatives")
+    fun settleBudgetAcceptsZeroAndRejectsNegatives() {
+        assertEquals(0L, Browser4WebDriver.resolveSettleBudget("0", null))
+        assertEquals(1_000L, Browser4WebDriver.resolveSettleBudget("-5", null))
     }
 }

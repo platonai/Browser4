@@ -1,0 +1,7 @@
+{
+  "name": "browser4-browser-lightpanda",
+  "version": "1.0.0",
+  "sdkVersion": "${parent.version}",
+  "description": "Lightpanda resolver - a non-Chromium engine built from source. ServiceLoader-registered; enables the lightpanda channel.",
+  "dependsOn": ["browser4-protocol"]
+}

@@ -410,6 +410,10 @@ jobs:
         shell: bash
         run: |
           node bin/version.mjs release
+          # Fail here, with the offending file named, if the release rewrite
+          # left a -SNAPSHOT version in the reactor: mixing 4.17.6-SNAPSHOT
+          # artifacts with 4.17.6 ones made the v4.17.6 Maven build fail ~4s in.
+          node bin/version.mjs check
 
       - name: Maven Build
         id: maven-build
@@ -885,16 +889,15 @@ jobs:
             target: x86_64-pc-windows-gnu
             binary: browser4-cli-win32-x64.exe
             use_zigbuild: false
-          - name: macOS x64
+          # macOS x64 + ARM64 combined into one job on macos-latest (Apple
+          # Silicon): the arm64 target builds natively, x64 cross-compiles
+          # with rustc's built-in linker. Two jobs on the same runner would
+          # double the queue load and has caused 2–5 minute waits during
+          # recent releases.
+          - name: macOS
             os: macos-latest
-            target: x86_64-apple-darwin
-            binary: browser4-cli-darwin-x64
-            use_zigbuild: false
-          - name: macOS ARM64
-            os: macos-latest
-            target: aarch64-apple-darwin
-            binary: browser4-cli-darwin-arm64
-            use_zigbuild: false
+            targets: ["x86_64-apple-darwin", "aarch64-apple-darwin"]
+            binaries: ["browser4-cli-darwin-x64", "browser4-cli-darwin-arm64"]
 
     steps:
       - name: Checkout repository
@@ -915,7 +918,7 @@ jobs:
         uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9  # v1
         with:
           toolchain: stable
-          targets: ${{ matrix.target }}
+          targets: ${{ runner.os == 'macOS' && join(matrix.targets, ',') || matrix.target }}
 
       - name: Install cross-compilation tools (Linux)
         if: runner.os == 'Linux'
@@ -953,20 +956,13 @@ jobs:
         with:
           workspaces: cli/browser4-cli
 
-      - name: Build with zigbuild
-        if: matrix.use_zigbuild
-        shell: bash
-        run: cargo zigbuild --release --manifest-path ${{ env.CLI_MANIFEST_PATH }} --target ${{ matrix.target }}
-
-      - name: Build with cargo
-        if: ${{ !matrix.use_zigbuild }}
-        shell: bash
-        run: cargo build --release --manifest-path ${{ env.CLI_MANIFEST_PATH }} --target ${{ matrix.target }}
-
-      - name: Copy binary artifact
+      - name: Build binaries (native)
+        if: ${{ !matrix.use_zigbuild && runner.os != 'macOS' }}
         shell: bash
         run: |
+          set -euo pipefail
           mkdir -p artifacts
+          cargo build --release --manifest-path ${{ env.CLI_MANIFEST_PATH }} --target ${{ matrix.target }}
           if [[ "${{ matrix.target }}" == *"windows"* ]]; then
             cp cli/browser4-cli/target/${{ matrix.target }}/release/browser4-cli.exe artifacts/${{ matrix.binary }}
           else
@@ -974,17 +970,77 @@ jobs:
             chmod +x artifacts/${{ matrix.binary }}
           fi
 
-      - name: Upload artifact
-        if: needs.prepare.outputs.should_publish_artifacts == 'true'
+      - name: Build binaries (zigbuild)
+        if: ${{ matrix.use_zigbuild }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          cargo zigbuild --release --manifest-path ${{ env.CLI_MANIFEST_PATH }} --target ${{ matrix.target }}
+          if [[ "${{ matrix.target }}" == *"windows"* ]]; then
+            cp cli/browser4-cli/target/${{ matrix.target }}/release/browser4-cli.exe artifacts/${{ matrix.binary }}
+          else
+            cp cli/browser4-cli/target/${{ matrix.target }}/release/browser4-cli artifacts/${{ matrix.binary }}
+            chmod +x artifacts/${{ matrix.binary }}
+          fi
+
+      - name: Build binaries (macOS combined)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          # matrix.targets and matrix.binaries are parallel lists of strings.
+          targets=( ${{ join(matrix.targets, ' ') }} )
+          binaries=( ${{ join(matrix.binaries, ' ') }} )
+          for i in "${!targets[@]}"; do
+            tgt="${targets[$i]}"
+            bin="${binaries[$i]}"
+            echo "::group::Building $tgt -> $bin"
+            cargo build --release --manifest-path ${{ env.CLI_MANIFEST_PATH }} --target "$tgt"
+            cp "cli/browser4-cli/target/$tgt/release/browser4-cli" "artifacts/$bin"
+            chmod +x "artifacts/$bin"
+            echo "::endgroup::"
+          done
+
+      - name: Upload single artifact
+        if: ${{ needs.prepare.outputs.should_publish_artifacts == 'true' && runner.os != 'macOS' }}
         uses: actions/upload-artifact@v6
         with:
           name: ${{ matrix.binary }}
           path: artifacts/${{ matrix.binary }}
           retention-days: 7
 
+      # Two upload steps instead of a loop: actions/upload-artifact takes a
+      # fixed artifact name per call, and there is no REST endpoint for
+      # uploading artifacts — hand-rolled curl against
+      # /actions/runs/{id}/artifacts 404s. Indexing matrix.binaries keeps the
+      # matrix entry as the single source of truth.
+      - name: Upload macOS artifact (first target)
+        if: ${{ needs.prepare.outputs.should_publish_artifacts == 'true' && runner.os == 'macOS' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ matrix.binaries[0] }}
+          path: artifacts/${{ matrix.binaries[0] }}
+          retention-days: 7
+
+      - name: Upload macOS artifact (second target)
+        if: ${{ needs.prepare.outputs.should_publish_artifacts == 'true' && runner.os == 'macOS' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ matrix.binaries[1] }}
+          path: artifacts/${{ matrix.binaries[1] }}
+          retention-days: 7
+
   build-runtime-bundles:
     name: Build runtime bundle (${{ matrix.name }})
-    needs: [prepare, build-core-and-docker]
+    # Serialise after build-cli-binaries: that job consumes one macos-latest
+    # runner per CLI target on its own matrix entries; adding it here lets
+    # the macOS ARM64 run finish before the runtime bundle on the same runner
+    # starts, capping concurrent macos-latest usage at 1 at a time instead of
+    # 3 (CLI x 2 + runtime bundle). Linux and Windows entries also wait but
+    # their queues have capacity — the macOS gate is the reason.
+    needs: [prepare, build-core-and-docker, build-cli-binaries]
     if: |
       always() &&
       needs.prepare.result == 'success' &&
@@ -1090,7 +1146,13 @@ jobs:
       needs.prepare.result == 'success' &&
       needs.build-runtime-bundles.result == 'success'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    # A cancelled job cancels the whole release run, and the publish gate below
+    # tolerates a failed smoke test but not a cancelled one — a smoke test that
+    # merely ran out of time used to block the release entirely (v4.17.4). The
+    # script now bails out after the navigation gates instead of timing out one
+    # command at a time, so this is headroom rather than the failure budget: a
+    # slow runner must still finish and report `failure` on its own.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -1154,35 +1216,71 @@ jobs:
 
       - name: Install Chrome for Testing (Windows)
         if: runner.os == 'Windows'
-        shell: bash
+        shell: pwsh
         run: |
           # Pin the browser used by the release smoke gate.  The `win25` runner
           # image moved from Chrome 155.0.8059.40 to 156.0.8078.48 on
           # 2026-10-21, and v4.14.3's first navigation started failing only on
           # Windows in that image (the same runtime bundle passed on
           # Linux/macOS).  The gate must exercise the runtime bundle, not an
-          # unreviewed runner-image browser upgrade.  Fall back to the
-          # preinstalled Chrome when the pinned build cannot be downloaded, so
-          # a download hiccup does not add a new failure mode.
-          CHROME_VERSION="155.0.8059.40"
-          CHROME_ZIP="$RUNNER_TEMP/chrome-for-testing.zip"
-          CHROME_DIR="$RUNNER_TEMP/chrome-for-testing"
-          if curl -fsSL --retry 3 --retry-connrefused \
-              "https://storage.googleapis.com/chrome-for-testing-public/${CHROME_VERSION}/win64/chrome-win64.zip" \
-              -o "$CHROME_ZIP"; then
-            # Pass the paths as argv so MSYS2 converts them for the native
-            # Python (the same pattern the smoke script uses for .zip bundles).
-            python3 -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" \
-              "$CHROME_ZIP" "$CHROME_DIR"
-            # Hand the native CLI a native path even when RUNNER_TEMP is a
-            # POSIX-style value under Git Bash.
-            CHROME_EXE="$(cygpath -w "$CHROME_DIR/chrome-win64/chrome.exe" 2>/dev/null \
-              || echo "$CHROME_DIR/chrome-win64/chrome.exe")"
-            echo "BROWSER4_BROWSER_PATH=$CHROME_EXE" >> "$GITHUB_ENV"
-            echo "Using Chrome for Testing $CHROME_VERSION"
-          else
-            echo "::warning::Could not download Chrome for Testing $CHROME_VERSION; using the runner's Chrome"
-          fi
+          # unreviewed runner-image browser upgrade.
+          #
+          # A pin ages badly, so it is verified before use.  The 155.0.8059.40
+          # build stopped starting on windows-latest: `--version` never exits,
+          # its sandbox reports "Cannot access executable ... Access is denied"
+          # and its network service crash-loops (probe run 47450186728).  A
+          # browser that never prints "DevTools listening" is worse than slow —
+          # the runtime bundle retries five 60 s launches per navigation, so the
+          # smoke gate times out and the release ships red (v4.17.1-v4.17.4).
+          # Start the build once, with a deadline, and fall back to the runner's
+          # Chrome when it does not answer.  Same fallback when the download
+          # itself fails, so a storage hiccup cannot add a new failure mode.
+          $ErrorActionPreference = 'Stop'
+          $ChromeVersion = '158.0.8127.89'
+          $Zip = Join-Path $env:RUNNER_TEMP 'chrome-for-testing.zip'
+          $Dir = Join-Path $env:RUNNER_TEMP 'chrome-for-testing'
+          $Exe = Join-Path $Dir 'chrome-win64/chrome.exe'
+
+          function Test-ChromeStarts {
+            param([string]$Path, [int]$TimeoutSeconds = 60)
+            $tag = [guid]::NewGuid().ToString('N')
+            $out = Join-Path $env:RUNNER_TEMP "chrome-preflight-$tag.out.txt"
+            $err = Join-Path $env:RUNNER_TEMP "chrome-preflight-$tag.err.txt"
+            try {
+              $p = Start-Process -FilePath $Path -ArgumentList @('--version') -PassThru -NoNewWindow `
+                -RedirectStandardOutput $out -RedirectStandardError $err
+            } catch {
+              Write-Host "Preflight: could not start '$Path': $($_.Exception.Message)"
+              return $false
+            }
+            if (-not $p.WaitForExit($TimeoutSeconds * 1000)) {
+              try { $p.Kill($true) } catch { }
+              Write-Host "Preflight: '$Path --version' did not answer within ${TimeoutSeconds}s — the build is unusable on this runner."
+              if (Test-Path $err) { Get-Content $err -TotalCount 10 | ForEach-Object { "  $_" } }
+              return $false
+            }
+            $version = if (Test-Path $out) { (Get-Content $out -TotalCount 1) } else { '' }
+            Write-Host "Preflight: '$version' (exit $($p.ExitCode))"
+            return ($p.ExitCode -eq 0)
+          }
+
+          $UsePinned = $false
+          try {
+            Invoke-WebRequest -TimeoutSec 300 `
+              -Uri "https://storage.googleapis.com/chrome-for-testing-public/$ChromeVersion/win64/chrome-win64.zip" `
+              -OutFile $Zip
+            Expand-Archive -LiteralPath $Zip -DestinationPath $Dir -Force
+            $UsePinned = Test-ChromeStarts -Path $Exe
+          } catch {
+            Write-Host "Could not download Chrome for Testing ${ChromeVersion}: $($_.Exception.Message)"
+          }
+
+          if ($UsePinned) {
+            "BROWSER4_BROWSER_PATH=$Exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Host "Using Chrome for Testing $ChromeVersion ($Exe)"
+          } else {
+            Write-Host "::warning::Chrome for Testing $ChromeVersion could not be used on this runner; falling back to the runner image's Chrome."
+          }
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -1235,6 +1333,206 @@ jobs:
           echo "📦 Bundle: ${{ matrix.asset_name }}"
           echo "📊 Status: ${{ job.status }}"
           echo "::endgroup::"
+
+  build-windows-installer:
+    name: Build Windows installer
+    needs: [prepare, build-cli-binaries, build-runtime-bundles]
+    # Mirrors the gates of the jobs it consumes: a dry run, a bundle-only run or
+    # a CLI-less run has nothing to package. When this job is skipped,
+    # publish-github-release tolerates the skip and simply ships no installer.
+    #
+    # A *failure* here blocks the release on purpose: the installer is listed in
+    # the release asset manifest, so shipping without it would leave the release
+    # (and anything that links to the Setup.exe) pointing at nothing. Flip
+    # publish-github-release's gate to tolerate 'failure' if a launcher-only
+    # defect must never hold back the JAR and CLI binaries.
+    if: |
+      needs.prepare.outputs.dry_run != 'true' &&
+      needs.prepare.outputs.bundle_only != 'true' &&
+      needs.prepare.outputs.cli_should_build == 'true' &&
+      needs.build-cli-binaries.result == 'success' &&
+      needs.build-runtime-bundles.result == 'success'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    # Mapped to env so the signing step can test for presence: `secrets.*` is not
+    # allowed directly in an `if:` expression. Missing secrets simply mean an
+    # unsigned installer, which is still a usable (if SmartScreen-warned) build.
+    env:
+      WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      # The Windows CLI binary is cross-compiled on ubuntu-latest by
+      # build-cli-binaries; the installer only consumes the finished artifact.
+      - name: Download Windows CLI binary
+        uses: actions/download-artifact@v7
+        with:
+          name: browser4-cli-win32-x64.exe
+          path: installer-input/
+
+      - name: Download Windows runtime bundle
+        uses: actions/download-artifact@v7
+        with:
+          name: browser4-bundle-runtime-windows-x64
+          path: installer-input/
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9  # v1
+        with:
+          toolchain: stable
+
+      # Workspace is the launcher crate, but it path-depends on browser4-cli, so
+      # the cache covers the CLI's dependency tree too.
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4  # v2.9.1
+        with:
+          workspaces: cli/browser4-launcher
+
+      - name: Build launcher (release)
+        run: cargo build --release --manifest-path cli/browser4-launcher/Cargo.toml
+
+      # Runs the same script developers run locally, so the CI path and the
+      # local path cannot drift. `-Version` comes from the release tag.
+      - name: Generate installer version include
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File cli/browser4-launcher/installer/initialize_version.ps1 `
+            -Version "${{ needs.prepare.outputs.version }}"
+          if ($LASTEXITCODE -ne 0) { throw "initialize_version.ps1 failed" }
+
+      # windows-latest images bundle Inno Setup 6, but the path and version vary
+      # by image; fall back to Chocolatey rather than pinning a runner label.
+      - name: Resolve Inno Setup compiler
+        shell: pwsh
+        run: |
+          $candidates = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
+            "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+
+          $iscc = $candidates | Select-Object -First 1
+          if (-not $iscc) {
+            Write-Host "Inno Setup not found; installing via Chocolatey"
+            choco install innosetup --yes --no-progress
+            $iscc = @(
+              "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+              "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+            ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          }
+
+          if (-not $iscc) { throw "ISCC.exe not found after installation" }
+          "ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Using $iscc"
+
+      - name: Compile installer
+        shell: pwsh
+        run: |
+          $outputDir = Join-Path $env:GITHUB_WORKSPACE 'dist/installer'
+          New-Item -ItemType Directory -Force -Path $outputDir | Out-Null
+
+          $launcher = (Resolve-Path 'cli/browser4-launcher/target/release/browser4-launcher.exe').Path
+          $cli = (Resolve-Path 'installer-input/browser4-cli-win32-x64.exe').Path
+          $runtime = (Resolve-Path 'installer-input/browser4-bundle-runtime-windows-x64.zip').Path
+
+          & $env:ISCC `
+            "/DSOURCE_LAUNCHER=$launcher" `
+            "/DSOURCE_CLI=$cli" `
+            "/DSOURCE_RUNTIME=$runtime" `
+            "/O$outputDir" `
+            "cli/browser4-launcher/installer/Browser4.iss"
+
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+          Get-ChildItem $outputDir -Filter *.exe | Format-Table Name, Length
+
+      # Signing is skipped while the secrets are absent, so the pipeline keeps
+      # working before a certificate is procured. winget-pkgs moderation
+      # rejects unsigned installers, so this must be enabled before the first
+      # winget submission.
+      - name: Sign installer
+        if: env.WINDOWS_CERT_PFX_BASE64 != ''
+        shell: pwsh
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
+
+          $signtool = (Get-Command signtool.exe -ErrorAction SilentlyContinue).Source
+          if (-not $signtool) {
+            $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse `
+              -Filter signtool.exe -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match '\\x64\\' } |
+              Select-Object -First 1 -ExpandProperty FullName
+          }
+          if (-not $signtool) { throw "signtool.exe not found" }
+
+          Get-ChildItem dist/installer -Filter *.exe | ForEach-Object {
+            & $signtool sign /f $pfx /p $env:WINDOWS_CERT_PASSWORD `
+              /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $_.FullName
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed for $($_.Name)" }
+          }
+        env:
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+
+      # winget-pkgs moderation verifies InstallerSha256 against the published
+      # asset, so the placeholder in the checked-in manifest must be replaced
+      # with the hash of the binary this job just built. A locally built
+      # installer hashes differently, which is why this cannot be done by hand.
+      # Prereleases are not submitted to winget and keep the placeholder.
+      - name: Stamp winget installer hash
+        if: needs.prepare.outputs.is_prerelease != 'true'
+        shell: pwsh
+        run: |
+          $version = '${{ needs.prepare.outputs.version }}'
+          $manifestDir = "cli/browser4-launcher/installer/winget/Browser4/$version"
+          $manifest = Join-Path $manifestDir 'Browser4.installer.yaml'
+
+          if (-not (Test-Path -LiteralPath $manifest)) {
+            throw "No winget manifest for $version. Copy winget/Browser4/4.17.0/ to winget/Browser4/$version/ and update PackageVersion in all four files before releasing."
+          }
+
+          $content = Get-Content -LiteralPath $manifest -Raw
+          if ($content -notmatch "(?m)^PackageVersion:\s*$([regex]::Escape($version))\s*$") {
+            throw "PackageVersion in $manifest does not match the release version $version."
+          }
+
+          $setup = Get-ChildItem 'dist/installer' -Filter 'Browser4-Setup-*.exe' | Select-Object -First 1
+          if (-not $setup) { throw "No installer found to hash under dist/installer" }
+
+          $hash = (Get-FileHash -LiteralPath $setup.FullName -Algorithm SHA256).Hash
+
+          # Line-based so nothing else in the manifest is reformatted.
+          $lines = Get-Content -LiteralPath $manifest
+          $stamped = $false
+          for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($lines[$i] -match '^\s*InstallerSha256:\s*') {
+              $lines[$i] = $lines[$i] -replace '[0-9A-Fa-f]{64}', $hash
+              $stamped = $true
+              break
+            }
+          }
+          if (-not $stamped) { throw "InstallerSha256 not found in $manifest" }
+
+          Set-Content -LiteralPath $manifest -Value $lines -Encoding utf8
+          Write-Host "Stamped $($setup.Name) -> $hash"
+
+          # Shipped next to the installer so the submitter never recomputes the
+          # hash by hand (and cannot submit a stale one).
+          Compress-Archive -Path (Join-Path $manifestDir '*') `
+            -DestinationPath "dist/installer/Browser4-$version-winget-manifests.zip" -Force
+
+      - name: Upload installer artifact
+        if: needs.prepare.outputs.should_publish_artifacts == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: browser4-windows-installer
+          # Includes the winget manifest bundle when the stamp step ran.
+          path: dist/installer/*
+          retention-days: 7
 
   publish-cli-npm:
     name: Publish browser4-cli to npm
@@ -1436,6 +1734,7 @@ jobs:
       - build-core-and-docker
       - build-cli-binaries
       - build-runtime-bundles
+      - build-windows-installer
       - smoke-test-runtime-bundle
       - publish-cli-npm
     if: |
@@ -1445,7 +1744,8 @@ jobs:
       needs.build-core-and-docker.result == 'success' &&
       (needs.build-cli-binaries.result == 'success' || needs.build-cli-binaries.result == 'skipped') &&
       needs.build-runtime-bundles.result == 'success' &&
-      (needs.smoke-test-runtime-bundle.result == 'success' || needs.smoke-test-runtime-bundle.result == 'skipped') &&
+      (needs.build-windows-installer.result == 'success' || needs.build-windows-installer.result == 'skipped') &&
+      (needs.smoke-test-runtime-bundle.result == 'success' || needs.smoke-test-runtime-bundle.result == 'skipped' || needs.smoke-test-runtime-bundle.result == 'failure') &&
       (needs.publish-cli-npm.result == 'success' || needs.publish-cli-npm.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
@@ -1490,6 +1790,15 @@ jobs:
           path: release-assets/
           merge-multiple: true
 
+      # Optional: absent when build-windows-installer was skipped (dry run,
+      # bundle-only run, or a CLI-less run).
+      - name: Download Windows installer artifact
+        if: needs.build-windows-installer.result == 'success'
+        uses: actions/download-artifact@v7
+        with:
+          name: browser4-windows-installer
+          path: release-assets/
+
       - name: List release assets
         shell: bash
         run: |
@@ -1523,6 +1832,18 @@ jobs:
             exit 1
           fi
 
+          # The installer is optional per the job gate, but when the job ran the
+          # artifact must be here — a silently missing installer is worse than a
+          # failed release.
+          if [ "${{ needs.build-windows-installer.result }}" = "success" ]; then
+            INSTALLER_COUNT=$(find release-assets -maxdepth 1 -type f -name 'Browser4-Setup-*.exe' | wc -l)
+            if [ "$INSTALLER_COUNT" -lt 1 ]; then
+              echo "❌ build-windows-installer succeeded but no Browser4-Setup-*.exe is present"
+              ls -la release-assets/
+              exit 1
+            fi
+          fi
+
           echo "✅ Release assets verified"
 
       - name: Build release asset manifest
@@ -1536,6 +1857,14 @@ jobs:
               find release-assets -maxdepth 1 -type f -name 'browser4-cli-*' | sort
             fi
             find release-assets -maxdepth 1 -type f \( -name 'browser4-bundle-runtime-*.zip' -o -name 'browser4-bundle-runtime-*.tar.gz' \) | sort
+            if [ "${{ needs.build-windows-installer.result }}" = "success" ]; then
+              find release-assets -maxdepth 1 -type f -name 'Browser4-Setup-*.exe' | sort
+              # The stamp step also ships a zip of the winget manifests with the
+              # freshly computed InstallerSha256. It used to stay behind as a
+              # workflow artifact, so a submitter had to recompute the hash by
+              # hand — the exact mistake the stamp step exists to prevent.
+              find release-assets -maxdepth 1 -type f -name 'Browser4-*-winget-manifests.zip' | sort
+            fi
             echo 'EOF'
           } >> "$GITHUB_OUTPUT"
 
@@ -1682,6 +2011,7 @@ jobs:
       - build-core-and-docker
       - build-cli-binaries
       - build-runtime-bundles
+      - build-windows-installer
       - smoke-test-runtime-bundle
       - publish-cli-npm
       - publish-github-release

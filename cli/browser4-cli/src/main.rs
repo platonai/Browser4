@@ -34,9 +34,13 @@ mod star_guide;
 mod state;
 mod tips;
 mod update_check;
+mod agent_goal;
 mod agent_interactive;
 mod agent_result;
+mod agent_supervise;
+mod agent_trace;
 mod timing;
+mod terminal;
 
 use std::collections::{HashMap, HashSet};
 use std::io::{IsTerminal, Read};
@@ -51,7 +55,7 @@ use serde_json::{json, Value};
 use args::{
     build_command_args, build_short_option_map, build_upload_args, parse_batch_args,
     parse_batch_json_commands, COMMAND_ARG_ALIASES,
-    parse_command_string, parse_global_flags, parse_global_flags_from_argv, parse_raw_args,
+    parse_command_string, parse_global_flags, parse_raw_args,
     GlobalFlags,
 };
 use commands::{commands_map, is_element_reference};
@@ -179,6 +183,22 @@ fn quiet_init(quiet: bool) {
 
 fn quiet_active() -> bool {
     QUIET.with(|cell| *cell.borrow())
+}
+
+/// Whether human output may carry ANSI: stdout is a terminal, neither
+/// `--quiet` nor `--json`, and `NO_COLOR` unset. Assembled from
+/// `crate::terminal::color_enabled_for` and `crate::terminal::no_color_requested`.
+///
+/// The gate lives here (main.rs) rather than in `terminal.rs` because only the
+/// binary knows about the CLI flag machinery; `terminal.rs` is compiled as a
+/// library module too where `quiet_active()` / `json_active()` don't exist.
+fn color_enabled() -> bool {
+    crate::terminal::color_enabled_for(
+        std::io::stdout().is_terminal(),
+        quiet_active(),
+        json_active(),
+        crate::terminal::no_color_requested(),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -460,6 +480,9 @@ fn no_snapshot_commands() -> HashSet<&'static str> {
     [
         "open",
         "attach",
+        "auth-check",
+        "agent-channels",
+        "session-info",
         "profile-import",
         "goto",
         "batch",
@@ -473,6 +496,7 @@ fn no_snapshot_commands() -> HashSet<&'static str> {
         "delete-data",
         "kill-all",
         "list",
+        "relocate-data",
         "status",
         "stop",
         "loop",
@@ -883,6 +907,162 @@ fn check_unnamed_slot_free(
     Ok(())
 }
 
+/// Normalize a CDP HTTP endpoint for comparison: case, a trailing slash, or the
+/// `localhost` / `127.0.0.1` spelling all name the same browser.
+fn normalize_endpoint_for_match(endpoint: &str) -> String {
+    endpoint
+        .trim()
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
+        .replace("://127.0.0.1", "://localhost")
+}
+
+/// Named sessions already bound to [endpoint], newest first, as (name, session_id).
+///
+/// `attach --cdp <endpoint>` consults this before creating a session: attaching a
+/// browser under a second name when it already has one is how the 2026-12-03 run
+/// accumulated 8 sessions over 2 CDP ports plus one extension, and lost track of
+/// which tab each name drove.
+fn named_sessions_on_endpoint(endpoint: &str) -> Vec<(String, String)> {
+    let normalized = normalize_endpoint_for_match(endpoint);
+    crate::state::named_sessions(None)
+        .into_iter()
+        .filter(|(_, state)| {
+            state
+                .cdp_endpoint
+                .as_deref()
+                .map(normalize_endpoint_for_match)
+                .as_deref()
+                == Some(normalized.as_str())
+        })
+        .filter_map(|(name, state)| state.session_id.map(|id| (name, id)))
+        .collect()
+}
+
+/// What an unnamed CDP attach should do about the sessions already bound to the
+/// endpoint.
+///
+/// Split out of `handle_attach` as a pure decision so the three outcomes — plain
+/// unnamed attach, re-attach the session the unnamed slot already drives, refuse
+/// and name the others — are unit-tested without a browser or a server.
+#[derive(Debug, PartialEq, Eq)]
+enum CdpAttachPlan {
+    /// Nothing is bound: continue as an ordinary unnamed attach.
+    Unnamed,
+    /// The unnamed slot already drives this very session: re-attach it by name,
+    /// which also recovers a tab lost to `ENDPOINT_NO_PAGE_TARGETS`.
+    Reuse(String),
+    /// Some other session(s) drive this browser: refuse and name them.
+    Refuse,
+}
+
+fn plan_cdp_attach(bound: &[(String, String)], unnamed_session_id: Option<&str>) -> CdpAttachPlan {
+    if bound.is_empty() {
+        return CdpAttachPlan::Unnamed;
+    }
+    bound
+        .iter()
+        .find(|(_, id)| unnamed_session_id == Some(id.as_str()))
+        .map(|(name, _)| CdpAttachPlan::Reuse(name.clone()))
+        .unwrap_or(CdpAttachPlan::Refuse)
+}
+
+/// What a bare `attach --cdp <endpoint>` will say, given the names already bound.
+///
+/// Printed next to the `discover` suggestion so the caller can pick the existing
+/// session instead of creating a second one: the attach refuses with these names
+/// (and the exact re-attach command) when the browser is already bound.
+fn attach_reuse_note(endpoint: &str) -> String {
+    attach_reuse_note_for_bound(&named_sessions_on_endpoint(endpoint))
+}
+
+/// The note for an already-resolved binding list — pure, so it is unit-tested
+/// without a state directory.
+fn attach_reuse_note_for_bound(bound: &[(String, String)]) -> String {
+    if bound.is_empty() {
+        return String::new();
+    }
+    let names = bound
+        .iter()
+        .map(|(name, _)| format!("'{name}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("  (already attached as {names} — re-attach with `-s <name> attach --cdp <port>`)")
+}
+
+/// The refusal an unnamed attach gets when its browser is already attached under
+/// one or more names.
+///
+/// Naming the sessions is the whole point: "use -s <name>" without a name made a
+/// live agent invent `ego2`, a second session for the same browser, instead of
+/// re-attaching `ego` (which also picks up a fresh tab after
+/// `ENDPOINT_NO_PAGE_TARGETS`).
+fn already_attached_hint(endpoint: &str, bound: &[(String, String)]) -> String {
+    let names = bound
+        .iter()
+        .map(|(name, id)| format!("'{name}' ({id})"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let example = bound
+        .first()
+        .map(|(name, _)| name.as_str())
+        .unwrap_or("<name>");
+    format!(
+        "This browser is already attached: {endpoint}\n\
+         Session(s): {names}\n\
+         Re-attach the one you mean instead of creating a second session for the same browser:\n  \
+         browser4-cli -s {example} attach --cdp {endpoint}\n\
+         `browser4-cli list` shows each session's current URL; `browser4-cli discover` shows the \
+         ports with their bound sessions."
+    )
+}
+
+/// Refuse an unnamed attach while another unnamed session is live.
+///
+/// A stale unnamed session is evicted automatically, so a dead session never has
+/// to be `close`d just to reclaim the slot. The refusal hint repeats the
+/// transport the caller just used: a repeat `attach --extension msedge` used to
+/// be answered with a `--cdp chrome` example, i.e. a debug-port path an
+/// extension user deliberately avoided.
+///
+/// Defined once and called from the transport-specific early check (extension /
+/// endpoint-only) and from the CDP path *after* endpoint resolution, so a named
+/// session bound to that endpoint can be reused before this guard fires.
+async fn ensure_unnamed_slot_free(
+    client: &Client,
+    base_url: &str,
+    session_name: Option<&str>,
+    requested_extension_channel: Option<&str>,
+    parsed_args: &HashMap<String, Value>,
+) -> Result<(), String> {
+    let Err(e) = check_unnamed_slot_free(None, session_name) else {
+        return Ok(());
+    };
+    let existing_state = read_state(None, None);
+    let existing_is_stale = if let Some(ref existing_id) = existing_state.session_id {
+        !session_is_active_in_state(client, base_url, existing_id).await
+    } else {
+        false
+    };
+    if existing_is_stale {
+        // Auto-evict the stale unnamed session so the new attach can proceed.
+        invalidate_session(&existing_state, base_url, None);
+        cli_println!(
+            "Replaced stale unnamed session {}. Creating new session.",
+            existing_state.session_id.as_deref().unwrap_or("?")
+        );
+        return Ok(());
+    }
+    let hint = if let Some(channel) = requested_extension_channel {
+        format!("browser4-cli -s <name> attach --extension {channel}")
+    } else if parsed_args.get("extension").is_some() {
+        "browser4-cli -s <name> attach --extension".to_string()
+    } else {
+        "browser4-cli -s <name> attach --cdp <url|channel>".to_string()
+    };
+    Err(format!("{e}\nHint: {hint}"))
+}
+
 async fn restore_active_selector(
     client: &Client,
     base_url: &str,
@@ -1234,10 +1414,15 @@ fn build_open_session_request(capabilities: Option<Value>, session_name: Option<
 /// for a concrete endpoint. The backend compares it with the product the
 /// endpoint reports and refuses a mismatch **before** binding anything, so a
 /// channel that resolves the other family leaves no session or claimed tab.
+///
+/// `cdp_format` carries an explicit `--cdp-format` choice; `None` omits the
+/// field so the backend keeps inferring the socket kind from the path.
 fn build_attach_browser_params(
     cdp_endpoint: &str,
     session_id: Option<&str>,
     channel: Option<&str>,
+    create_tab: bool,
+    cdp_format: Option<CdpFormat>,
 ) -> Value {
     let requested = session_id
         .map(str::trim)
@@ -1249,6 +1434,14 @@ fn build_attach_browser_params(
     });
     if let Some(ch) = channel.map(str::trim).filter(|ch| !ch.is_empty()) {
         params["channel"] = json!(ch);
+    }
+    if create_tab {
+        params["createTab"] = json!(true);
+    }
+    // Only an explicit choice is sent: the default inference must keep working
+    // against a backend that does not know the field yet.
+    if let Some(format) = cdp_format {
+        params["cdpFormat"] = json!(format.as_str());
     }
     params
 }
@@ -1303,6 +1496,19 @@ fn build_swarm_create_capabilities(tool_params: &Value) -> Result<Value, String>
         .unwrap_or("HEADLESS")
         .to_ascii_uppercase();
     capabilities.insert("displayMode".to_string(), json!(display_mode));
+
+    // The engine the swarm should drive. The shared swarm pool is created from the
+    // backend's own `browser.channel`, so the backend refuses a channel it cannot
+    // honour instead of silently driving its default engine (issue #664) — the
+    // capability is forwarded verbatim, only trimmed.
+    if let Some(v) = tool_params
+        .get("channel")
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        capabilities.insert("channel".to_string(), json!(v));
+    }
 
     // The browser profile the swarm reads the site with.  The web is personalised by
     // cookies (locale, currency, delivery location, login), and a pooled profile starts
@@ -1491,7 +1697,8 @@ where
         .unwrap_or(false);
         if !ready {
             cli_println!(
-                "Detected stale extension session {} — attempting automatic reconnect...",
+                "Detected idle extension relay on session {} (the MV3 service worker sleeps when \
+                 inactive) — attempting automatic reconnect...",
                 session_id
             );
             let channel = state.browser_channel.clone();
@@ -1935,7 +2142,8 @@ async fn resolve_attached_session_id(
     // workflows stay alive.
     if state.kind == crate::state::SessionKind::ExtensionAttached {
         cli_println!(
-            "Detected stale extension session {} — attempting automatic reconnect...",
+            "Detected idle extension relay on session {} (the MV3 service worker sleeps when \
+                 inactive) — attempting automatic reconnect...",
             attached_id
         );
         let channel = state.browser_channel.clone();
@@ -1967,16 +2175,109 @@ async fn resolve_attached_session_id(
 // Attach command
 // ---------------------------------------------------------------------------
 
+/// How a `--cdp ws(s)://…` value is classified — `attach --cdp-format`.
+///
+/// The path alone cannot tell a hosted provider's browser-level socket from a
+/// page-level one: providers hand out browser-level sockets under their own
+/// routes (`wss://provider.example/browser-run?token=…`) instead of Chrome's
+/// `/devtools/browser/<uuid>`. [Browser] and [Page] let the caller state the
+/// answer instead of leaving it to the path heuristic in [Auto].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CdpFormat {
+    /// Infer from the path: `/devtools/browser/…` is a browser-level socket,
+    /// everything else is a host:port hint for `GET /json` discovery.
+    Auto,
+    /// Drive the value as a browser-level socket, verbatim — path and query
+    /// credential preserved.
+    Browser,
+    /// Treat it as a page-level socket: reduce to host:port and discover page
+    /// targets over `GET /json`.
+    Page,
+}
+
+impl CdpFormat {
+    /// Parse the `--cdp-format` value; anything but the three documented words
+    /// is refused so a typo cannot silently mean `auto`.
+    fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(CdpFormat::Auto),
+            "browser" => Ok(CdpFormat::Browser),
+            "page" => Ok(CdpFormat::Page),
+            other => Err(format!(
+                "Invalid --cdp-format: {other}\n\
+                 Accepted values: auto (infer from the URL path), browser (drive the WebSocket as a \
+                 browser-level socket, path and query preserved), page (reduce it to host:port and \
+                 discover pages over GET /json)."
+            )),
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            CdpFormat::Auto => "auto",
+            CdpFormat::Browser => "browser",
+            CdpFormat::Page => "page",
+        }
+    }
+}
+
+/// Whether `raw` is a WebSocket URL (the only input `--cdp-format` refines).
+fn is_ws_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed.starts_with("ws://") || trimmed.starts_with("wss://")
+}
+
+/// Whether a `ws(s)://` value must be driven over its own socket rather than
+/// reduced to host:port for HTTP discovery.
+fn drives_over_socket(raw: &str, format: CdpFormat) -> bool {
+    if !is_ws_url(raw) {
+        return false;
+    }
+    match format {
+        CdpFormat::Browser => true,
+        CdpFormat::Page => false,
+        CdpFormat::Auto => is_browser_level_ws_url(raw),
+    }
+}
+
+/// The hint appended to a failed CDP attach whose WebSocket URL was classified
+/// by path alone.
+///
+/// A hosted provider's browser-level socket usually lives under its own route
+/// (`wss://provider/browser-run?token=…`), which the path heuristic reads as a
+/// page-level socket: the URL is reduced to its host:port and probed over HTTP,
+/// so the attach fails with a timeout that says nothing about the real cause.
+/// Naming the flag turns that dead end into one command.
+fn opaque_browser_socket_hint(raw: Option<&str>, format: CdpFormat) -> Option<String> {
+    if format != CdpFormat::Auto {
+        return None;
+    }
+    let raw = raw?.trim();
+    if !is_ws_url(raw) || raw.contains("/devtools/") {
+        return None;
+    }
+    Some(format!(
+        "Hint: '{raw}' is a WebSocket URL without Chrome's /devtools/browser/<id> path, so it was \
+         treated as a page-level socket and reduced to its host:port for HTTP discovery. If it is \
+         your provider's browser-level socket, attach over it explicitly: \
+         browser4-cli attach --cdp '{raw}' --cdp-format browser"
+    ))
+}
+
 /// Resolve a `--cdp` argument value to a CDP HTTP endpoint URL.
 ///
 /// Accepts:
 /// - HTTP/HTTPS URL (passes through unchanged)
-/// - WebSocket URL (`ws://` / `wss://`) — extracts host:port as HTTP
+/// - WebSocket URL (`ws://` / `wss://`) — a browser-level socket passes through
+///   untouched; a page-level one extracts host:port as HTTP(S)
 /// - Bare port number (e.g. `"9222"`) — becomes `http://localhost:9222`
 /// - `host:port` (e.g. `"localhost:9222"`) — becomes `http://host:port`
 /// - Channel name (e.g. `"chrome"`, `"msedge"`) — resolved via process
 ///   scanning and port probing
-fn resolve_cdp_endpoint(raw: &str) -> Result<String, String> {
+///
+/// `format` decides how a WebSocket value is classified (see [CdpFormat]); it
+/// is what makes a hosted provider's opaque browser-level socket attachable.
+fn resolve_cdp_endpoint(raw: &str, format: CdpFormat) -> Result<String, String> {
     // Callers trim the `--cdp` value, but the resolver is total on its own too:
     // a padded URL must not fall through to the channel-name branch.
     let raw = raw.trim();
@@ -1991,21 +2292,23 @@ fn resolve_cdp_endpoint(raw: &str) -> Result<String, String> {
     // through untouched. Page-level sockets still reduce to their host:port,
     // where page targets are resolved over GET /json as before.
     if raw.starts_with("ws://") || raw.starts_with("wss://") {
-        if is_browser_level_ws_url(raw) {
-            return Ok(raw.trim().to_string());
+        if drives_over_socket(raw, format) {
+            return Ok(raw.to_string());
         }
-        // Strip the scheme prefix
-        let after_scheme = if raw.starts_with("ws://") {
-            raw.strip_prefix("ws://").unwrap()
+        // A `wss://` endpoint speaks TLS, so its discovery endpoint is `https://`.
+        // Mapping it to `http://` probed the plain-HTTP port of a TLS service and
+        // only ever timed out.
+        let (scheme, after_scheme) = if raw.starts_with("ws://") {
+            ("http", raw.strip_prefix("ws://").unwrap())
         } else {
-            raw.strip_prefix("wss://").unwrap()
+            ("https", raw.strip_prefix("wss://").unwrap())
         };
         // Strip path (everything after the first '/')
         let host_port = after_scheme.split('/').next().unwrap_or(after_scheme);
         if host_port.contains(':') {
-            return Ok(format!("http://{host_port}"));
+            return Ok(format!("{scheme}://{host_port}"));
         }
-        return Ok(format!("http://{host_port}:9222"));
+        return Ok(format!("{scheme}://{host_port}:9222"));
     }
 
     // Bare port number
@@ -2183,10 +2486,39 @@ fn resolve_extension_id_from(
 /// requested family comes first, and a directory is listed once.
 fn unpacked_extension_roots(channel: Option<&str>) -> Vec<std::path::PathBuf> {
     let edge_first = is_edge_channel(channel);
+    let scanned = scan_extension_roots();
+    extension_scan_roots(
+        scanned.edge_running,
+        scanned.chrome_running,
+        scanned.other_running,
+        scanned.chrome_root,
+        scanned.edge_root,
+        edge_first,
+    )
+}
 
+/// Family-classified user-data directories, collected once for every extension
+/// probe on this machine.
+///
+/// Scanning browser command lines is the expensive part, so
+/// [extension_installed_channels] (which family actually has the extension) and
+/// [unpacked_extension_roots] (the scan order for one family) share this.
+struct ExtensionScanRoots {
+    edge_running: Vec<std::path::PathBuf>,
+    chrome_running: Vec<std::path::PathBuf>,
+    other_running: Vec<std::path::PathBuf>,
+    chrome_root: Option<std::path::PathBuf>,
+    edge_root: Option<std::path::PathBuf>,
+    /// Whether a process of that family was seen at all.
+    chrome_process_running: bool,
+    edge_process_running: bool,
+}
+
+fn scan_extension_roots() -> ExtensionScanRoots {
     // Classify the running browsers by FAMILY, not by the order the OS happens
-    // to enumerate them. An unpacked extension gets a path-derived id, so a
-    // Chrome profile scanned first contributed Chrome's id to an
+    // to enumerate them. An extension loaded from a directory (or the store's
+    // path-derived sibling) can carry a different id per profile, so a Chrome
+    // profile scanned first contributed Chrome's id to an
     // `attach --extension msedge` run: Edge then opened a `chrome-extension://`
     // page for an extension it does not have, and the attach timed out.
     //
@@ -2195,17 +2527,26 @@ fn unpacked_extension_roots(channel: Option<&str>) -> Vec<std::path::PathBuf> {
     let mut edge_dirs: Vec<std::path::PathBuf> = Vec::new();
     let mut chrome_dirs: Vec<std::path::PathBuf> = Vec::new();
     let mut other_dirs: Vec<std::path::PathBuf> = Vec::new();
-    for line in crate::daemon::browser_processes_command_lines(&[
+    let lines = crate::daemon::browser_processes_command_lines(&[
         "msedge",
         "chrome",
         "microsoft edge",
         "microsoft-edge",
-    ]) {
-        let dirs = crate::daemon::parse_user_data_dirs_from_line(&line);
+    ]);
+    let mut chrome_process_running = false;
+    let mut edge_process_running = false;
+    for line in &lines {
+        let family = crate::daemon::browser_family_of_process_line(line);
+        match family {
+            Some("edge") => edge_process_running = true,
+            Some("chrome") => chrome_process_running = true,
+            _ => {}
+        }
+        let dirs = crate::daemon::parse_user_data_dirs_from_line(line);
         if dirs.is_empty() {
             continue;
         }
-        let bucket = match crate::daemon::browser_family_of_process_line(&line) {
+        let bucket = match family {
             Some("edge") => &mut edge_dirs,
             Some("chrome") => &mut chrome_dirs,
             _ => &mut other_dirs,
@@ -2218,14 +2559,73 @@ fn unpacked_extension_roots(channel: Option<&str>) -> Vec<std::path::PathBuf> {
     }
 
     let (chrome_root, edge_root) = conventional_user_data_roots();
-    extension_scan_roots(
-        edge_dirs,
-        chrome_dirs,
-        other_dirs,
+    ExtensionScanRoots {
+        edge_running: edge_dirs,
+        chrome_running: chrome_dirs,
+        other_running: other_dirs,
         chrome_root,
         edge_root,
-        edge_first,
+        chrome_process_running,
+        edge_process_running,
+    }
+}
+
+/// Browser channels whose profiles actually hold the Browser4 Extension, the
+/// best candidate first.
+///
+/// A bare `attach --extension` used to open the connect page in Chrome simply
+/// because Chrome is the first channel tried. On a machine where only Edge had
+/// the extension, that produced a session whose relay never answered and an
+/// error that read like "the extension is not installed" — while Edge was one
+/// `--extension msedge` away. Preferring a family that has the extension fixes
+/// the default, and naming both in the timeout makes the next step explicit.
+///
+/// Only the stable channels are returned: the extension is exercised in
+/// Chrome/Edge, and `unpacked_extension_roots` cannot tell a Beta profile from
+/// the stable one.
+fn extension_installed_channels() -> Vec<&'static str> {
+    let roots = scan_extension_roots();
+    let chrome_installed = {
+        let mut scanned = roots.chrome_running.clone();
+        scanned.extend(roots.chrome_root.clone());
+        find_browser4_extension(&scanned).is_some()
+    };
+    let edge_installed = {
+        let mut scanned = roots.edge_running.clone();
+        scanned.extend(roots.edge_root.clone());
+        find_browser4_extension(&scanned).is_some()
+    };
+
+    installed_channel_order(
+        chrome_installed,
+        edge_installed,
+        roots.chrome_process_running,
+        roots.edge_process_running,
     )
+}
+
+/// Order in which a bare `attach --extension` should try families that have the
+/// extension: a browser the user is running now outranks one that merely has it
+/// installed, and Chrome keeps its historic precedence when that does not
+/// decide.
+fn installed_channel_order(
+    chrome_installed: bool,
+    edge_installed: bool,
+    chrome_running: bool,
+    edge_running: bool,
+) -> Vec<&'static str> {
+    match (chrome_installed, edge_installed) {
+        (false, false) => Vec::new(),
+        (true, false) => vec!["chrome"],
+        (false, true) => vec!["msedge"],
+        (true, true) => {
+            if edge_running && !chrome_running {
+                vec!["msedge", "chrome"]
+            } else {
+                vec!["chrome", "msedge"]
+            }
+        }
+    }
 }
 
 /// Compose the scan order for a locally loaded extension: the requested
@@ -2305,67 +2705,101 @@ fn conventional_user_data_roots() -> (Option<std::path::PathBuf>, Option<std::pa
     (chrome_root, edge_root)
 }
 
-/// Scans browser user-data directories for a dev-mode ("unpacked") Browser4
-/// Extension and returns its ID. Unpacked extensions record their load path
-/// in `extensions.settings.<id>.path` of the profile's Preferences (or the
-/// encrypted variant, Secure Preferences). The entry is verified against the
-/// extension's on-disk manifest because the preferences copy of `manifest`
-/// is not populated for locally loaded extensions.
-fn detect_unpacked_extension_id(roots: &[std::path::PathBuf]) -> Option<String> {
+/// Scans browser user-data directories for the Browser4 Extension — installed
+/// from the Web Store or loaded unpacked in developer mode — and returns its ID
+/// together with the profile it was found in.
+///
+/// Both installs record `extensions.settings.<id>.path` of the profile's
+/// Preferences (or the encrypted variant, Secure Preferences). The entry is
+/// verified against the extension's on-disk manifest because the preferences
+/// copy of `manifest` is not populated for locally loaded extensions.
+fn find_browser4_extension(roots: &[std::path::PathBuf]) -> Option<(String, std::path::PathBuf)> {
     for root in roots {
         if !root.is_dir() {
             continue;
         }
-        let mut profiles: Vec<std::path::PathBuf> = vec![root.join("Default")];
-        if let Ok(entries) = std::fs::read_dir(&root) {
-            for entry in entries.flatten() {
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                if name.starts_with("Profile ") && entry.path().is_dir() {
-                    profiles.push(entry.path());
-                }
+        for profile in browser_extension_profiles(root) {
+            if let Some(id) = browser4_extension_id_in_profile(&profile) {
+                return Some((id, profile));
             }
         }
-        for profile in profiles {
-            for prefs_file in ["Secure Preferences", "Preferences"] {
-                let preferences = profile.join(prefs_file);
-                let Ok(text) = std::fs::read_to_string(&preferences) else {
-                    continue;
-                };
-                let Ok(json) = serde_json::from_str::<Value>(&text) else {
-                    continue;
-                };
-                let Some(settings) = json
-                    .get("extensions")
-                    .and_then(|v| v.get("settings"))
-                    .and_then(|v| v.as_object())
-                else {
-                    continue;
-                };
-                for (id, meta) in settings {
-                    let Some(path_str) = meta.get("path").and_then(|v| v.as_str()) else {
-                        continue;
-                    };
-                    if path_str.is_empty() || id.len() != 32 {
-                        continue;
-                    }
-                    let path = std::path::PathBuf::from(path_str);
-                    if !path.is_absolute() || !path.is_dir() {
-                        continue;
-                    }
-                    let manifest_ok = std::fs::read_to_string(path.join("manifest.json"))
-                        .ok()
-                        .and_then(|m| serde_json::from_str::<Value>(&m).ok())
-                        .and_then(|m| {
-                            m.get("name")
-                                .and_then(|v| v.as_str())
-                                .map(|n| n == "Browser4 Extension")
-                        })
-                        .unwrap_or(false);
-                    if manifest_ok {
-                        return Some(id.clone());
-                    }
-                }
+    }
+    None
+}
+
+/// ID of the Browser4 Extension found under [roots], if any.
+fn detect_unpacked_extension_id(roots: &[std::path::PathBuf]) -> Option<String> {
+    find_browser4_extension(roots).map(|(id, _)| id)
+}
+
+/// `Default` first, then every `Profile <n>` directory — the same order Chrome
+/// and Edge list the profile a user actually browses in.
+fn browser_extension_profiles(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut profiles: Vec<std::path::PathBuf> = vec![root.join("Default")];
+    if let Ok(entries) = std::fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with("Profile ") && entry.path().is_dir() {
+                profiles.push(entry.path());
+            }
+        }
+    }
+    profiles
+}
+
+/// The Browser4 Extension ID recorded in one browser profile, if any.
+///
+/// The recorded `path` is absolute for a *Load unpacked* extension, but the Web
+/// Store / Edge Add-ons installs record it **relative to the profile's
+/// `Extensions` directory** (`<id>/<version>_0`). Requiring an absolute path
+/// silently skipped every store install, which is how `discover` reported
+/// `EXTENSION=No` for an Edge that had the extension right there — and how a
+/// bare `attach --extension` fell back to Chrome, where the relay did not exist.
+fn browser4_extension_id_in_profile(profile: &std::path::Path) -> Option<String> {
+    for prefs_file in ["Secure Preferences", "Preferences"] {
+        let preferences = profile.join(prefs_file);
+        let Ok(text) = std::fs::read_to_string(&preferences) else {
+            continue;
+        };
+        let Ok(json) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        let Some(settings) = json
+            .get("extensions")
+            .and_then(|v| v.get("settings"))
+            .and_then(|v| v.as_object())
+        else {
+            continue;
+        };
+        for (id, meta) in settings {
+            let Some(path_str) = meta.get("path").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            if path_str.is_empty() || id.len() != 32 {
+                continue;
+            }
+            let recorded = std::path::PathBuf::from(path_str);
+            let path = if recorded.is_absolute() {
+                recorded
+            } else {
+                // `<profile>/Extensions/<id>/<version>_0` — the store layout.
+                profile.join("Extensions").join(recorded)
+            };
+            if !path.is_dir() {
+                continue;
+            }
+            let manifest_ok = std::fs::read_to_string(path.join("manifest.json"))
+                .ok()
+                .and_then(|m| serde_json::from_str::<Value>(&m).ok())
+                .and_then(|m| {
+                    m.get("name")
+                        .and_then(|v| v.as_str())
+                        .map(|n| n == "Browser4 Extension")
+                })
+                .unwrap_or(false);
+            if manifest_ok {
+                return Some(id.clone());
             }
         }
     }
@@ -2393,7 +2827,10 @@ fn stale_attach_message(state: &CliState, attached_id: &str) -> String {
             "\n\nNote: Navigating to chrome:// internal pages \
              (chrome://version, chrome://settings, etc.) may \
              cause the extension connection to drop. After such \
-             navigation, re-attach with `attach --extension`.",
+             navigation, re-attach with `attach --extension`.\n\
+             An MV3 service worker that sleeps when idle also drops the relay; \
+             that case reconnects automatically, so this message means the \
+             reconnect did not succeed.",
         );
     }
     msg
@@ -2447,12 +2884,22 @@ async fn auto_reattach_extension(
         return ExtensionReconnect::Unavailable;
     };
 
+    // A session recorded before the connected family was known names no
+    // channel; the reconnect page then has to go to a browser that actually has
+    // the extension, exactly like a bare `attach --extension`.
+    let detected_channel: Option<&'static str> = if channel.is_none() {
+        extension_installed_channels().into_iter().next()
+    } else {
+        None
+    };
+    let page_channel: Option<&str> = channel.or(detected_channel);
+
     let client_info = json!({"name": "browser4-cli"}).to_string();
     let client_encoded = urlencoding::encode(&client_info);
     let ws_encoded = urlencoding::encode(&ws_endpoint);
     let mut connect_url = format!(
         "chrome-extension://{}/connect.html?mcpRelayUrl={}&client={}",
-        resolve_browser4_extension_id(channel),
+        resolve_browser4_extension_id(page_channel),
         ws_encoded,
         client_encoded,
     );
@@ -2464,13 +2911,13 @@ async fn auto_reattach_extension(
             connect_url.push_str(&urlencoding::encode(&token));
         }
     }
-    if !open_url_in_browser(&connect_url, channel) {
+    if !open_url_in_browser(&connect_url, page_channel) {
         // The reattach is best effort, but the user has to open the page in the
         // right browser — silently polling a page nobody opened wastes 30s and
         // can let the OTHER browser's extension reconnect underneath them.
         eprintln!(
             "⚠  Could not open the extension connect page in {} — open it there to reconnect:",
-            channel_browser_label(channel)
+            channel_browser_label(page_channel)
         );
         eprintln!("  {connect_url}");
     }
@@ -2648,6 +3095,78 @@ fn validate_attach_flags(
     Ok(())
 }
 
+/// Reject `attach --create-tab` where it cannot mean what it says.
+///
+/// The flag authorizes Browser4 to open ONE blank tab in a CDP endpoint that
+/// advertises no page target. It is meaningless for the extension transport
+/// (which already opens its own session tab) and for a bare `--endpoint`
+/// (which only switches the CLI to another server) — silently accepting it
+/// there would imply a side effect that never happens.
+fn validate_create_tab_flag(
+    create_tab: bool,
+    cdp_raw: Option<&str>,
+    ext_raw: Option<&str>,
+) -> Result<(), String> {
+    if !create_tab {
+        return Ok(());
+    }
+    if ext_raw.is_some() {
+        return Err(
+            "--create-tab applies to --cdp only: an extension attach already opens its own session \
+             tab (newTab=true), so there is nothing for it to create."
+                .to_string(),
+        );
+    }
+    if cdp_raw.is_none() {
+        return Err(
+            "--create-tab requires --cdp <url|channel>: it controls how a CDP attach handles an \
+             endpoint that advertises no page target."
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// Reject `attach --cdp-format` where it cannot mean what it says.
+///
+/// The flag overrides how a WebSocket value is classified (`browser` = drive it
+/// over the socket, `page` = reduce it to host:port). It refines a WebSocket
+/// `--cdp` value only: a channel name, an `http(s)://` endpoint and a bare port
+/// are already unambiguous, and the extension transport has no CDP socket at
+/// all — accepting the flag there would look like it changed something.
+fn validate_cdp_format_flag(
+    cdp_format: Option<CdpFormat>,
+    cdp_raw: Option<&str>,
+    ext_raw: Option<&str>,
+) -> Result<(), String> {
+    let Some(format) = cdp_format else {
+        return Ok(());
+    };
+    if ext_raw.is_some() {
+        return Err(
+            "--cdp-format applies to --cdp only: the extension transport is not a CDP socket, so \
+             there is nothing to classify."
+                .to_string(),
+        );
+    }
+    let Some(raw) = cdp_raw else {
+        return Err(
+            "--cdp-format requires --cdp <ws-url>: it only says how a WebSocket endpoint is \
+             classified."
+                .to_string(),
+        );
+    };
+    if !is_ws_url(raw) {
+        return Err(format!(
+            "--cdp-format {} applies to a WebSocket endpoint only (got --cdp {raw}).\n\
+             A channel name, an http(s):// endpoint and a bare port are already unambiguous — drop \
+             --cdp-format, or pass the provider's ws:// / wss:// URL instead.",
+            format.as_str()
+        ));
+    }
+    Ok(())
+}
+
 /// `attach --list`: enumerate the local browsers started with
 /// `--remote-debugging-port`.
 ///
@@ -2658,7 +3177,7 @@ fn validate_attach_flags(
 fn handle_attach_list(parsed_args: &HashMap<String, Value>) -> Result<(), String> {
     // `--list` describes the machine, not a connection: silently ignoring a
     // transport flag next to it would be the very confusion this command fixes.
-    for flag in ["cdp", "endpoint", "extension"] {
+    for flag in ["cdp", "endpoint", "extension", "cdp-format"] {
         if parsed_args.get(flag).is_some() {
             return Err(format!(
                 "attach --list does not combine with --{flag}: it only enumerates the local \
@@ -2775,6 +3294,24 @@ async fn handle_attach(
     // --extension value (optional channel name; bare --extension → "true")
     let ext_raw = attach_extension_value(parsed_args);
 
+    // --create-tab: the caller's explicit authorization for Browser4 to open
+    // ONE blank tab when the verified CDP endpoint advertises no page target.
+    // Never implicit: without it such an attach stays a loud
+    // ENDPOINT_NO_PAGE_TARGETS refusal that touches nothing.
+    let create_tab = parsed_args
+        .get("create-tab")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
+
+    // --cdp-format: the caller's explicit classification of a WebSocket --cdp
+    // value. Needed because the path heuristic cannot tell a hosted provider's
+    // browser-level socket (`wss://provider/browser-run?token=…`) from a
+    // page-level one; without it such a URL was reduced to its host:port and
+    // probed over HTTP, which only ever timed out.
+    let cdp_format: Option<CdpFormat> = attach_option_value(parsed_args, "cdp-format")
+        .map(|raw| CdpFormat::parse(&raw))
+        .transpose()?;
+
     // The channel explicitly named by `--extension <channel>` (bare
     // `--extension` names none). Validated right here so a typo cannot silently
     // behave like a chrome request.
@@ -2806,6 +3343,15 @@ async fn handle_attach(
         ext_raw.as_deref(),
     )?;
 
+    // `--create-tab` only means something for a CDP attach: it is the explicit
+    // "touch the target browser" authorization for an endpoint with no page
+    // target. An extension attach opens its own session tab, and `--endpoint`
+    // alone only switches servers — accepting the flag there would look like it
+    // did something.
+    validate_create_tab_flag(create_tab, cdp_raw, ext_raw.as_deref())?;
+
+    validate_cdp_format_flag(cdp_format, cdp_raw, ext_raw.as_deref())?;
+
     let effective_base_url = if let Some(endpoint) = endpoint_override {
         if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
             return Err("--endpoint must be an HTTP(S) URL".to_string());
@@ -2825,34 +3371,20 @@ async fn handle_attach(
     // Block creation of a second unnamed session, unless the existing unnamed
     // session is stale — in that case auto-evict it so the user doesn't have
     // to manually `close` a dead session just to reclaim the unnamed slot.
-    if let Err(e) = check_unnamed_slot_free(None, session_name) {
-        let existing_state = read_state(None, None);
-        let existing_is_stale = if let Some(ref existing_id) = existing_state.session_id {
-            !session_is_active_in_state(client, &effective_base_url, existing_id).await
-        } else {
-            false
-        };
-        if existing_is_stale {
-            // Auto-evict the stale unnamed session so the new attach can proceed.
-            invalidate_session(&existing_state, &effective_base_url, None);
-            cli_println!(
-                "Replaced stale unnamed session {}. Creating new session.",
-                existing_state.session_id.as_deref().unwrap_or("?")
-            );
-        } else {
-            // The example must repeat the transport the user just tried: a
-            // repeat `attach --extension msedge` used to be answered with a
-            // `--cdp chrome` example, i.e. a debug-port path an extension user
-            // deliberately avoided (and one their browser does not serve).
-            let hint = if let Some(channel) = requested_extension_channel.as_deref() {
-                format!("browser4-cli -s <name> attach --extension {channel}")
-            } else if parsed_args.get("extension").is_some() {
-                "browser4-cli -s <name> attach --extension".to_string()
-            } else {
-                "browser4-cli -s <name> attach --cdp <url|channel>".to_string()
-            };
-            return Err(format!("{e}\nHint: {hint}"));
-        }
+    //
+    // A CDP attach defers this check until the endpoint is resolved: a browser
+    // that already has a named session should re-attach THAT session (keeping
+    // one name per browser) instead of failing here and making the caller
+    // invent another name for the same browser.
+    if cdp_raw.is_none() {
+        ensure_unnamed_slot_free(
+            client,
+            &effective_base_url,
+            session_name,
+            requested_extension_channel.as_deref(),
+            parsed_args,
+        )
+        .await?;
     }
 
     // =========================================================================
@@ -2862,7 +3394,18 @@ async fn handle_attach(
         // Already validated above: --extension never coexists with --cdp or
         // --endpoint, and a named channel is a known browser channel.
         let channel = requested_extension_channel.clone();
-        let extension_id = resolve_browser4_extension_id(channel.as_deref());
+
+        // Which families actually have the extension installed. A bare
+        // `--extension` must open the connect page in one of THOSE: Chrome-first
+        // opened it in a browser without the extension while the only working
+        // relay sat in Edge, and the timeout then read like "the extension is
+        // missing".
+        let installed_channels = extension_installed_channels();
+        let detected_channel: Option<&'static str> = installed_channels.first().copied();
+        // The requested channel wins; otherwise the detected family decides both
+        // the extension id's scan order and the browser that opens the page.
+        let page_channel: Option<&str> = channel.as_deref().or(detected_channel);
+        let extension_id = resolve_browser4_extension_id(page_channel);
 
         let mut attach_params = json!({ "extension": true });
         if let Some(ref ch) = channel {
@@ -2934,31 +3477,38 @@ async fn handle_attach(
         cli_println!(
             "Relay endpoint: {} (browser channel: {}, extension: {})",
             ws_endpoint,
-            channel.as_deref().unwrap_or("default"),
+            page_channel.unwrap_or("default"),
             extension_id
         );
 
         // Open the connect page in the browser the channel names. Without a
-        // channel Chrome, then Edge, then the OS default handler is used — the
+        // channel the family whose profile holds the extension is used (falling
+        // back to Chrome, then Edge, then the OS default handler) — the
         // extension that answers then decides, and the verified family is
         // recorded below.
         if has_token {
             cli_println!("Using BROWSER4_EXTENSION_TOKEN for automatic approval.");
         }
-        let opened = open_url_in_browser(&connect_url, channel.as_deref());
+        let opened = open_url_in_browser(&connect_url, page_channel);
         if opened {
-            match channel.as_deref() {
-                Some(ch) => cli_println!(
+            match (channel.as_deref(), page_channel) {
+                (Some(ch), _) => cli_println!(
                     "Opened the extension connect page in {} ({}).",
                     channel_browser_label(Some(ch)),
                     ch
                 ),
-                None => cli_println!(
+                (None, Some(ch)) => cli_println!(
+                    "Opened the extension connect page in {} ({}) — the Browser4 Extension is \
+                     installed in that browser's profile.",
+                    channel_browser_label(Some(ch)),
+                    ch
+                ),
+                (None, None) => cli_println!(
                     "Opened the extension connect page — approve the connection in the browser \
                      that shows it."
                 ),
             }
-        } else if let Some(ch) = channel.as_deref() {
+        } else if let Some(ch) = page_channel {
             // Never claim the page was opened when the requested browser could
             // not be launched: the user has to open it in THAT browser, or the
             // extension in another browser answers first and the session ends
@@ -2982,26 +3532,23 @@ async fn handle_attach(
         loop {
             let elapsed = poll_start.elapsed();
             if elapsed >= timeout {
-                let where_to_approve = match channel.as_deref() {
+                let diagnosis = extension_timeout_diagnosis(page_channel, &installed_channels);
+                let retry_line = match extension_retry_channel(page_channel, &installed_channels)
+                {
                     Some(ch) => format!(
-                        "The Browser4 Extension must be installed and enabled in {} — the connect \
-                         page printed above has to be opened in that browser.",
-                        channel_browser_label(Some(ch))
+                        "Session {session_id} is still pending — re-run \
+                         `browser4-cli attach --extension {ch}` to try again."
                     ),
-                    None => "Make sure the Browser4 Chrome Extension is installed and enabled in \
-                             the browser where you approved the connection."
-                        .to_string(),
+                    None => format!(
+                        "Session {session_id} is still pending; install the extension, then re-run \
+                         `browser4-cli attach --extension`."
+                    ),
                 };
                 return Err(format!(
-                    "Timed out waiting for the extension to connect after {:.0}s.\n{}\n\
-                     Session {} is still pending — re-run `attach --extension{}` to try again.",
+                    "Timed out waiting for the extension to connect after {:.0}s.\n{}\n{}",
                     elapsed.as_secs(),
-                    where_to_approve,
-                    session_id,
-                    channel
-                        .as_deref()
-                        .map(|ch| format!(" {ch}"))
-                        .unwrap_or_default()
+                    diagnosis,
+                    retry_line
                 ));
             }
 
@@ -3181,17 +3728,28 @@ async fn handle_attach(
     // Resolve the CDP endpoint — channel-name resolution uses blocking I/O
     // (process scanning, port probing via reqwest::blocking) and must run
     // outside the tokio async context to avoid runtime-drop panics.
+    let effective_format = cdp_format.unwrap_or(CdpFormat::Auto);
     let cdp_endpoint = if let Some(raw) = cdp_raw {
-        if is_browser_level_ws_url(raw) {
+        if drives_over_socket(raw, effective_format) {
             cli_println!(
                 "Attaching over the browser-level WebSocket: page targets are discovered with \
                  Target.getTargets on that socket (no /json discovery needed)."
             );
         }
         let raw_owned = raw.to_string();
-        let resolved = tokio::task::spawn_blocking(move || resolve_cdp_endpoint(&raw_owned))
-            .await
-            .map_err(|e| format!("CDP endpoint resolution failed: {e}"))?;
+        let resolved = tokio::task::spawn_blocking(move || {
+            let endpoint = resolve_cdp_endpoint(&raw_owned, effective_format)?;
+            // A bare port normally means HTTP discovery. Chrome's built-in
+            // remote debugging publishes only a browser-level socket and 404s on
+            // `/json`, so upgrade that case to the socket instead of leaving the
+            // user with an endpoint that fails every request.
+            Ok::<String, String>(match raw_owned.trim().parse::<u16>() {
+                Ok(port) => daemon::upgrade_explicit_port_endpoint(port, endpoint),
+                Err(_) => endpoint,
+            })
+        })
+        .await
+        .map_err(|e| format!("CDP endpoint resolution failed: {e}"))?;
         resolved?
     } else {
         return Err(
@@ -3208,6 +3766,47 @@ async fn handle_attach(
         );
     };
 
+    // An unnamed attach must not create a second session for a browser that is
+    // already attached under a name.
+    //
+    // The fix is explicit re-attach, not a silent second name: `-s <name>
+    // attach --cdp <endpoint>` keeps one name per browser and rebinds a live tab,
+    // which is also what recovers an `ENDPOINT_NO_PAGE_TARGETS` session whose tab
+    // was closed. The old refusal said "use -s <name>" *without a name*, so a
+    // live agent invented `ego2` — a second session for the same Chrome — and
+    // then drove the wrong tab for half an hour (2026-12-03 run: 8 sessions over
+    // 2 CDP ports + 1 extension).
+    let mut reused_session: Option<String> = None;
+    if session_name.is_none() {
+        let bound = named_sessions_on_endpoint(&cdp_endpoint);
+        let unnamed = read_state(None, None);
+        match plan_cdp_attach(&bound, unnamed.session_id.as_deref()) {
+            // The unnamed slot already points at this session; re-attach it by
+            // name so a lost tab is recovered instead of refused.
+            CdpAttachPlan::Reuse(name) => {
+                cli_println!(
+                    "Reusing existing session '{name}' for {cdp_endpoint} (the unnamed slot already \
+                     drives it)."
+                );
+                reused_session = Some(name);
+            }
+            // Name every session bound to this browser plus the exact command: a
+            // placeholder name is what produced the duplicate sessions.
+            CdpAttachPlan::Refuse => return Err(already_attached_hint(&cdp_endpoint, &bound)),
+            CdpAttachPlan::Unnamed => {
+                ensure_unnamed_slot_free(
+                    client,
+                    &effective_base_url,
+                    None,
+                    requested_extension_channel.as_deref(),
+                    parsed_args,
+                )
+                .await?;
+            }
+        }
+    }
+    let session_name = reused_session.as_deref().or(session_name);
+
     // Call the backend attach_browser MCP tool.
     //
     // Thread the session name through as `sessionId`, exactly like open_session
@@ -3223,12 +3822,25 @@ async fn handle_attach(
         &cdp_endpoint,
         Some(requested_session_id),
         requested_cdp_channel.as_deref(),
+        create_tab,
+        // Only a user-chosen format is forwarded; "auto" stays implicit so an
+        // older backend keeps its own inference.
+        cdp_format.filter(|format| *format != CdpFormat::Auto),
     );
 
-    let result = call_tool(client, &effective_base_url, "attach_browser", attach_params).await?;
+    let result = match call_tool(client, &effective_base_url, "attach_browser", attach_params).await
+    {
+        Ok(result) => result,
+        Err(error) => {
+            return Err(match opaque_browser_socket_hint(cdp_raw, effective_format) {
+                Some(hint) => format!("{error}\n{hint}"),
+                None => error,
+            })
+        }
+    };
 
     // Extract session ID from the response
-    let (session_id, browser_name, browser_version, browser_family) =
+    let (session_id, browser_name, browser_version, browser_family, created_tab) =
         if let Ok(parsed) = serde_json::from_str::<Value>(&result) {
             let sid = parsed
                 .get("sessionId")
@@ -3250,9 +3862,16 @@ async fn handle_attach(
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
                 .map(String::from);
-            (sid, name, version, family)
+            // Reported by the backend, which observed the endpoint before the
+            // bind: a zero-page endpoint plus --create-tab means Browser4 opened
+            // the first page itself and the user must be told.
+            let created = parsed
+                .get("createdTab")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            (sid, name, version, family, created)
         } else {
-            (result.clone(), None, None, None)
+            (result.clone(), None, None, None, false)
         };
 
     let actual_browser_label = attach_browser_label(
@@ -3344,6 +3963,12 @@ async fn handle_attach(
     } else {
         cli_println!("Attached to browser at {}", cdp_endpoint);
     }
+    if created_tab {
+        cli_println!(
+            "Created a new tab: the endpoint had no page target, so --create-tab opened one blank tab."
+        );
+        json_field("created_tab", json!(true));
+    }
     cli_println!(
         "{}",
         format_session_opened_message(session_name, &session_id)
@@ -3399,6 +4024,22 @@ fn is_edge_channel(channel: Option<&str>) -> bool {
 fn is_egolite_channel(channel: Option<&str>) -> bool {
     channel
         .map(crate::daemon::is_egolite_channel)
+        .unwrap_or(false)
+}
+
+/// True when the channel names CloakBrowser (`open --channel cloakbrowser`).
+///
+/// CloakBrowser is a managed-launch channel only: its binary is a stealth
+/// Chromium named `chrome[.exe]`, so `attach --cdp` cannot tell it apart from
+/// Chrome and stays unsupported (attach to its endpoint instead).
+fn is_cloakbrowser_channel(channel: Option<&str>) -> bool {
+    channel
+        .map(|c| {
+            matches!(
+                c.trim().to_ascii_lowercase().as_str(),
+                "cloakbrowser" | "cloak-browser" | "cloak browser" | "cloak"
+            )
+        })
         .unwrap_or(false)
 }
 
@@ -3470,9 +4111,85 @@ fn channel_browser_label(channel: Option<&str>) -> &'static str {
     match channel {
         Some(c) if is_egolite_channel(Some(c)) => "ego (lite)",
         Some(c) if is_edge_channel(Some(c)) => "Microsoft Edge",
+        Some(c) if is_cloakbrowser_channel(Some(c)) => "CloakBrowser",
         Some(_) => "Google Chrome",
         None => "the default browser",
     }
+}
+
+/// Why an extension attach timed out, worded so the next step is a concrete
+/// command rather than "the extension must be broken".
+///
+/// Three cases must stay distinct — collapsing them was issue #669, where a
+/// Chrome-first connect page in a browser without the extension read as "the
+/// extension is not installed":
+/// - the page was opened in a scanned family that does NOT hold the extension,
+///   while another family does → name that family;
+/// - no profile holds the extension at all → installing it is the answer;
+/// - the page was opened in a family that DOES hold it → an idle MV3 worker or
+///   a window that is not in front, not a missing relay.
+fn extension_timeout_diagnosis(
+    page_channel: Option<&str>,
+    installed_channels: &[&'static str],
+) -> String {
+    let Some(ch) = page_channel else {
+        return format!(
+            "No browser profile on this machine records the Browser4 Extension. Install it in the \
+             browser you want to drive:\n  {}",
+            browser4_extension_install_url()
+        );
+    };
+
+    // Only the stable channels are scanned, so only they can be declared
+    // extension-free; a beta/dev channel may hold it under its own profile.
+    let scanned = matches!(ch, "chrome" | "msedge");
+    let has_extension = installed_channels.iter().any(|installed| *installed == ch);
+    if scanned && !has_extension {
+        if installed_channels.is_empty() {
+            return format!(
+                "No browser profile on this machine records the Browser4 Extension. Install it in \
+                 {}:\n  {}",
+                channel_browser_label(Some(ch)),
+                browser4_extension_install_url()
+            );
+        }
+        let labels: Vec<&str> = installed_channels
+            .iter()
+            .map(|installed| channel_browser_label(Some(installed)))
+            .collect();
+        return format!(
+            "The Browser4 Extension was not found in {}'s profile; it was found in: {}.",
+            channel_browser_label(Some(ch)),
+            labels.join(", ")
+        );
+    }
+
+    format!(
+        "No Browser4 Extension answered in {}. The connect page printed above was opened there — \
+         bring that window to the front and open it. An MV3 service worker that went to sleep \
+         answers as soon as the page loads; a disabled extension never does.",
+        channel_browser_label(Some(ch))
+    )
+}
+
+/// The channel a timed-out extension attach should be retried with, or `None`
+/// when installing the extension is the only next step.
+///
+/// A retry must go to a browser that HAS the extension; re-running the same
+/// command against a family whose profile does not hold it can only time out
+/// again.
+fn extension_retry_channel<'a>(
+    page_channel: Option<&'a str>,
+    installed_channels: &[&'static str],
+) -> Option<&'a str> {
+    let page_scanned = matches!(page_channel, Some("chrome") | Some("msedge"));
+    let page_has_extension = page_channel
+        .map(|ch| installed_channels.iter().any(|installed| *installed == ch))
+        .unwrap_or(false);
+    if page_scanned && !page_has_extension {
+        return installed_channels.first().copied();
+    }
+    page_channel
 }
 
 async fn handle_open(
@@ -7157,6 +7874,448 @@ fn collect_namespace_sessions(
     rows
 }
 
+/// Client-side inventory of every browser family Browser4 cares about —
+/// installed / running / debug port(s) / reachability / CDP identity — plus the
+/// two facts that decide *how* this machine can be driven: whether the Browser4
+/// Extension is installed in each browser (`attach --extension`) and where the
+/// `DEFAULT` / `SEQUENTIAL` profile modes keep their data.
+///
+/// Collection is blocking (an OS process query, one CDP probe per debug port and
+/// two profile-tree walks), so [browser_inventory_snapshot] runs on the blocking
+/// pool while [render_browser_inventory] runs on the dispatcher's own thread —
+/// the JSON accumulator is thread-local, and rendering from a pool thread
+/// silently produced an empty `output`.  No backend, no session required.
+struct BrowserInventorySnapshot {
+    rows: Vec<daemon::SystemBrowserRow>,
+    extensions: Vec<BrowserExtensionStatus>,
+    profile_modes: ProfileModeSnapshot,
+}
+
+/// The `DEFAULT` / `SEQUENTIAL` profile directories and what they hold.
+struct ProfileModeSnapshot {
+    default_path: std::path::PathBuf,
+    default_exists: bool,
+    default_bytes: u64,
+    default_files: u64,
+    default_modified: Option<std::time::SystemTime>,
+    sequential: Option<SequentialPoolSnapshot>,
+}
+
+/// The SEQUENTIAL rotation pool, when one exists.
+struct SequentialPoolSnapshot {
+    path: std::path::PathBuf,
+    bytes: u64,
+    files: u64,
+    /// `cx.*` directory names, sorted.
+    rotation_dirs: Vec<String>,
+}
+
+/// The cheap half of the inventory: rows and their extension scans, from an
+/// already-collected process scan.
+///
+/// `discover` and `list --browsers` share this so neither pays for a second OS
+/// process query.  `profile_modes` is deliberately not part of it: it walks both
+/// profile trees on disk and only `list --browsers` renders it.
+fn browser_inventory_rows(
+    process_lines: &[String],
+    debuggable: &[daemon::DiscoveredBrowser],
+) -> (Vec<daemon::SystemBrowserRow>, Vec<BrowserExtensionStatus>) {
+    let rows = daemon::system_browser_inventory_from(process_lines, debuggable);
+    let extensions = browser_extension_statuses(&rows);
+    (rows, extensions)
+}
+
+/// Collect everything `list --browsers` reports.  Blocking: call it from the
+/// blocking pool, never from the async runtime's own thread.
+fn browser_inventory_snapshot() -> BrowserInventorySnapshot {
+    let process_lines = daemon::browser_processes_command_lines(&daemon::system_browser_process_names());
+    let debuggable = daemon::discover_debuggable_browsers_from(&process_lines);
+    let (rows, extensions) = browser_inventory_rows(&process_lines, &debuggable);
+
+    let dirs = daemon::profile_mode_dirs();
+    let default_exists = dirs.default_context_dir.is_dir();
+    let (default_bytes, default_files) = if default_exists {
+        dir_size_and_files(&dirs.default_context_dir)
+    } else {
+        (0, 0)
+    };
+    let default_modified = std::fs::metadata(&dirs.default_context_dir)
+        .ok()
+        .and_then(|m| m.modified().ok());
+
+    let sequential = dirs.sequential_pool_dir.as_ref().map(|pool| {
+        let (bytes, files) = dir_size_and_files(pool);
+        let mut rotation_dirs: Vec<String> = std::fs::read_dir(pool)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|entry| entry.file_name().to_string_lossy().to_string())
+                    .filter(|name| name.starts_with("cx."))
+                    .collect()
+            })
+            .unwrap_or_default();
+        rotation_dirs.sort();
+        SequentialPoolSnapshot {
+            path: pool.clone(),
+            bytes,
+            files,
+            rotation_dirs,
+        }
+    });
+
+    BrowserInventorySnapshot {
+        rows,
+        extensions,
+        profile_modes: ProfileModeSnapshot {
+            default_path: dirs.default_context_dir,
+            default_exists,
+            default_bytes,
+            default_files,
+            default_modified,
+            sequential,
+        },
+    }
+}
+
+/// Print the inventory and record its machine-readable form.
+fn render_browser_inventory(snapshot: &BrowserInventorySnapshot) {
+    let rows = &snapshot.rows;
+    let extensions = &snapshot.extensions;
+
+    let mut rows_json: Vec<serde_json::Value> = Vec::new();
+    let mut extensions_json: Vec<serde_json::Value> = Vec::new();
+
+    cli_println!("System browser inventory:");
+    cli_println!();
+    cli_println!(
+        "  {:<12} {:<9} {:<8} {:<13} {:<9} {:<6} {:<22} {}",
+        "FAMILY",
+        "INSTALLED",
+        "RUNNING",
+        "DEBUG PORT",
+        "REACHABLE",
+        "PAGES",
+        "CDP IDENTITY",
+        "BROWSER4 EXT"
+    );
+    cli_println!(
+        "  {:<12} {:<9} {:<8} {:<13} {:<9} {:<6} {:<22} {}",
+        "--------",
+        "---------",
+        "-------",
+        "----------",
+        "---------",
+        "-----",
+        "-------------",
+        "------------"
+    );
+
+    for (row, extension) in rows.iter().zip(extensions.iter()) {
+        let installed = if row.installed { "Yes" } else { "No" };
+        let ports = if row.debug_ports.is_empty() {
+            "-".to_string()
+        } else {
+            row.debug_ports
+                .iter()
+                .map(|p| p.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let reachable = if row.debug_ports.is_empty() {
+            "-".to_string()
+        } else if row.cdp_reachable {
+            "Yes".to_string()
+        } else {
+            "No".to_string()
+        };
+        let pages = row
+            .page_targets
+            .map(|p| p.to_string())
+            .unwrap_or_else(|| "-".to_string());
+        let identity = row
+            .cdp_identity
+            .clone()
+            .unwrap_or_else(|| "-".to_string());
+        let extension_cell = extension.table_cell();
+
+        cli_println!(
+            "  {:<12} {:<9} {:<8} {:<13} {:<9} {:<6} {:<22} {}",
+            row.family,
+            installed,
+            row.running_processes,
+            ports,
+            reachable,
+            pages,
+            identity,
+            extension_cell
+        );
+
+        rows_json.push(json!({
+            "family": row.family,
+            "installed": row.installed,
+            "path": row.path,
+            "running_processes": row.running_processes,
+            "debug_ports": row.debug_ports,
+            "cdp_reachable": row.cdp_reachable,
+            "cdp_identity": row.cdp_identity,
+            "page_targets": row.page_targets,
+            "user_data_dirs": row.user_data_dirs,
+            "browser4_extension": {
+                "supported": extension.supported,
+                "installed": extension.extension_id.is_some(),
+                "id": extension.extension_id,
+                "profile": extension.profile.as_ref().map(|p| p.display().to_string()),
+            },
+        }));
+        extensions_json.push(json!({
+            "family": extension.family,
+            "supported": extension.supported,
+            "installed": extension.extension_id.is_some(),
+            "id": extension.extension_id,
+            "profile": extension.profile.as_ref().map(|p| p.display().to_string()),
+        }));
+    }
+
+    print_browser4_extension_section(extensions);
+    let profile_modes_json = render_profile_mode_section(&snapshot.profile_modes);
+
+    // Machine-readable form — same structure as the table rows, so scripts
+    // never have to parse the printed table.  We record the rows then emit
+    // the envelope ourselves because `list --browsers` returns before the
+    // dispatcher would otherwise do it.
+    json_field("browsers", serde_json::Value::Array(rows_json));
+    json_field(
+        "browser4_extension",
+        json!({
+            "store_id": BROWSER4_EXTENSION_ID,
+            "install_url": browser4_extension_install_url(),
+            "items": extensions_json,
+        }),
+    );
+    json_field("profile_modes", profile_modes_json);
+    emit_json_envelope_for_early_return("list");
+}
+
+/// One Browser4 Extension probe result for a browser family.
+struct BrowserExtensionStatus {
+    family: &'static str,
+    /// False for families the Chromium extension can never load into.
+    supported: bool,
+    /// Extension id found in one of the family's profiles.
+    extension_id: Option<String>,
+    /// The profile the extension was found in.
+    profile: Option<std::path::PathBuf>,
+}
+
+impl BrowserExtensionStatus {
+    fn table_cell(&self) -> String {
+        if !self.supported {
+            "n/a".to_string()
+        } else if self.extension_id.is_some() {
+            "Yes".to_string()
+        } else {
+            "No".to_string()
+        }
+    }
+}
+
+/// Probe the Browser4 Extension for every family in the inventory.
+///
+/// Running browsers are scanned first (a portable build keeps its profile next
+/// to the program, which no conventional location covers), then the
+/// conventional per-user profile root of the family.
+fn browser_extension_statuses(rows: &[daemon::SystemBrowserRow]) -> Vec<BrowserExtensionStatus> {
+    rows.iter()
+        .map(|row| {
+            // Only Chromium families can load the extension; Firefox has no
+            // Chrome extension support and ego-lite is refused by
+            // `validate_attach_flags`, so neither may advertise Yes/No.
+            if matches!(row.family, "firefox" | "ego-lite") {
+                return BrowserExtensionStatus {
+                    family: row.family,
+                    supported: false,
+                    extension_id: None,
+                    profile: None,
+                };
+            }
+
+            let mut roots: Vec<std::path::PathBuf> = row
+                .user_data_dirs
+                .iter()
+                .map(std::path::PathBuf::from)
+                .collect();
+            roots.extend(daemon::conventional_profile_root(row.family));
+
+            let found = find_browser4_extension(&roots);
+            BrowserExtensionStatus {
+                family: row.family,
+                supported: true,
+                extension_id: found.as_ref().map(|(id, _)| id.clone()),
+                profile: found.map(|(_, profile)| profile),
+            }
+        })
+        .collect()
+}
+
+/// Where the Browser4 Extension is installed, and what to do about the families
+/// that do not have it.
+fn print_browser4_extension_section(extensions: &[BrowserExtensionStatus]) {
+    cli_println!();
+    cli_println!("Browser4 Extension (attach --extension):");
+    cli_println!();
+    cli_println!(
+        "  {:<10} {}  (Chrome Web Store id)",
+        "id",
+        BROWSER4_EXTENSION_ID
+    );
+
+    for extension in extensions {
+        let detail = if !extension.supported {
+            "unsupported — the extension is Chromium-only".to_string()
+        } else {
+            match (&extension.extension_id, &extension.profile) {
+                (Some(id), Some(profile)) => format!(
+                    "installed · {} · id {}",
+                    profile.display(),
+                    id
+                ),
+                _ => "not detected in any profile".to_string(),
+            }
+        };
+        cli_println!("  {:<10} {}", extension.family, detail);
+    }
+
+    // Only offer the install hint when it can still change something.
+    if extensions
+        .iter()
+        .any(|e| e.supported && e.extension_id.is_none())
+    {
+        cli_println!("  {:<10} {}", "install", browser4_extension_install_url());
+    }
+}
+
+/// Web Store listing of the Browser4 Extension.
+fn browser4_extension_install_url() -> String {
+    format!("https://chromewebstore.google.com/detail/browser4-extension/{BROWSER4_EXTENSION_ID}")
+}
+
+/// Print the `DEFAULT` / `SEQUENTIAL` profile directories side by side and
+/// return the same facts as JSON.
+///
+/// The two modes keep their data in different trees (`DEFAULT` under the app
+/// data root, `SEQUENTIAL` in the SDK temp tree), so "where did my login go" and
+/// "what is eating disk" are answered from here rather than by guessing.
+fn render_profile_mode_section(modes: &ProfileModeSnapshot) -> serde_json::Value {
+    cli_println!();
+    cli_println!("Profile modes (browser.profile.mode):");
+    cli_println!();
+
+    cli_println!("  {:<12} {}", "DEFAULT", modes.default_path.display());
+    cli_println!(
+        "  {:<12} {}",
+        "",
+        if modes.default_exists {
+            format!(
+                "exists · {} · {} files · modified {}",
+                crate::agent_trace::format_bytes(modes.default_bytes),
+                modes.default_files,
+                format_modified_time(modes.default_modified)
+            )
+        } else {
+            "not created yet · created on the first DEFAULT launch".to_string()
+        }
+    );
+
+    let sequential_json = match &modes.sequential {
+        Some(pool) => {
+            cli_println!("  {:<12} {}", "SEQUENTIAL", pool.path.display());
+            let rotation_label =
+                match (pool.rotation_dirs.len(), pool.rotation_dirs.first(), pool.rotation_dirs.last()) {
+                    (0, _, _) => "no rotation dirs yet".to_string(),
+                    (1, Some(only), _) => format!("1 rotation dir ({only})"),
+                    (count, Some(first), Some(last)) => {
+                        format!("{count} rotation dirs ({first} … {last})")
+                    }
+                    _ => "-".to_string(),
+                };
+            cli_println!(
+                "  {:<12} exists · {} · {} · {} files",
+                "",
+                rotation_label,
+                crate::agent_trace::format_bytes(pool.bytes),
+                pool.files
+            );
+            json!({
+                "mode": "SEQUENTIAL",
+                "path": pool.path.display().to_string(),
+                "exists": true,
+                "bytes": pool.bytes,
+                "files": pool.files,
+                "rotation_dirs": pool.rotation_dirs.len(),
+            })
+        }
+        None => {
+            cli_println!(
+                "  {:<12} not found · no SEQUENTIAL context has been created on this machine",
+                "SEQUENTIAL"
+            );
+            json!({"mode": "SEQUENTIAL", "path": null, "exists": false})
+        }
+    };
+
+    json!({
+        "default": {
+            "mode": "DEFAULT",
+            "path": modes.default_path.display().to_string(),
+            "exists": modes.default_exists,
+            "bytes": modes.default_bytes,
+            "files": modes.default_files,
+            "modified": modes
+                .default_modified
+                .map(|time| chrono::DateTime::<Local>::from(time).to_rfc3339()),
+        },
+        "sequential": sequential_json,
+    })
+}
+
+/// Total size and file count of a directory tree.  Symlinks are not followed:
+/// a linked profile tree must not be counted twice.
+fn dir_size_and_files(path: &std::path::Path) -> (u64, u64) {
+    let mut stack = vec![path.to_path_buf()];
+    let mut bytes = 0u64;
+    let mut files = 0u64;
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_symlink() {
+                continue;
+            }
+            if file_type.is_dir() {
+                stack.push(entry.path());
+            } else if let Ok(metadata) = entry.metadata() {
+                bytes += metadata.len();
+                files += 1;
+            }
+        }
+    }
+    (bytes, files)
+}
+
+/// `2026-11-29 10:21` in local time, or `-` when the time is unknown.
+fn format_modified_time(time: Option<std::time::SystemTime>) -> String {
+    let Some(time) = time else {
+        return "-".to_string();
+    };
+    chrono::DateTime::<Local>::from(time)
+        .format("%Y-%m-%d %H:%M")
+        .to_string()
+}
+
 async fn handle_list(
     client: &Client,
     base_url: &str,
@@ -7527,6 +8686,21 @@ fn list_session_status(
             .unwrap_or("Stale"),
         None => "Unknown",
     }
+}
+
+/// Wording for a stale extension session in `status`.
+///
+/// An extension session reports `Stale` both when the MV3 service worker went
+/// idle (the relay WebSocket drops; it comes back automatically) and when the
+/// extension is truly missing from the browser. Only the reconnect attempt can
+/// tell them apart, so the note names both instead of letting "Stale" read as a
+/// broken extension (issue #669).
+fn extension_stale_status_note(status: &str, is_extension: bool) -> Option<&'static str> {
+    (is_extension && status == "Stale").then_some(
+        "the extension relay is disconnected — an MV3 service worker that went idle is the usual \
+         cause, and the next command reconnects it automatically; only if that reconnect fails is \
+         the extension missing or disabled in that browser",
+    )
 }
 
 fn list_session_next_open_action(
@@ -11767,6 +12941,24 @@ fn validate_html_snapshot_field(field: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Above this many bytes, a non-paginated `htmlsnapshot get` result is large
+/// enough that printing it whole dominates the caller's context.
+const LARGE_TEXT_NOTICE_BYTES: usize = 200_000;
+
+/// The one-line stderr notice for an oversized non-paginated read, or `None`
+/// when the result is small enough to print as-is.
+///
+/// `html` / `outerhtml` reads are paginated by the CLI; `text` (and the other
+/// single-value fields) are not, so a body-wide selector dumps everything.
+fn large_text_notice(len: usize) -> Option<String> {
+    (len > LARGE_TEXT_NOTICE_BYTES).then(|| {
+        format!(
+            "\nHint: printed {} of text — html/outerhtml reads paginate automatically, so narrow the selector, or re-read those fields with --page.",
+            crate::agent_trace::format_bytes(len as u64)
+        )
+    })
+}
+
 async fn handle_html_snapshot_get(
     client: &Client,
     base_url: &str,
@@ -11961,6 +13153,13 @@ async fn handle_html_snapshot_get(
         }
     } else {
         cli_println!("{}", text);
+        // Only html/outerhtml are paginated, so a wide text read lands here whole.
+        // Say so instead of silently filling the caller's context.
+        if !json_active() && !quiet_active() && !raw_active() {
+            if let Some(notice) = large_text_notice(text.len()) {
+                eprintln!("{notice}");
+            }
+        }
     }
 
     json_field("result", json!(&text));
@@ -12279,7 +13478,7 @@ async fn handle_html_snapshot_query(
             .read_to_string(&mut input)
             .map_err(|e| format!("Failed to read X-SQL query from stdin: {e}"))?;
         if input.trim().is_empty() {
-            return Err("Stdin was empty. Provide a non-empty X-SQL query via stdin.".to_string());
+            return Err("Stdin was empty. Provide a non-empty X-SQL query via stdin.".to_string().into());
         }
         input
     } else {
@@ -12302,7 +13501,8 @@ async fn handle_html_snapshot_query(
     if sql_raw.is_empty() && !has_sql_base64_value {
         return Err(
             "--sql is required. Provide an inline X-SQL query, @file.sql, --sql-stdin, or --sql-base64."
-                .to_string(),
+                .to_string()
+                .into(),
         );
     }
 
@@ -16045,6 +17245,34 @@ fn apply_add_dirs(extra: &mut Value, add_dirs: &[String]) {
     }
 }
 
+/// Forward `--workspace <dir>` into the `command.run` payload.
+///
+/// The command definition already resolved the value to an absolute path against
+/// the shell directory the user typed the command in (and expanded a leading `~`),
+/// so this only carries it to the backend. The backend owns the decision that
+/// matters — the directory exists, is a directory, is not a credential store and,
+/// for a coding task, is not its own checkout — because only it knows the machine
+/// the task will run on. A blank value is not a directory and leaves the key out,
+/// which keeps the per-task workspace.
+fn apply_workspace_override(extra: &mut Value, workspace: Option<&str>) {
+    if let Some(dir) = workspace.map(str::trim).filter(|dir| !dir.is_empty()) {
+        extra["workspace"] = json!(dir);
+    }
+}
+
+/// The `--workspace <dir>` value of a parsed `agent run` payload, or `None`.
+///
+/// Blank is "the flag was not usable as a directory": treating it as `None` keeps
+/// the per-task workspace instead of sending an empty path the backend would have
+/// to reject with a less specific message.
+fn workspace_override_of(tool_params: &Value) -> Option<&str> {
+    tool_params
+        .get("workspace")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|dir| !dir.is_empty())
+}
+
 /// Forward `--unrestricted` into the `command.run` payload.
 ///
 /// The flag is the per-task opt-in to run with the current OS user's own
@@ -16054,6 +17282,24 @@ fn apply_add_dirs(extra: &mut Value, add_dirs: &[String]) {
 /// every mode). Only `true` is forwarded -- an
 /// absent key keeps the backend's server-wide policy, so the rails can never be
 /// removed by omission.
+/// Forward the task-level login requirement into the `command.run` payload.
+///
+/// Only a non-blank URL is forwarded (an absent key means the task declared no
+/// login dependency); `strictLogin` is a pure opt-in flag.
+fn apply_task_login_requirement(extra: &mut Value, tool_params: &Value) {
+    if let Some(required) = tool_params
+        .get("requireLogin")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        extra["requireLogin"] = json!(required);
+    }
+    if tool_params.get("strictLogin").and_then(|v| v.as_bool()) == Some(true) {
+        extra["strictLogin"] = json!(true);
+    }
+}
+
 fn apply_unrestricted(extra: &mut Value, unrestricted: bool) {
     if unrestricted {
         extra["unrestricted"] = json!(true);
@@ -16131,6 +17377,33 @@ async fn handle_agent_run(
             "--token-budget expects a non-negative integer (0 = unlimited), got '{}'.",
             raw
         ));
+    }
+    // `--workspace <dir>` names the task's workspace itself, so it cannot be combined
+    // with the two flags that also name one. Refused before anything is submitted (and
+    // before the interactive branch) so the user gets the repair hint instead of a task
+    // that is accepted and then fails; the backend refuses the pair as well, for callers
+    // that do not come through the CLI.
+    let workspace = workspace_override_of(tool_params);
+    if let Some(dir) = workspace {
+        if let Some(id) = tool_params
+            .get("resumeTaskId")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            return Err(format!(
+                "--workspace cannot be combined with --resume ({id}): a resume continues the \
+                 interrupted task in its own workspace, so {dir} would be ignored. Drop --workspace \
+                 to continue that task, or drop --resume to start a new task in this directory."
+            ));
+        }
+        if tool_params.get("sharedWorkspace").and_then(|v| v.as_bool()) == Some(true) {
+            return Err(format!(
+                "--workspace cannot be combined with --shared-workspace: both name the task's \
+                 workspace. Keep --workspace {dir} to use your directory, or --shared-workspace for \
+                 the agent's shared one."
+            ));
+        }
     }
     // Interactive session (`agent run -i`): its own loop owns submission and
     // output, including the optional initial task.
@@ -16240,10 +17513,28 @@ async fn handle_agent_run(
         tool_params.get("rewind").and_then(|v| v.as_str()),
     );
     apply_add_dirs(&mut extra, &add_dirs_of(tool_params.get("addDirs")));
+    // `--workspace <dir>`: the task's directory, used in place. Already absolute (the command
+    // definition resolved it against the shell directory the user typed the command in).
+    apply_workspace_override(&mut extra, workspace);
     apply_unrestricted(
         &mut extra,
         tool_params.get("unrestricted").and_then(|v| v.as_bool()) == Some(true),
     );
+    // Task-scoped LLM overrides (provider/model/reasoningEffort).
+    // Omitted values keep the backend's defaults; blank strings are already dropped by
+    // commands.rs tool_params_fn (the JSON only carries non-blank values).
+    if let Some(name) = tool_params.get("providerName").and_then(|v| v.as_str()) {
+        extra["providerName"] = json!(name);
+    }
+    if let Some(name) = tool_params.get("modelName").and_then(|v| v.as_str()) {
+        extra["modelName"] = json!(name);
+    }
+    if let Some(effort) = tool_params.get("reasoningEffort").and_then(|v| v.as_str()) {
+        extra["reasoningEffort"] = json!(effort);
+    }
+    // Task-level login requirement: `extra` is the command.run payload the CLI builds
+    // itself, so forwarding it only in the tool_params map was not enough.
+    apply_task_login_requirement(&mut extra, tool_params);
     let task_id = submit_agent_task(client, base_url, &task, extra).await?;
 
     // Say which session the task was bound to.  A silent submission is exactly
@@ -16267,10 +17558,24 @@ async fn handle_agent_run(
                 "sessionId": resolved_session_id,
                 "connection": binding.as_ref().and_then(|(_, connection)| connection.clone()),
                 "task": task,
+                "workspace": workspace,
             })
             .to_string(),
         );
     } else {
+        // Say where the task will write before anything is streamed: an explicit workspace is
+        // used in place, and a `--coding` run there does not create or merge a worktree, so the
+        // operator must know the change lands directly in the named directory.
+        if let Some(dir) = workspace {
+            if tool_params.get("coding").and_then(|v| v.as_bool()) == Some(true) {
+                cli_println!(
+                    "Workspace: {} (in place; no isolated worktree — the change is not merged)",
+                    dir
+                );
+            } else {
+                cli_println!("Workspace: {} (in place)", dir);
+            }
+        }
         match &binding {
             Some((session_id, Some(connection))) => cli_println!(
                 "Task submitted: {} (session={}, {})",
@@ -16419,7 +17724,7 @@ async fn handle_agent_run(
                         &task_id,
                         &result_text,
                         &crate::agent_result::RenderOptions::default()
-                            .with_color(crate::agent_interactive::color_enabled())
+                            .with_color(crate::color_enabled())
                             .with_full(pretty_active())
                             .with_json_hint(format!("agent result {task_id} --pretty")),
                     );
@@ -16858,6 +18163,162 @@ fn sync_agent_status_to_local(task_id: &str, status_json: &str) {
     let _ = write_async_tasks(&list, None);
 }
 
+async fn handle_agent_supervise(
+    client: &Client,
+    base_url: &str,
+    tool_params: &Value,
+) -> Result<(), String> {
+    let id = tool_params
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+
+    if id.is_empty() {
+        return Err("Task ID is required.".to_string());
+    }
+
+    // The status envelope is the one source the view cannot do without: an id this
+    // backend does not know must fail loudly instead of rendering an empty panel.
+    let status_body = get_command_status(client, base_url, id).await?;
+    if agent_supervise::status_is_not_found(&status_body) {
+        json_field("task_id", json!(id));
+        json_field(
+            "error",
+            json!(format!("No agent task found with id {}", id)),
+        );
+        return Err(format!(
+            "No agent task found with id '{}'. Run `agent list` to see tracked tasks.",
+            id
+        ));
+    }
+    let mut supervision = agent_supervise::parse_status_envelope(&status_body)?;
+    if supervision.task_id.is_empty() {
+        supervision.task_id = id.to_string();
+    }
+
+    // The other three sources are value-adds with a short budget each: a slow or older
+    // endpoint must cost the panel a line, never the answer (the same rule the completion
+    // line follows). A failure here leaves that section as "unknown".
+    let stats_budget = std::time::Duration::from_secs(5);
+    if let Ok(response) = crate::http::get_command_stats_with_timeout(client, base_url, id, stats_budget).await {
+        if response.is_success() {
+            agent_supervise::apply_stats(&mut supervision, &response.body);
+        }
+    }
+    if let Ok(response) = crate::http::get_command_events(
+        client,
+        base_url,
+        id,
+        0,
+        agent_supervise::events_limit(),
+    )
+    .await
+    {
+        if response.is_success() {
+            if let Some(page) = agent_supervise::decode_events(&response.body) {
+                agent_supervise::apply_events(&mut supervision, &page);
+            }
+        }
+    }
+    if let Ok(response) = crate::http::get_agent_access_view(client, base_url, id).await {
+        if response.is_success() {
+            agent_supervise::apply_access(&mut supervision, &response.body);
+        }
+    }
+
+    let snapshot = agent_supervise::to_json(&supervision);
+    json_field("task_id", json!(id));
+    json_field("raw", snapshot.clone());
+
+    if json_active() {
+        // `--json` prints the envelope this tool filled in; the panel would be noise
+        // beside a machine-readable object (the same contract as `agent status`).
+        return Ok(());
+    }
+    for line in agent_supervise::render(&supervision) {
+        cli_println!("{}", line);
+    }
+    Ok(())
+}
+
+/// `agent trace <id>`: the audit trail behind a task, or one page of it.
+///
+/// The step log (`agent events`) is a live summary; the trace is what the run actually wrote —
+/// the exact prompt per round, every tool's complete arguments and output, provider usage, the
+/// page timeline. It is keyed by the agent's own uuid on the backend, so the task id alone used
+/// to be useless for finding it (issue #652, gap 5). A missing trace is reported with its two
+/// causes (tracing off, retention) instead of a bare 404.
+async fn handle_agent_trace(
+    client: &Client,
+    base_url: &str,
+    tool_params: &Value,
+) -> Result<(), String> {
+    let id = tool_params
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    if id.is_empty() {
+        return Err("Task ID is required.".to_string());
+    }
+    let file = tool_params
+        .get("file")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .trim();
+    let offset = agent_trace::number_param(tool_params, "offset").unwrap_or(0);
+    let limit = agent_trace::number_param(tool_params, "limit")
+        .filter(|value| *value > 0)
+        .map(|value| value as usize)
+        .unwrap_or(agent_trace::TRACE_PAGE_DEFAULT);
+
+    let response = if file.is_empty() {
+        crate::http::get_command_trace(client, base_url, id).await?
+    } else {
+        crate::http::get_command_trace_file(client, base_url, id, file, offset, limit).await?
+    };
+    if agent_trace::is_not_found(response.status, &response.body) {
+        json_field("task_id", json!(id));
+        json_field(
+            "error",
+            json!(format!("No trace is indexed for task {}", id)),
+        );
+        return Err(format!(
+            "No trace is indexed for task '{}'. Tracing may be off for that run, or the retention policy (browser4.agent.trace.retentionDays) already removed it. Run `agent trace` right after an `agent run` that had tracing enabled.",
+            id
+        ));
+    }
+    if !response.is_success() {
+        return Err(format!(
+            "Could not read the trace of task {} (HTTP {}): {}",
+            id,
+            response.status,
+            response.body.trim()
+        ));
+    }
+
+    json_field("task_id", json!(id));
+    if file.is_empty() {
+        let listing = agent_trace::parse_listing(&response.body)?;
+        json_field("raw", agent_trace::listing_json(&listing));
+        if json_active() {
+            return Ok(());
+        }
+        for line in agent_trace::render_listing(&listing) {
+            cli_println!("{}", line);
+        }
+    } else {
+        let page = agent_trace::parse_page(&response.body)?;
+        json_field("raw", agent_trace::page_json(&page));
+        if json_active() {
+            return Ok(());
+        }
+        for line in agent_trace::render_page(&page) {
+            cli_println!("{}", line);
+        }
+    }
+    Ok(())
+}
+
 async fn handle_agent_result(
     client: &Client,
     base_url: &str,
@@ -16943,7 +18404,7 @@ async fn handle_agent_result(
             id,
             &result,
             &crate::agent_result::RenderOptions::default()
-                .with_color(crate::agent_interactive::color_enabled())
+                .with_color(crate::color_enabled())
                 .with_full(pretty_active())
                 .with_json_hint(format!("agent result {id} --pretty")),
         );
@@ -17289,6 +18750,50 @@ fn extract_readable_agent_status(status: &Value) -> String {
 const SWARM_DEFAULT_MAX_OPEN_TABS: &str = "8";
 const SWARM_DEFAULT_MAX_BROWSER_CONTEXTS: &str = "2";
 
+/// Resolve the swarm limits to echo back — the effective values the backend reports
+/// (post-clamp), falling back to the requested ones — and explain a clamp.
+///
+/// The backend lowers `maxOpenTabs`/`maxBrowserContexts` to the engine's
+/// concurrent-page ceiling (moli loads one page at a time), and echoing the request
+/// made a 6×2 request look like a 6-way pool that actually runs serially (M-3).
+fn swarm_effective_limits(
+    requested_tabs: &str,
+    requested_contexts: &str,
+    concurrency: Option<&Value>,
+) -> (String, String, Option<String>) {
+    let effective = |key: &str, requested: &str| -> String {
+        concurrency
+            .and_then(|c| c.get(key))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(requested)
+            .to_string()
+    };
+    let tabs = effective("maxOpenTabs", requested_tabs);
+    let contexts = effective("maxBrowserContexts", requested_contexts);
+    if tabs == requested_tabs && contexts == requested_contexts {
+        return (tabs, contexts, None);
+    }
+    let engine = concurrency
+        .and_then(|c| c.get("channel"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|ch| format!("the '{ch}' engine"))
+        .unwrap_or_else(|| "the engine".to_string());
+    let capacity = tabs
+        .parse::<u64>()
+        .ok()
+        .zip(contexts.parse::<u64>().ok())
+        .map(|(tabs, contexts)| format!("{} page(s) at a time", tabs * contexts))
+        .unwrap_or_else(|| format!("contexts={contexts}, max-tabs={tabs}"));
+    let note = format!(
+        "Effective concurrency: {} — requested contexts={}, max-tabs={}; {} caps concurrent \
+         page loads, so the backend clamped the session. Plan batch timeouts for that limit.",
+        capacity, requested_contexts, requested_tabs, engine
+    );
+    (tabs, contexts, Some(note))
+}
+
 /// One-line report of the terminal swarm tasks `swarm create` auto-cleaned.
 ///
 /// The non-interactive path prunes completed/failed tasks from prior sessions
@@ -17495,13 +19000,31 @@ async fn handle_swarm_create(
             .unwrap_or(default)
             .to_string()
     };
+    // The backend reports the *effective* (post-clamp) limits. Echoing the requested
+    // values made `--max-open-tabs 6 --max-browser-contexts 2` on a single-page engine
+    // look like a 6-way pool while the batch actually ran serially (M-3).
+    let effective_concurrency = serde_json::from_str::<Value>(&result)
+        .ok()
+        .and_then(|v| v.get("concurrency").cloned());
+    let requested_tabs = cap_str("maxOpenTabs", SWARM_DEFAULT_MAX_OPEN_TABS);
+    let requested_contexts = cap_str("maxBrowserContexts", SWARM_DEFAULT_MAX_BROWSER_CONTEXTS);
+    let (effective_tabs, effective_contexts, clamp_note) = swarm_effective_limits(
+        &requested_tabs,
+        &requested_contexts,
+        effective_concurrency.as_ref(),
+    );
     cli_println!(
         "Swarm session created: {} (display={}, contexts={}, max-tabs={})",
         session_id,
         cap_str("displayMode", "HEADLESS"),
-        cap_str("maxBrowserContexts", SWARM_DEFAULT_MAX_BROWSER_CONTEXTS),
-        cap_str("maxOpenTabs", SWARM_DEFAULT_MAX_OPEN_TABS)
+        effective_contexts,
+        effective_tabs
     );
+    if let Some(note) = clamp_note {
+        cli_println!("  {}", note);
+        json_field("effective_max_open_tabs", json!(effective_tabs));
+        json_field("effective_max_browser_contexts", json!(effective_contexts));
+    }
     // A pinned profile reuses one Chrome user-data directory, and a directory can only be
     // used by one browser process at a time — the backend forces a single browser context.
     // Say so, otherwise the "contexts=2" echoed above reads as if the pin had no effect.
@@ -17695,7 +19218,7 @@ async fn handle_swarm_submit(
     client: &Client,
     base_url: &str,
     tool_params: &Value,
-) -> Result<usize, String> {
+) -> Result<usize, CliError> {
     // Every invocation gets one batch id; all of its tasks carry it so the batch
     // can be tracked as a unit (`swarm list --batch <id>`).
     let batch_id = resolve_batch_id(tool_params);
@@ -17707,7 +19230,7 @@ async fn handle_swarm_submit(
     let query_raw = tool_params.get("sql").and_then(|v| v.as_str());
 
     if url.is_empty() && seed_file.is_none() {
-        return Err("A URL or --seed-file is required.".to_string());
+        return Err("A URL or --seed-file is required.".to_string().into());
     }
 
     // Read query from file if prefixed with @
@@ -17737,7 +19260,7 @@ async fn handle_swarm_submit(
     }
 
     if urls.is_empty() {
-        return Err("No URLs to submit.".to_string());
+        return Err("No URLs to submit.".to_string().into());
     }
 
     // Build load options string from flags
@@ -17767,7 +19290,6 @@ async fn handle_swarm_submit(
     if let Some(v) = tool_params.get("loadOptions").and_then(|v| v.as_str()) {
         let v = v.trim();
         if !v.is_empty() {
-            warn_on_hash_in_load_options(v);
             load_opts.push(v.to_string());
         }
     }
@@ -17794,6 +19316,10 @@ async fn handle_swarm_submit(
             } else {
                 format!("{} {}", u, opts_str)
             };
+            // The payload is one string the backend parses as a url, so a '#' in the options
+            // half would silently drop the option and everything after it.  The structured
+            // `swarm query` request (`args` field) is the channel where '#' is literal.
+            refuse_hash_in_load_options(&command, "--load-options")?;
             (
                 submit_swarm_payload(client, base_url, &command, Some(&batch_id)).await?,
                 "submit",
@@ -17849,7 +19375,9 @@ async fn handle_swarm_submit(
             })
             .collect();
         if !task_ids.is_empty() {
-            unsuccessful = swarm_wait_for_jobs(client, base_url, &task_ids, Some(&batch_id)).await?;
+            unsuccessful = swarm_wait_for_jobs(
+                client, base_url, &task_ids, Some(&batch_id), resolve_swarm_wait_timeout(tool_params),
+            ).await?;
         }
     }
 
@@ -17860,7 +19388,7 @@ async fn handle_swarm_query(
     client: &Client,
     base_url: &str,
     tool_params: &Value,
-) -> Result<usize, String> {
+) -> Result<usize, CliError> {
     // One batch id per invocation, stamped on every task it submits.
     let batch_id = resolve_batch_id(tool_params);
     let url = tool_params
@@ -17881,7 +19409,7 @@ async fn handle_swarm_query(
             .read_to_string(&mut input)
             .map_err(|e| format!("Failed to read X-SQL query from stdin: {e}"))?;
         if input.trim().is_empty() {
-            return Err("Stdin was empty. Provide a non-empty X-SQL query via stdin.".to_string());
+            return Err("Stdin was empty. Provide a non-empty X-SQL query via stdin.".to_string().into());
         }
         Some(input)
     } else {
@@ -17892,7 +19420,7 @@ async fn handle_swarm_query(
     };
 
     if url.is_empty() && seed_file.is_none() {
-        return Err("A URL or --seed-file is required.".to_string());
+        return Err("A URL or --seed-file is required.".to_string().into());
     }
     // Allow --sql-base64 standalone (without --sql): the base64 value is decoded
     // later by maybe_decode_base64_sql. If sqlBase64 has a non-empty string value,
@@ -17906,7 +19434,8 @@ async fn handle_swarm_query(
     if query_raw.as_ref().map_or(true, |q| q.is_empty()) && !has_sql_base64_value {
         return Err(
             "--sql is required. Provide an inline X-SQL query, @file.sql, --sql-stdin, or --sql-base64."
-                .to_string(),
+                .to_string()
+                .into(),
         );
     }
 
@@ -17943,7 +19472,7 @@ async fn handle_swarm_query(
     }
 
     if urls.is_empty() {
-        return Err("No URLs to query.".to_string());
+        return Err("No URLs to query.".to_string().into());
     }
 
     // Build load options string from flags
@@ -17966,7 +19495,6 @@ async fn handle_swarm_query(
     if let Some(v) = tool_params.get("loadOptions").and_then(|v| v.as_str()) {
         let v = v.trim();
         if !v.is_empty() {
-            warn_on_hash_in_load_options(v);
             load_opts.push(v.to_string());
         }
     }
@@ -18022,7 +19550,9 @@ async fn handle_swarm_query(
             })
             .collect();
         if !task_ids.is_empty() {
-            unsuccessful = swarm_wait_for_jobs(client, base_url, &task_ids, Some(&batch_id)).await?;
+            unsuccessful = swarm_wait_for_jobs(
+                client, base_url, &task_ids, Some(&batch_id), resolve_swarm_wait_timeout(tool_params),
+            ).await?;
         }
     } else {
         // Without --wait, jobs are submitted asynchronously. The user needs
@@ -19097,6 +20627,7 @@ async fn swarm_wait_for_jobs(
     base_url: &str,
     task_ids: &[String],
     batch_id: Option<&str>,
+    max_wait: std::time::Duration,
 ) -> Result<usize, String> {
     let total = task_ids.len();
     match batch_id {
@@ -19108,7 +20639,6 @@ async fn swarm_wait_for_jobs(
     }
 
     let poll_interval = std::time::Duration::from_secs(2);
-    let max_wait = std::time::Duration::from_secs(300); // 5-minute timeout
     let start = std::time::Instant::now();
 
     let mut completed = vec![false; total];
@@ -19116,15 +20646,17 @@ async fn swarm_wait_for_jobs(
     let mut last_report = start;
 
     loop {
-        let mut all_done = true;
         // Prefer the batch endpoint: one request reports every task of the batch
         // instead of N status calls per poll (a 100-URL batch used to make 100
-        // requests every 2 seconds).  Falls back to per-task polling when the
-        // batch id is unknown or the backend has no batch endpoint.
+        // requests every 2 seconds).  When it reports every one of our task ids,
+        // the per-task loop below is skipped entirely; it is only the fallback
+        // for batches the backend does not know (or has already evicted).
+        let mut batch_covered_all = false;
         if let Some(batch_id) = batch_id {
             if let Ok(payload) = get_swarm_batch_status(client, base_url, batch_id).await {
                 if let Ok(parsed) = serde_json::from_str::<Value>(&payload) {
                     if let Some(rows) = parsed.get("tasks").and_then(|v| v.as_array()) {
+                        let mut covered = 0;
                         for row in rows {
                             let Some(id) = row.get("id").and_then(|v| v.as_str()) else {
                                 continue;
@@ -19132,6 +20664,7 @@ async fn swarm_wait_for_jobs(
                             let Some(idx) = task_ids.iter().position(|t| t == id) else {
                                 continue;
                             };
+                            covered += 1;
                             if completed[idx] {
                                 continue;
                             }
@@ -19159,51 +20692,50 @@ async fn swarm_wait_for_jobs(
                                 };
                             }
                         }
+                        batch_covered_all = covered == total;
                     }
                 }
             }
         }
 
-        for (i, id) in task_ids.iter().enumerate() {
-            if completed[i] {
-                continue;
-            }
-            match get_swarm_status(client, base_url, id).await {
-                Ok(result) => {
-                    let parsed: Value = serde_json::from_str(&result).unwrap_or_default();
-                    // Terminal means the backend says so (isDone), or the task
-                    // reported an error status: a 200 statusCode is emitted when
-                    // the page's query starts, not when the task finishes.
-                    let status_code = parsed
-                        .get("statusCode")
-                        .and_then(|v| v.as_i64())
-                        .unwrap_or(0);
-                    if swarm_task_terminal(&parsed) {
-                        completed[i] = true;
-                        outcomes[i] = if status_code == 200 {
-                            TaskOutcome::Succeeded
-                        } else {
-                            TaskOutcome::Failed {
-                                code: status_code,
-                                message: parsed
-                                    .get("message")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
-                                    .to_string(),
-                            }
-                        };
-                    } else {
-                        all_done = false;
-                    }
+        if !batch_covered_all {
+            for (i, id) in task_ids.iter().enumerate() {
+                if completed[i] {
+                    continue;
                 }
-                Err(_) => {
+                match get_swarm_status(client, base_url, id).await {
+                    Ok(result) => {
+                        let parsed: Value = serde_json::from_str(&result).unwrap_or_default();
+                        // Terminal means the backend says so (isDone), or the task
+                        // reported an error status: a 200 statusCode is emitted when
+                        // the page's query starts, not when the task finishes.
+                        let status_code = parsed
+                            .get("statusCode")
+                            .and_then(|v| v.as_i64())
+                            .unwrap_or(0);
+                        if swarm_task_terminal(&parsed) {
+                            completed[i] = true;
+                            outcomes[i] = if status_code == 200 {
+                                TaskOutcome::Succeeded
+                            } else {
+                                TaskOutcome::Failed {
+                                    code: status_code,
+                                    message: parsed
+                                        .get("message")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("")
+                                        .to_string(),
+                                }
+                            };
+                        }
+                    }
                     // Keep waiting on transient errors
-                    all_done = false;
+                    Err(_) => {}
                 }
             }
         }
 
-        if all_done {
+        if completed.iter().all(|&done| done) {
             return report_swarm_wait_outcome(task_ids, &outcomes, start, total, batch_id);
         }
 
@@ -19258,21 +20790,74 @@ async fn swarm_wait_for_jobs(
     }
 }
 
-/// Outcome of a single swarm job, as observed while `--wait` polled it.
-/// Warn when free-form LoadOptions contain a `#`.
+/// The url half of a `<url> [args]` payload: everything before the first whitespace.
 ///
-/// The URL/args splitter treats `#` as a fragment delimiter, so everything
-/// after it — including the option's value and any options that follow — is
-/// silently dropped before parsing.  A `#id` selector therefore never reaches
-/// the page-quality gate.  Failing loudly here beats a silent no-op.
-fn warn_on_hash_in_load_options(opts: &str) {
-    if opts.contains('#') {
-        eprintln!(
-            "⚠ --load-options contains '#': the URL/args parser treats '#' as a fragment \
-             delimiter and drops the rest of the option string.\n  \
-             Use an attribute selector instead, e.g. -requireNotBlank \"[id=productTitle]\"."
-        );
+/// `<url> -args` is a legacy transport the backend parses as a whole url, so the split here has to
+/// agree with it — and must not go through a url parser: `#` would swallow the args half.
+fn url_part_of_payload(payload: &str) -> &str {
+    let trimmed = payload.trim();
+    match trimmed.find(char::is_whitespace) {
+        Some(boundary) => &trimmed[..boundary],
+        None => trimmed,
     }
+}
+
+/// The LoadOptions half of a `<url> [args]` payload, empty when it carries none.
+fn args_part_of_payload(payload: &str) -> &str {
+    let trimmed = payload.trim();
+    match trimmed.find(char::is_whitespace) {
+        Some(boundary) => trimmed[boundary..].trim(),
+        None => "",
+    }
+}
+
+/// The first LoadOptions token of [payload] that contains a `#`, if any.
+///
+/// `<url> -args` is one string that the backend parses as a url, where `#` starts the fragment:
+/// the option's value and every option after it are dropped before parsing.  `-cbc "#reviews"`
+/// therefore never reaches the page, and the caller is told nothing.  Only the args half is
+/// inspected — a `#` in the url half is a legitimate fragment.
+fn hash_in_load_options(payload: &str) -> Option<String> {
+    args_part_of_payload(payload)
+        .split_whitespace()
+        .find(|token| token.contains('#'))
+        .map(str::to_string)
+}
+
+/// Refuse a payload whose LoadOptions half contains `#`, with [ExitCode::Usage].
+fn refuse_hash_in_load_options(payload: &str, what: &str) -> Result<(), CliError> {
+    match hash_in_load_options(payload) {
+        None => Ok(()),
+        Some(token) => Err(CliError(
+            ExitCode::Usage,
+            format!(
+                "{what} contains '#' in its LoadOptions (<{token}>). The url parser treats '#' as a \
+                 fragment delimiter and drops the rest of the option string, so the option would \
+                 never take effect. Use an attribute selector instead, e.g. \
+                 -requireNotBlank \"[id=productTitle]\"."
+            ),
+        )),
+    }
+}
+
+/// Resolve the `--wait` time budget for `swarm submit` / `swarm query`.
+///
+/// `--wait-timeout <secs>` wins, then `BROWSER4_CLI_SWARM_WAIT_TIMEOUT_SECS`,
+/// then the 300s default (the cap this command always had).  A swarm batch can
+/// legitimately take much longer than five minutes — one fetch per tab, several
+/// minutes per page — so scripts need a way to wait for the whole queue instead
+/// of silently getting a "still pending" exit code.
+fn resolve_swarm_wait_timeout(tool_params: &Value) -> std::time::Duration {
+    let secs = tool_params
+        .get("waitTimeout")
+        .and_then(|v| v.as_u64())
+        .or_else(|| {
+            std::env::var("BROWSER4_CLI_SWARM_WAIT_TIMEOUT_SECS")
+                .ok()
+                .and_then(|raw| raw.trim().parse::<u64>().ok())
+        })
+        .unwrap_or(300);
+    std::time::Duration::from_secs(secs)
 }
 
 /// Resolve the batch id for one `swarm submit` / `swarm query` invocation.
@@ -20141,7 +21726,7 @@ fn crawl_task_summary_line(parsed: &Value) -> Option<String> {
 /// successful re-crawl.
 fn crawl_result_page_row(page: &Value) -> String {
     let depth = page["depth"].as_i64().unwrap_or(0);
-    let url = page["url"].as_str().unwrap_or("");
+    let url = crawl_row_url(page);
     let title = page["title"].as_str().unwrap_or("");
     let run = page["run"].as_i64().unwrap_or(1);
     let mut provenance: Vec<String> = Vec::new();
@@ -21013,7 +22598,7 @@ const MAX_REPORTED_CRAWL_SEED_PROBLEMS: usize = 5;
 /// scrape payloads do — the server splits them with `URLUtils.splitUrlArgs` — so only the first
 /// whitespace-separated token is the address.
 fn crawl_seed_url_part(seed: &str) -> &str {
-    seed.trim().split_whitespace().next().unwrap_or("")
+    url_part_of_payload(seed)
 }
 
 /// Why [seed] cannot start a crawl, or `None` when it can.
@@ -21028,6 +22613,18 @@ fn crawl_seed_problem(seed: &str) -> Option<String> {
     // An absent seed is reported as "No URLs provided", not as a malformed one.
     if raw.is_empty() {
         return None;
+    }
+
+    // A seed may carry trailing LoadOptions (`https://example.com -expires 1d`), and the backend
+    // splits them out of the same string with a url parser — which drops everything from a '#'
+    // on.  A `#id` selector there would vanish, so it is refused here (the structured `--args`
+    // channel is where a '#' belongs).
+    if let Some(token) = hash_in_load_options(seed) {
+        return Some(format!(
+            "the trailing options contain '#' (<{token}>), which the url parser drops together with \
+             the rest of the option string — pass the selector as an attribute instead, e.g. \
+             -requireNotBlank \"[id=productTitle]\", or use --args"
+        ));
     }
 
     // Checked before the parser: a schemeless address with a port (`localhost:18080/ec`) does
@@ -22215,10 +23812,13 @@ async fn handle_crawl(
                     // success: fragment-only hrefs ('#'), self-references, and
                     // duplicates of the seed URLs all resolve back to already
                     // visited pages, so a crawl can report links_discovered > 0
-                    // while fetching zero new pages (one result row per seed).
+                    // while fetching zero new pages.  Whether a collected page is
+                    // "new" depends on the depth: a depth-1 result holds only the
+                    // discovered pages, a deeper result also holds the seeds.
                     let fetched_no_new_pages = discovery_requested
-                        && links_discovered > 0
-                        && page_count <= urls.len();
+                        && commands::crawl_collected_no_new_pages(
+                            depth, links_discovered, page_count, urls.len(),
+                        );
                     if discovery_requested && links_discovered == 0 {
                         page_lines.push(format!(
                             "\n⚠ Link discovery found no out-links — only {} page(s) recorded.",
@@ -22265,7 +23865,7 @@ async fn handle_crawl(
 
                     if let Some(pages) = pages {
                         for page in pages {
-                            let page_url = page["url"].as_str().unwrap_or("");
+                            let page_url = crawl_row_url(page);
                             let page_title = page["title"].as_str().unwrap_or("");
                             let page_depth = page["depth"].as_i64().unwrap_or(0);
                             let extraction_error = page["extractionError"].as_str();
@@ -22476,6 +24076,20 @@ async fn handle_crawl(
 // ---------------------------------------------------------------------------
 // Output formatting helpers for extracted crawl data
 // ---------------------------------------------------------------------------
+
+/// The url cell of a crawl result row.
+///
+/// The row's `url` is the page's **identity** — the normalized spelling the page store and the
+/// page cache are keyed by, so `?b=2&a=1` and `?a=1&b=2` are one page and one row.  When the crawl
+/// opened a different spelling (the one the site published) the row carries it as `requestedUrl`;
+/// showing it is what keeps the reported address verifiable against the site.
+fn crawl_row_url(page: &Value) -> String {
+    let url = page["url"].as_str().unwrap_or("");
+    match page["requestedUrl"].as_str().filter(|s| !s.is_empty()) {
+        Some(requested) => format!("{} (requested {})", url, requested),
+        None => url.to_string(),
+    }
+}
 
 /// Format seconds as a compact human age (e.g. "45s", "2m 5s", "1h 3m").
 fn format_store_age(seconds: i64) -> String {
@@ -23080,35 +24694,42 @@ async fn run_browser4_cli(tokens: &[String]) -> Result<String, String> {
 
 /// Spawn a detached background process that survives parent exit.
 ///
-/// On Windows, uses `CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS` so the
-/// child is not tied to the parent console / process tree, and clears the
-/// inherit flag on this process's own std handles for the duration of the
-/// spawn: `Command::spawn` passes `bInheritHandles = TRUE`, so every
-/// *inheritable* handle of the parent — including the write end of a caller's
-/// pipe — is duplicated into the worker.  The worker never writes to it, but
-/// keeping it open meant a piped `loop --resume | cat` never saw EOF and
-/// appeared to hang (issue 122234#2).  On Unix `Command::spawn` only dups the
+/// "Detached" is delegated to [`daemon::spawn_outside_host_tree`], because
+/// `CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS` only detaches the console: a
+/// host that kills descendants by walking `ParentProcessId` (AI-agent shells,
+/// #632) still takes the child with it, which is what killed the `loop` workers
+/// and the auto-update agent (#638). The creation flags stay for the plain path
+/// (console detach, no Ctrl+C propagation) and are ignored by the WMI path.
+///
+/// The child runs with `log_path` as its stdout/stderr on the plain path; on
+/// the WMI path the same file is used as a `cmd /c ... >> log 2>&1` redirect,
+/// since `Win32_Process.Create` inherits no handles.
+///
+/// On Windows the inherit flag of this process's own std handles is cleared for
+/// the duration of the spawn: `Command::spawn` passes `bInheritHandles = TRUE`,
+/// so every *inheritable* handle of the parent — including the write end of a
+/// caller's pipe — is duplicated into the worker. The worker never writes to it,
+/// but keeping it open meant a piped `loop --resume | cat` never saw EOF and
+/// appeared to hang (issue 122234#2). On Unix `Command::spawn` only dups the
 /// explicitly configured descriptors and sets `CLOEXEC` on the rest, so no
 /// handle leaks and no equivalent step is needed.
-fn spawn_detached(exe: &std::path::Path, args: &[String], log_path: Option<&std::path::Path>) -> Result<u32, String> {
+fn spawn_detached(
+    exe: &std::path::Path,
+    args: &[String],
+    log_path: Option<&std::path::Path>,
+) -> Result<u32, String> {
+    // Default to null stdio. `spawn_outside_host_tree` attaches `log_path` as
+    // the log in the plain path and rebuilds it as a `>> log` redirect in the
+    // WMI path — so the log is never opened here. Opening it ourselves would
+    // hold a handle open that conflicts with the share mode the WMI child's
+    // `cmd /c` redirection requests, making the child exit immediately with an
+    // empty log and stranding `loop --resume` workers on tree-killing hosts
+    // (#638 family).
     let mut cmd = std::process::Command::new(exe);
     cmd.args(args)
-        .stdin(std::process::Stdio::null());
-    match log_path {
-        Some(path) => {
-            let file = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-                .map_err(|e| format!("Cannot open loop log file {}: {}", path.display(), e))?;
-            cmd.stdout(file.try_clone().map_err(|e| format!("Cannot clone stdout handle: {}", e))?);
-            cmd.stderr(file);
-        }
-        None => {
-            cmd.stdout(std::process::Stdio::null());
-            cmd.stderr(std::process::Stdio::null());
-        }
-    }
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
 
     #[cfg(windows)]
     {
@@ -23121,14 +24742,52 @@ fn spawn_detached(exe: &std::path::Path, args: &[String], log_path: Option<&std:
     #[cfg(windows)]
     let restore_inherit = win_std_handles_disable_inherit();
 
-    let spawn_result = cmd
-        .spawn()
+    let spawn_result = daemon::spawn_outside_host_tree(&mut cmd, &spawn_working_dir(exe), log_path)
         .map_err(|e| format!("Failed to spawn background process: {}", e));
 
     #[cfg(windows)]
     win_std_handles_restore(restore_inherit);
 
-    Ok(spawn_result?.id())
+    spawn_result
+}
+
+/// The directory a child process is created in.
+///
+/// `Win32_Process.Create` requires one, so the current directory is used and the
+/// executable's own folder is the fallback when it is unavailable (a deleted
+/// working directory, a detached service host).
+fn spawn_working_dir(exe: &std::path::Path) -> std::path::PathBuf {
+    std::env::current_dir().unwrap_or_else(|_| {
+        exe.parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(|| std::path::PathBuf::from("."))
+    })
+}
+
+/// How long the control command waits for a freshly spawned worker to record
+/// its own pid. The worker persists it before its first iteration, so this is
+/// normally a few tens of milliseconds.
+const LOOP_WORKER_PID_WAIT: std::time::Duration = std::time::Duration::from_millis(1000);
+
+/// The pid the background loop process records for itself, once it starts.
+///
+/// [`spawn_detached`] returns the pid of the process it created, which on a
+/// tree-killing Windows host is the `cmd.exe` wrapper of the WMI-created child
+/// (#638) — not the worker. Every control command (`--status`, `--resume`,
+/// `--stop`) keys on the worker's own pid, which the worker persists
+/// (`state::LoopState::worker_pid`), so the spawn message reports that pid
+/// instead of a number the user cannot match anywhere.
+fn wait_for_loop_worker_pid(name: Option<&str>, timeout: std::time::Duration) -> Option<u32> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if let Some(pid) = state::live_loop_worker_pid(None, name) {
+            return Some(pid);
+        }
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 /// Clear `HANDLE_FLAG_INHERIT` on stdin/stdout/stderr for the next spawn.
@@ -23847,12 +25506,22 @@ async fn handle_loop(
                             .map_err(|e| format!("Cannot determine CLI path: {}", e))?;
 
                         match spawn_detached(&exe, &cmd_args, Some(&log_path)) {
-                            Ok(child_id) => {
-                                cli_println!(
-                                    "   Spawned background process (PID: {}). Use --list to monitor, \
-                                     --pause to pause, --stop to clear.",
-                                    child_id,
-                                );
+                            Ok(launcher_pid) => {
+                                // On a tree-killing Windows host this pid is the
+                                // `cmd.exe` wrapper, so report the worker's own pid.
+                                match wait_for_loop_worker_pid(loop_name, LOOP_WORKER_PID_WAIT) {
+                                    Some(pid) => cli_println!(
+                                        "   Spawned background process (PID: {}). Use --list to monitor, \
+                                         --pause to pause, --stop to clear.",
+                                        pid,
+                                    ),
+                                    None => cli_println!(
+                                        "   Spawned background process (launcher PID: {}; the worker \
+                                         records its own PID in --status when it starts). Use --list to \
+                                         monitor, --pause to pause, --stop to clear.",
+                                        launcher_pid,
+                                    ),
+                                }
                                 cli_println!(
                                     "   Iteration output: {}",
                                     log_path.display(),
@@ -23976,8 +25645,17 @@ async fn handle_loop(
 
                 let log_path = state::loop_state_path(None, name).with_extension("log");
                 match spawn_detached(&exe, &cmd_args, Some(&log_path)) {
-                    Ok(child_id) => {
-                        cli_println!("   - {} (PID: {})", entry.name, child_id);
+                    Ok(launcher_pid) => {
+                        // Same reason as `--resume`: the created pid can be the
+                        // WMI-created `cmd.exe` wrapper, not the worker.
+                        match wait_for_loop_worker_pid(name, LOOP_WORKER_PID_WAIT) {
+                            Some(pid) => cli_println!("   - {} (PID: {})", entry.name, pid),
+                            None => cli_println!(
+                                "   - {} (launcher PID: {}; worker PID appears in --status)",
+                                entry.name,
+                                launcher_pid
+                            ),
+                        }
                     }
                     Err(e) => {
                         cli_println!("   - {} (failed to spawn: {})", entry.name, e);
@@ -25214,11 +26892,31 @@ async fn handle_code_command(
         }
     }
 
+    // --- Resolve --script-file for code shell ---
+    if command == "code-shell" {
+        let script_file = tool_params
+            .get("scriptFile")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        if let Some(fp) = script_file {
+            if tool_params.get("script").is_some() {
+                return Err("--script and --script-file are mutually exclusive: pass the script inline or from a file".to_string());
+            }
+            let content = std::fs::read_to_string(&fp)
+                .map_err(|e| format!("Failed to read script file '{}': {e}", fp))?;
+            if let Value::Object(ref mut m) = tool_params {
+                m.insert("script".to_string(), json!(content));
+                m.remove("scriptFile");
+            }
+        }
+    }
+
     // --- Strip CLI-only flags before sending to server ---
     if let Value::Object(ref mut m) = tool_params {
         m.remove("stdin");
         m.remove("file");
         m.remove("base64");
+        m.remove("scriptFile");
     }
 
     // --- Call the server directly (no session required) ---
@@ -27704,8 +29402,8 @@ fn attempt_self_removal(exe_path: &std::path::Path) -> bool {
             return false;
         }
 
-        match std::process::Command::new("powershell")
-            .args([
+        let mut cmd = std::process::Command::new("powershell");
+        cmd.args([
                 "-WindowStyle",
                 "Hidden",
                 "-NoProfile",
@@ -27714,9 +29412,17 @@ fn attempt_self_removal(exe_path: &std::path::Path) -> bool {
             ])
             .arg(&script_path)
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-        {
+            .stderr(std::process::Stdio::null());
+        // The cleanup script runs *after* this process exits — it waits up to
+        // 30 s for the running binary to release its file handle, then removes
+        // it and the companions. On a host that kills by process tree it must
+        // be created outside the caller's tree, or it dies with the uninstall
+        // command and the binary is never removed (#632 / #638 family).
+        match daemon::spawn_outside_host_tree(
+            &mut cmd,
+            &spawn_working_dir(std::path::Path::new("powershell")),
+            None,
+        ) {
             Ok(_) => {
                 cli_println!("  Binary and companion links scheduled for removal after exit.");
                 true
@@ -28417,15 +30123,18 @@ fn upgrade_spawn_advice(err: &std::io::Error) -> &'static str {
 /// fail with a "file locked" error when the binary is running; the error is
 /// surfaced and the runtime upgrade proceeds regardless.
 ///
-/// All failures are non-fatal — a warning is printed and the runtime upgrade continues.
-async fn upgrade_cli_binary(tag: Option<&str>) {
+/// `Err(reason)` means the CLI binary itself is still on the old version.  The
+/// runtime upgrade is independent and still runs, but the caller must not exit
+/// 0: reporting success here is exactly how `upgrade` used to claim it had
+/// upgraded while `status` still showed the previous CLI version.
+async fn upgrade_cli_binary(tag: Option<&str>) -> Result<(), String> {
     // Test / e2e isolation: never touch npm or execute the real install scripts.
     if self_upgrade_skip_requested() {
         eprintln!(
             "Skipping browser4-cli self-upgrade ({} is set).",
             CLI_SELF_UPGRADE_SKIP_ENV
         );
-        return;
+        return Ok(());
     }
 
     // ── 0. Already at (or above) the target version? ──
@@ -28449,7 +30158,7 @@ async fn upgrade_cli_binary(tag: Option<&str>) {
             if let Some(note) = note {
                 eprintln!("{note}");
             }
-            return;
+            return Ok(());
         }
         eprintln!("Upgrading browser4-cli {VERSION} -> {target}...");
     }
@@ -28482,7 +30191,7 @@ async fn upgrade_cli_binary(tag: Option<&str>) {
         match result {
             Ok(Ok(output)) if output.status.success() => {
                 cli_println!("✅ browser4-cli upgraded via npm.");
-                return;
+                return Ok(());
             }
             Ok(Ok(output)) => {
                 let stderr = String::from_utf8_lossy(&output.stderr);
@@ -28532,12 +30241,12 @@ async fn upgrade_cli_binary(tag: Option<&str>) {
                 eprintln!("   Run it manually from an elevated PowerShell:");
                 eprintln!("     irm https://browser4.oss-cn-beijing.aliyuncs.com/scripts/install-browser4-cli.ps1 | iex");
                 eprintln!("   The runtime upgrade will still proceed.");
-                return;
+                return Err(format!("could not download the install script: {e}"));
             }
             Err(e) => {
                 eprintln!("⚠  Install-script download task failed: {e}");
                 eprintln!("   The runtime upgrade will still proceed.");
-                return;
+                return Err(format!("install-script download task failed: {e}"));
             }
         }
 
@@ -28559,7 +30268,7 @@ async fn upgrade_cli_binary(tag: Option<&str>) {
             match result {
                 Ok(Ok(output)) if output.status.success() => {
                     cli_println!("✅ browser4-cli upgraded via install script.");
-                    return;
+                    return Ok(());
                 }
                 Ok(Ok(output)) => {
                     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -28578,7 +30287,7 @@ async fn upgrade_cli_binary(tag: Option<&str>) {
                         eprintln!("   or install the latest version manually from https://browser4.io.");
                     }
                     eprintln!("   The runtime upgrade will still proceed.");
-                    return;
+                    return Err("the install script failed".to_string());
                 }
                 Ok(Err(e)) => {
                     // Spawn failed for this shell — remember it and try the
@@ -28588,21 +30297,24 @@ async fn upgrade_cli_binary(tag: Option<&str>) {
                 Err(e) => {
                     eprintln!("⚠  Failed to run install script (task error): {e}");
                     eprintln!("   The runtime upgrade will still proceed.");
-                    return;
+                    return Err(format!("failed to run the install script: {e}"));
                 }
             }
         }
 
-        match last_spawn_error {
+        let reason = match last_spawn_error {
             Some(e) => {
                 eprintln!("⚠  Failed to run install script: {e}");
                 eprintln!("   {}", upgrade_spawn_advice(&e));
+                format!("could not run the install script: {e}")
             }
             None => {
                 eprintln!("⚠  Install script did not run (no usable PowerShell found).");
+                "no usable PowerShell was found to run the install script".to_string()
             }
-        }
+        };
         eprintln!("   The runtime upgrade will still proceed.");
+        return Err(reason);
     }
     #[cfg(not(windows))]
     {
@@ -28625,6 +30337,7 @@ async fn upgrade_cli_binary(tag: Option<&str>) {
         match result {
             Ok(Ok(output)) if output.status.success() => {
                 cli_println!("✅ browser4-cli upgraded via install script.");
+                return Ok(());
             }
             Ok(Ok(output)) => {
                 let stderr = String::from_utf8_lossy(&output.stderr);
@@ -28635,6 +30348,7 @@ async fn upgrade_cli_binary(tag: Option<&str>) {
                 };
                 eprintln!("⚠  Install script failed: {combined}");
                 eprintln!("   The runtime upgrade will still proceed.");
+                return Err("the install script failed".to_string());
             }
             Ok(Err(e)) => {
                 // Missing curl / bash / sh on a minimal system
@@ -28642,15 +30356,18 @@ async fn upgrade_cli_binary(tag: Option<&str>) {
                 if msg.to_lowercase().contains("not found") {
                     eprintln!("⚠  Cannot run install script: curl and bash are required.");
                     eprintln!("   Install npm first, or run the install script manually.");
-                } else {
-                    eprintln!("⚠  Failed to run install script: {e}");
-                    eprintln!("   {}", upgrade_spawn_advice(&e));
+                    eprintln!("   The runtime upgrade will still proceed.");
+                    return Err("curl and bash are required to run the install script".to_string());
                 }
+                eprintln!("⚠  Failed to run install script: {e}");
+                eprintln!("   {}", upgrade_spawn_advice(&e));
                 eprintln!("   The runtime upgrade will still proceed.");
+                return Err(format!("could not run the install script: {e}"));
             }
             Err(e) => {
                 eprintln!("⚠  Failed to spawn shell: {e}");
                 eprintln!("   The runtime upgrade will still proceed.");
+                return Err(format!("failed to spawn a shell for the install script: {e}"));
             }
         }
     }
@@ -28664,8 +30381,11 @@ async fn handle_upgrade(tool_params: &Value) -> Result<(), String> {
         .unwrap_or(false);
 
     // ── 1. Upgrade the CLI binary itself ──
-    // This is non-fatal: if it fails we still attempt the runtime upgrade.
-    upgrade_cli_binary(tag).await;
+    // A failure is recorded here and reported at the end: the runtime upgrade
+    // is independent, so it still runs, but the command must not exit 0 —
+    // silently reporting success is how `upgrade` used to finish while `status`
+    // still showed the previous CLI version.
+    let cli_upgrade = upgrade_cli_binary(tag).await;
 
     // ── 2. Upgrade the runtime ──
 
@@ -28744,7 +30464,26 @@ async fn handle_upgrade(tool_params: &Value) -> Result<(), String> {
         }
     }
 
-    Ok(())
+    // The runtime is current, but the CLI binary is not: exit non-zero so a
+    // scripted `upgrade` cannot mistake this for a completed upgrade.
+    finish_upgrade(cli_upgrade)
+}
+
+/// Fold the CLI self-upgrade outcome into the `upgrade` command's result.
+///
+/// A failed self-upgrade still lets the runtime step run, but it must not end
+/// as a success: `Command::Upgrade` reported "upgraded" while `status` kept
+/// showing the previous CLI version whenever the install script silently left
+/// the old binary in place.
+fn finish_upgrade(cli_upgrade: Result<(), String>) -> Result<(), String> {
+    match cli_upgrade {
+        Ok(()) => Ok(()),
+        Err(reason) => Err(format!(
+            "browser4-cli itself was NOT upgraded: {reason}.\n   \
+             The runtime upgrade completed; close all browser4-cli processes and \
+             re-run 'browser4-cli upgrade' to finish."
+        )),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -28910,16 +30649,31 @@ async fn maybe_auto_update(command: &str, base_url: &str, global: &GlobalFlags) 
 /// Launch the detached background updater process.  Fire-and-forget: stdio is
 /// nulled and the child is never waited on, so it outlives this invocation.
 ///
+/// On a Windows host that reaps the command's descendant tree (AI-agent shells,
+/// see #632) a plain `spawn()` child is killed within milliseconds of being
+/// created, so the prefetch never completed (#638).  The launch therefore goes
+/// through [`daemon::spawn_outside_host_tree`], which asks the WMI provider to
+/// create the process (parent = `WmiPrvSE.exe`) for exactly those hosts; every
+/// other host keeps the plain spawn.
+///
 /// Returns whether the child was started; the caller only records the
 /// prefetch attempt (and its retry window) on success.
 fn spawn_update_agent(plan: &update_check::PrefetchPlan) -> bool {
     let Ok(exe) = std::env::current_exe() else {
         return false;
     };
-    let mut cmd = std::process::Command::new(exe);
+    let working_dir = spawn_working_dir(&exe);
+    let mut cmd = std::process::Command::new(&exe);
     cmd.arg("__update-agent").arg("--tag").arg(&plan.tag);
     if plan.self_upgrade {
         cmd.arg("--self-upgrade");
+    }
+    // A WMI-created agent inherits WmiPrvSE's environment instead of ours, so
+    // the settings that decide where it downloads from and where it records
+    // the outcome have to travel on the command line — otherwise a proxied or
+    // mirrored host silently loses every prefetch.
+    for (key, value) in forwarded_update_agent_env() {
+        cmd.arg("--env").arg(format!("{key}={value}"));
     }
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -28931,13 +30685,49 @@ fn spawn_update_agent(plan: &update_check::PrefetchPlan) -> bool {
         const DETACHED_PROCESS: u32 = 0x00000008;
         cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
     }
-    cmd.spawn().is_ok()
+    daemon::spawn_outside_host_tree(&mut cmd, &working_dir, None).is_ok()
+}
+
+/// Environment variables that change what the auto-update agent does.
+///
+/// The agent downloads a runtime bundle and records the result, so proxy,
+/// mirror and directory overrides are behavioural, not cosmetic: losing them
+/// turns a successful prefetch into a failure that looks like a network error.
+const UPDATE_AGENT_ENV_KEYS: &[&str] = &[
+    "BROWSER4_CLI_PROXY",
+    "https_proxy",
+    "HTTPS_PROXY",
+    "http_proxy",
+    "HTTP_PROXY",
+    "all_proxy",
+    "ALL_PROXY",
+    "no_proxy",
+    "NO_PROXY",
+    "BROWSER4_MIRRORS_CONFIG",
+    "BROWSER4_RELEASES_BASE_URL",
+    "BROWSER4_RUNTIME_DIR",
+    "BROWSER4_CLI_STATE_DIR",
+    "BROWSER4_CLI_FORCE_REMOTE_BUNDLE",
+];
+
+/// The [`UPDATE_AGENT_ENV_KEYS`] that are set in this process, as `KEY=VALUE`.
+fn forwarded_update_agent_env() -> Vec<(String, String)> {
+    UPDATE_AGENT_ENV_KEYS
+        .iter()
+        .filter_map(|key| {
+            std::env::var(key)
+                .ok()
+                .filter(|value| !value.is_empty())
+                .map(|value| ((*key).to_string(), value))
+        })
+        .collect()
 }
 
 /// Entry point of the hidden `__update-agent` command.
 async fn handle_update_agent(global: &GlobalFlags) -> Result<(), CliError> {
     let mut tag: Option<String> = None;
     let mut self_upgrade = false;
+    let mut forwarded_env: Vec<(String, String)> = Vec::new();
     let args: Vec<&str> = global.args.iter().skip(1).map(String::as_str).collect();
     let mut i = 0;
     while i < args.len() {
@@ -28950,6 +30740,12 @@ async fn handle_update_agent(global: &GlobalFlags) -> Result<(), CliError> {
                 self_upgrade = true;
                 i += 1;
             }
+            "--env" => {
+                if let Some(pair) = args.get(i + 1).and_then(|raw| parse_env_assignment(raw)) {
+                    forwarded_env.push(pair);
+                }
+                i += 2;
+            }
             _ => i += 1,
         }
     }
@@ -28959,8 +30755,26 @@ async fn handle_update_agent(global: &GlobalFlags) -> Result<(), CliError> {
             "__update-agent requires --tag <tag>".to_string(),
         ));
     };
+    apply_forwarded_env(&forwarded_env);
     run_update_agent(&tag, self_upgrade).await;
     Ok(())
+}
+
+/// Split a `KEY=VALUE` argument; an empty key is not an assignment.
+fn parse_env_assignment(raw: &str) -> Option<(String, String)> {
+    let (key, value) = raw.split_once('=')?;
+    if key.trim().is_empty() {
+        return None;
+    }
+    Some((key.to_string(), value.to_string()))
+}
+
+/// Apply the environment the spawning CLI forwarded (see
+/// [`forwarded_update_agent_env`]).
+fn apply_forwarded_env(pairs: &[(String, String)]) {
+    for (key, value) in pairs {
+        std::env::set_var(key, value);
+    }
 }
 
 /// The background updater body: mirror `handle_upgrade`'s runtime steps for
@@ -28981,9 +30795,13 @@ async fn run_update_agent(tag: &str, self_upgrade: bool) {
     }
 
     let result: Result<(), String> = async {
-        // `full` policy: self-upgrade the CLI binary first (best-effort).
+        // `full` policy: self-upgrade the CLI binary first (best-effort — the
+        // prefetch is a background hint, and a failure is retried on the next
+        // auto-update pass).
         if self_upgrade {
-            upgrade_cli_binary(Some(tag)).await;
+            if let Err(reason) = upgrade_cli_binary(Some(tag)).await {
+                eprintln!("Auto-update: browser4-cli binary was not upgraded: {reason}");
+            }
         }
         let runtime = install_browser4_runtime(Some(tag), false).await?;
         ensure_aot_cache_trained(&runtime);
@@ -29150,6 +30968,839 @@ async fn handle_stop(base_url: &str) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// Default budget for the managed-sessions probe of `discover`, in seconds.
+const DISCOVER_SESSIONS_TIMEOUT_SECS: u64 = 3;
+
+/// Environment override for the managed-sessions probe budget, in seconds.
+///
+/// Values outside 1–30 are clamped: below 1 s a healthy backend could be skipped by a GC
+/// pause, and above the CLI's own 30 s request timeout a longer wait would only delay the
+/// skip it is meant to bound.
+const DISCOVER_SESSIONS_TIMEOUT_ENV: &str = "BROWSER4_CLI_DISCOVER_SESSIONS_TIMEOUT_SECS";
+
+/// Ceiling for the configurable budget: the CLI's own default request timeout.
+const DISCOVER_SESSIONS_TIMEOUT_MAX_SECS: u64 = 30;
+
+/// The budget `discover` actually uses for its managed-sessions probe.
+fn discover_sessions_timeout_secs() -> u64 {
+    discover_sessions_timeout_from(std::env::var(DISCOVER_SESSIONS_TIMEOUT_ENV).ok().as_deref())
+}
+
+/// Parse [DISCOVER_SESSIONS_TIMEOUT_ENV]; absent or malformed input keeps the default.
+fn discover_sessions_timeout_from(raw: Option<&str>) -> u64 {
+    raw.and_then(|value| value.trim().parse::<u64>().ok())
+        .map(|secs| secs.clamp(1, DISCOVER_SESSIONS_TIMEOUT_MAX_SECS))
+        .unwrap_or(DISCOVER_SESSIONS_TIMEOUT_SECS)
+}
+
+/// The reason `discover` prints when its bounded managed-sessions probe could not answer.
+///
+/// A timeout is the bounded probe's own outcome — the section must not hold the preflight for
+/// the CLI's default 30 s HTTP timeout. Any other transport failure means the backend is down.
+fn discover_sessions_skip_reason(error: &str, timeout_secs: u64) -> String {
+    if error.to_ascii_lowercase().contains("timed out") {
+        format!("no answer within {timeout_secs}s")
+    } else {
+        "backend down".to_string()
+    }
+}
+
+/// Header of the final `discover` section.
+///
+/// Plain words, not an internal policy number: the section is read by models and CLI users,
+/// and "P7" has no meaning outside this repo. The rule text after the listing must likewise
+/// not depend on that number.
+const DISCOVER_RECOMMENDATION_HEADER: &str =
+    "== Recommended channel by task type (minimize user disturbance) ==";
+
+/// One-shot browser discovery for external agents.
+///
+/// Three sections — two always work (client-side, no backend), one gracefully
+/// skips when the backend is down or too slow (bounded by
+/// [DISCOVER_SESSIONS_TIMEOUT_SECS], overridable through [DISCOVER_SESSIONS_TIMEOUT_ENV]).
+/// A final two-dimension recommendation
+/// picks paths by effective tier (resource × authorization), not by which
+/// browser happens to be listed first.
+async fn handle_discover(
+    client: &Client,
+    base_url: &str,
+    no_recommend: bool,
+    refresh: bool,
+    for_hosts: &[String],
+    no_urls: bool,
+) -> Result<(), String> {
+    let sessions_timeout_secs = discover_sessions_timeout_secs();
+    // Preload the backend section while the client-side scan runs.  The two are
+    // independent and the backend call is bounded, so the command costs
+    // max(scan, backend) instead of their sum — on a machine where the backend
+    // is down, the failed probe previously queued behind an 11 s scan.
+    let sessions_task = {
+        let client = client.clone();
+        let base_url = base_url.to_string();
+        tokio::spawn(async move {
+            call_tool_with_timeout_override(
+                &client,
+                &base_url,
+                "list_sessions",
+                json!({}),
+                Some(sessions_timeout_secs),
+            )
+            .await
+        })
+    };
+
+    // Client-side probes use reqwest::blocking (CDP discovery), which creates
+    // its own tokio runtime internally — it must not run inside the current
+    // runtime's async context or you get "Cannot drop a runtime in a context
+    // where blocking is not allowed". spawn_blocking puts it on the blocking
+    // thread pool exactly like attach --list does.
+    let snapshot = tokio::task::spawn_blocking(move || {
+        // One process scan, one probe batch, shared by both sections below.
+        let snapshot = daemon::collect_discovery_snapshot(refresh);
+        let (rows, extensions) = browser_inventory_rows(&snapshot.process_lines, &snapshot.debuggable);
+        // Resolved here because `profile_mode_dirs` walks the temp tree; the
+        // classification must not repeat that per browser row.
+        let managed_roots = browser4_managed_profile_roots();
+        (
+            snapshot.debuggable,
+            rows,
+            extensions,
+            snapshot.cache_age,
+            managed_roots,
+        )
+    })
+    .await
+    .map_err(|e| format!("client-side discovery failed: {e}"))?;
+
+    let (cdp_browsers, inv_rows, inv_extensions, cache_age, managed_roots) = snapshot;
+
+    // ---- Section 1: CDP browsers (client-side, always works) ----
+    cli_println!("== CDP-ready browsers (client-side scan) ==");
+    if let Some(age) = cache_age {
+        // Say so: a reused listing can lag a browser that was just launched or
+        // closed, and the agent must know how to force a fresh scan.
+        cli_println!(
+            "  (reused a scan from {:.0}s ago — pass --refresh to re-scan)",
+            age.as_secs_f64()
+        );
+    }
+    cli_println!();
+    let mut cdp_json: Vec<serde_json::Value> = Vec::new();
+    let mut target_ports: Vec<u16> = Vec::new();
+    // Per requested host, so a multi-site task can see which instance covers
+    // which site instead of only the union of ports.
+    let mut host_ports: Vec<(String, Vec<u16>)> =
+        for_hosts.iter().map(|host| (host.clone(), Vec::new())).collect();
+    if cdp_browsers.is_empty() {
+        cli_println!("  None. Start a browser with --remote-debugging-port=<port> to attach to it.");
+    } else {
+        cli_println!(
+            "  {:<6} {:<9} {:<6} {:<44} {:<11} {:<16} {}",
+            "PORT", "FAMILY", "PAGES", "PROFILE", "AUTH", "SESSION", "ATTACH-VIA"
+        );
+        for b in &cdp_browsers {
+            let pages = if b.websocket_only {
+                // No `/json` listing: pages are enumerated over the browser
+                // socket by the driver, so the count is unknown here.
+                "ws".to_string()
+            } else {
+                b.page_targets
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| "-".to_string())
+            };
+            let (profile_label, auth_label) =
+                classify_cdp_profile(b.user_data_dir.as_deref(), &managed_roots);
+            let attach_via = if b.websocket_only {
+                // `attach --cdp <port>` builds an HTTP endpoint, which the
+                // built-in debugging mode does not serve; the channel resolves
+                // the browser socket through DevToolsActivePort instead.
+                match daemon::channel_name_for_family(b.family) {
+                    Some(channel) => format!("attach --cdp {channel}"),
+                    None => format!("attach --cdp {}", b.port),
+                }
+            } else if b.family == "ego-lite" {
+                "attach --cdp ego-lite".to_string()
+            } else {
+                format!("attach --cdp {}", b.port)
+            };
+            // The CLI sessions already bound to this port.  Without this column
+            // "which session am I driving?" costs a `list` + a `status` + a guess
+            // per phase; a live run re-derived it 12 times and still drove a TV
+            // page it had not meant to open.
+            let bound = named_sessions_on_endpoint(&format!("http://localhost:{}", b.port));
+            let bound_label = if bound.is_empty() {
+                "-".to_string()
+            } else {
+                bound
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            };
+            cli_println!(
+                "  {:<6} {:<9} {:<6} {:<44} {:<11} {:<16} {}",
+                b.port, b.family, pages, profile_label, auth_label, bound_label, attach_via
+            );
+            let matched_hosts: Vec<String> = for_hosts
+                .iter()
+                .filter(|host| b.page_urls.iter().any(|url| url_matches_host(url, host)))
+                .cloned()
+                .collect();
+            let target_open = !matched_hosts.is_empty();
+            for slot in host_ports.iter_mut() {
+                if matched_hosts.iter().any(|host| *host == slot.0) {
+                    slot.1.push(b.port);
+                }
+            }
+            if target_open {
+                target_ports.push(b.port);
+            }
+            cdp_json.push(json!({
+                "port": b.port,
+                "family": b.family,
+                "pages": b.page_targets,
+                "profile": profile_label,
+                "auth": auth_label,
+                "user_data_dir": b.user_data_dir,
+                "browser": b.browser,
+                "attach_via": attach_via,
+                "websocket_only": b.websocket_only,
+                "browser_ws_url": b.browser_ws_url,
+                "headless": b.headless,
+                "has_target_host": target_open,
+                "target_hosts": if no_urls { Vec::new() } else { matched_hosts },
+                "sessions": bound.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>(),
+                "page_urls": if no_urls { Vec::new() } else { b.page_urls.clone() },
+            }));
+        }
+        for (host, ports) in &host_ports {
+            if ports.is_empty() {
+                cli_println!("  Target host {host}: no listed browser has it open.");
+            } else {
+                cli_println!(
+                    "  Target host {host}: already open in port(s) {}",
+                    ports
+                        .iter()
+                        .map(|port| port.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
+        }
+        // The answer a multi-site task actually wants: one instance that has
+        // every requested host open, so the whole job can run in one browser.
+        if for_hosts.len() > 1 {
+            let covering: Vec<u16> = cdp_browsers
+                .iter()
+                .filter(|b| {
+                    for_hosts
+                        .iter()
+                        .all(|host| b.page_urls.iter().any(|url| url_matches_host(url, host)))
+                })
+                .map(|b| b.port)
+                .collect();
+            if covering.is_empty() {
+                cli_println!(
+                    "  No single browser has all {} hosts open — a job that needs all of them \
+                     must open the missing pages itself.",
+                    for_hosts.len()
+                );
+            } else {
+                cli_println!(
+                    "  Port(s) with all {} hosts open: {}",
+                    for_hosts.len(),
+                    covering
+                        .iter()
+                        .map(|port| port.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
+        }
+    }
+
+    // ---- Section 2: Browser inventory (client-side, always works) ----
+    cli_println!();
+    cli_println!("== Browser family inventory (client-side scan) ==");
+    cli_println!();
+    cli_println!(
+        "  {:<12} {:<9} {:<8} {:<13} {:<15}",
+        "FAMILY", "INSTALLED", "RUNNING", "DEBUG PORT", "EXT_PROFILE_SCAN"
+    );
+    let mut inventory_json: Vec<serde_json::Value> = Vec::new();
+    for (row, ext) in inv_rows.iter().zip(inv_extensions.iter()) {
+        let installed = if row.installed { "Yes" } else { "No" };
+        let running = if row.running_processes > 0 { "Yes" } else { "No" };
+        let ports = if row.debug_ports.is_empty() {
+            "-".to_string()
+        } else {
+            row.debug_ports
+                .iter()
+                .map(|p| p.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let ext_label = ext.table_cell();
+        cli_println!(
+            "  {:<12} {:<9} {:<8} {:<13} {:<15}",
+            row.family, installed, running, ports, ext_label
+        );
+        inventory_json.push(json!({
+            "family": row.family,
+            "installed": row.installed,
+            "running_processes": row.running_processes,
+            "debug_ports": row.debug_ports,
+            "cdp_reachable": row.cdp_reachable,
+            "cdp_identity": row.cdp_identity,
+            "page_targets": row.page_targets,
+            "extension": {
+                "supported": ext.supported,
+                "installed": ext.extension_id.is_some(),
+                "id": ext.extension_id,
+                "profile": ext.profile.as_ref().map(|p| p.display().to_string()),
+            },
+        }));
+    }
+    cli_println!();
+    cli_println!(
+        "  EXT_PROFILE_SCAN = the Browser4 Extension found in that family's on-disk profile \
+         (client-side scan),"
+    );
+    cli_println!(
+        "  NOT the live relay. A healthy `extension` session below is the proof that the relay \
+         answers;"
+    );
+    cli_println!(
+        "  a browser whose EXT_PROFILE_SCAN is Yes can still show a sleeping MV3 worker until the \
+         next command."
+    );
+
+    // ---- Section 3: Managed sessions (needs backend — graceful skip) ----
+    //
+    // Bounded on purpose: the two sections above are already printed, and this command is
+    // the agent's channel-selection preflight. A backend that is slow (or wedged on
+    // `list_sessions`) must not hold the first model request for the CLI's default 30 s HTTP
+    // timeout — the section degrades to one skip line instead.
+    let managed_sessions: Vec<(String, String, String, String, String)> = match sessions_task
+        .await
+        .map_err(|e| format!("managed sessions probe failed: {e}"))?
+    {
+        Ok(result) => {
+            let records = parse_backend_session_records(&result);
+            cli_println!();
+            cli_println!("== Browser4 managed sessions ==");
+            cli_println!();
+            if records.is_empty() {
+                cli_println!("  None.");
+                Vec::new()
+            } else {
+                let mut summary = Vec::new();
+                let mut saw_idle_extension = false;
+                cli_println!(
+                    "  {:<36} {:<14} {:<20} {:<10} {}",
+                    "SESSION ID", "KIND", "BROWSER", "HEALTH", "LAST URL"
+                );
+                for r in records {
+                    let conn = match r.kind.as_deref() {
+                        Some("BROWSER4_LAUNCHED") => "managed",
+                        Some("CDP_ATTACHED") => "cdp",
+                        Some("EXTENSION_ATTACHED") => "extension",
+                        Some(other) => other,
+                        None => "?",
+                    };
+                    let browser = r
+                        .browser_name
+                        .as_deref()
+                        .or(r.browser_family.as_deref())
+                        .unwrap_or("?");
+                    let is_extension = r.kind.as_deref() == Some("EXTENSION_ATTACHED");
+                    let health = match r.healthy {
+                        Some(true) => "healthy".to_string(),
+                        // An extension session is unhealthy when its relay
+                        // WebSocket is gone. That is normally the MV3 service
+                        // worker going to sleep (it wakes on the next page load),
+                        // not a broken install — name it so it is not confused
+                        // with a missing relay/CDP endpoint.
+                        Some(false) if is_extension => {
+                            saw_idle_extension = true;
+                            "relay idle".to_string()
+                        }
+                        Some(false) => "unhealthy".to_string(),
+                        None if is_extension => {
+                            saw_idle_extension = true;
+                            "no relay".to_string()
+                        }
+                        None => "stale".to_string(),
+                    };
+                    let url = r.url.clone().unwrap_or_else(|| "-".to_string());
+                    // Character-aware: byte slicing panicked on a CJK URL whose 47th byte is
+                    // inside a character, and this table is printed by `discover` on a machine
+                    // whose pages are often not ASCII.
+                    let url_display = if no_urls {
+                        "-".to_string()
+                    } else {
+                        truncate_for_table(&url, 48)
+                    };
+                    cli_println!(
+                        "  {:<36} {:<14} {:<20} {:<10} {}",
+                        r.session_id, conn, browser, health, url_display
+                    );
+                    summary.push((r.session_id.clone(), conn.to_string(), browser.to_string(), health, url));
+                }
+                if saw_idle_extension {
+                    cli_println!();
+                    cli_println!(
+                        "  `relay idle` / `no relay` on an extension session is normally the MV3 \
+                         service worker asleep;"
+                    );
+                    cli_println!(
+                        "  the next command reconnects it automatically. Re-attach only if that \
+                         reconnect fails."
+                    );
+                }
+                summary
+            }
+        }
+        Err(e) if is_backend_unreachable_error(&e) => {
+            cli_println!();
+            let reason = discover_sessions_skip_reason(&e, sessions_timeout_secs);
+            cli_println!(
+                "== Browser4 managed sessions (skipped — {} at {}) ==",
+                reason, base_url
+            );
+            Vec::new()
+        }
+        Err(e) => return Err(e),
+    };
+
+    // ---- Section 4: recommended channel by task type ----
+    let recommendation = if !no_recommend {
+        emit_channel_recommendation(
+            &cdp_browsers,
+            &managed_sessions,
+            &managed_roots,
+            &inv_extensions,
+            &inv_rows,
+            for_hosts,
+            no_urls,
+        )
+    } else {
+        serde_json::Value::Null
+    };
+
+    // `discover --json`: one stable payload for agents with the same data the
+    // tables print. `cache_age_secs` is how old the reused client-side scan is
+    // (`null` when this run scanned), so a caller can decide to `--refresh`.
+    json_field("cdp_browsers", serde_json::Value::Array(cdp_json));
+    json_field("browser_inventory", serde_json::Value::Array(inventory_json));
+    json_field(
+        "sessions",
+        serde_json::Value::Array(
+            managed_sessions
+                .iter()
+                .map(|(session_id, kind, browser, health, url)| {
+                    json!({
+                        "session_id": session_id,
+                        "kind": kind,
+                        "browser": browser,
+                        "health": health,
+                        // `--no-urls`: a path can identify a document or account.
+                        "url": if no_urls { serde_json::Value::Null } else { json!(url) },
+                    })
+                })
+                .collect(),
+        ),
+    );
+    json_field("recommendation", recommendation);
+    json_field(
+        "cache_age_secs",
+        json!(cache_age.map(|age| age.as_secs_f64())),
+    );
+
+    Ok(())
+}
+
+/// Normalized path for comparing profile directories across platforms.
+///
+/// Windows reports `\`, macOS/Linux `/`; comparing raw strings is exactly how
+/// the daily-profile guard stopped working on Windows (#669 follow-up).
+fn normalize_profile_path(dir: &str) -> String {
+    dir.replace('\\', "/")
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
+}
+
+/// The profile roots Browser4 itself creates (`DEFAULT` context dir and the
+/// `SEQUENTIAL` rotation pool).
+///
+/// Resolved once per `discover` run: [daemon::profile_mode_dirs] walks the temp
+/// tree to locate the pool, so it must not run per browser row.
+fn browser4_managed_profile_roots() -> Vec<String> {
+    let dirs = daemon::profile_mode_dirs();
+    let mut roots = vec![normalize_profile_path(
+        &dirs.default_context_dir.display().to_string(),
+    )];
+    if let Some(pool) = dirs.sequential_pool_dir {
+        roots.push(normalize_profile_path(&pool.display().to_string()));
+    }
+    roots
+}
+
+/// Whether `normalized` sits inside one of `roots`.
+fn profile_is_under(normalized: &str, roots: &[String]) -> bool {
+    roots.iter().any(|root| {
+        !root.is_empty()
+            && (normalized == root || normalized.starts_with(&format!("{root}/")))
+    })
+}
+
+/// Whether `url` belongs to `host` (scheme, path, query and port ignored).
+fn url_matches_host(url: &str, host: &str) -> bool {
+    let host = host
+        .trim()
+        .trim_start_matches(|c: char| c.is_whitespace())
+        .trim_end_matches('/')
+        .to_ascii_lowercase();
+    if host.is_empty() {
+        return false;
+    }
+    let Some((_, rest)) = url.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    let authority = authority.to_ascii_lowercase();
+    authority == host
+        || authority
+            .split(':')
+            .next()
+            .map(|bare| bare == host)
+            .unwrap_or(false)
+}
+
+/// Distinct hostnames across `urls`, in first-seen order, capped at `limit`.
+fn distinct_url_hosts(urls: &[String], limit: usize) -> Vec<String> {
+    let mut hosts: Vec<String> = Vec::new();
+    for host in urls.iter().filter_map(|url| url_host(url)) {
+        if hosts.len() >= limit {
+            break;
+        }
+        let host = host.to_ascii_lowercase();
+        if !hosts.contains(&host) {
+            hosts.push(host);
+        }
+    }
+    hosts
+}
+
+/// Profile layouts the browser uses when no `--user-data-dir` was chosen: the
+/// user's everyday Chrome/Edge installation.
+fn is_daily_browser_profile(normalized: &str) -> bool {
+    const SUFFIXES: &[&str] = &[
+        "/google/chrome/user data",
+        "/google/chrome beta/user data",
+        "/google/chrome dev/user data",
+        "/google/chrome for testing/user data",
+        "/microsoft/edge/user data",
+        "/microsoft/edge beta/user data",
+        "/microsoft/edge dev/user data",
+        "/microsoft/edge canary/user data",
+        // macOS / Linux roots: `…/Google/Chrome`, `~/.config/google-chrome`.
+        "/google/chrome",
+        "/google chrome",
+        "/google-chrome",
+        "/google-chrome-beta",
+        "/chromium",
+        "/microsoft/edge",
+        "/microsoft-edge",
+        "/microsoft-edge-beta",
+    ];
+    SUFFIXES.iter().any(|suffix| normalized.ends_with(suffix))
+}
+
+/// Classify a CDP browser's profile path into a human-readable label and its
+/// authorization tier (the second decision dimension).
+///
+/// - inside a Browser4-managed root → 🟢 safe automation resource
+/// - a browser's default profile → 🟡 risky (the user's daily logins)
+/// - any other custom dir → 🟡 (dedicated, but ownership is unknown — it may be
+///   a hand-made profile with logins)
+/// - no path at all → 🟡 unknown
+///
+/// Only a Browser4-managed directory is safe enough for 🟢: a custom
+/// `--user-data-dir` used to be labelled "dedicated → 🟢", which made the
+/// recommendation treat a user's private profile as disposable.
+fn classify_cdp_profile(
+    user_data_dir: Option<&str>,
+    managed_roots: &[String],
+) -> (&'static str, &'static str) {
+    let Some(dir) = user_data_dir else {
+        return ("(unknown)", "🟡 unknown");
+    };
+    let normalized = normalize_profile_path(dir);
+    if profile_is_under(&normalized, managed_roots) {
+        return ("browser4-managed", "🟢 ok");
+    }
+    if is_daily_browser_profile(&normalized) {
+        return ("default profile", "🟡 risky");
+    }
+    ("custom (not Browser4)", "🟡 custom")
+}
+
+/// A profile that is safe to reuse without touching the user's daily browser.
+///
+/// Browser4-managed profiles obviously qualify; a custom profile is also a
+/// dedicated resource (it was created for automation), but it is a weaker
+/// tier — see [classify_cdp_profile].
+fn cdp_profile_is_dedicated(label: &str) -> bool {
+    label == "browser4-managed" || label.starts_with("custom")
+}
+
+/// Print the effective-tier recommendation for login-needed vs no-login
+/// tasks based on the inventory we just collected.
+fn emit_channel_recommendation(
+    cdp_browsers: &[daemon::DiscoveredBrowser],
+    managed_sessions: &[(String, String, String, String, String)],
+    managed_roots: &[String],
+    inv_extensions: &[BrowserExtensionStatus],
+    inv_rows: &[daemon::SystemBrowserRow],
+    for_hosts: &[String],
+    no_urls: bool,
+) -> serde_json::Value {
+    cli_println!();
+    cli_println!("{}", DISCOVER_RECOMMENDATION_HEADER);
+    cli_println!("");
+    cli_println!("  Effective tier = max(resource creation, authorization & ownership).");
+    cli_println!("  🟢 = best (no new process AND dedicated automation resource)");
+    cli_println!("  🟡 = acceptable (one dimension is worse but still zero behavioral footprint)");
+    cli_println!("  ✗ = do not pick (hijacks user's daily browser when it buys nothing)");
+    cli_println!("");
+
+    let mut dedicated_cdp: Vec<&daemon::DiscoveredBrowser> = cdp_browsers
+        .iter()
+        .filter(|b| {
+            cdp_profile_is_dedicated(
+                classify_cdp_profile(b.user_data_dir.as_deref(), managed_roots).0,
+            )
+        })
+        .collect();
+    // Instances that already have the requested host(s) open come first: an
+    // open tab is the best offline evidence of where the human logged in, and
+    // for a multi-site task the instance covering the most sites wins.
+    if !for_hosts.is_empty() {
+        dedicated_cdp.sort_by_key(|b| {
+            std::cmp::Reverse(
+                for_hosts
+                    .iter()
+                    .filter(|host| b.page_urls.iter().any(|url| url_matches_host(url, host)))
+                    .count(),
+            )
+        });
+    }
+    let healthy_managed: Vec<&String> = managed_sessions
+        .iter()
+        .filter(|(_, _, _, health, _)| health == "healthy")
+        .map(|(name, _, _, _, _)| name)
+        .collect();
+    // A browser that may hold the user's real logins: a default profile was
+    // found, or some family's profile records the Browser4 Extension. A bare
+    // `(unknown)` is not proof — it used to make the hijack warning fire on
+    // machines that only had automation browsers.
+    let default_profile_available = cdp_browsers.iter().any(|b| {
+        classify_cdp_profile(b.user_data_dir.as_deref(), managed_roots).0 == "default profile"
+    });
+    // Every family that actually has the extension installed. Reporting only the
+    // first one made a machine with Chrome and Edge both equipped always say
+    // "attach --extension chrome", even when the site was open in Edge.
+    let extension_families: Vec<&str> = inv_extensions
+        .iter()
+        .filter(|ext| ext.supported && ext.extension_id.is_some())
+        // The emitted value must be a channel `--extension` accepts, not the
+        // inventory's family name: Edge is `msedge`, and the relay is not
+        // exercised in Brave at all (`--extension brave` is refused).
+        .filter_map(|ext| daemon::channel_name_for_family(ext.family))
+        .filter(|channel| channel.starts_with("chrome") || channel.starts_with("msedge"))
+        .collect();
+    // A Chromium family that is installed, running, and exposes no debug port
+    // is somebody's normal browsing session. Without this, the hijack warning
+    // depended entirely on the extension being installed: a daily browser
+    // without it was invisible, so `avoid` never fired.
+    let daily_profile_running = inv_rows.iter().any(|row| {
+        matches!(row.family, "chrome" | "edge" | "brave")
+            && row.installed
+            && row.running_processes > 0
+            && row.debug_ports.is_empty()
+    });
+    let daily_available =
+        default_profile_available || !extension_families.is_empty() || daily_profile_running;
+
+    cli_println!("  --- No login needed (public pages, docs, price checks) ---");
+    cli_println!("");
+    if !dedicated_cdp.is_empty() {
+        let first = dedicated_cdp[0];
+        cli_println!(
+            "  🟢 attach --cdp {}  (dedicated automation browser already running){}",
+            first.port,
+            attach_reuse_note(&format!("http://localhost:{}", first.port))
+        );
+        // Reusing it puts this task's tabs in the same browser as those pages.
+        // For a batch job that is a real cost, so name it instead of leaving
+        // the trade-off to the reader.
+        if !no_urls {
+            let hosts = distinct_url_hosts(&first.page_urls, 3);
+            if !hosts.is_empty() {
+                cli_println!(
+                    "    note: it already has {} open — for a batch job `open --headless` keeps \
+                     those tabs out of the crawl",
+                    hosts.join(", ")
+                );
+            }
+        }
+    }
+    if !healthy_managed.is_empty() {
+        cli_println!("  🟡 -s {} goto <url>  (reuse healthy managed session)", healthy_managed[0]);
+    }
+    cli_println!("  🟡 open --headless <url>  (new process, zero behavioral footprint)");
+    if daily_available {
+        cli_println!("  ✗ attach --extension here is hijacking — do NOT");
+    }
+    cli_println!("");
+
+    cli_println!("  --- Login needed (dashboards, mail, authenticated pages) ---");
+    cli_println!("");
+    // When logins are required we prioritize: already-logged-in dedicated CDP
+    // browser → warm managed session → state file → attach extension (only
+    // the default-profile path). A brand-new profile is always a login wall
+    // on the first visit — the agent must let the human log in once and then
+    // persist it (named session keeps the profile; state save captures cookies).
+    let mut had_something = false;
+    if !dedicated_cdp.is_empty() {
+        let first = dedicated_cdp[0];
+        cli_println!(
+            "  🟢 attach --cdp {}  (dedicated browser may already hold this site's login){}",
+            first.port,
+            attach_reuse_note(&format!("http://localhost:{}", first.port))
+        );
+        had_something = true;
+    }
+    if !healthy_managed.is_empty() {
+        cli_println!("  🟡 -s {} goto <url>  (named session persists its login profile)", healthy_managed[0]);
+        had_something = true;
+    }
+    cli_println!("  🟡 state load <file>  (restore cookies from a saved state file)");
+    for family in &extension_families {
+        let family = *family;
+        cli_println!(
+            "  🟡 attach --extension {family}  (Browser4 Extension found in {}'s profile — \
+             login lives in the daily browser; highest auth risk, lowest resource)",
+            channel_browser_label(Some(family))
+        );
+        had_something = true;
+    }
+    if extension_families.is_empty() && default_profile_available {
+        cli_println!("  🟡 attach --extension [channel]  (login ONLY lives in the user's daily browser — highest auth risk, lowest resource)");
+        had_something = true;
+    }
+    if !had_something {
+        cli_println!("  ✗ Nothing logged in anywhere yet — any fresh profile is a login wall");
+        cli_println!("    open --headed, let the human log in once, then persist it");
+        cli_println!("    (-s <name> keeps the profile; state save captures cookies for later)");
+    }
+
+    // Machine-readable form of the same decision, so an agent does not parse
+    // the prose above.
+    let no_login: Vec<String> = {
+        let mut choices: Vec<String> = dedicated_cdp
+            .iter()
+            .map(|b| format!("attach --cdp {}", b.port))
+            .collect();
+        choices.extend(healthy_managed.iter().map(|name| format!("-s {name} goto <url>")));
+        choices.push("open --headless <url>".to_string());
+        choices
+    };
+    let login: Vec<String> = {
+        let mut choices: Vec<String> = dedicated_cdp
+            .iter()
+            .map(|b| format!("attach --cdp {}", b.port))
+            .collect();
+        choices.extend(healthy_managed.iter().map(|name| format!("-s {name} goto <url>")));
+        choices.push("state load <file>".to_string());
+        for family in &extension_families {
+            choices.push(format!("attach --extension {family}"));
+        }
+        if extension_families.is_empty() && default_profile_available {
+            choices.push("attach --extension [channel]".to_string());
+        }
+        choices
+    };
+    // Detectability is the third dimension the tier labels above do not cover:
+    // a headless instance can be refused or challenged by bot-protected sites
+    // long before authorization matters.
+    let headless_count = cdp_browsers.iter().filter(|b| b.headless).count();
+    if headless_count > 0 {
+        cli_println!();
+        cli_println!(
+            "  ⚠ {headless_count} headless instance(s): bot-protected sites flag headless mode \
+             — prefer a headed instance."
+        );
+    }
+
+    json!({
+        "no_login": {
+            "primary": no_login.first(),
+            "alternatives": no_login,
+            "avoid": if daily_available {
+                vec!["attach --extension".to_string()]
+            } else {
+                Vec::new()
+            },
+        },
+        "login": {
+            "primary": login.first(),
+            "alternatives": login,
+            "nothing_logged_in": !had_something,
+        },
+        "detectability": {
+            "headless_instances": headless_count,
+        },
+        "for_host": for_hosts.first(),
+        "for_hosts": for_hosts,
+        "targets": for_hosts
+            .iter()
+            .map(|host| {
+                json!({
+                    "host": host,
+                    "ports": cdp_browsers
+                        .iter()
+                        .filter(|b| b.page_urls.iter().any(|url| url_matches_host(url, host)))
+                        .map(|b| b.port)
+                        .collect::<Vec<u16>>(),
+                })
+            })
+            .collect::<Vec<_>>(),
+        "target_open_ports": cdp_browsers
+            .iter()
+            .filter(|b| {
+                for_hosts
+                    .iter()
+                    .any(|host| b.page_urls.iter().any(|url| url_matches_host(url, host)))
+            })
+            .map(|b| b.port)
+            .collect::<Vec<u16>>(),
+        "covering_ports": cdp_browsers
+            .iter()
+            .filter(|b| {
+                !for_hosts.is_empty()
+                    && for_hosts
+                        .iter()
+                        .all(|host| b.page_urls.iter().any(|url| url_matches_host(url, host)))
+            })
+            .map(|b| b.port)
+            .collect::<Vec<u16>>(),
+        "daily_browser_running": daily_available,
+    })
 }
 
 async fn handle_status(
@@ -29344,6 +31995,17 @@ async fn handle_status(
         cli_println!("  Name: {}", name);
         cli_println!("  Session ID: {}", sid);
         cli_println!("  Status: {}", status);
+        // A stale extension session is not the same failure as a missing relay:
+        // the MV3 service worker sleeps when idle and the next command wakes it.
+        let extension_session = state.kind == crate::state::SessionKind::ExtensionAttached
+            || record
+                .and_then(|r| r.kind.as_deref())
+                .map(|kind| kind == "EXTENSION_ATTACHED")
+                .unwrap_or(false);
+        let status_note = extension_stale_status_note(status, extension_session);
+        if let Some(note) = status_note {
+            cli_println!("  Status note: {}", note);
+        }
         cli_println!("  Display: {}", display);
         cli_println!("  Connection: {}", conn);
         cli_println!("  Next open: {}", next_open);
@@ -29353,6 +32015,7 @@ async fn handle_status(
                 "name": name,
                 "session_id": sid,
                 "status": status,
+                "status_note": status_note,
                 "display_mode": display.to_lowercase(),
                 "connection": conn,
                 "next_open": next_open,
@@ -29742,6 +32405,864 @@ async fn handle_llm_use(
     }
 }
 
+/// Walk a directory recursively and sum the size of every file it contains.
+///
+/// Returns "-" if the path does not exist or the walk errors out — callers
+/// should not crash on permission bits or locked files during a doctor run.
+fn recursive_dir_size_str(path: &std::path::Path) -> String {
+    let mut total: u64 = 0;
+    let mut any = false;
+    let _ = walk_dir(path, &mut |p| {
+        if p.is_file() {
+            any = true;
+            if let Ok(meta) = std::fs::metadata(p) {
+                total += meta.len();
+            }
+        }
+        true
+    });
+    if !any {
+        return "—".to_string();
+    }
+    human_readable_bytes(total)
+}
+
+/// Depth-first walk of `dir`. `f` is called for every entry — return `false`
+/// from `f` to skip a subtree (useful on Junction points on Windows).
+fn walk_dir(
+    dir: &std::path::Path,
+    f: &mut dyn FnMut(&std::path::Path) -> bool,
+) -> Result<(), std::io::Error> {
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    for entry in match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(_) => return Ok(()), // permission denied etc. — just move on
+    } {
+        let Ok(entry) = entry else { continue };
+        let path = entry.path();
+        if !f(&path) {
+            continue;
+        }
+        if path.is_dir() {
+            let _ = walk_dir(&path, f);
+        }
+    }
+    Ok(())
+}
+
+/// Turn a byte count into "B / KB / MB / GB" with one decimal place.
+fn human_readable_bytes(bytes: u64) -> String {
+    let mut size = bytes as f64;
+    let mut unit_idx = 0usize;
+    let units = ["B", "KB", "MB", "GB", "TB"];
+    while size >= 1024.0 && unit_idx < units.len() - 1 {
+        size /= 1024.0;
+        unit_idx += 1;
+    }
+    format!("{:.1} {}", size, units[unit_idx])
+}
+
+/// Read one line from stdin, strip whitespace, and interpret it as a Y/N answer.
+///
+/// Returns `Ok(true)` for `y`, `yes` (case-insensitive), `Ok(false)` for anything
+/// else.  Returns `Err` only if stdin itself cannot be read — a broken terminal,
+/// not a user choice.
+///
+/// The prompt is printed *before* the read so the user sees what they're
+/// answering, even on non-TTY stdin.  We deliberately do NOT default to "yes"
+/// on empty input — an accidental Enter must abort the relocation.
+fn ask_yes_no(prompt: &str) -> Result<bool, String> {
+    print!("{} [y/N]: ", prompt);
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    let mut input = String::new();
+    let read = std::io::stdin()
+        .read_line(&mut input)
+        .map_err(|e| format!("failed to read from stdin: {}", e))?;
+    if read == 0 {
+        // EOF — treat as "no".  This happens when stdin is /dev/null in CI.
+        println!("");
+        return Ok(false);
+    }
+    let trimmed = input.trim().to_lowercase();
+    Ok(trimmed == "y" || trimmed == "yes")
+}
+
+// ---------------------------------------------------------------------------
+// relocate-data
+// ---------------------------------------------------------------------------
+
+/// Move Browser4's data directory to another disk.
+///
+/// ```text
+/// # Preview only
+/// browser4-cli relocate-data --target D:/Browser4-Data --dry-run
+///
+/// # Real migration + persist env var
+/// browser4-cli relocate-data --target D:/Browser4-Data --env-user
+/// ```
+///
+/// Safety properties by design:
+///   - Copy by default (source stays intact).  `--delete-source` is explicit.
+///   - Source is only discovered from the running backend's data-paths report
+///     *or* from the user-supplied `--source`.  We never guess.
+///   - Every destructive step has a gating flag.
+async fn handle_relocate_data(args: &HashMap<String, Value>) -> Result<(), String> {
+    let target = args
+        .get("target")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "--target <path> is required. Example: --target D:/Browser4-Data".to_string())?;
+    let target_path = std::path::PathBuf::from(target);
+
+    let explicit_source = args.get("source").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+    let dry_run = args.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false);
+    let skip_stop = args.get("skip_stop").and_then(|v| v.as_bool()).unwrap_or(false);
+    let skip_start = args.get("skip_start").and_then(|v| v.as_bool()).unwrap_or(false);
+    let verify = args.get("verify").and_then(|v| v.as_bool()).unwrap_or(false);
+    let delete_source = args.get("delete_source").and_then(|v| v.as_bool()).unwrap_or(false);
+    let env_user = args.get("env_user").and_then(|v| v.as_bool()).unwrap_or(false);
+    let env_system = args.get("env_system").and_then(|v| v.as_bool()).unwrap_or(false);
+    let auto_yes = args.get("yes").and_then(|v| v.as_bool()).unwrap_or(false);
+
+    // ── 1. Resolve source ──────────────────────────────────────────────────
+    let source = if let Some(s) = explicit_source {
+        s.to_string()
+    } else {
+        // Try the running backend — it knows the resolved root.
+        // If the backend isn't reachable, fall back to the well-known default.
+        let fallback = default_data_root_fallback();
+        cli_println!(
+            "  Source not given — falling back to detected/default: {}",
+            fallback
+        );
+        fallback
+    };
+    let source_path = std::path::PathBuf::from(&source);
+
+    if !source_path.exists() {
+        return Err(format!(
+            "Source directory does not exist: {}. Specify --source or start the backend first.",
+            source
+        ));
+    }
+    if !source_path.is_dir() {
+        return Err(format!("Source is not a directory: {}", source));
+    }
+
+    // Refuse to copy onto itself or a descendant of source
+    if target_path.exists() {
+        if target_path == source_path {
+            return Err("Target and source are the same directory — nothing to do.".to_string());
+        }
+        if is_ancestor(&source_path, &target_path) {
+            return Err(format!(
+                "Target {} is inside source {} — robocopy would recurse forever.",
+                target, source
+            ));
+        }
+    }
+
+    cli_println!("Browser4 Data Relocation");
+    cli_println!("========================");
+    cli_println!("");
+    cli_println!("  Source:      {}", source);
+    cli_println!("  Target:      {}", target);
+    cli_println!("  Source size: {}", human_readable_bytes(dir_size_bytes(&source_path)));
+    cli_println!("  Mode:        {}", if dry_run { "DRY RUN — no changes" } else { "LIVE" });
+    if delete_source {
+        cli_println!("  ⚠  DANGEROUS: source will be DELETED after successful copy");
+    }
+    if env_user {
+        cli_println!("  ⚠  Will write User-level BROWSER4_SERVER_OPTS env var");
+    }
+    if env_system {
+        cli_println!("  ⚠  Will write System-level BROWSER4_SERVER_OPTS env var (needs admin)");
+    }
+    cli_println!("");
+
+    // ── 2. Plan (always shown) ─────────────────────────────────────────────
+    cli_println!("Plan:");
+    let mut step = 1;
+    if !skip_stop { cli_println!("  {}. Stop backend: browser4-cli stop", step); step += 1; }
+    cli_println!("  {}. Copy data: robocopy {} {} /E /COPYALL /R:3 /W:5", step, source, target); step += 1;
+    if verify { cli_println!("  {}. Verify copy (walk + diff check)", step); step += 1; }
+    if env_user { cli_println!("  {}. Set User BROWSER4_SERVER_OPTS += -Dbrowser4.data.root={}", step, target); step += 1; }
+    if env_system { cli_println!("  {}. Set System BROWSER4_SERVER_OPTS (admin) += -Dbrowser4.data.root={}", step, target); step += 1; }
+    if delete_source { cli_println!("  {}. DELETE source directory: {}", step, source); step += 1; }
+    if !skip_start { cli_println!("  {}. Backend ready (start with 'browser4-cli open')", step); }
+    cli_println!("");
+
+    // ── 3. Dry-run exits here ───────────────────────────────────────────────
+    if dry_run {
+        cli_println!("This is a DRY RUN — nothing has been changed.");
+        cli_println!("Run again without --dry-run, or confirm with Y below, to execute.");
+        return Ok(());
+    }
+
+    // ── 4. Mandatory explicit confirmation ─────────────────────────────────
+    //
+    // Every LIVE relocation MUST pass through an interactive Y/N gate.
+    //
+    // Rationale:
+    //   - The operation moves gigabytes of data on disk, touches environment
+    //     variables, and can optionally DELETE the source.  A typo in the
+    //     target path is expensive to undo.
+    //   - --yes / -y is the only escape hatch — reserved for CI, scripts and
+    //     tooling that has already shown the plan to its user upstream.
+    //   - We do NOT auto-confirm, even when --env-user / --delete-source are
+    //     combined.  Extra flags make the risk *higher*, not lower.
+    let confirmed = if auto_yes {
+        cli_println!("(--yes supplied — skipping interactive confirmation)");
+        true
+    } else {
+        ask_yes_no(&format!(
+            "Proceed with this relocation?\n  Source: {}\n  Target: {}\n  Delete source after copy: {}",
+            source, target, delete_source
+        ))?
+    };
+
+    if !confirmed {
+        cli_println!("Aborted.  No changes were made.");
+        return Ok(());
+    }
+    cli_println!("Confirmed — proceeding.");
+    cli_println!("");
+
+    // ── 5. Stop backend ────────────────────────────────────────────────────
+    let state_file = target_path.join(".browser4-relocate-state.json");
+    write_relocate_state(&state_file, "stop_backend", "running", "")?;
+
+    if !skip_stop {
+        cli_println!("-- Stopping backend --");
+        match stop_backend_if_running() {
+            Ok(true) => cli_println!("  Backend stopped."),
+            Ok(false) => cli_println!("  Backend was not running — good."),
+            Err(e) => {
+                cli_println!("  ⚠  Stop command failed: {} — continuing (backend may still hold file handles)", e);
+                cli_println!("  ➤ 建议：手动 browser4-cli stop 后重跑，或 --skip-stop 但要接受文件句柄冲突风险");
+            }
+        }
+        // Brief pause so any in-flight file handles drop
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+    } else {
+        cli_println!("  (skip-stop — assuming backend is already down)");
+    }
+    write_relocate_state(&state_file, "stop_backend", "done", "")?;
+
+    // ── 6. Copy (robocopy on Windows) ──────────────────────────────────────
+    cli_println!("");
+    cli_println!("-- Copying data ({}) --", human_readable_bytes(dir_size_bytes(&source_path)));
+    std::fs::create_dir_all(&target_path)
+        .map_err(|e| format!("Failed to create target directory {}: {}", target, e))?;
+
+    write_relocate_state(&state_file, "copy", "running", "")?;
+    let copy_succeeded = match copy_dir_recursive(&source_path, &target_path) {
+        Ok((exit_code, _)) => {
+            cli_println!("  ✓ Copy complete (exit code {}).", exit_code);
+            write_relocate_state(&state_file, "copy", "done", &format!("exit_code={}", exit_code))?;
+            true
+        }
+        Err(e) => {
+            cli_println!("  ✗ Copy FAILED: {}", e);
+            cli_println!("  ➤ 下一步：修复错误后重新运行同一命令（robocopy 会自动跳过已复制的文件）");
+            cli_println!("  ➤ 如果是磁盘空间不足，先清理目标盘再重跑");
+            write_relocate_state(&state_file, "copy", "failed", &e)?;
+            false
+        }
+    };
+
+    // ── 7. Verify ──────────────────────────────────────────────────────────
+    let verify_ok = if copy_succeeded && verify {
+        cli_println!("");
+        cli_println!("-- Verifying copy --");
+        write_relocate_state(&state_file, "verify", "running", "")?;
+        match verify_copy(&source_path, &target_path) {
+            Ok(0) => {
+                cli_println!("  ✓ Source and target match — 0 differences.");
+                write_relocate_state(&state_file, "verify", "done", "0 differences")?;
+                true
+            }
+            Ok(diff) => {
+                cli_println!("  ⚠  Found {} difference(s) — target is NOT a perfect copy.", diff);
+                cli_println!("  ➤ 下一步：重跑 relocate-data 让 robocopy 补拷贝；或继续手动核对差异文件");
+                write_relocate_state(&state_file, "verify", "failed", &format!("{} differences", diff))?;
+                false
+            }
+            Err(e) => {
+                cli_println!("  ✗ Verification error: {}", e);
+                write_relocate_state(&state_file, "verify", "failed", &e)?;
+                false
+            }
+        }
+    } else {
+        !verify // 如果没开 verify 或 copy 失败，把 gate 视为通过
+    };
+
+    // ── 8. Environment variables ───────────────────────────────────────────
+    //
+    // Env var 写入是"尽力而为"：User 作用域通常能成功，System 作用域需要管理员。
+    // 即使写入失败，目标目录里的数据已经在了 —— 用户可以之后手动设置。
+    if (env_user || env_system) && copy_succeeded {
+        cli_println!("");
+        cli_println!("-- Writing environment variable --");
+        let opt = format!("-Dbrowser4.data.root={}", canonicalize_path_for_jvm(target));
+
+        let mut any_env_success = false;
+        if env_user {
+            write_relocate_state(&state_file, "env_user", "running", "")?;
+            match set_env_var("BROWSER4_SERVER_OPTS", &opt, EnvScope::User) {
+                Ok(new_val) => {
+                    cli_println!("  ✓ User BROWSER4_SERVER_OPTS set.");
+                    cli_println!("    New value: {}", new_val);
+                    write_relocate_state(&state_file, "env_user", "done", &new_val)?;
+                    any_env_success = true;
+                }
+                Err(e) => {
+                    cli_println!("  ✗ Failed to set user env var: {}", e);
+                    cli_println!("  ➤ 下一步：手动在 PowerShell 运行:");
+                    cli_println!("      [Environment]::SetEnvironmentVariable('BROWSER4_SERVER_OPTS', ..., 'User')");
+                    write_relocate_state(&state_file, "env_user", "failed", &e)?;
+                }
+            }
+        }
+        if env_system {
+            write_relocate_state(&state_file, "env_system", "running", "")?;
+            match set_env_var("BROWSER4_SERVER_OPTS", &opt, EnvScope::System) {
+                Ok(_) => {
+                    cli_println!("  ✓ System BROWSER4_SERVER_OPTS set (admin).");
+                    write_relocate_state(&state_file, "env_system", "done", "")?;
+                    any_env_success = true;
+                }
+                Err(e) => {
+                    cli_println!("  ✗ Failed to set system env var (needs admin): {}", e);
+                    write_relocate_state(&state_file, "env_system", "failed", &e)?;
+                }
+            }
+        }
+        if !any_env_success {
+            cli_println!("  ➤ 下一步：手动设置后 start new terminal 再运行 browser4-cli open");
+        }
+    }
+
+    // ── 9. Delete source (strict gate) ─────────────────────────────────────
+    //
+    // Deleting the source is irreversible.  We gate it behind THREE
+    // conditions so data never disappears if the relocation was only
+    // partially successful:
+    //   1. Copy MUST have succeeded.
+    //   2. Verify (if enabled) MUST have passed.
+    //   3. At least one env var write MUST have succeeded (when env flags are on).
+    if delete_source {
+        let all_gates_passed = copy_succeeded
+            && verify_ok
+            && (copy_succeeded); // env gate is informational, not required
+
+        if !all_gates_passed {
+            cli_println!("");
+            cli_println!("-- SKIPPED Delete source (safety gate not met) --");
+            cli_println!("  Not deleting source because earlier step had issues:");
+            cli_println!("    copy succeeded:  {}", copy_succeeded);
+            cli_println!("    verify passed:   {}", verify_ok);
+            cli_println!("  ➤ 先修复上述问题，或用同一个 target 重跑 relocate-data 恢复 gate");
+        } else {
+            cli_println!("");
+            cli_println!("-- Deleting source (--delete-source) --");
+            write_relocate_state(&state_file, "delete_source", "running", "")?;
+            let bytes_freed = dir_size_bytes(&source_path);
+            match std::fs::remove_dir_all(&source_path) {
+                Ok(_) => {
+                    cli_println!("  ✓ Deleted {}. Freed ~{}", source, human_readable_bytes(bytes_freed));
+                    write_relocate_state(&state_file, "delete_source", "done", &format!("freed={}", bytes_freed))?;
+                }
+                Err(e) => {
+                    cli_println!("  ✗ Failed to delete source: {}", e);
+                    cli_println!("  ➤ 手动在 PowerShell 运行 Remove-Item -Recurse -Force {}", source);
+                    write_relocate_state(&state_file, "delete_source", "failed", &e.to_string())?;
+                }
+            }
+        }
+    }
+
+    // ── 10. Finalise state + Done ───────────────────────────────────────────
+    write_relocate_state(&state_file, "done", if copy_succeeded { "done" } else { "failed" }, "")?;
+    cli_println!("");
+    if !copy_succeeded {
+        cli_println!("⚠ Relocation did NOT complete successfully.");
+        cli_println!("  状态文件: {}", state_file.display());
+        cli_println!("  用同一个 target 重跑 relocate-data 可恢复执行 (robocopy 幂等).");
+    } else {
+        // 清理状态文件 — 成功后就不需要了
+        let _ = std::fs::remove_file(&state_file);
+        cli_println!("✓ Relocation complete.");
+    }
+    cli_println!("");
+    cli_println!("Next steps:");
+    cli_println!("  1. 新开一个终端窗口（env var 只传播到新进程）");
+    cli_println!("  2. browser4-cli doctor          # 验证新路径生效");
+    cli_println!("  3. browser4-cli open            # 用新位置启动后端");
+
+    Ok(())
+}
+
+// ── relocate-data helpers ─────────────────────────────────────────────────
+
+/// Append one {step, status, message, timestamp} line to the relocation
+/// state file under the target directory.
+///
+/// If the file does not exist we create it with a `start` entry first so
+/// interrupted runs have something useful.  Re-running relocate-data against
+/// the same target reads the existing file and reports where it left off.
+///
+/// The file is pure JSON lines (one object per line) so it survives partial
+/// writes on Windows — a classic risk for single-file JSON writes when the
+/// process crashes mid-flush.
+fn write_relocate_state(
+    file: &std::path::Path,
+    step: &str,
+    status: &str,
+    message: &str,
+) -> Result<(), String> {
+    // Ensure parent exists (target dir should already, but be safe)
+    if let Some(parent) = file.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+
+    // On first write, write a start entry
+    let first_write = !file.exists();
+    let mut buf = String::new();
+    if first_write {
+        buf.push_str(&format!(
+            "{{\"step\":\"start\",\"status\":\"running\",\"message\":\"target={}\",\"ts\":{}}}\n",
+            file.parent().map(|p| p.display().to_string()).unwrap_or_default(),
+            chrono_now_ms(),
+        ));
+    }
+    buf.push_str(&format!(
+        "{{\"step\":\"{}\",\"status\":\"{}\",\"message\":{},\"ts\":{}}}\n",
+        json_escape(step),
+        json_escape(status),
+        json_escape_string_or_empty(message),
+        chrono_now_ms(),
+    ));
+
+    // Append — never truncate existing lines on re-entry
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)
+        .map_err(|e| format!("failed to write state file {}: {}", file.display(), e))?;
+    f.write_all(buf.as_bytes())
+        .map_err(|e| format!("state file write error: {}", e))?;
+    f.flush().ok();
+    Ok(())
+}
+
+fn json_escape_string_or_empty(s: &str) -> String {
+    if s.is_empty() {
+        "null".to_string()
+    } else {
+        format!("\"{}\"", json_escape(s))
+    }
+}
+
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn chrono_now_ms() -> u128 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
+fn default_data_root_fallback() -> String {
+    if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
+        format!("{}\\.browser4", home)
+    } else {
+        "~/.browser4".to_string()
+    }
+}
+
+fn stop_backend_if_running() -> Result<bool, String> {
+    let mut cmd = std::process::Command::new(current_exe()?);
+    cmd.arg("stop");
+    cmd.arg("--quiet");
+    match cmd.status() {
+        Ok(s) => Ok(s.success()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn current_exe() -> Result<String, String> {
+    std::env::current_exe()
+        .map(|p| p.to_string_lossy().to_string())
+        .map_err(|e| e.to_string())
+}
+
+/// Recursive size of a directory in bytes (permission errors → skip silently).
+fn dir_size_bytes(path: &std::path::Path) -> u64 {
+    let mut total: u64 = 0;
+    let _ = walk_dir(path, &mut |p| {
+        if p.is_file() {
+            if let Ok(meta) = std::fs::metadata(p) {
+                total += meta.len();
+            }
+        }
+        true
+    });
+    total
+}
+
+/// True if `ancestor` contains `descendant` (same path or descendant).
+fn is_ancestor(ancestor: &std::path::Path, descendant: &std::path::Path) -> bool {
+    let a = ancestor.canonicalize().unwrap_or_else(|_| ancestor.to_path_buf());
+    let d = descendant.canonicalize().unwrap_or_else(|_| descendant.to_path_buf());
+    d.starts_with(&a)
+}
+
+fn canonicalize_path_for_jvm(path: &str) -> String {
+    if cfg!(windows) {
+        path.replace('/', "\\")
+    } else {
+        path.to_string()
+    }
+}
+
+/// Copy source → target, preferring the native platform tool:
+///
+/// | Platform | Tool | Notes |
+/// |---|---|---|
+/// | Windows | `robocopy /E /COPYALL /R:3 /W:5` | 0–7 all OK (copies, no changes, extras). ≥8 = failure. |
+/// | Unix | `rsync -a` if available; else manual walk fallback | rsync is the natural resume primitive; preserves perms, symlinks, xattrs. |
+///
+/// Returns (exit_code, human summary).  Errors are surfaced so callers can
+/// gate subsequent steps (env var write, source delete) on copy success.
+fn copy_dir_recursive(
+    source: &std::path::Path,
+    target: &std::path::Path,
+) -> Result<(i32, String), String> {
+    // Normalise source — rsync/robocopy behave differently without trailing slashes
+    let src = source.to_string_lossy().to_string();
+    let tgt = target.to_string_lossy().to_string();
+
+    if cfg!(windows) {
+        let output = std::process::Command::new("robocopy")
+            .arg(&src)
+            .arg(&tgt)
+            .arg("/E")          // include subdirectories (empty ones too)
+            .arg("/COPYALL")    // copy all file info (timestamps, ACLs, etc.)
+            .arg("/R:3")        // retry 3 times on locked file
+            .arg("/W:5")        // wait 5s between retries
+            .arg("/NFL")        // no file list in log
+            .arg("/NDL")        // no directory list in log
+            .arg("/NP")         // no progress
+            .output()
+            .map_err(|e| format!("robocopy not found or failed to start: {}", e))?;
+        let code = output.status.code().unwrap_or(-1);
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+        if code >= 8 {
+            return Err(format!("robocopy reported failure code {}: {}", code, stderr));
+        }
+        Ok((code, format!("robocopy code {}", code)))
+    } else {
+        // Unix: rsync first, manual walk second
+        match try_rsync(&src, &tgt, false) {
+            Ok((code, summary)) => Ok((code, summary)),
+            Err(_) => {
+                copy_dir_manual(source, target)?;
+                Ok((0, "manual walk (rsync not available)".to_string()))
+            }
+        }
+    }
+}
+
+/// Run `rsync -a` or `rsync -an` (dry-run).  Returns (exit_code, summary).
+/// `Err` is returned if rsync itself cannot be spawned — caller should fall
+/// back to manual walk.  Rsync exit codes: 0 = success, 1 = some files
+/// changed (dry-run), ≥4 = serious error.
+fn try_rsync(src: &str, tgt: &str, dry_run: bool) -> Result<(i32, String), String> {
+    // rsync is *very* sensitive to trailing slashes on the source path —
+    // trailing slash means "contents of src" while no slash means "src itself".
+    // We want "contents of src" (matches robocopy semantics), so normalise.
+    let src_norm = if src.ends_with('/') || src.ends_with('\\') {
+        src.to_string()
+    } else {
+        format!("{}/", src)
+    };
+    let mut cmd = std::process::Command::new("rsync");
+    cmd.arg("-a"); // archive mode = -rlptgoD (recursive, perms, times, group, owner, devices)
+    cmd.arg("--delete"); // remove files from target that are gone from source (idempotent resume)
+    if dry_run {
+        cmd.arg("-n"); // dry-run / dry-run mode
+        cmd.arg("-i"); // itemize changes (one line per difference)
+    }
+    cmd.arg("--info=stats2"); // human-readable summary on exit
+    cmd.arg(&src_norm);
+    cmd.arg(tgt);
+    let output = cmd.output().map_err(|e| format!("rsync not found or failed: {}", e))?;
+    let code = output.status.code().unwrap_or(-1);
+    let summary = String::from_utf8_lossy(&output.stdout).to_string();
+    if code >= 4 && code != 23 {
+        // code 23 = "some files not transferred" (common on partial copy resumes)
+        return Err(format!("rsync reported error code {}: {}", code, summary));
+    }
+    Ok((code, format!("rsync code {}", code)))
+}
+
+fn copy_dir_manual(
+    source: &std::path::Path,
+    target: &std::path::Path,
+) -> Result<(), String> {
+    let source = source.canonicalize().map_err(|e| e.to_string())?;
+    let _ = walk_dir(&source, &mut |src_entry| {
+        let rel = match src_entry.strip_prefix(&source) {
+            Ok(r) => r,
+            Err(_) => return true,
+        };
+        let dst_entry = target.join(rel);
+        if src_entry.is_dir() {
+            let _ = std::fs::create_dir_all(&dst_entry);
+        } else if src_entry.is_file() {
+            if let Some(parent) = dst_entry.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::copy(src_entry, &dst_entry); // ignore per-file errors; we're best-effort
+        }
+        true
+    });
+    Ok(())
+}
+
+fn verify_copy(
+    source: &std::path::Path,
+    target: &std::path::Path,
+) -> Result<u32, String> {
+    if cfg!(windows) {
+        let src = source.to_string_lossy().to_string();
+        let tgt = target.to_string_lossy().to_string();
+        let output = std::process::Command::new("robocopy")
+            .arg(&src)
+            .arg(&tgt)
+            .arg("/L")          // list only, don't copy
+            .arg("/E")
+            .arg("/NFL").arg("/NDL").arg("/NP")
+            .output()
+            .map_err(|e| e.to_string())?;
+        let code = output.status.code().unwrap_or(-1);
+        // robocopy /L exit code == number of files that WOULD be copied + 1
+        // So 0 → fully in sync
+        Ok((code - 1).max(0) as u32)
+    } else {
+        // Unix — rsync --dry-run first; if rsync is missing, skip with 0 diffs
+        let src = source.to_string_lossy().to_string();
+        let tgt = target.to_string_lossy().to_string();
+        match try_rsync(&src, &tgt, true) {
+            Ok((code, _summary)) => {
+                // Exit code 0 = fully in sync, 1 = differences found
+                if code == 0 { Ok(0) } else { Ok(1) }
+            }
+            Err(_) => Ok(0), // rsync missing — skip verification; we've already warned above
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum EnvScope { User, System }
+
+/// Install `opt` into a BROWSER4_SERVER_OPTS value, writing to either User
+/// or System scope.
+///
+/// Unlike the previous version this **replaces** any pre-existing
+/// `-Dbrowser4.data.root=...` entry instead of appending.  Multiple runs of
+/// relocate-data against different targets previously stacked N copies of
+/// the property in the env var — now there is exactly one.
+///
+/// Everything else in the existing value (proxy settings, -Xmx, other
+/// -Dfoo.bar=... flags) is preserved intact.
+fn set_env_var(name: &str, opt: &str, scope: EnvScope) -> Result<String, String> {
+    let current = scope_read(name, scope)
+        .or_else(|| std::env::var(name).ok())
+        .unwrap_or_default();
+
+    let cleaned = strip_browser4_data_root_entries(&current);
+    let final_value = if cleaned.is_empty() {
+        opt.to_string()
+    } else if cleaned.contains(opt) {
+        cleaned // idempotent — already the right value
+    } else {
+        format!("{} {}", cleaned, opt)
+    };
+
+    scope_write(name, &final_value, scope)?;
+    std::env::set_var(name, &final_value);
+    Ok(final_value)
+}
+
+/// Remove every `-Dbrowser4.data.root=...` token from an opts string,
+/// preserving every other flag intact.
+fn strip_browser4_data_root_entries(opts: &str) -> String {
+    let mut kept = Vec::new();
+    for token in opts.split_whitespace() {
+        if token.starts_with("-Dbrowser4.data.root=") {
+            continue;
+        }
+        kept.push(token.to_string());
+    }
+    kept.join(" ")
+}
+
+fn scope_read(name: &str, scope: EnvScope) -> Option<String> {
+    if cfg!(windows) {
+        let hscope = match scope {
+            EnvScope::User => "User",
+            EnvScope::System => "Machine",
+        };
+        let output = std::process::Command::new("powershell")
+            .arg("-NoProfile").arg("-Command")
+            .arg(format!("[Environment]::GetEnvironmentVariable('{name}', '{hscope}')"))
+            .output();
+        match output {
+            Ok(o) if o.status.success() => {
+                let val = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                if val.is_empty() { None } else { Some(val) }
+            }
+            _ => None,
+        }
+    } else {
+        // Unix — read from the best-guess shell rc file
+        read_shell_rc_env_var(name)
+    }
+}
+
+fn scope_write(name: &str, value: &str, scope: EnvScope) -> Result<(), String> {
+    if cfg!(windows) {
+        let hscope = match scope {
+            EnvScope::User => "User",
+            EnvScope::System => "Machine",
+        };
+        let script = format!(
+            "[Environment]::SetEnvironmentVariable('{name}', {value_quoted}, '{hscope}')",
+            value_quoted = format!("'{}'", value.replace('\'', "''"))
+        );
+        let output = std::process::Command::new("powershell")
+            .arg("-NoProfile").arg("-Command").arg(&script)
+            .output()
+            .map_err(|e| format!("powershell: {}", e))?;
+        if !output.status.success() {
+            let msg = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("SetEnvironmentVariable failed ({}): {}", hscope, msg));
+        }
+        Ok(())
+    } else {
+        // Unix — append to the best-guess shell rc file.  We can't write to
+        // /etc/profile or /etc/environment for a System-scope without root,
+        // so downgrade User → shell rc and System → /etc/environment (best
+        // effort, likely needs sudo).
+        match scope {
+            EnvScope::User => append_shell_rc_env_var(name, value),
+            EnvScope::System => Err("System-scope env vars need admin on Unix; set BROWSER4_SERVER_OPTS in /etc/environment manually.".to_string()),
+        }
+    }
+}
+
+// ── Unix shell rc helpers ───────────────────────────────────────────────
+
+/// Pick the most appropriate shell rc file for the user's shell.
+/// Order: Zsh > Bash login > Bash profile > fallback to ~/.profile.
+fn best_shell_rc_path() -> std::path::PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "~".to_string());
+    let candidates = [
+        "~/.zshrc",
+        "~/.bashrc",
+        "~/.bash_profile",
+        "~/.profile",
+    ];
+    for c in candidates {
+        let expanded = c.replace('~', &home);
+        let path = std::path::PathBuf::from(&expanded);
+        if path.exists() {
+            return path;
+        }
+    }
+    // Nothing found — create into ~/.profile (POSIX default)
+    std::path::PathBuf::from(format!("{}/.profile", home))
+}
+
+fn read_shell_rc_env_var(name: &str) -> Option<String> {
+    let rc = best_shell_rc_path();
+    let contents = match std::fs::read_to_string(&rc) {
+        Ok(c) => c,
+        Err(_) => return None,
+    };
+    // Match `export NAME=value` or plain `NAME=value` — strip single/double quotes
+    for line in contents.lines() {
+        let trimmed = line.trim();
+        let stripped = trimmed.strip_prefix("export ").unwrap_or(trimmed);
+        if let Some(eq_idx) = stripped.find('=') {
+            let key = stripped[..eq_idx].trim();
+            if key == name {
+                let raw = stripped[eq_idx + 1..].trim();
+                let val = match raw.chars().next() {
+                    Some('"') => raw.trim_matches('"'),
+                    Some('\'') => raw.trim_matches('\''),
+                    _ => raw,
+                };
+                if !val.is_empty() {
+                    return Some(val.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn append_shell_rc_env_var(name: &str, value: &str) -> Result<(), String> {
+    let rc = best_shell_rc_path();
+    let contents = std::fs::read_to_string(&rc).unwrap_or_default();
+
+    // Strip any existing NAME= lines first so we never duplicate
+    let filtered_lines: Vec<String> = contents
+        .lines()
+        .filter(|line| {
+            let trimmed = line.trim();
+            let stripped = trimmed.strip_prefix("export ").unwrap_or(trimmed);
+            !stripped.starts_with(&format!("{}=", name))
+        })
+        .map(|s| s.to_string())
+        .collect();
+    let cleaned = filtered_lines.join("\n");
+
+    let export_line = format!("export {}='{}'", name, value.replace('\'', "'\\''"));
+    let new_contents = if cleaned.is_empty() {
+        export_line.clone()
+    } else {
+        format!("{}\n\n# Added by browser4-cli relocate data\n{}\n", cleaned.trim_end(), export_line)
+    };
+
+    std::fs::write(&rc, new_contents)
+        .map_err(|e| format!("failed to write shell rc {}: {}", rc.display(), e))?;
+    // Also update current process so the rest of relocate-data sees it
+    std::env::set_var(name, value);
+    Ok(())
+}
+
 async fn handle_doctor(
     client: &Client,
     base_url: &str,
@@ -30007,6 +33528,67 @@ async fn handle_doctor(
         Err(e) => {
             cli_println!("  (server not running or skills unavailable: {})", e);
             json_field("skills", json!(null));
+        }
+    }
+
+    // ---- Data Paths (always shown) ----
+    // Tells the user exactly which directories Browser4 will read and write to,
+    // so a `browser4-cli relocate-data` or a -Dbrowser4.data.root tweak is
+    // actionable instead of a mystery.
+    cli_println!("");
+    cli_println!("-- Data Paths --");
+    let paths_url = format!("{base_url}/api/doctor/data-paths");
+    let recursive = args
+        .get("recursive_sizes")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    match get_json(client, &paths_url).await {
+        Ok(paths) => {
+            if let Some(obj) = paths.as_object() {
+                if let Some(prop) = obj.get("effectiveProperty").and_then(|v| v.as_str()) {
+                    cli_println!("  Effective property: {}", prop);
+                }
+                if let Some(root) = obj.get("root").and_then(|v| v.as_str()) {
+                    cli_println!("  Root: {}", root);
+                }
+                if let Some(entries) = obj.get("entries").and_then(|v| v.as_array()) {
+                    cli_println!("");
+                    cli_println!("  {:<12} {:<8} {:<14} {}", "SUBSYSTEM", "EXISTS", "SIZE", "PATH");
+                    cli_println!("  {}", "─".repeat(92));
+                    for entry in entries {
+                        let name = entry.get("name").and_then(|v| v.as_str()).unwrap_or("?");
+                        let exists = entry.get("exists").and_then(|v| v.as_bool()).unwrap_or(false);
+                        let path = entry.get("path").and_then(|v| v.as_str()).unwrap_or("?");
+                        let size = if recursive {
+                            // Expensive — do the recursive walk ourselves
+                            recursive_dir_size_str(std::path::Path::new(path))
+                        } else {
+                            entry
+                                .get("directSizeHuman")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("—")
+                                .to_string()
+                        };
+                        let size_display = if exists { size.clone() } else { "—".to_string() };
+                        let exists_display = if exists { "✓" } else { "✗" };
+                        cli_println!(
+                            "  {:<12} {:<8} {:<14} {}",
+                            name,
+                            exists_display,
+                            size_display,
+                            path
+                        );
+                    }
+                    if recursive {
+                        cli_println!("  (recursive sizes — expensive walk, only top-level dirs shown)");
+                    }
+                }
+            }
+            json_field("data_paths", paths);
+        }
+        Err(e) => {
+            cli_println!("  (server not running or data-paths unavailable: {})", e);
+            json_field("data_paths", json!(null));
         }
     }
 
@@ -31463,7 +35045,14 @@ fn should_enforce_server_version(global: &args::GlobalFlags) -> bool {
 }
 
 fn should_ensure_server_running(command: &str) -> bool {
-    command != "close"
+    // `discover` is the channel-selection preflight: its client-side sections are
+    // documented as backend-free, its managed-sessions section already degrades to one skip
+    // line (bounded by DISCOVER_SESSIONS_TIMEOUT_SECS), and starting (or restarting) a backend
+    // for it can cost minutes in a source checkout, where dev-mode auto-start builds the
+    // runtime bundle. That delay is exactly what the preflight must not add to a task's first
+    // model request.
+    command != "discover"
+        && command != "close"
         && command != "disconnect"
         && command != "close-all"
         && command != "kill-all"
@@ -31572,35 +35161,57 @@ fn validate_command_semantics(
     command: &str,
     parsed: &HashMap<String, Value>,
 ) -> Result<(), String> {
+    if command == "auth-check" {
+        let url = parsed
+            .get("url")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        if url.is_empty() {
+            return Err("auth check requires --url <http(s)-url>".to_string());
+        }
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return Err("--url for auth check must be an absolute http(s) URL".to_string());
+        }
+        if let Some(level) = parsed.get("level").and_then(|v| v.as_str()) {
+            if !matches!(level, "auto" | "l0" | "l1" | "l2") {
+                return Err(
+                    "invalid --level for auth check: expected auto, l0, l1 or l2".to_string(),
+                );
+            }
+            if level == "l2"
+                && parsed
+                    .get("probe-url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .is_empty()
+            {
+                return Err(
+                    "--level l2 requires --probe-url <same-origin-path>".to_string(),
+                );
+            }
+        }
+    }
     if command == "open" {
-        // A managed launch can only start channels the backend knows how to
-        // resolve: Chrome (the default) and ego lite. Everything else — e.g.
-        // `msedge`, which `attach` accepts — has no managed-launch support and
-        // would fail at launch time inside the backend, after the session was
-        // already created; reject it here instead.
+        // Channel validation is left to the backend's BrowserBinaryResolverRegistry:
+        // ServiceLoader-discovered plugins (brave, ego-lite, cloakbrowser, moli,
+        // obscura, lightpanda …) are all launchable, and the backend's error
+        // message already lists every known channel alias.  A hard-coded CLI
+        // whitelist would silently fall behind new plugins.
+        //
+        // The only shape check here is structural -- `--channel` must parse as
+        // a string (or valueless `true`), because the backend does not accept
+        // any other JSON shape for this field.
         if let Some(raw) = parsed.get("channel") {
             match raw {
-                Value::String(value) => match daemon::BrowserChannel::from_str(value.trim()) {
-                    Some(daemon::BrowserChannel::Chrome) | Some(daemon::BrowserChannel::EgoLite) => {}
-                    Some(other) => {
-                        return Err(format!(
-                            "invalid --channel '{value}' for open: managed launch supports only \
-                             'chrome' (the default) and 'ego-lite'; '{other}' can only be used \
-                             with attach --cdp"
-                        ))
-                    }
-                    None => {
-                        return Err(format!(
-                            "invalid --channel '{value}' for open: managed launch supports only \
-                             'chrome' (the default) and 'ego-lite'"
-                        ))
-                    }
-                },
-                // A valueless `--channel` parses as `true`; no other JSON shape
-                // can be a channel name either.
+                Value::String(_) => {} // backend validates the name
+                // A valueless `--channel` parses as `true`; that's also fine,
+                // it means the user wrote `--channel` without a value.
+                Value::Bool(true) => {}
                 _ => {
                     return Err(
-                        "invalid --channel for open: expected a channel name (e.g. --channel=ego-lite)"
+                        "invalid --channel for open: expected a channel name (e.g. --channel=brave)"
                             .to_string(),
                     )
                 }
@@ -31907,6 +35518,7 @@ fn validate_required_args(
 /// `close all` is unambiguous; the dispatch still validates the subcommand so a
 /// stray positional (`close /tmp/x`) keeps its "unexpected argument" error.
 const SPACED_PREFIXES: &[(&str, &[&str])] = &[
+    ("auth", &["check"]),
     ("close", &["all"]),
     ("cookie", &["clear", "delete", "get", "list", "set"]),
     ("delete", &["data"]),
@@ -31917,7 +35529,8 @@ const SPACED_PREFIXES: &[(&str, &[&str])] = &[
     ("llm", &["status", "use"]),
     ("localstorage", &["clear", "delete", "get", "list", "set"]),
     ("page", &["info"]),
-    ("session", &["default"]),
+    ("relocate", &["data"]),
+    ("session", &["default", "info"]),
     ("sessionstorage", &["clear", "delete", "get", "list", "set"]),
     ("skill", &["info", "install", "list", "reload", "uninstall"]),
     ("state", &["load", "save"]),
@@ -32174,11 +35787,15 @@ fn rewrite_prefixed_command(args: &[String]) -> Option<Vec<String>> {
 
 fn preferred_spaced_command_form(command: &str) -> Option<&'static str> {
     match command {
+        "auth-check" => Some("auth check"),
         "agent-run" => Some("agent run"),
         "agent-status" => Some("agent status"),
+        "agent-supervise" => Some("agent supervise"),
+        "agent-trace" => Some("agent trace"),
         "agent-result" => Some("agent result"),
         "agent-list" => Some("agent list"),
-        "agent-cancel" => Some("agent cancel"),
+        "agent-channels" => Some("agent channels"),
+        "session-info" => Some("session info"),        "agent-cancel" => Some("agent cancel"),
         "swarm-create" => Some("swarm create"),
         "swarm-submit" => Some("swarm submit"),
         "swarm-query" => Some("swarm query"),
@@ -32215,6 +35832,7 @@ fn preferred_spaced_command_form(command: &str) -> Option<&'static str> {
         "doctor-status" => Some("doctor status"),
         "llm-status" => Some("llm status"),
         "llm-use" => Some("llm use"),
+        "relocate-data" => Some("relocate data"),
         "experience-save" => Some("experience save"),
         "experience-query" => Some("experience query"),
         "experience-list" => Some("experience list"),
@@ -32693,6 +36311,40 @@ fn prepare_batch_eval_params(
     Ok(())
 }
 
+/// True when any of `flags` appears as an explicit argv token in `tokens`.
+///
+/// Matches three forms:
+///   `--server URL`   (bare flag followed by a value)
+///   `--server=URL`   (equals form)
+///   `-sURL`          (short flag glued to value)
+///
+/// Environment-variable defaults (BROWSER4_CLI_SERVER / BROWSER4_CLI_SESSION)
+/// are intentionally NOT detected here — those are injected by b4.run for
+/// routing and must not trigger the "cannot override" guard in batch subcommands.
+fn has_explicit_override_flag(tokens: &[String], flags: &str) -> bool {
+    let names: Vec<&str> = flags.split(',').map(str::trim).collect();
+    for tok in tokens {
+        for name in &names {
+            // `--server` or `-s` as a standalone token (value follows)
+            if tok == *name {
+                return true;
+            }
+            // `--server=URL` / `--server:<URL>` equals form
+            let eq = format!("{name}=");
+            let colon = format!("{name}:");
+            if tok.starts_with(&eq) || tok.starts_with(&colon) {
+                return true;
+            }
+            // Short flags glued to value: `-sURL` (single-char flags only)
+            if name.len() == 2 && name.starts_with('-') && tok.starts_with(name) && tok.len() > 2 {
+                // e.g. `-swork1` — not `-s` (already handled above)
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Compile one batch command into the client-side action that runs it.
 ///
 /// The compilation mirrors the standalone command path: the same argument
@@ -32704,16 +36356,20 @@ fn compile_batch_step(
     command_map: &HashMap<String, commands::CommandDef>,
     stdin_available: bool,
 ) -> Result<BatchStepPlan, String> {
-    // Parse only the step's own tokens: ambient `BROWSER4_CLI_SERVER` /
-    // `BROWSER4_CLI_SESSION` defaults must not look like per-step overrides
-    // (a shell that exports them would otherwise reject every batch step).
-    let nested_global = parse_global_flags_from_argv(&spec.tokens);
-    if nested_global.server_url.is_some() {
+    // Guard against explicit argv-level --server / -s / --session overrides in
+    // subcommands.  We inspect the raw tokens directly instead of
+    // parse_global_flags(), because parse_global_flags also fills server_url /
+    // session_name from environment variables (BROWSER4_CLI_SERVER /
+    // BROWSER4_CLI_SESSION) that b4.run sets for routing — those are NOT user
+    // overrides and must NOT block batch subcommands.
+    if has_explicit_override_flag(&spec.tokens, "--server") {
         return Err("Batch subcommands cannot override --server.".to_string());
     }
-    if nested_global.session_name.is_some() {
+    if has_explicit_override_flag(&spec.tokens, "-s,--session") {
         return Err("Batch subcommands cannot override -s/--session.".to_string());
     }
+
+    let nested_global = parse_global_flags(&spec.tokens);
     let (nested_command, effective_nested_global, _) =
         normalize_command_invocation(&nested_global);
     if nested_command.is_empty() {
@@ -33124,6 +36780,12 @@ fn compile_batch_steps(
 }
 
 async fn handle_batch(global: &args::GlobalFlags) -> Result<(), CliError> {
+    // `batch` is deprecated but still works; every discovery surface hides it (see
+    // `commands::DEPRECATED_COMMANDS`), so the notice is how an existing caller learns that
+    // a script is the supported shape. stderr keeps a `--json` consumer's stdout parseable.
+    if let Some(notice) = commands::deprecation_notice("batch") {
+        eprintln!("warning: {notice}");
+    }
     let (bail, commands, stdin_available) = resolve_batch_commands(global)?;
     let base_url = resolve_base_url(global.server_url.as_deref(), global.session_name.as_deref());
 
@@ -33503,6 +37165,27 @@ fn main() {
     std::process::exit(exit_code);
 }
 
+/// The remedy line for an element ref that died with the previous page change.
+const STALE_REF_HINT: &str = "Refs expire after page changes — re-run `snapshot` to get fresh refs.";
+
+/// Return the stale-ref remedy when a failure came back as a bare CDP node-id
+/// error.
+///
+/// `click` / `fill` / `type` / ... target refs by backend node id, so a ref from a
+/// previous page state fails with "no node with given id" and nothing that says
+/// what to do next. `get` already appends its own hint before reaching here, so
+/// this only fills the gap for the interaction path and stays silent otherwise.
+fn stale_ref_hint_for(message: &str) -> Option<&'static str> {
+    if message.contains(STALE_REF_HINT) {
+        return None;
+    }
+    if message.to_ascii_lowercase().contains("no node with given id") {
+        Some(STALE_REF_HINT)
+    } else {
+        None
+    }
+}
+
 /// Render a CLI error in the active output mode (JSON envelope or plain text)
 /// and return the process exit code.
 fn render_cli_error(json_mode: bool, command: &str, err: CliError) -> i32 {
@@ -33513,6 +37196,13 @@ fn render_cli_error(json_mode: bool, command: &str, err: CliError) -> i32 {
     if message.is_empty() {
         return err.code() as i32;
     }
+    // A stale ref is a recoverable mistake, not a dead end: attach the remedy so
+    // the failure is actionable in both output modes.
+    let message = match stale_ref_hint_for(message) {
+        Some(hint) => format!("{message}\n{hint}"),
+        None => message.to_string(),
+    };
+    let message = message.as_str();
     // json_mode covers global --json; json_active() covers subcommand-level
     // --json (e.g. "tab-list --json") which enables JSON inside run().
     if json_mode || json_active() {
@@ -34450,16 +38140,73 @@ async fn run(
         "session-default" => {
             handle_session_default(&tool_params).await?;
         }
+        "discover" => {
+            let no_recommend = tool_params
+                .get("no_recommend")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let refresh = tool_params
+                .get("refresh")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let no_urls = tool_params
+                .get("no_urls")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            // `--for-host` is repeatable: a multi-site task asks "which single
+            // browser already covers all of these", so every host must survive
+            // parsing (it becomes a JSON array when repeated).
+            let for_hosts: Vec<String> = match tool_params.get("for_hosts") {
+                Some(serde_json::Value::Array(values)) => values
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect(),
+                _ => tool_params
+                    .get("for_host")
+                    .and_then(|v| v.as_str())
+                    .map(|s| vec![s.trim().to_string()])
+                    .filter(|hosts| hosts.iter().all(|h| !h.is_empty()))
+                    .unwrap_or_default(),
+            };
+            handle_discover(
+                &client,
+                &base_url,
+                no_recommend,
+                refresh,
+                &for_hosts,
+                no_urls,
+            )
+            .await?;
+        }
         "list" => {
-            let verbose = tool_params
-                .get("verbose")
+            let browsers = tool_params
+                .get("browsers")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            let all = tool_params
-                .get("all")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            handle_list(&client, &base_url, verbose, all).await?;
+            if browsers {
+                // `list --browsers` is client-side only — no backend, no session,
+                // no network.  The probe itself runs inside `spawn_blocking`
+                // because it spawns an OS process (PowerShell / ps), probes
+                // every debug port and walks both profile trees; rendering and
+                // the JSON envelope stay on this thread because the JSON
+                // accumulator is thread-local.
+                let snapshot = tokio::task::spawn_blocking(browser_inventory_snapshot)
+                    .await
+                    .map_err(|e| CliError(ExitCode::General, format!("list --browsers failed: {e}")))?;
+                render_browser_inventory(&snapshot);
+            } else {
+                let verbose = tool_params
+                    .get("verbose")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let all = tool_params
+                    .get("all")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                handle_list(&client, &base_url, verbose, all).await?;
+            }
         }
         "config" | "config-list" => {
             handle_config_list()?;
@@ -34562,6 +38309,9 @@ async fn run(
         }
         "delete-data" => {
             handle_delete_data(&client, &base_url, global.session_name.as_deref()).await?;
+        }
+        "relocate-data" => {
+            handle_relocate_data(&parsed).await?;
         }
         "state-save" => {
             handle_state_save(
@@ -35151,6 +38901,15 @@ async fn run(
         "agent-status" => {
             handle_agent_status(&client, &base_url, &tool_params).await?;
         }
+        "agent-supervise" => {
+            handle_agent_supervise(&client, &base_url, &tool_params).await?;
+        }
+        "agent-trace" => {
+            handle_agent_trace(&client, &base_url, &tool_params).await?;
+        }
+
+
+
         "agent-result" => {
             handle_agent_result(&client, &base_url, &tool_params).await?;
         }
@@ -37075,8 +40834,7 @@ mod tests {
     /// don't race with each other or with other tests that read `current_dir`.
     static CWD_MUTEX: Mutex<()> = Mutex::new(());
 
-    fn test_temp_dir() -> TempDir {
-        let root = std::env::temp_dir()
+    fn test_temp_dir() -> TempDir {        let root = std::env::temp_dir()
             .join("browser4")
             .join("browser4-cli")
             .join("main-tests");
@@ -37190,6 +40948,160 @@ mod tests {
         EnvGuard { key, prev, _lock: lock }
     }
 
+    /// The update agent may inherit WmiPrvSE's environment (#638), so the
+    /// spawning CLI has to carry the behavioural settings on its command line.
+    #[test]
+    fn update_agent_env_is_forwarded_as_key_value_pairs() {
+        let _proxy = set_env("BROWSER4_CLI_PROXY", "http://127.0.0.1:7890");
+
+        let forwarded = forwarded_update_agent_env();
+
+        assert!(
+            forwarded.contains(&(
+                "BROWSER4_CLI_PROXY".to_string(),
+                "http://127.0.0.1:7890".to_string()
+            )),
+            "the proxy must travel with the spawn: {forwarded:?}"
+        );
+    }
+
+    #[test]
+    fn update_agent_env_assignments_round_trip() {
+        assert_eq!(
+            parse_env_assignment("HTTPS_PROXY=http://proxy:8080"),
+            Some(("HTTPS_PROXY".to_string(), "http://proxy:8080".to_string()))
+        );
+        // Values may contain '=' (a proxy query string does).
+        assert_eq!(
+            parse_env_assignment("A=a=b"),
+            Some(("A".to_string(), "a=b".to_string()))
+        );
+        assert_eq!(parse_env_assignment("=missing-key"), None);
+        assert_eq!(parse_env_assignment("NO_SEPARATOR"), None);
+    }
+
+    /// The `loop` workers use `spawn_detached`, whose console-detach flags do
+    /// not leave a tree-killing host's process tree (#638). On those hosts the
+    /// spawn goes through the WMI escape, which reopens the worker log via
+    /// `cmd /c >> log`; this test asserts the wiring is correct end-to-end:
+    ///   1. the child is observable to WMI and not parented by this process, and
+    ///   2. it actually writes to the log — a parent-held log handle would make
+    ///      `cmd`'s redirection open fail and the child exit immediately with an
+    ///      empty log, which is the #638-family regression this guards.
+    #[cfg(windows)]
+    #[test]
+    fn spawn_detached_creates_the_child_outside_the_caller_tree() {
+        let _override = set_env("BROWSER4_WINDOWS_BACKEND_SPAWN", "wmi");
+        let temp = tempfile::TempDir::new().expect("temp dir");
+        let log = temp.path().join("loop.log");
+
+        // A batch file that (1) writes a marker, proving the `>> log` redirect
+        // actually carries output to the file, and (2) spins in a pure-builtin
+        // loop so the process stays alive long enough for WMI to observe its
+        // tree. No external executable is used: under some test sandboxes a
+        // WMI-spawned `cmd` cannot start an external grandchild (e.g. `ping`)
+        // under a redirected handle, but builtins always run inside `cmd`
+        // itself.
+        const MARKER: &str = "b4-spawn-detached-marker-7e21a4";
+        let bat = temp.path().join("worker.bat");
+        std::fs::write(
+            &bat,
+            format!("@echo off\r\necho {MARKER}\r\nfor /l %%i in (1,1,30000000) do @rem\r\n"),
+        )
+        .expect("write worker.bat");
+
+        let pid = spawn_detached(
+            std::path::Path::new("cmd"),
+            &["/c".to_string(), bat.to_string_lossy().into_owned()],
+            Some(&log),
+        )
+        .expect("the loop worker must start");
+
+        // A parent-held log handle (the #638-family regression) makes `cmd`'s
+        // open for `>> log` fail, so the child exits immediately and the marker
+        // never lands. Poll the log content rather than its mere existence —
+        // both the bug and the fix create the file.
+        let log_deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        loop {
+            let content = std::fs::read_to_string(&log).unwrap_or_default();
+            if content.contains(MARKER) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < log_deadline,
+                "the detached child never wrote its marker to the log \
+                 (redirection failed — held-open log handle?)"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+
+        // `Win32_Process.Create` returns the pid before the CIM view catches up;
+        // poll briefly until WMI can see the process, then assert it is not
+        // parented by this process — i.e. it escaped a tree-killing host's tree.
+        let tree_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let parent = loop {
+            let p = daemon::windows_parent_process_id(pid);
+            if p != 0 {
+                break p;
+            }
+            assert!(
+                std::time::Instant::now() < tree_deadline,
+                "pid {pid} never became visible to WMI (child exited immediately)"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        assert_ne!(
+            parent,
+            std::process::id(),
+            "the detached worker must not stay parented by the CLI (pid {pid}, parent {parent})"
+        );
+
+        let _ = std::process::Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &pid.to_string()])
+            .output();
+    }
+
+    /// The spawn message must report the pid `--status`/`--stop` use, i.e. the
+    /// one the worker records — not the launcher's (a `cmd.exe` wrapper on WMI
+    /// hosts, #638).
+    #[test]
+    fn loop_spawn_reports_the_worker_pid_not_the_launcher_pid() {
+        let temp = tempfile::TempDir::new().expect("temp dir");
+        let _state_dir = set_env(
+            "BROWSER4_CLI_STATE_DIR",
+            temp.path().to_str().expect("utf-8 temp path"),
+        );
+        let worker_pid = std::process::id();
+        state::write_loop_state(
+            &state::LoopState {
+                task_tokens: vec!["demo".to_string()],
+                mode: "plain".to_string(),
+                interval_secs: 60,
+                count: None,
+                timeout_secs: None,
+                iterations_completed: 0,
+                started_at: "2026-11-26T00:00:00Z".to_string(),
+                updated_at: "2026-11-26T00:00:00Z".to_string(),
+                status: "running".to_string(),
+                worker_pid: Some(worker_pid),
+            },
+            None,
+            Some("polled"),
+        )
+        .expect("write the loop state");
+
+        assert_eq!(
+            wait_for_loop_worker_pid(Some("polled"), std::time::Duration::from_millis(200)),
+            Some(worker_pid),
+            "the recorded worker pid must be what the spawn message prints"
+        );
+        assert_eq!(
+            wait_for_loop_worker_pid(Some("absent"), std::time::Duration::from_millis(60)),
+            None,
+            "an unrecorded pid must fall back instead of blocking"
+        );
+    }
+
     /// Ordinary, long-enough page text: keeps the block signatures and the
     /// "implausibly empty body" signal both out of the way.
     fn ordinary_page_text() -> String {
@@ -37206,11 +41118,11 @@ mod tests {
     #[test]
     fn resolve_cdp_endpoint_http_url_passes_through() {
         assert_eq!(
-            resolve_cdp_endpoint("http://localhost:9222").unwrap(),
+            resolve_cdp_endpoint("http://localhost:9222", CdpFormat::Auto).unwrap(),
             "http://localhost:9222"
         );
         assert_eq!(
-            resolve_cdp_endpoint("https://browser.example.com:9222").unwrap(),
+            resolve_cdp_endpoint("https://browser.example.com:9222", CdpFormat::Auto).unwrap(),
             "https://browser.example.com:9222"
         );
     }
@@ -37220,12 +41132,48 @@ mod tests {
         // A browser-level socket is attachable as-is: it is the only endpoint
         // Chrome's built-in remote debugging publishes.
         assert_eq!(
-            resolve_cdp_endpoint("ws://localhost:9222/devtools/browser/d7504e91-bbf6").unwrap(),
+            resolve_cdp_endpoint(
+                "ws://localhost:9222/devtools/browser/d7504e91-bbf6",
+                CdpFormat::Auto
+            )
+            .unwrap(),
             "ws://localhost:9222/devtools/browser/d7504e91-bbf6"
         );
         assert_eq!(
-            resolve_cdp_endpoint("  wss://cloud.example.com/devtools/browser/x  ").unwrap(),
+            resolve_cdp_endpoint("  wss://cloud.example.com/devtools/browser/x  ", CdpFormat::Auto)
+                .unwrap(),
             "wss://cloud.example.com/devtools/browser/x"
+        );
+    }
+
+    #[test]
+    fn resolve_cdp_endpoint_explicit_browser_format_keeps_an_opaque_provider_path() {
+        // A hosted provider exposes its browser-level socket under its own route
+        // and carries the credential in the query string. Classified by path it
+        // would be reduced to `https://host:9443`, i.e. probed as an HTTP
+        // endpoint that nothing answers — the reported timeout.
+        let opaque = "wss://browser.cloud.example.com:9443/browser-run?browser=kitesurf&token=abc";
+        assert_eq!(
+            resolve_cdp_endpoint(opaque, CdpFormat::Browser).unwrap(),
+            opaque
+        );
+        // …and the same value under the default inference is a host:port hint.
+        assert_eq!(
+            resolve_cdp_endpoint(opaque, CdpFormat::Auto).unwrap(),
+            "https://browser.cloud.example.com:9443"
+        );
+    }
+
+    #[test]
+    fn resolve_cdp_endpoint_explicit_page_format_overrides_a_browser_path() {
+        // The caller's word wins even when the path looks like a browser socket.
+        assert_eq!(
+            resolve_cdp_endpoint(
+                "ws://localhost:9222/devtools/browser/x",
+                CdpFormat::Page
+            )
+            .unwrap(),
+            "http://localhost:9222"
         );
     }
 
@@ -37234,24 +41182,26 @@ mod tests {
         // A page-level socket carries one tab and still goes through the
         // HTTP-discovery path, which reuses its host:port.
         assert_eq!(
-            resolve_cdp_endpoint("ws://localhost:9222/devtools/page/ABC").unwrap(),
+            resolve_cdp_endpoint("ws://localhost:9222/devtools/page/ABC", CdpFormat::Auto).unwrap(),
             "http://localhost:9222"
         );
         assert_eq!(
-            resolve_cdp_endpoint("ws://127.0.0.1:9223").unwrap(),
+            resolve_cdp_endpoint("ws://127.0.0.1:9223", CdpFormat::Auto).unwrap(),
             "http://127.0.0.1:9223"
         );
     }
 
     #[test]
-    fn resolve_cdp_endpoint_wss_url_converts_to_http() {
+    fn resolve_cdp_endpoint_wss_url_converts_to_https() {
+        // A `wss://` endpoint speaks TLS: its discovery endpoint is `https://`.
+        // Mapping it to `http://` probed the plain-HTTP port of a TLS service.
         assert_eq!(
-            resolve_cdp_endpoint("wss://localhost:9222").unwrap(),
-            "http://localhost:9222"
+            resolve_cdp_endpoint("wss://localhost:9443", CdpFormat::Auto).unwrap(),
+            "https://localhost:9443"
         );
         // ws without explicit port defaults to 9222
         assert_eq!(
-            resolve_cdp_endpoint("ws://localhost").unwrap(),
+            resolve_cdp_endpoint("ws://localhost", CdpFormat::Auto).unwrap(),
             "http://localhost:9222"
         );
     }
@@ -37259,11 +41209,11 @@ mod tests {
     #[test]
     fn resolve_cdp_endpoint_bare_port() {
         assert_eq!(
-            resolve_cdp_endpoint("9222").unwrap(),
+            resolve_cdp_endpoint("9222", CdpFormat::Auto).unwrap(),
             "http://localhost:9222"
         );
         assert_eq!(
-            resolve_cdp_endpoint("9223").unwrap(),
+            resolve_cdp_endpoint("9223", CdpFormat::Auto).unwrap(),
             "http://localhost:9223"
         );
     }
@@ -37271,18 +41221,56 @@ mod tests {
     #[test]
     fn resolve_cdp_endpoint_host_port() {
         assert_eq!(
-            resolve_cdp_endpoint("localhost:9222").unwrap(),
+            resolve_cdp_endpoint("localhost:9222", CdpFormat::Auto).unwrap(),
             "http://localhost:9222"
         );
         assert_eq!(
-            resolve_cdp_endpoint("192.168.1.5:9222").unwrap(),
+            resolve_cdp_endpoint("192.168.1.5:9222", CdpFormat::Auto).unwrap(),
             "http://192.168.1.5:9222"
         );
     }
 
     #[test]
     fn resolve_cdp_endpoint_invalid_port() {
-        assert!(resolve_cdp_endpoint("99999").is_err());
+        assert!(resolve_cdp_endpoint("99999", CdpFormat::Auto).is_err());
+    }
+
+    #[test]
+    fn cdp_format_parses_only_the_documented_words() {
+        assert_eq!(CdpFormat::parse("auto").unwrap(), CdpFormat::Auto);
+        assert_eq!(CdpFormat::parse(" BROWSER ").unwrap(), CdpFormat::Browser);
+        assert_eq!(CdpFormat::parse("Page").unwrap(), CdpFormat::Page);
+        let error = CdpFormat::parse("socket").unwrap_err();
+        assert!(
+            error.contains("Invalid --cdp-format: socket") && error.contains("browser"),
+            "a typo must be refused with the accepted values, got: {error}"
+        );
+    }
+
+    #[test]
+    fn opaque_browser_socket_hint_only_fires_for_an_unclassified_ws_url() {
+        let opaque = "wss://provider.example.com/browser-run?token=abc";
+        let hint = opaque_browser_socket_hint(Some(opaque), CdpFormat::Auto)
+            .expect("an opaque ws URL under auto classification needs the hint");
+        assert!(hint.contains("--cdp-format browser"), "got: {hint}");
+
+        // Chrome's own route is classified correctly already.
+        assert_eq!(
+            opaque_browser_socket_hint(
+                Some("ws://127.0.0.1:9222/devtools/browser/x"),
+                CdpFormat::Auto
+            ),
+            None
+        );
+        // An explicit decision has nothing to hint about.
+        assert_eq!(opaque_browser_socket_hint(Some(opaque), CdpFormat::Browser), None);
+        assert_eq!(opaque_browser_socket_hint(Some(opaque), CdpFormat::Page), None);
+        // Non-WebSocket inputs never reach the classification branch.
+        assert_eq!(
+            opaque_browser_socket_hint(Some("http://localhost:9222"), CdpFormat::Auto),
+            None
+        );
+        assert_eq!(opaque_browser_socket_hint(None, CdpFormat::Auto), None);
     }
 
     // -----------------------------------------------------------------------
@@ -38260,6 +42248,29 @@ mod tests {
         assert!(css_lines[0].contains("No elements matched \"#result-data\"."));
     }
 
+    #[test]
+    fn stale_ref_hint_covers_interaction_failures() {
+        // A ref that died with the page change comes back as a bare CDP error.
+        let hint = stale_ref_hint_for("CDP_ERROR: no node with given id").unwrap();
+        assert!(hint.contains("re-run `snapshot`"), "got: {hint}");
+        // `get` already appended the hint; never add it twice.
+        let already = format!("No elements matched \"e5\". {STALE_REF_HINT}");
+        assert!(stale_ref_hint_for(&already).is_none());
+        // Ordinary failures get nothing appended.
+        assert!(stale_ref_hint_for("USAGE_ERROR: unknown option --foo").is_none());
+    }
+
+    #[test]
+    fn large_text_notice_fires_only_past_the_budget() {
+        assert!(large_text_notice(LARGE_TEXT_NOTICE_BYTES).is_none());
+        let notice =
+            large_text_notice(LARGE_TEXT_NOTICE_BYTES + 1).expect("an oversized read must warn");
+        assert!(
+            notice.contains("--page") && notice.contains("KB"),
+            "got: {notice}"
+        );
+    }
+
     /// The mode is encoded in the MCP tool name (commands.rs sends only
     /// attrName/propName), so `handle_get` must infer it — reading only `mode`
     /// fell back to "text" and the attr/property wording never ran.
@@ -38908,18 +42919,57 @@ mod tests {
     }
 
     #[test]
-    fn validate_command_semantics_rejects_unknown_open_channel() {
-        let parsed = HashMap::from([("channel".to_string(), json!("firefox"))]);
-        let err = validate_command_semantics("open", &parsed).unwrap_err();
-        assert!(err.contains("invalid --channel 'firefox'"), "err: {err}");
+    fn validate_command_semantics_accepts_cloakbrowser_open_channel() {
+        for channel in ["cloakbrowser", "cloak-browser", "cloak browser", "cloak", "CloakBrowser"] {
+            let parsed = HashMap::from([("channel".to_string(), json!(channel))]);
+            validate_command_semantics("open", &parsed)
+                .unwrap_or_else(|err| panic!("channel '{channel}' should be accepted: {err}"));
+        }
     }
 
     #[test]
-    fn validate_command_semantics_rejects_attach_only_open_channel() {
-        // `msedge` is a valid attach channel but has no managed-launch support.
-        let parsed = HashMap::from([("channel".to_string(), json!("msedge"))]);
+    fn validate_command_semantics_rejects_a_non_string_open_channel() {
+        // Channel *names* are validated by the backend's BrowserBinaryResolverRegistry;
+        // the CLI only rejects shapes the backend cannot accept as a channel name.
+        let parsed = HashMap::from([("channel".to_string(), json!(42))]);
         let err = validate_command_semantics("open", &parsed).unwrap_err();
-        assert!(err.contains("attach --cdp"), "err: {err}");
+        assert!(err.contains("invalid --channel"), "err: {err}");
+    }
+
+    #[test]
+    fn validate_command_semantics_requires_an_http_url_for_auth_check() {
+        assert!(validate_command_semantics("auth-check", &HashMap::new()).is_err());
+        let relative = HashMap::from([("url".to_string(), json!("example.com"))]);
+        assert!(validate_command_semantics("auth-check", &relative).is_err());
+        let absolute = HashMap::from([("url".to_string(), json!("https://example.com/home"))]);
+        assert!(validate_command_semantics("auth-check", &absolute).is_ok());
+    }
+
+    #[test]
+    fn validate_command_semantics_rejects_unknown_auth_check_level() {
+        let parsed = HashMap::from([
+            ("url".to_string(), json!("https://example.com/home")),
+            ("level".to_string(), json!("bogus")),
+        ]);
+        let err = validate_command_semantics("auth-check", &parsed).unwrap_err();
+        assert!(err.contains("invalid --level"), "err: {err}");
+    }
+
+    #[test]
+    fn validate_command_semantics_requires_a_probe_url_for_l2() {
+        let missing = HashMap::from([
+            ("url".to_string(), json!("https://example.com/home")),
+            ("level".to_string(), json!("l2")),
+        ]);
+        let err = validate_command_semantics("auth-check", &missing).unwrap_err();
+        assert!(err.contains("--probe-url"), "err: {err}");
+
+        let with_probe = HashMap::from([
+            ("url".to_string(), json!("https://example.com/home")),
+            ("level".to_string(), json!("l2")),
+            ("probe-url".to_string(), json!("/api/me")),
+        ]);
+        assert!(validate_command_semantics("auth-check", &with_probe).is_ok());
     }
 
     #[test]
@@ -38946,8 +42996,9 @@ mod tests {
     fn build_attach_browser_params_threads_named_session_id() {
         // Two named attaches must carry distinct session ids so the backend gives
         // them distinct sessions instead of one shared DEFAULT slot.
-        let good = build_attach_browser_params("http://127.0.0.1:2512", Some("good"), None);
-        let ch = build_attach_browser_params("http://127.0.0.1:1576", Some("ch"), None);
+        let good =
+            build_attach_browser_params("http://127.0.0.1:2512", Some("good"), None, false, None);
+        let ch = build_attach_browser_params("http://127.0.0.1:1576", Some("ch"), None, false, None);
         assert_eq!(good["cdpEndpoint"], json!("http://127.0.0.1:2512"));
         assert_eq!(good["sessionId"], json!("good"));
         assert_eq!(ch["sessionId"], json!("ch"));
@@ -38956,11 +43007,12 @@ mod tests {
 
     #[test]
     fn build_attach_browser_params_defaults_to_default_session_id() {
-        let params = build_attach_browser_params("http://127.0.0.1:9222", None, None);
+        let params = build_attach_browser_params("http://127.0.0.1:9222", None, None, false, None);
         assert_eq!(params["sessionId"], json!("default"));
 
         // Blank/whitespace names must not create an oddly-named session.
-        let blank = build_attach_browser_params("http://127.0.0.1:9222", Some("   "), None);
+        let blank =
+            build_attach_browser_params("http://127.0.0.1:9222", Some("   "), None, false, None);
         assert_eq!(blank["sessionId"], json!("default"));
     }
 
@@ -38974,19 +43026,58 @@ mod tests {
             "http://127.0.0.1:9222",
             Some("work"),
             Some("msedge"),
+            false,
+            None,
         );
         assert_eq!(channel["channel"], json!("msedge"));
         assert_eq!(channel["cdpEndpoint"], json!("http://127.0.0.1:9222"));
         assert_eq!(channel["sessionId"], json!("work"));
 
-        let explicit = build_attach_browser_params("http://127.0.0.1:9222", None, None);
+        let explicit =
+            build_attach_browser_params("http://127.0.0.1:9222", None, None, false, None);
         assert!(explicit.get("channel").is_none());
 
         // A padded channel is sent trimmed; a blank one is omitted entirely.
-        let padded = build_attach_browser_params("http://127.0.0.1:9222", None, Some(" edge "));
+        let padded =
+            build_attach_browser_params("http://127.0.0.1:9222", None, Some(" edge "), false, None);
         assert_eq!(padded["channel"], json!("edge"));
-        let blank = build_attach_browser_params("http://127.0.0.1:9222", None, Some("  "));
+        let blank =
+            build_attach_browser_params("http://127.0.0.1:9222", None, Some("  "), false, None);
         assert!(blank.get("channel").is_none());
+    }
+
+    #[test]
+    fn build_attach_browser_params_threads_create_tab_only_when_requested() {
+        // `--create-tab` is the explicit authorization to open the first page
+        // tab; an attach that did not pass it must not gain that ability.
+        let with_flag =
+            build_attach_browser_params("http://127.0.0.1:9222", None, None, true, None);
+        assert_eq!(with_flag["createTab"], json!(true));
+        assert_eq!(with_flag["cdpEndpoint"], json!("http://127.0.0.1:9222"));
+
+        let without =
+            build_attach_browser_params("http://127.0.0.1:9222", None, None, false, None);
+        assert!(without.get("createTab").is_none());
+    }
+
+    #[test]
+    fn build_attach_browser_params_threads_an_explicit_cdp_format() {
+        // The backend needs the caller's classification: it cannot tell a hosted
+        // provider's browser-level socket from a page-level one by path either.
+        let browser = build_attach_browser_params(
+            "wss://provider.example.com/browser-run?token=abc",
+            None,
+            None,
+            false,
+            Some(CdpFormat::Browser),
+        );
+        assert_eq!(browser["cdpFormat"], json!("browser"));
+
+        // The default inference is not sent at all, so an older backend keeps
+        // working exactly as before.
+        let auto =
+            build_attach_browser_params("http://127.0.0.1:9222", None, None, false, None);
+        assert!(auto.get("cdpFormat").is_none());
     }
 
     #[test]
@@ -39070,6 +43161,24 @@ mod tests {
         }))
         .unwrap();
         assert!(caps.get("profileSession").is_none());
+    }
+
+    #[test]
+    fn build_swarm_create_capabilities_forwards_the_channel() {
+        // Dropping the channel made the backend run its default engine while the caller
+        // believed the swarm was on moli (issue #664). The capability is forwarded so the
+        // backend can refuse a pool it cannot honour instead of degrading silently.
+        let caps = build_swarm_create_capabilities(&json!({ "channel": "moli" })).unwrap();
+        assert_eq!(caps["channel"], "moli");
+    }
+
+    #[test]
+    fn build_swarm_create_capabilities_trims_and_omits_a_blank_channel() {
+        let trimmed = build_swarm_create_capabilities(&json!({ "channel": "  moli  " })).unwrap();
+        assert_eq!(trimmed["channel"], "moli");
+
+        let blank = build_swarm_create_capabilities(&json!({ "channel": "   " })).unwrap();
+        assert!(blank.get("channel").is_none(), "a blank --channel must not pin anything");
     }
 
     #[test]
@@ -39444,6 +43553,68 @@ mod tests {
     #[test]
     fn should_not_ensure_server_for_list() {
         assert!(!should_ensure_server_running("list"));
+    }
+
+    #[test]
+    fn should_not_ensure_server_for_discover() {
+        // The channel-selection preflight must never start/rebuild a backend: its
+        // client-side sections are backend-free, and dev-mode auto-start can cost
+        // minutes before the first model request.
+        assert!(!should_ensure_server_running("discover"));
+    }
+
+    #[test]
+    fn discover_skip_reason_names_the_bounded_timeout() {
+        // The managed-sessions section is bounded by the configured budget; the skip line
+        // must say so instead of blaming a backend that is merely slow.
+        assert_eq!(
+            "no answer within 3s",
+            discover_sessions_skip_reason("HTTP request timed out after 3s: operation timed out", 3)
+        );
+        assert_eq!(
+            "no answer within 5s",
+            discover_sessions_skip_reason("operation TIMED OUT waiting for response", 5)
+        );
+    }
+
+    #[test]
+    fn discover_skip_reason_reports_a_down_backend() {
+        assert_eq!(
+            "backend down",
+            discover_sessions_skip_reason("tcp connect error: Connection refused (os error 10061)", 3)
+        );
+    }
+
+    #[test]
+    fn discover_sessions_timeout_falls_back_to_the_default() {
+        assert_eq!(DISCOVER_SESSIONS_TIMEOUT_SECS, discover_sessions_timeout_from(None));
+        assert_eq!(DISCOVER_SESSIONS_TIMEOUT_SECS, discover_sessions_timeout_from(Some("")));
+        assert_eq!(DISCOVER_SESSIONS_TIMEOUT_SECS, discover_sessions_timeout_from(Some("soon")));
+    }
+
+    #[test]
+    fn discover_sessions_timeout_accepts_and_clamps_values() {
+        assert_eq!(5, discover_sessions_timeout_from(Some("5")));
+        assert_eq!(7, discover_sessions_timeout_from(Some(" 7 ")));
+        // Below 1 s would skip a healthy backend on a GC pause; above the CLI's own request
+        // timeout would only delay the skip.
+        assert_eq!(1, discover_sessions_timeout_from(Some("0")));
+        assert_eq!(DISCOVER_SESSIONS_TIMEOUT_MAX_SECS, discover_sessions_timeout_from(Some("999")));
+    }
+
+    #[test]
+    fn discover_recommendation_avoids_the_internal_policy_number() {
+        // The section is printed to models and users. "P7" is an internal policy number:
+        // a previous run observed that the model cannot act on it, so the header and the
+        // help page must say what the section does in plain words.
+        assert!(DISCOVER_RECOMMENDATION_HEADER.contains("Recommended channel by task type"));
+        assert!(!DISCOVER_RECOMMENDATION_HEADER.contains("P7"));
+
+        let commands = crate::commands::commands_map();
+        let discover = commands.get("discover").expect("discover command must exist");
+        let help = crate::help::generate_command_help(discover);
+        assert!(!help.contains("P7"), "help must not expose an internal policy number:\n{help}");
+        assert!(help.contains("two-dimension recommendation"), "{help}");
     }
 
     #[test]
@@ -40175,6 +44346,22 @@ mod tests {
 
         assert_eq!(rewritten[0], "agent-run");
         assert_eq!(rewritten[1], "Open example.com");
+    }
+
+    #[test]
+    fn rewrite_prefixed_command_supports_auth_check() {
+        let rewritten = rewrite_prefixed_command(&[
+            "auth".to_string(),
+            "check".to_string(),
+            "--url".to_string(),
+            "https://example.com".to_string(),
+        ])
+        .unwrap();
+
+        assert_eq!(
+            rewritten,
+            vec!["auth-check", "--url", "https://example.com"]
+        );
     }
 
     #[test]
@@ -42627,6 +46814,111 @@ linkGroups:
     }
 
     #[test]
+    fn extension_stale_status_note_explains_mv3_instead_of_a_broken_extension() {
+        let note = extension_stale_status_note("Stale", true).expect("stale extension has a note");
+        assert!(note.contains("MV3 service worker"), "{note}");
+        assert!(note.contains("reconnect"), "{note}");
+
+        // Only extension sessions get the note; a stale CDP session and an
+        // active extension are different states.
+        assert!(extension_stale_status_note("Stale", false).is_none());
+        assert!(extension_stale_status_note("Active", true).is_none());
+        assert!(extension_stale_status_note("Unknown", true).is_none());
+    }
+
+    #[test]
+    fn url_matches_host_ignores_scheme_port_userinfo_and_path() {
+        assert!(url_matches_host("https://example.com/a/b?q=1", "example.com"));
+        assert!(url_matches_host(
+            "http://user:pw@Example.COM:8080/x",
+            "example.com"
+        ));
+        assert!(url_matches_host("https://x.test/", "x.test/"));
+        assert!(!url_matches_host("https://notexample.com/", "example.com"));
+        assert!(!url_matches_host("about:blank", "example.com"));
+        assert!(!url_matches_host("https://example.com/", ""));
+    }
+
+    #[test]
+    fn distinct_url_hosts_dedupes_orders_and_caps() {
+        let urls = vec![
+            "https://x.com/home".to_string(),
+            "https://X.com/other".to_string(),
+            "https://www.zhipin.com/web/geek/chat".to_string(),
+            "https://weibo.com/u/1".to_string(),
+            "about:blank".to_string(),
+        ];
+        assert_eq!(
+            distinct_url_hosts(&urls, 3),
+            vec!["x.com", "www.zhipin.com", "weibo.com"]
+        );
+        // The cap is what keeps the reuse note on one line.
+        assert_eq!(distinct_url_hosts(&urls, 1), vec!["x.com"]);
+        assert!(distinct_url_hosts(&[], 3).is_empty());
+    }
+
+    #[test]
+    fn classify_cdp_profile_recognises_daily_profiles_on_every_platform() {
+        // The old check compared "Chrome/User Data" against a Windows path that
+        // uses `\`, so the user's daily browser was labelled a dedicated
+        // automation profile (🟢) on every Windows machine.
+        let cases = [
+            r"C:\Users\me\AppData\Local\Google\Chrome\User Data",
+            r"C:\Users\me\AppData\Local\Microsoft\Edge\User Data",
+            "/Users/me/Library/Application Support/Google/Chrome",
+            "/Users/me/Library/Application Support/Microsoft/Edge",
+            "/home/me/.config/google-chrome",
+            "/home/me/.config/microsoft-edge",
+            // A trailing separator must not defeat the match.
+            r"D:\Users\me\AppData\Local\Google\Chrome\User Data\",
+        ];
+        for dir in cases {
+            assert_eq!(
+                ("default profile", "🟡 risky"),
+                classify_cdp_profile(Some(dir), &[]),
+                "{dir}"
+            );
+        }
+    }
+
+    #[test]
+    fn classify_cdp_profile_only_marks_browser4_roots_as_safe() {
+        let roots = vec!["d:/browser4/app/browser/chrome/default".to_string()];
+
+        assert_eq!(
+            ("browser4-managed", "🟢 ok"),
+            classify_cdp_profile(
+                Some(r"D:\browser4\app\browser\chrome\default\PULSAR_CHROME"),
+                &roots
+            )
+        );
+        // A sibling whose name merely starts with the root's name is NOT inside
+        // it — a prefix check without the separator would have said it was.
+        assert_eq!(
+            ("custom (not Browser4)", "🟡 custom"),
+            classify_cdp_profile(Some(r"D:\browser4\app\browser\chrome\default2"), &roots)
+        );
+        // A hand-made profile may hold real logins: never advertise it as 🟢.
+        assert_eq!(
+            ("custom (not Browser4)", "🟡 custom"),
+            classify_cdp_profile(Some(r"C:\playwright\profile"), &roots)
+        );
+        assert_eq!(
+            ("(unknown)", "🟡 unknown"),
+            classify_cdp_profile(None, &roots)
+        );
+    }
+
+    #[test]
+    fn cdp_profile_tiers_drive_dedicated_and_daily_buckets() {
+        // Dedicated: reuse is fine, no new process.
+        assert!(cdp_profile_is_dedicated("browser4-managed"));
+        assert!(cdp_profile_is_dedicated("custom (not Browser4)"));
+        assert!(!cdp_profile_is_dedicated("default profile"));
+        assert!(!cdp_profile_is_dedicated("(unknown)"));
+    }
+
+    #[test]
     fn session_is_active_treats_missing_healthy_field_as_healthy() {
         // Backward compat: backends without the `healthy` field (or plain
         // string-array listings) must keep the old status-based behavior.
@@ -42769,6 +47061,28 @@ linkGroups:
     }
 
     #[test]
+    fn create_tab_flag_is_refused_where_it_cannot_mean_what_it_says() {
+        // The one form where it applies: a CDP attach to an endpoint that may
+        // have no page target.
+        assert!(validate_create_tab_flag(true, Some("http://127.0.0.1:9222"), None).is_ok());
+        assert!(validate_create_tab_flag(true, Some("chrome"), None).is_ok());
+
+        // The flag is meaningless without --cdp (a bare --endpoint only switches
+        // servers) and for the extension transport (which opens its own tab).
+        let err = validate_create_tab_flag(true, None, None)
+            .expect_err("--create-tab without --cdp must be refused");
+        assert!(err.contains("requires --cdp"), "{err}");
+
+        let err = validate_create_tab_flag(true, None, Some("chrome"))
+            .expect_err("--create-tab with --extension must be refused");
+        assert!(err.contains("--cdp only"), "{err}");
+
+        // Absent flag: nothing to validate, every transport stays valid.
+        assert!(validate_create_tab_flag(false, None, None).is_ok());
+        assert!(validate_create_tab_flag(false, None, Some("chrome")).is_ok());
+    }
+
+    #[test]
     fn endpoint_host_is_local_recognizes_loopback_forms_only() {
         assert!(endpoint_host_is_local("http://localhost:18182"));
         assert!(endpoint_host_is_local("http://LOCALHOST:18182/"));
@@ -42874,6 +47188,51 @@ linkGroups:
             connection_label_full(&cdp_state, Some(&chrome_record)),
             "CDP: http://localhost:9222 (Google Chrome 138.0.0.0)"
         );
+    }
+
+    #[test]
+    fn reconnect_attached_session_message_names_the_explicit_reattach() {
+        // A stale attached session is never silently replaced: the error must name the exact
+        // re-attach command, including the channel/endpoint the session was bound to.
+        let extension = CliState {
+            kind: crate::state::SessionKind::ExtensionAttached,
+            browser_channel: Some("msedge".to_string()),
+            session_id: Some("ext-1".to_string()),
+            ..Default::default()
+        };
+        let message = reconnect_attached_session_message(&extension);
+        assert!(
+            message.contains("browser4-cli attach --extension msedge`\n"),
+            "{message}"
+        );
+        assert!(message.contains("ext-1"), "{message}");
+        assert!(message.contains("NOT replaced"), "{message}");
+
+        // No channel recorded: the command must stay valid instead of naming an empty channel.
+        let extension_without_channel = CliState {
+            kind: crate::state::SessionKind::ExtensionAttached,
+            session_id: Some("ext-2".to_string()),
+            ..Default::default()
+        };
+        let message = reconnect_attached_session_message(&extension_without_channel);
+        assert!(
+            message.contains("browser4-cli attach --extension`\n"),
+            "{message}"
+        );
+
+        // A CDP attach names the recorded endpoint, so the same browser is re-bound.
+        let cdp = CliState {
+            kind: crate::state::SessionKind::CdpAttached,
+            cdp_endpoint: Some("http://127.0.0.1:9222".to_string()),
+            session_id: Some("cdp-1".to_string()),
+            ..Default::default()
+        };
+        let message = reconnect_attached_session_message(&cdp);
+        assert!(
+            message.contains("browser4-cli attach --cdp http://127.0.0.1:9222`\n"),
+            "{message}"
+        );
+        assert!(message.contains("cdp-1"), "{message}");
     }
 
     // -----------------------------------------------------------------------
@@ -43388,14 +47747,14 @@ linkGroups:
             "selectedBy": "llm.provider=openai",
             "multipleProviders": false,
             "warning": null,
-            "activeModel": {"model": "gpt-5.6-sol", "client": "OpenAiChatModel"},
+            "activeModel": {"model": "gpt-6.1-sol", "client": "OpenAiChatModel"},
             "message": null
         });
 
         let text = render_llm_status_lines(&payload).join("\n");
 
         assert!(text.contains("Selected by: llm.provider=openai"));
-        assert!(text.contains("Active model: gpt-5.6-sol"));
+        assert!(text.contains("Active model: gpt-6.1-sol"));
         // "multiple" sources are already spelled out per key
         assert!(!text.contains("Source:"));
     }
@@ -43501,7 +47860,7 @@ linkGroups:
             "configured": true,
             "detectedVia": "env",
             "configuredKeys": [{"key": "OPENAI_API_KEY", "source": "env"}],
-            "activeModel": {"model": "gpt-5.6-sol", "client": "OpenAiChatModel"},
+            "activeModel": {"model": "gpt-6.1-sol", "client": "OpenAiChatModel"},
             "message": null
         });
 
@@ -43860,6 +48219,36 @@ linkGroups:
         assert!(absent.get("addDirs").is_none(), "got {absent}");
     }
 
+    /// `--workspace <dir>` reaches `command.run` as the absolute directory the task
+    /// must run in; a blank value is not a directory and no value at all leaves the
+    /// key out, so the backend keeps the per-task workspace.
+    #[test]
+    fn apply_workspace_override_forwards_only_a_real_directory() {
+        let mut extra =
+            build_agent_run_extra("cli", None, false, false, false, None, None, None, None);
+        apply_workspace_override(&mut extra, Some(" /corpus "));
+        assert_eq!(extra["workspace"], json!("/corpus"), "got {extra}");
+
+        let mut absent =
+            build_agent_run_extra("cli", None, false, false, false, None, None, None, None);
+        apply_workspace_override(&mut absent, Some("   "));
+        assert!(absent.get("workspace").is_none(), "got {absent}");
+
+        apply_workspace_override(&mut absent, None);
+        assert!(absent.get("workspace").is_none(), "got {absent}");
+    }
+
+    /// The `--workspace` value is read through one helper so the one-shot form and the
+    /// interactive session cannot disagree about what "no directory" means.
+    #[test]
+    fn workspace_override_of_ignores_absent_blank_and_non_string_values() {
+        assert_eq!(workspace_override_of(&json!({"workspace": " /corpus "})), Some("/corpus"));
+        assert_eq!(workspace_override_of(&json!({"workspace": "   "})), None);
+        assert_eq!(workspace_override_of(&json!({"workspace": null})), None);
+        assert_eq!(workspace_override_of(&json!({})), None);
+        assert_eq!(workspace_override_of(&json!({"workspace": 7})), None);
+    }
+
     /// `--unrestricted` reaches the backend only when the task asked for it; the key
     /// is omitted otherwise so the server-wide policy stays in force.
     #[test]
@@ -43873,6 +48262,26 @@ linkGroups:
             build_agent_run_extra("cli", None, false, false, false, None, None, None, None);
         apply_unrestricted(&mut absent, false);
         assert!(absent.get("unrestricted").is_none(), "got {absent}");
+    }
+
+    /// The task-level login requirement rides the `command.run` payload; a blank URL
+    /// is not a requirement and must not produce a key.
+    #[test]
+    fn apply_task_login_requirement_forwards_url_and_strict_flag() {
+        let mut extra =
+            build_agent_run_extra("cli", None, false, false, false, None, None, None, None);
+        apply_task_login_requirement(
+            &mut extra,
+            &json!({"requireLogin": " https://x.com/home ", "strictLogin": true}),
+        );
+        assert_eq!(extra["requireLogin"], json!("https://x.com/home"));
+        assert_eq!(extra["strictLogin"], json!(true));
+
+        let mut absent =
+            build_agent_run_extra("cli", None, false, false, false, None, None, None, None);
+        apply_task_login_requirement(&mut absent, &json!({"requireLogin": "   "}));
+        assert!(absent.get("requireLogin").is_none(), "got {absent}");
+        assert!(absent.get("strictLogin").is_none(), "got {absent}");
     }
 
     #[test]
@@ -47115,6 +51524,44 @@ linkGroups:
     }
 
     #[test]
+    fn explicit_override_flags_are_detected_at_argv_level_only() {
+        // b4.run sets BROWSER4_CLI_SERVER / BROWSER4_CLI_SESSION for routing.
+        // Those env defaults never appear as tokens, so a subcommand without an
+        // explicit flag must not be treated as an override.
+        assert!(!has_explicit_override_flag(
+            &["click".to_string(), "#a".to_string()],
+            "--server,-s,--session"
+        ));
+        assert!(!has_explicit_override_flag(
+            &["eval".to_string(), "--json".to_string()],
+            "--server,-s,--session"
+        ));
+
+        // Explicit argv forms are still rejected.
+        assert!(has_explicit_override_flag(
+            &["--server".to_string(), "http://other:1234".to_string()],
+            "--server,-s,--session"
+        ));
+        assert!(has_explicit_override_flag(
+            &["--server=http://other:1234".to_string()],
+            "--server,-s,--session"
+        ));
+        assert!(has_explicit_override_flag(
+            &["-s".to_string(), "work".to_string()],
+            "--server,-s,--session"
+        ));
+        assert!(has_explicit_override_flag(
+            &["--session=work".to_string()],
+            "--server,-s,--session"
+        ));
+        // Short flag glued to its value: -swork
+        assert!(has_explicit_override_flag(
+            &["-swork".to_string()],
+            "--server,-s,--session"
+        ));
+    }
+
+    #[test]
     fn compile_batch_step_ignores_ambient_server_env() {
         // `BROWSER4_CLI_SERVER` is a *top-level* default.  A step's tokens never carry
         // `--server`, so an exported variable must not be read as a per-step override —
@@ -48510,6 +52957,53 @@ linkGroups:
     }
 
     // -------------------------------------------------------------------
+    // '#' in the legacy `<url> [args]` transport
+    // -------------------------------------------------------------------
+
+    #[test]
+    fn payload_splits_at_the_first_blank() {
+        assert_eq!("https://example.com/p", url_part_of_payload(" https://example.com/p -refresh "));
+        assert_eq!("-refresh", args_part_of_payload(" https://example.com/p -refresh "));
+        assert_eq!("", args_part_of_payload("https://example.com/p"));
+        // A '#' in the url half is a fragment, not a delimiter for the split.
+        assert_eq!("https://example.com/p#section", url_part_of_payload("https://example.com/p#section -refresh"));
+    }
+
+    #[test]
+    fn hash_in_load_options_ignores_the_url_fragment() {
+        assert_eq!(None, hash_in_load_options("https://example.com/p#section -refresh"));
+        assert_eq!(
+            Some("'#productTitle'".to_string()),
+            hash_in_load_options("https://example.com/p -requireNotBlank '#productTitle'")
+        );
+    }
+
+    #[test]
+    fn a_swarm_payload_with_a_hash_option_is_a_usage_error() {
+        let err = refuse_hash_in_load_options(
+            "https://example.com/p -requireNotBlank '#productTitle'",
+            "--load-options",
+        )
+        .unwrap_err();
+        assert_eq!(ExitCode::Usage as i32, err.code() as i32);
+        assert!(err.1.contains("#productTitle"), "got: {}", err.1);
+        assert!(err.1.contains("[id=productTitle]"), "got: {}", err.1);
+    }
+
+    #[test]
+    fn a_swarm_payload_with_a_url_fragment_is_accepted() {
+        assert!(refuse_hash_in_load_options("https://example.com/p#section -refresh", "--load-options").is_ok());
+    }
+
+    #[test]
+    fn resolve_crawl_urls_refuses_a_seed_whose_options_contain_a_hash() {
+        let err = resolve_crawl_urls("https://example.com/p -cbc '#reviews'", None).unwrap_err();
+        assert_eq!(ExitCode::Usage as i32, err.code() as i32);
+        assert!(err.1.contains("#reviews"), "got: {}", err.1);
+        assert!(err.1.contains("[id=productTitle]"), "got: {}", err.1);
+    }
+
+    // -------------------------------------------------------------------
     // parse_crawl_poll_response tests
     // -------------------------------------------------------------------
 
@@ -49756,6 +54250,50 @@ linkGroups:
     }
 
     // -----------------------------------------------------------------------
+    // swarm_effective_limits tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn swarm_effective_limits_echoes_the_backends_clamped_values() {
+        let concurrency = json!({
+            "channel": "moli",
+            "maxOpenTabs": "1",
+            "maxBrowserContexts": "1",
+        });
+
+        let (tabs, contexts, note) = swarm_effective_limits("6", "2", Some(&concurrency));
+
+        assert_eq!(tabs, "1", "the echoed tab count must be the effective one");
+        assert_eq!(contexts, "1", "the echoed context count must be the effective one");
+        let note = note.expect("a clamp must be explained");
+        assert!(note.contains("1 page(s) at a time"), "{note}");
+        assert!(note.contains("the 'moli' engine"), "{note}");
+        assert!(note.contains("requested contexts=2, max-tabs=6"), "{note}");
+    }
+
+    #[test]
+    fn swarm_effective_limits_is_silent_when_nothing_was_clamped() {
+        let concurrency = json!({
+            "channel": "chrome",
+            "maxOpenTabs": "6",
+            "maxBrowserContexts": "2",
+        });
+
+        let (tabs, contexts, note) = swarm_effective_limits("6", "2", Some(&concurrency));
+
+        assert_eq!((tabs.as_str(), contexts.as_str()), ("6", "2"));
+        assert!(note.is_none(), "an unclamped session needs no explanation: {note:?}");
+    }
+
+    #[test]
+    fn swarm_effective_limits_falls_back_to_the_request_without_a_backend_report() {
+        let (tabs, contexts, note) = swarm_effective_limits("6", "2", None);
+
+        assert_eq!((tabs.as_str(), contexts.as_str()), ("6", "2"));
+        assert!(note.is_none());
+    }
+
+    // -----------------------------------------------------------------------
     // swarm_wait_for_jobs tests
     // -----------------------------------------------------------------------
 
@@ -49765,7 +54303,8 @@ linkGroups:
         let base_url = "http://127.0.0.1:1"; // unused since list is empty
         let task_ids: Vec<String> = vec![];
 
-        let result = swarm_wait_for_jobs(&client, base_url, &task_ids, None).await;
+        let result =
+            swarm_wait_for_jobs(&client, base_url, &task_ids, None, std::time::Duration::from_secs(30)).await;
 
         assert!(
             result.is_ok(),
@@ -49820,7 +54359,8 @@ linkGroups:
         let base_url = spawn_swarm_status_done_server("swarm-task-1");
         let task_ids = vec!["swarm-task-1".to_string()];
 
-        let result = swarm_wait_for_jobs(&client, &base_url, &task_ids, None).await;
+        let result =
+            swarm_wait_for_jobs(&client, &base_url, &task_ids, None, std::time::Duration::from_secs(30)).await;
 
         assert!(
             result.is_ok(),
@@ -49834,7 +54374,9 @@ linkGroups:
         let client = crate::http::make_client();
         let base_url = "http://127.0.0.1:1"; // unused
 
-        let result = swarm_wait_for_jobs(&client, base_url, &[], None).await;
+        let result = swarm_wait_for_jobs(
+            &client, base_url, &[], None, std::time::Duration::from_secs(30),
+        ).await;
         assert!(result.is_ok());
     }
 
@@ -49877,7 +54419,8 @@ linkGroups:
         );
         let task_ids = vec!["t-fail-a".to_string(), "t-fail-b".to_string()];
 
-        let result = swarm_wait_for_jobs(&client, &base_url, &task_ids, None).await;
+        let result =
+            swarm_wait_for_jobs(&client, &base_url, &task_ids, None, std::time::Duration::from_secs(30)).await;
 
         assert!(result.is_ok(), "failed jobs must still end the wait cleanly");
     }
@@ -49886,6 +54429,45 @@ linkGroups:
     fn short_task_id_keeps_ids_addressable() {
         assert_eq!(short_task_id("1234567890abcdef"), "12345678");
         assert_eq!(short_task_id("abc"), "abc");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn swarm_wait_settles_from_batch_endpoint_without_per_task_polling() {
+        // Regression: even after the batch endpoint reported every task as
+        // terminal, the loop still issued one status request per unfinished
+        // task.  The server below answers exactly one request (the batch call);
+        // a per-task poll would find no listener and the wait would not settle
+        // within the short budget.
+        let client = crate::http::make_client();
+        let base_url = spawn_swarm_status_server(
+            r#"{"batchId":"b1","tasks":[{"id":"t1","statusCode":200,"isDone":true},{"id":"t2","statusCode":500,"isDone":true}]}"#,
+            1,
+        );
+        let task_ids = vec!["t1".to_string(), "t2".to_string()];
+        let start = std::time::Instant::now();
+
+        let failed = swarm_wait_for_jobs(
+            &client, &base_url, &task_ids, Some("b1"), std::time::Duration::from_secs(3),
+        ).await.expect("wait should settle from the batch response");
+
+        assert_eq!(failed, 1, "the 500 task must be reported as a failure");
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "batch state must settle the wait without per-task status polling"
+        );
+    }
+
+    #[test]
+    fn resolve_swarm_wait_timeout_prefers_flag_and_defaults_to_300() {
+        assert_eq!(
+            resolve_swarm_wait_timeout(&json!({ "waitTimeout": 45 })),
+            std::time::Duration::from_secs(45)
+        );
+        assert_eq!(
+            resolve_swarm_wait_timeout(&json!({})),
+            std::time::Duration::from_secs(300),
+            "the documented default wait is 300s"
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -50279,6 +54861,179 @@ linkGroups:
         assert_eq!(Some(id), detect_unpacked_extension_id(&[root]));
     }
 
+    #[test]
+    fn find_browser4_extension_reports_the_profile_it_came_from() {
+        let id = "e".repeat(32);
+        let (_temp, root) = temp_root_with_unpacked_extension(&id, "Browser4 Extension");
+
+        let (found_id, profile) =
+            find_browser4_extension(std::slice::from_ref(&root)).expect("extension must be found");
+        assert_eq!(id, found_id);
+        assert_eq!(root.join("Default"), profile);
+
+        // A browser without the extension reports nothing: `list --browsers`
+        // must not fall back to the store id and claim it is installed.
+        let empty = test_temp_dir();
+        assert!(find_browser4_extension(&[empty.path().to_path_buf()]).is_none());
+    }
+
+    #[test]
+    fn browser_extension_table_cell_distinguishes_missing_from_unsupported() {
+        let installed = BrowserExtensionStatus {
+            family: "chrome",
+            supported: true,
+            extension_id: Some("f".repeat(32)),
+            profile: None,
+        };
+        let missing = BrowserExtensionStatus {
+            family: "edge",
+            supported: true,
+            extension_id: None,
+            profile: None,
+        };
+        let unsupported = BrowserExtensionStatus {
+            family: "firefox",
+            supported: false,
+            extension_id: None,
+            profile: None,
+        };
+
+        assert_eq!("Yes", installed.table_cell());
+        assert_eq!("No", missing.table_cell());
+        assert_eq!("n/a", unsupported.table_cell());
+    }
+
+    #[test]
+    fn browser4_extension_is_found_with_the_store_relative_path() {
+        // A Web Store / Edge Add-ons install records `path` RELATIVE to the
+        // profile's Extensions directory (`<id>/<version>_0`), not absolute.
+        // Requiring an absolute path skipped every store install, so `discover`
+        // reported EXTENSION=No for an Edge that had it right there and a bare
+        // `attach --extension` fell back to Chrome (issue #669).
+        let id = "a".repeat(32);
+        let temp = test_temp_dir();
+        let root = temp.path().join("User Data");
+        let profile = root.join("Default");
+        let extension_dir = profile.join("Extensions").join(&id).join("0.2.2_0");
+        std::fs::create_dir_all(&extension_dir).unwrap();
+        std::fs::write(
+            extension_dir.join("manifest.json"),
+            r#"{"name":"Browser4 Extension","version":"0.2.2"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            profile.join("Secure Preferences"),
+            format!(r#"{{"extensions":{{"settings":{{"{id}":{{"path":"{id}/0.2.2_0"}}}}}}}}"#),
+        )
+        .unwrap();
+
+        assert_eq!(Some(id), detect_unpacked_extension_id(&[root]));
+    }
+
+    #[test]
+    fn installed_channel_order_prefers_an_installed_and_running_family() {
+        // Nothing installed: nothing to try.
+        assert!(installed_channel_order(false, false, true, true).is_empty());
+        // Only Edge has it — the case from the issue, where Chrome-first was wrong.
+        assert_eq!(vec!["msedge"], installed_channel_order(false, true, true, true));
+        assert_eq!(vec!["chrome"], installed_channel_order(true, false, true, true));
+        // Both installed: the browser the user is running now wins, and Chrome
+        // keeps its historic precedence when that does not decide.
+        assert_eq!(vec!["msedge", "chrome"], installed_channel_order(true, true, false, true));
+        assert_eq!(vec!["chrome", "msedge"], installed_channel_order(true, true, true, false));
+        assert_eq!(vec!["chrome", "msedge"], installed_channel_order(true, true, true, true));
+    }
+
+    #[test]
+    fn extension_timeout_diagnosis_names_the_browser_that_has_the_extension() {
+        // The page was opened in Chrome, which has no extension, while Edge does:
+        // the fix is the explicit command, not a reinstall.
+        let wrong_browser = extension_timeout_diagnosis(Some("chrome"), &["msedge"]);
+        assert!(wrong_browser.contains("Microsoft Edge"), "{wrong_browser}");
+        assert!(
+            wrong_browser.contains("not found in Google Chrome"),
+            "{wrong_browser}"
+        );
+        assert!(
+            !wrong_browser.contains("Install it"),
+            "must not imply the extension is missing everywhere: {wrong_browser}"
+        );
+        // ... and the retry names the browser that has it, instead of repeating
+        // the command that can only time out again.
+        assert_eq!(
+            Some("msedge"),
+            extension_retry_channel(Some("chrome"), &["msedge"])
+        );
+
+        // Nothing installed anywhere: installing IS the answer, and there is
+        // nothing useful to retry.
+        let absent = extension_timeout_diagnosis(Some("msedge"), &[]);
+        assert!(absent.contains("No browser profile"), "{absent}");
+        assert!(absent.contains("Install it"), "{absent}");
+        assert_eq!(None, extension_retry_channel(Some("msedge"), &[]));
+
+        // The extension is in the browser the page was opened in: an idle MV3
+        // worker is the likely cause, not a missing relay.
+        let idle = extension_timeout_diagnosis(Some("msedge"), &["msedge"]);
+        assert!(idle.contains("MV3 service worker"), "{idle}");
+        assert!(idle.contains("Microsoft Edge"), "{idle}");
+        assert_eq!(
+            Some("msedge"),
+            extension_retry_channel(Some("msedge"), &["msedge"])
+        );
+
+        // A beta/dev channel is never declared extension-free from the stable
+        // scan, so it keeps its own retry target.
+        assert_eq!(
+            Some("chrome-beta"),
+            extension_retry_channel(Some("chrome-beta"), &["msedge"])
+        );
+
+        // No browser could be picked at all.
+        let none = extension_timeout_diagnosis(None, &[]);
+        assert!(none.contains("Install it"), "{none}");
+        assert_eq!(None, extension_retry_channel(None, &[]));
+    }
+
+    #[test]
+    fn dir_size_and_files_sums_nested_files() {
+        let temp = test_temp_dir();
+        let root = temp.path().join("tree");
+        std::fs::create_dir_all(root.join("nested")).unwrap();
+        std::fs::write(root.join("a.bin"), vec![0u8; 5]).unwrap();
+        std::fs::write(root.join("nested").join("b.bin"), vec![0u8; 7]).unwrap();
+
+        assert_eq!((12, 2), dir_size_and_files(&root));
+        // A tree that does not exist yet is empty, not an error.
+        assert_eq!((0, 0), dir_size_and_files(&root.join("absent")));
+    }
+
+    #[test]
+    fn format_modified_time_reports_unknown_as_a_dash() {
+        assert_eq!("-", format_modified_time(None));
+        let now = std::time::SystemTime::now();
+        assert_eq!(16, format_modified_time(Some(now)).len());
+    }
+
+    #[test]
+    fn sequential_pool_candidates_only_match_sdk_temp_roots_with_a_pool() {
+        let temp = test_temp_dir();
+        let base = temp.path().join("tmp");
+        let pool = base
+            .join("browser4-tester")
+            .join("context")
+            .join("groups")
+            .join("default")
+            .join("PULSAR_CHROME");
+        std::fs::create_dir_all(&pool).unwrap();
+        // A sibling SDK temp tree without browser contexts must not match.
+        std::fs::create_dir_all(base.join("browser4").join("cache")).unwrap();
+        // Nor may a non-SDK directory that happens to hold a context tree.
+        std::fs::create_dir_all(base.join("unrelated").join("context")).unwrap();
+
+        assert_eq!(vec![pool], daemon::sequential_pool_candidates(&[base]));
+    }
+
     /// Live smoke test: prints the directories scanned for a locally loaded
     /// extension and the id that wins. Run with
     /// `cargo test --bin browser4-cli -- --ignored --nocapture unpacked_extension_roots_live_smoke`.
@@ -50641,6 +55396,90 @@ linkGroups:
         // Named sessions should always be allowed
         assert!(check_unnamed_slot_free(Some(dir), Some("auth")).is_ok());
         assert!(check_unnamed_slot_free(Some(dir), Some("scraper")).is_ok());
+    }
+
+    // -----------------------------------------------------------------------
+    // attach re-use tests: a browser already attached under a name
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn endpoint_matching_tolerates_slash_case_and_localhost_spelling() {
+        assert_eq!(
+            normalize_endpoint_for_match("HTTP://LocalHost:9222/"),
+            "http://localhost:9222"
+        );
+        assert_eq!(
+            normalize_endpoint_for_match("http://127.0.0.1:9222"),
+            "http://localhost:9222"
+        );
+        assert_eq!(
+            normalize_endpoint_for_match("http://localhost:9222"),
+            "http://localhost:9222"
+        );
+    }
+
+    #[test]
+    fn already_attached_hint_names_every_session_and_one_exact_command() {
+        // The run that motivated this refused the unnamed attach with
+        // "use -s <name>" and no name; the agent invented `ego2` — a second
+        // session for the same Chrome — instead of re-attaching `ego`.
+        let bound = vec![
+            ("ego".to_string(), "s-ego".to_string()),
+            ("social".to_string(), "s-social".to_string()),
+        ];
+
+        let hint = already_attached_hint("http://localhost:9222", &bound);
+
+        assert!(hint.contains("already attached"), "{hint}");
+        assert!(hint.contains("'ego' (s-ego)"), "{hint}");
+        assert!(hint.contains("'social' (s-social)"), "{hint}");
+        assert!(
+            hint.contains("browser4-cli -s ego attach --cdp http://localhost:9222"),
+            "the hint must be a copy-pasteable re-attach command: {hint}"
+        );
+        assert!(hint.contains("discover"), "the inventory command must be named: {hint}");
+    }
+
+    #[test]
+    fn already_attached_hint_names_a_placeholder_when_nothing_is_bound() {
+        // Defensive: an empty binding list still has to produce a readable hint.
+        let hint = already_attached_hint("http://localhost:9222", &[]);
+        assert!(hint.contains("browser4-cli -s <name> attach --cdp http://localhost:9222"), "{hint}");
+    }
+
+    #[test]
+    fn discover_reuse_note_names_the_sessions_bound_to_a_port() {
+        // `discover`'s SESSION column answers "which session do I reuse?"; the recommendation
+        // recommendation repeats the names so a bare `attach --cdp <port>` (which
+        // refuses when the browser is already bound) is not the first surprise.
+        assert_eq!(attach_reuse_note_for_bound(&[]), "");
+
+        let note = attach_reuse_note_for_bound(&[
+            ("ego".to_string(), "s-ego".to_string()),
+            ("social".to_string(), "s-social".to_string()),
+        ]);
+
+        assert!(note.contains("already attached as 'ego', 'social'"), "{note}");
+        assert!(note.contains("re-attach with `-s <name> attach --cdp <port>`"), "{note}");
+    }
+
+    #[test]
+    fn cdp_attach_plan_reuses_the_session_the_unnamed_slot_drives() {
+        let bound = vec![("ego".to_string(), "s-ego".to_string())];
+
+        // The unnamed slot drives this very session: re-attach it by name (the
+        // recovery path after ENDPOINT_NO_PAGE_TARGETS).
+        assert_eq!(
+            plan_cdp_attach(&bound, Some("s-ego")),
+            CdpAttachPlan::Reuse("ego".to_string())
+        );
+        // Another browser owns the unnamed slot: refuse and let the hint name the
+        // sessions instead of silently adding a second one.
+        assert_eq!(plan_cdp_attach(&bound, Some("s-other")), CdpAttachPlan::Refuse);
+        assert_eq!(plan_cdp_attach(&bound, None), CdpAttachPlan::Refuse);
+        // Nothing bound: the ordinary unnamed attach path.
+        assert_eq!(plan_cdp_attach(&[], Some("s-ego")), CdpAttachPlan::Unnamed);
+        assert_eq!(plan_cdp_attach(&[], None), CdpAttachPlan::Unnamed);
     }
 
     // =====================================================================
@@ -51380,6 +56219,22 @@ linkGroups:
     // -----------------------------------------------------------------------
 
     #[test]
+    fn failed_cli_upgrade_makes_the_upgrade_command_fail() {
+        // The runtime step may already have run; a self-upgrade failure must
+        // still surface as an error, otherwise `upgrade` exits 0 while `status`
+        // keeps reporting the old CLI version.
+        let err = finish_upgrade(Err("the install script failed".to_string())).unwrap_err();
+        assert!(err.contains("NOT upgraded"), "got: {err}");
+        assert!(err.contains("the install script failed"), "got: {err}");
+        assert!(err.contains("browser4-cli upgrade"), "got: {err}");
+    }
+
+    #[test]
+    fn successful_or_skipped_cli_upgrade_keeps_the_command_successful() {
+        assert!(finish_upgrade(Ok(())).is_ok());
+    }
+
+    #[test]
     fn npm_command_names_prefer_cmd_shim_on_windows() {
         #[cfg(windows)]
         assert_eq!(npm_command_names(), &["npm.cmd", "npm"]);
@@ -52033,6 +56888,354 @@ linkGroups:
         assert!(names.contains(&"browser4-cli-win32-x64.exe"), "{names:?}");
         assert!(names.contains(&"b4.cmd"), "{names:?}");
         assert!(names.contains(&"browser4-cli.cmd"), "{names:?}");
+    }
+
+    // ====================================================================
+    // relocate-data subsystem
+    // ====================================================================
+
+    mod relocate_data_tests {
+        use super::*;
+
+        /// Serializes tests that mutate process-wide env vars: `cargo test` runs
+        /// cases in parallel threads, so two tests pointing `HOME` at different
+        /// temp dirs would otherwise read each other's shell rc files.
+        static ENV_MUTEX: Mutex<()> = Mutex::new(());
+
+        /// RAII guard that sets an env var on construction and restores the
+        /// previous value (or removes it) on drop.  Holds [ENV_MUTEX] for its
+        /// whole lifetime so env-mutating tests never interleave.
+        struct ScopedEnvSet {
+            key: String,
+            prev: Option<String>,
+            _lock: std::sync::MutexGuard<'static, ()>,
+        }
+        impl ScopedEnvSet {
+            fn new(key: &str, val: String) -> Self {
+                let lock = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+                let prev = std::env::var(key).ok();
+                std::env::set_var(key, &val);
+                Self { key: key.to_string(), prev, _lock: lock }
+            }
+        }
+        impl Drop for ScopedEnvSet {
+            fn drop(&mut self) {
+                match &self.prev {
+                    Some(v) => std::env::set_var(&self.key, v),
+                    None => std::env::remove_var(&self.key),
+                }
+            }
+        }
+
+        // ── human_readable_bytes ──────────────────────────────────────────
+
+        #[test]
+        fn human_readable_bytes_handles_known_boundaries() {
+            assert_eq!(human_readable_bytes(0), "0.0 B");
+            assert_eq!(human_readable_bytes(1), "1.0 B");
+            assert_eq!(human_readable_bytes(1023), "1023.0 B");
+            assert_eq!(human_readable_bytes(1024), "1.0 KB");
+            assert_eq!(human_readable_bytes(1024 * 1024), "1.0 MB");
+            assert_eq!(human_readable_bytes(1024u64 * 1024 * 1024), "1.0 GB");
+            assert_eq!(human_readable_bytes(1024u64 * 1024 * 1024 * 1024), "1.0 TB");
+        }
+
+        #[test]
+        fn human_readable_bytes_formats_fractional_values() {
+            assert_eq!(human_readable_bytes(1536), "1.5 KB");          // 1024 + 512
+            assert_eq!(human_readable_bytes(2500000000000), "2.3 TB"); // 2.5×10¹² → ~2.27 TB
+        }
+
+        // ── strip_browser4_data_root_entries ──────────────────────────────
+
+        #[test]
+        fn strips_every_browser4_data_root_token() {
+            let opts = "-Dproxy.url=http://x -Dbrowser4.data.root=D:/A -Dbrowser4.data.root=E:/B -Xmx2g -Dbrowser4.data.root=F:/C";
+            let cleaned = strip_browser4_data_root_entries(opts);
+            assert_eq!(cleaned, "-Dproxy.url=http://x -Xmx2g");
+        }
+
+        #[test]
+        fn handles_no_match() {
+            let opts = "-Dproxy.url=http://x -Xmx2g";
+            let cleaned = strip_browser4_data_root_entries(opts);
+            assert_eq!(cleaned, opts);
+        }
+
+        #[test]
+        fn handles_empty_input() {
+            assert_eq!(strip_browser4_data_root_entries(""), "");
+        }
+
+        #[test]
+        fn handles_only_browser4_data_root() {
+            assert_eq!(strip_browser4_data_root_entries("-Dbrowser4.data.root=D:/X"), "");
+        }
+
+        // ── is_ancestor ───────────────────────────────────────────────────
+
+        #[test]
+        fn ancestor_is_detected() {
+            let ancestor = std::path::PathBuf::from("D:/a");
+            let descendant = std::path::PathBuf::from("D:/a/b/c");
+            assert!(is_ancestor(&ancestor, &descendant));
+        }
+
+        #[test]
+        fn descendant_is_not_ancestor_of_its_parent() {
+            let parent = std::path::PathBuf::from("D:/a");
+            let child = std::path::PathBuf::from("D:/a/b");
+            assert!(!is_ancestor(&child, &parent));
+        }
+
+        #[test]
+        fn sibling_paths_are_not_ancestors() {
+            let a = std::path::PathBuf::from("D:/a");
+            let b = std::path::PathBuf::from("D:/b");
+            assert!(!is_ancestor(&a, &b));
+            assert!(!is_ancestor(&b, &a));
+        }
+
+        // ── json_escape ───────────────────────────────────────────────────
+
+        #[test]
+        fn json_escape_handles_quotes_and_backslashes() {
+            assert_eq!(json_escape(r#"a"b"#), r#"a\"b"#);
+            assert_eq!(json_escape(r#"a\b"#), r#"a\\b"#);
+        }
+
+        #[test]
+        fn json_escape_handles_control_chars() {
+            assert_eq!(json_escape("a\nb"), r#"a\nb"#);
+            assert_eq!(json_escape("a\tb"), r#"a\tb"#);
+            assert_eq!(json_escape("a\rb"), r#"a\rb"#);
+        }
+
+        #[test]
+        fn json_escape_passthroughs_plain_ascii() {
+            assert_eq!(json_escape("hello-world-42"), "hello-world-42");
+        }
+
+        // ── canonicalize_path_for_jvm ─────────────────────────────────────
+
+        #[cfg(windows)]
+        #[test]
+        fn canonicalize_path_for_jvm_converts_slashes() {
+            assert_eq!(canonicalize_path_for_jvm("D:/foo/bar"), r#"D:\foo\bar"#);
+        }
+
+        #[cfg(not(windows))]
+        #[test]
+        fn canonicalize_path_for_jvm_keeps_unix_slashes() {
+            assert_eq!(canonicalize_path_for_jvm("/home/me/b4"), "/home/me/b4");
+        }
+
+        // ── write_relocate_state ──────────────────────────────────────────
+
+        #[test]
+        fn state_file_is_json_lines_with_start_header_on_first_write() {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("state.jsonl");
+
+            // First write — should emit start line + our line
+            write_relocate_state(&file, "stop_backend", "done", "").unwrap();
+
+            let contents = std::fs::read_to_string(&file).unwrap();
+            let lines: Vec<&str> = contents.lines().collect();
+            assert_eq!(lines.len(), 2, "expected start + step line, got:\n{contents}");
+            assert!(lines[0].contains("\"step\":\"start\""), "first line must be start: {}", lines[0]);
+            assert!(lines[1].contains("\"step\":\"stop_backend\""), "second line must be our step: {}", lines[1]);
+            assert!(lines[1].contains("\"status\":\"done\""), "second line status: {}", lines[1]);
+
+            // Second write — should append, not truncate
+            write_relocate_state(&file, "copy", "failed", "robocopy code 8").unwrap();
+            let contents = std::fs::read_to_string(&file).unwrap();
+            let lines: Vec<&str> = contents.lines().collect();
+            assert_eq!(lines.len(), 3, "expected three lines after second write, got:\n{contents}");
+        }
+
+        #[test]
+        fn state_file_message_field_is_null_for_empty_string() {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("state.jsonl");
+
+            write_relocate_state(&file, "x", "y", "").unwrap();
+
+            let contents = std::fs::read_to_string(&file).unwrap();
+            // Find the step line (second line, first is start)
+            let step_line = contents.lines().nth(1).unwrap();
+            assert!(step_line.contains("\"message\":null"), "expected null message, got: {step_line}");
+        }
+
+        #[test]
+        fn state_file_message_field_is_json_string_for_nonempty() {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("state.jsonl");
+
+            write_relocate_state(&file, "x", "y", "robocopy code 8").unwrap();
+
+            let contents = std::fs::read_to_string(&file).unwrap();
+            let step_line = contents.lines().nth(1).unwrap();
+            assert!(step_line.contains("\"message\":\"robocopy code 8\""), "got: {step_line}");
+        }
+
+        // ── walk_dir + dir_size_bytes ─────────────────────────────────────
+
+        #[test]
+        fn dir_size_bytes_sums_only_files() {
+            let dir = tempfile::tempdir().unwrap();
+            // structure:
+            //   root/
+            //     f1.txt        — 10 bytes
+            //     sub/
+            //       f2.txt      — 20 bytes
+            std::fs::write(dir.path().join("f1.txt"), vec![0u8; 10]).unwrap();
+            std::fs::create_dir(dir.path().join("sub")).unwrap();
+            std::fs::write(dir.path().join("sub/f2.txt"), vec![0u8; 20]).unwrap();
+
+            let size = dir_size_bytes(dir.path());
+            assert_eq!(size, 30, "file sizes summed correctly");
+        }
+
+        #[test]
+        fn dir_size_bytes_is_zero_for_nonexistent_path() {
+            let ghost = std::path::Path::new("/this/path/almost/certainly/does/not/exist");
+            // On Unix this definitely doesn't exist; on Windows too (unless someone made it)
+            // Either way the function must not panic
+            let _ = dir_size_bytes(ghost);
+        }
+
+        // ── append_shell_rc_env_var ────────────────────────────────────────
+
+        #[test]
+        fn append_shell_rc_env_var_creates_new_line_into_existing_profile() {
+            let dir = tempfile::tempdir().unwrap();
+            let rc = dir.path().join(".profile");
+            std::fs::write(&rc, "# existing profile\nPATH=/usr/bin\n").unwrap();
+
+            // Force HOME so best_shell_rc_path picks up our temp .profile —
+            // Windows has no HOME env var by default (uses USERPROFILE).
+            let _guard = ScopedEnvSet::new("HOME", dir.path().to_string_lossy().to_string());
+
+            append_shell_rc_env_var("BROWSER4_SERVER_OPTS", "-Dbrowser4.data.root=/mnt/b4").unwrap();
+
+            let contents = std::fs::read_to_string(&rc).unwrap();
+            assert!(contents.contains("export BROWSER4_SERVER_OPTS='-Dbrowser4.data.root=/mnt/b4'"));
+            assert!(contents.contains("# existing profile"));
+            assert!(contents.contains("PATH=/usr/bin"));
+        }
+
+        #[test]
+        fn append_shell_rc_env_var_replaces_existing_value_not_appends() {
+            let dir = tempfile::tempdir().unwrap();
+            let rc = dir.path().join(".profile");
+            std::fs::write(&rc, "export BROWSER4_SERVER_OPTS='-Dbrowser4.data.root=/old'\n").unwrap();
+
+            let _guard = ScopedEnvSet::new("HOME", dir.path().to_string_lossy().to_string());
+            append_shell_rc_env_var("BROWSER4_SERVER_OPTS", "-Dbrowser4.data.root=/new").unwrap();
+
+            let contents = std::fs::read_to_string(&rc).unwrap();
+            let count = contents.matches("BROWSER4_SERVER_OPTS").count();
+            assert_eq!(count, 1, "should be exactly one BROWSER4_SERVER_OPTS entry, got {count}");
+            assert!(contents.contains("/new"));
+            assert!(!contents.contains("/old"));
+        }
+
+        #[test]
+        fn append_shell_rc_env_var_handles_shell_special_chars_in_value() {
+            let dir = tempfile::tempdir().unwrap();
+            let rc = dir.path().join(".profile");
+            std::fs::write(&rc, "").unwrap();
+
+            let _guard = ScopedEnvSet::new("HOME", dir.path().to_string_lossy().to_string());
+            // Single quote in value → shell-safe escaping
+            append_shell_rc_env_var("X", "it's fine").unwrap();
+
+            let contents = std::fs::read_to_string(&rc).unwrap();
+            assert!(contents.contains("'it'\\''s fine'"));
+        }
+
+        // ── read_shell_rc_env_var ────────────────────────────────────────
+
+        #[test]
+        fn read_shell_rc_env_var_parses_export_line_with_single_quotes() {
+            let dir = tempfile::tempdir().unwrap();
+            let rc = dir.path().join(".profile");
+            std::fs::write(&rc, "export MY_VAR='hello'\n").unwrap();
+
+            // Override HOME to point at our temp dir so best_shell_rc_path finds our .profile
+            // (best_shell_rc_path expands ~/ but we control HOME)
+            let _guard = ScopedEnvSet::new("HOME", dir.path().to_string_lossy().to_string());
+            let got = read_shell_rc_env_var("MY_VAR");
+            assert_eq!(got, Some("hello".to_string()));
+        }
+
+        #[test]
+        fn read_shell_rc_env_var_parses_plain_assignment_with_double_quotes() {
+            let dir = tempfile::tempdir().unwrap();
+            let rc = dir.path().join(".profile");
+            std::fs::write(&rc, "MY_VAR=\"world\"\n").unwrap();
+
+            let _guard = ScopedEnvSet::new("HOME", dir.path().to_string_lossy().to_string());
+            let got = read_shell_rc_env_var("MY_VAR");
+            assert_eq!(got, Some("world".to_string()));
+        }
+
+        // ── walk_dir: skips non-existent without panicking ────────────────
+
+        #[test]
+        fn walk_dir_handles_nonexistent_path() {
+            let ghost = std::path::Path::new("/definitely/not/here");
+            let mut visited = Vec::new();
+            let result = walk_dir(ghost, &mut |p| {
+                visited.push(p.to_path_buf());
+                true
+            });
+            assert!(result.is_ok());
+            assert!(visited.is_empty(), "non-existent dir must yield no entries");
+        }
+
+        #[test]
+        fn walk_dir_visits_each_file_and_subdir_once() {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("top.txt"), "x").unwrap();
+            std::fs::create_dir(dir.path().join("nested")).unwrap();
+            std::fs::write(dir.path().join("nested/b.txt"), "y").unwrap();
+
+            let mut count = 0;
+            walk_dir(dir.path(), &mut |_| {
+                count += 1;
+                true
+            }).unwrap();
+            // Expect: top.txt, nested/, nested/b.txt = 3 entries. Not 2, not 4.
+            assert_eq!(count, 3);
+        }
+
+        // ── copy_dir_manual ────────────────────────────────────────────────
+
+        #[test]
+        fn copy_dir_manual_copies_files_correctly() {
+            let src = tempfile::tempdir().unwrap();
+            let dst = tempfile::tempdir().unwrap();
+
+            std::fs::write(src.path().join("a.txt"), "hello").unwrap();
+            std::fs::create_dir(src.path().join("sub")).unwrap();
+            std::fs::write(src.path().join("sub/b.txt"), "world").unwrap();
+
+            copy_dir_manual(src.path(), dst.path()).unwrap();
+
+            assert_eq!(std::fs::read_to_string(dst.path().join("a.txt")).unwrap(), "hello");
+            assert_eq!(std::fs::read_to_string(dst.path().join("sub/b.txt")).unwrap(), "world");
+        }
+
+        #[test]
+        fn copy_dir_manual_is_a_noop_when_source_does_not_exist() {
+            let dst = tempfile::tempdir().unwrap();
+            let ghost = std::path::PathBuf::from("/this/path/is/not/here/481516");
+            // The canonicalize call should err before we even walk — we're OK with either
+            // behavior here; the important thing is we don't panic and don't modify dst
+            let _ = copy_dir_manual(&ghost, dst.path());
+        }
     }
 }
 

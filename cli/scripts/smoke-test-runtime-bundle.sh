@@ -372,31 +372,57 @@ check_step() {
 RETRY_EXTRA_ARGS="--fresh" \
     check_step "open" "$NAVIGATION_ATTEMPTS" open "$TEST_URL" --profile-mode SEQUENTIAL --interact-level FASTEST
 
-# 4b. goto — navigate to the page (should be a no-op or refresh)
-check_step "goto" 2 goto "$TEST_URL"
+# 4b-4i. page steps — everything that needs the test page to have loaded.
+#
+# They are wrapped in a function so a failed `open` can skip straight to the
+# cleanup steps below.  A bundle that cannot navigate has nothing left to
+# assert: every remaining command would burn its own 120 s client timeout, and
+# on Windows x64 that pushed the job past its 20-minute limit (v4.17.4), where
+# GitHub *cancels* the job — and release.yml's publish gate tolerates a failed
+# smoke test (`failure`) but not a cancelled one, so the whole release run was
+# cancelled and the release never published.  Failing fast after the navigation
+# gates keeps the signal (exit 1) without letting a hung CLI erase it.
+run_page_steps() {
+    # 4b. goto — navigate to the page (should be a no-op or refresh)
+    check_step "goto" 2 goto "$TEST_URL"
 
-# 4c. type — fill the input field
-check_step "type" 1 type "hello-smoke" "#input1"
+    # goto is the last navigation gate: if it failed too, the page is not there
+    # and the interaction steps below can only time out one by one.
+    if [ "$FAILED_STEPS" -gt 0 ]; then
+        info "goto failed — skipping the interaction steps (the page never loaded)"
+        return 0
+    fi
 
-# 4d. click — click the button
-check_step "click" 1 click "#btn1"
+    # 4c. type — fill the input field
+    check_step "type" 1 type "hello-smoke" "#input1"
 
-# 4e. snapshot — capture page accessibility tree
-check_step "snapshot" 1 snapshot
+    # 4d. click — click the button
+    check_step "click" 1 click "#btn1"
 
-# 4f. get text — extract text content from an element
-check_step "get text" 1 get text "#output"
+    # 4e. snapshot — capture page accessibility tree
+    check_step "snapshot" 1 snapshot
 
-# 4g. eval — execute JavaScript on the page
-check_step "eval" 1 eval "document.title"
+    # 4f. get text — extract text content from an element
+    check_step "get text" 1 get text "#output"
 
-# 4h. screenshot — capture page screenshot
-check_step "screenshot" 1 screenshot
+    # 4g. eval — execute JavaScript on the page
+    check_step "eval" 1 eval "document.title"
 
-# 4i. wait — wait for an element to be present
-check_step "wait" 1 wait "#output"
+    # 4h. screenshot — capture page screenshot
+    check_step "screenshot" 1 screenshot
 
-# 4j. close — close the active session
+    # 4i. wait — wait for an element to be present
+    check_step "wait" 1 wait "#output"
+}
+
+if [ "$FAILED_STEPS" -eq 0 ]; then
+    run_page_steps
+else
+    info "open failed — skipping navigation and interaction steps (the page never loaded)"
+fi
+
+# 4j. close — close the active session.  Cleanup always runs: it releases the
+# browser and the port even when the page never loaded.
 check_step "close" 1 close
 
 # 4k. kill-all — stop the server and clean up

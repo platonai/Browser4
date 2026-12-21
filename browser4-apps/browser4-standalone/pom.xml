@@ -15,7 +15,7 @@
     <parent>
         <groupId>ai.platon.pulsar</groupId>
         <artifactId>browser4</artifactId>
-        <version>4.16.11-SNAPSHOT</version>
+        <version>4.17.9-SNAPSHOT</version>
         <relativePath>../../pom.xml</relativePath>
     </parent>
 
@@ -235,6 +235,10 @@
                 </exclusion>
             </exclusions>
         </dependency>
+
+        <!-- BrowserBinaryResolver implementations (ServiceLoader-discovered, one jar per browser) -->
+        <!-- BrowserBinaryResolver implementations are shipped in `plugins/` (loaded by
+             PluginClasspathEnhancer), not bundled into this jar. See browser4-bundle/pom.xml. -->
 
 
         <dependency>

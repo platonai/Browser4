@@ -15,7 +15,7 @@
     <parent>
         <groupId>ai.platon.pulsar</groupId>
         <artifactId>browser4</artifactId>
-        <version>4.16.11-SNAPSHOT</version>
+        <version>4.17.9-SNAPSHOT</version>
         <relativePath>../../pom.xml</relativePath>
     </parent>
 
@@ -146,6 +146,10 @@
             <groupId>ai.platon.pulsar</groupId>
             <artifactId>browser4-protocol</artifactId>
         </dependency>
+        <!-- BrowserBinaryResolver implementations are NOT dependencies: they are built as
+             plugins and shipped in the `plugins/` directory, where PluginClasspathEnhancer
+             loads them through a ServiceLoader-visible class loader. Keeping them out of
+             BOOT-INF/lib is what makes them optional — deleting a jar removes that channel. -->
         <dependency>
             <groupId>ai.platon.pulsar</groupId>
             <artifactId>browser4-boot</artifactId>

@@ -27,6 +27,59 @@ import java.net.URI
  * parsing (including the Windows registry list form), and the loopback bypass
  * of [ImageProxySelector]. Every source is injected — no registry, no network.
  */
+/**
+ * [LazyImageProxySelector]: the proxy is resolved on first use, exactly once,
+ * and "no proxy" means a direct connection.
+ */
+class LazyImageProxySelectorTest {
+
+    @Test
+    @DisplayName("the proxy is resolved on first use, not when the client is built")
+    fun testResolutionIsDeferred() {
+        var resolutions = 0
+        val selector = LazyImageProxySelector {
+            resolutions++
+            ImageProxyResolver.ProxySpec("127.0.0.1", 10808, "test")
+        }
+
+        assertEquals(0, resolutions, "building the client must not resolve the proxy")
+
+        selector.select(URI("https://example.com/a.png"))
+        assertEquals(1, resolutions)
+
+        selector.select(URI("https://example.com/b.png"))
+        assertEquals(1, resolutions, "the proxy must be resolved once and reused")
+    }
+
+    @Test
+    @DisplayName("no proxy resolves to a direct connection")
+    fun testNoProxyIsDirect() {
+        val selector = LazyImageProxySelector { null }
+
+        assertEquals(
+            listOf(Proxy.NO_PROXY),
+            selector.select(URI("https://example.com/a.png")),
+        )
+    }
+
+    @Test
+    @DisplayName("loopback bypasses the resolved proxy")
+    fun testLoopbackBypass() {
+        val selector = LazyImageProxySelector {
+            ImageProxyResolver.ProxySpec("127.0.0.1", 10808, "test")
+        }
+
+        assertEquals(
+            listOf(Proxy.NO_PROXY),
+            selector.select(URI("http://127.0.0.1:8000/a.png")),
+        )
+        assertEquals(
+            Proxy.Type.HTTP,
+            selector.select(URI("https://example.com/a.png")).single().type(),
+        )
+    }
+}
+
 class ImageProxyResolverTest {
 
     private val noEnv: (String) -> String? = { null }

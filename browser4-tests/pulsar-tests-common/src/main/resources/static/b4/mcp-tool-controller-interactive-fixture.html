@@ -30,6 +30,16 @@
   <main style="padding: 360px 24px 24px;">
     <input id="type-target" type="text" />
     <input id="fill-target" type="text" />
+    <!-- Framework-controlled targets: the value tracker below is installed the way
+         ReactDOM installs its own (redefine `value` on the element instance), so a
+         fill that assigns `el.value` directly is invisible to the framework state —
+         the exact failure of a composer that posts nothing. -->
+    <input id="controlled-input" type="text" />
+    <textarea id="controlled-textarea"></textarea>
+    <div id="contenteditable-target" contenteditable="true">editable</div>
+    <!-- Failure modes: an editor that rewrites the text, and one that drops it. -->
+    <input id="rewriting" type="text" />
+    <input id="drop-target" type="text" />
     <input id="file-input" type="file" multiple />
     <input id="check-target" type="checkbox" />
     <select id="select-target">
@@ -89,6 +99,8 @@
       scrollY: 0,
       typeValue: '',
       fillValue: '',
+      rewritingValue: '',
+      droppedInputCount: 0,
       checkbox: false,
       selectValue: '',
       uploadCount: 0,
@@ -101,6 +113,7 @@
       const state = window.__browser4State;
       state.typeValue = document.getElementById('type-target').value;
       state.fillValue = document.getElementById('fill-target').value;
+      state.contenteditableText = document.getElementById('contenteditable-target').innerText;
       state.checkbox = document.getElementById('check-target').checked;
       state.selectValue = document.getElementById('select-target').value;
       state.scrollY = Math.round(window.scrollY);
@@ -253,6 +266,65 @@
         if (window.__browser4State.focusEvents.length > 50) window.__browser4State.focusEvents.shift();
         syncState();
       });
+    });
+
+    // ── Framework-controlled inputs (React value-tracker emulation) ──
+    // ReactDOM redefines `value` on the ELEMENT instance: `el.value = x` goes
+    // through its patched setter, updating the tracker, so the following `input`
+    // event compares equal and onChange never fires.  The DOM looks filled while
+    // the framework state (and any send button bound to it) stays empty.  `fill`
+    // must use the PROTOTYPE setter, which bypasses the instance patch.
+    function attachValueTracker(el) {
+      var proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      var desc = Object.getOwnPropertyDescriptor(proto, 'value');
+      var tracker = '' + desc.get.call(el);
+      Object.defineProperty(el, 'value', {
+        configurable: true,
+        get: function () { return desc.get.call(this); },
+        set: function (v) { tracker = '' + v; desc.set.call(this, v); }
+      });
+      return {
+        read: function () { return tracker; },
+        write: function (v) { tracker = '' + v; }
+      };
+    }
+
+    function bindControlled(el, stateKey, hasValueKey) {
+      var tracker = attachValueTracker(el);
+      function onChange() {
+        if (String(el.value) !== tracker.read()) {
+          tracker.write(el.value);
+          window.__browser4State[stateKey] = String(el.value);
+          window.__browser4State[hasValueKey] = String(el.value).length > 0;
+          window.__browser4State.controlledChangeCount += 1;
+        }
+        syncState();
+      }
+      el.addEventListener('input', onChange);
+      el.addEventListener('change', onChange);
+    }
+
+    bindControlled(document.getElementById('controlled-input'), 'controlledInputValue', 'controlledInputHasValue');
+    bindControlled(document.getElementById('controlled-textarea'), 'controlledTextareaValue', 'controlledTextareaHasValue');
+
+    // ── Contenteditable composer ─────────────────────────────────
+    document.getElementById('contenteditable-target').addEventListener('input', syncState);
+
+    // ── Failure modes a fill must report loudly ──────────────────
+    // An editor that rewrites what it is given: `fill --verify` must fail, while
+    // the same write without --verify is accepted (the field is not empty).
+    document.getElementById('rewriting').addEventListener('input', function () {
+      this.value = this.value.toUpperCase();
+      window.__browser4State.rewritingValue = this.value;
+      syncState();
+    });
+
+    // An editor that drops the write: even without --verify, `fill` must fail
+    // instead of printing "✓ Filled" for a no-op.
+    document.getElementById('drop-target').addEventListener('input', function () {
+      window.__browser4State.droppedInputCount += 1;
+      this.value = '';
+      syncState();
     });
 
     const mouseArea = document.getElementById('mouse-area');

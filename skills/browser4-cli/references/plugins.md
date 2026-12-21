@@ -28,7 +28,7 @@ Install a plugin the bundle does not ship, then let the backend pick it up:
 # From a source checkout (bash):
 browser4-cli plugin install "browser4-plugins/browser4-pptx/target/browser4-pptx-$(cat VERSION).jar"
 
-browser4-cli stop        # the next CLI command auto-restarts the dev backend
+browser4-cli stop        # ONLY when the backend was started outside the CLI — one the CLI started warm-restarts itself
 browser4-cli plugin list # the plugin now reports a status; its tools appear
 ```
 

@@ -333,8 +333,10 @@ class CrawlResumeTest {
         val outstanding = pending("https://example.com/2")
         val round = CrawlRound(
             pages = listOf(CrawlPageResult("https://example.com/1", contentLength = 10, depth = 1)),
-            // The report carries the outstanding URL as a loss so the page count is
-            // accounted for; the checkpoint must not read that as "it failed".
+            // A timed-out round no longer duplicates its outstanding URLs in failedPages
+            // (the checkpoint would read them as terminal failures), so the overlap is
+            // pinned here defensively: whatever the round reports, a URL that is still
+            // outstanding must stay work, not become a loss.
             failedPages = listOf(lost("https://example.com/dead"), outstanding),
             pagesExpected = 3,
             timedOut = true,

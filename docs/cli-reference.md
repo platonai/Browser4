@@ -12,7 +12,7 @@ English | [简体中文](cli-reference.zh.md)
 | Command | Description |
 |---|---|
 | `open [url]` | Open a browser session or reconnect to an existing one. **Headless by default.** Supports `--headed` (visible window), `--headless`, `--profile <path>`, `--profile-mode <DEFAULT\|SYSTEM_DEFAULT\|SEQUENTIAL\|TEMPORARY>`, `--interact-level <FASTEST\|FAST\|DEFAULT>`. **Note:** `SYSTEM_DEFAULT` is deprecated and unsupported on Chrome ≥ 143 — use `attach` + `state save`/`state load` to reuse system browser state (see [browser-state-import.md](../skills/browser4-cli/references/browser-state-import.md)). |
-| `attach` | Attach to an existing browser via CDP or the Browser4 extension. Supports `--cdp <url\|port\|channel>` and remote endpoint options. A channel name resolves candidates from the browser's `DevToolsActivePort`, `--remote-debugging-port` and listening ports, and binds the first endpoint that can host a page — over `/json`, or over the browser-level WebSocket that Chrome's built-in `chrome://inspect/#remote-debugging` toggle publishes (`attach --cdp ws://127.0.0.1:<port>/devtools/browser/<uuid>` also works). After a successful attach the CLI prints the browser that actually connected (`Connected browser: …` / `Attached to … at …`) and shows a ⚠ warning when it conflicts with the requested channel (e.g. requested msedge but Chrome connected) — verify it before driving the session. |
+| `attach` | Attach to an existing browser via CDP or the Browser4 extension. Supports `--cdp <url\|port\|channel>` and remote endpoint options. A channel name resolves candidates from the browser's `DevToolsActivePort`, `--remote-debugging-port` and listening ports, and binds the first endpoint that can host a page — over `/json`, or over the browser-level WebSocket that Chrome's built-in `chrome://inspect/#remote-debugging` toggle publishes (`attach --cdp ws://127.0.0.1:<port>/devtools/browser/<uuid>` also works). After a successful attach the CLI prints the browser that actually connected (`Connected browser: …` / `Attached to … at …`) and shows a ⚠ warning when it conflicts with the requested channel (e.g. requested msedge but Chrome connected) — verify it before driving the session. **One browser, one name:** an unnamed attach to an endpoint already bound to a named session fails and names the session(s) with the exact `-s <name> attach --cdp <endpoint>` command (re-attaching that name also recovers a tab lost to `ENDPOINT_NO_PAGE_TARGETS`); `discover` prints the bound names in its SESSION column. A reachable endpoint with **no page target** is refused by default; `--create-tab` opens exactly one blank tab there and continues (opt-in, `--cdp` only, response reports `createdTab: true`). A WebSocket under a provider's own path (no `/devtools/browser` segment, e.g. `wss://provider/browser-run?token=…`) is classified as page-level and reduced to its host:port unless `--cdp-format browser` says to drive the socket itself (path and query preserved). With `--cdp-format browser`, a provider route is probed with `Browser.getVersion` and then driven over that one socket — pages are attached with `Target.attachToTarget(flatten=true)` and page commands stay on the issued connection, so providers that publish only a browser-level socket work for `tab list`, `snapshot`, `eval` and `goto`; Chrome's canonical `/devtools/browser/<uuid>` and `/devtools/page/<id>` routes keep their existing transports. `--cdp-format page` forces the HTTP-discovery path and `auto` keeps the default path heuristic. |
 | `close` | Close the active browser session. |
 | `list` | List browser sessions with their status and next-open behavior. The Connection column prefers the backend-reported actual browser and annotates channel conflicts (e.g. `requested msedge · actual Google Chrome`). Supports `--all`, which adds a Workspace column and includes the sessions persisted by every other checkout (`*` marks the workspace you are running in; foreign rows read Unknown / `-` / Refresh because this backend cannot verify them). |
 | `session default <name>` | Make a named session become the default unnamed session. |
@@ -23,9 +23,10 @@ English | [简体中文](cli-reference.zh.md)
 | `doctor` | Run diagnostics: build info, LLM status (including the configuration file it reads, the active provider key and the active model), stale daemon cleanup, optional repair. Supports `--verbose` and `--fix`; `--fix` also writes a commented LLM config template. |
 | `doctor log [name]` | List, view, tail, or grep backend log files. Supports `--tail`, grep-style flags, and `doctor log <name> grep <pattern>`. |
 | `doctor metrics [filter]` | List, filter, or grep backend metrics. Supports `doctor metrics grep <pattern>`. |
-| `doctor status [--section <name>] [--verbose]` | Print the aggregated status panel report in the terminal: summary layer by default, full detail with `--verbose`, one report with `--section` (health, build, runtime, llm, sessions, pulsar-sessions, swarm, url-pool, browsers, drivers, privacy, plugins, skills, metrics, logs), machine-readable JSON with `--json`. |
+| `doctor status [--section <name>] [--verbose]` | Print the aggregated status panel report in the terminal: summary layer by default, full detail with `--verbose`, one report with `--section` (health, build, runtime, llm, sessions, pulsar-sessions, swarm, url-pool, browsers, drivers, privacy, plugins, skills, metrics, logs), machine-readable JSON with `--json`. **New in 4.17:** default output always includes a **Data Paths** table showing the effective root, which JVM property won the chain, and every sub-system's location + on-disk size. Use `--recursive-sizes` for expensive recursive walks. |
 | `llm status` | Show the active LLM configuration: configured keys with sources, selected provider/key/model, ignored keys, multi-key policy, and any configuration warning. |
 | `llm use <provider\|auto>` | Write or clear `llm.provider` in the enabled LLM config file and restart the local backend. `auto` removes the explicit selection. Supports `--no-restart`. |
+| `relocate data --target <path>` | Move Browser4's entire data directory (Chrome profiles, WebDB, crawl checkpoints, agent logs, knowledge store, logs) to another disk. `--dry-run` for a safe preview. `--env-user` writes `-Dbrowser4.data.root=<target>` into the User-level `BROWSER4_SERVER_OPTS` env var so the backend picks it up on next launch. `--delete-source` DELETES the source after a verified copy — default is copy-only. **Every LIVE run requires an interactive Y/N confirmation; `--yes` / `-y` skips it for CI/scripts only.** Writes a JSON Lines state file under the target so interrupted runs can resume (`robocopy` is naturally idempotent). See [§9 Storage: Relocating data](#9-storage-relocating-data). |
 | `delete data` | Delete session data. |
 | `install` | Install the Browser4 runtime bundle. Supports `--tag <version>` and `--force`. |
 | `upgrade` | Upgrade the CLI/runtime bundle. Supports `--tag <version>` and `--force`. |
@@ -62,6 +63,86 @@ show placeholders. Screenshots load **asynchronously** — the backend captures 
 never blocks on a capture. Backed by `GET /api/pages` and
 `GET /api/pages/{sessionId}/{guid}/screenshot.png` (`?refresh=1` forces a new capture).
 
+## Storage: Relocating data (4.17+)
+
+Browser4's data root defaults to `~/.browser4/` and contains every sub-system
+that persists to disk — Chrome profiles, WebDB/H2, crawl checkpoints, agent
+task logs, knowledge store PEM, rolling logs.  The root and every sub-system's
+path are resolved by `DataDirResolver`, introduced in 4.17.
+
+### Property priority (first set wins)
+
+| Order | Property | Effect |
+|---|---|---|
+| 1 | `-Dbrowser4.data.root=<path>` | **Canonical root** (4.17). The value IS the root. |
+| 2 | `-Dapp.data.dir=<path>` | Legacy AppContext root. |
+| 3 | `-Dbrowser4.data.dir=<path>` | Legacy scheme — treated as the **parent** of `.browser4/`, so the effective root becomes `<path>/.browser4`. |
+| 4 | Default | `~/.browser4` |
+
+### Per-subsystem relocation (one subsystem on a different disk)
+
+```text
+-Dbrowser4.data.crawl.dir=E:/BigDisk/crawl        # Crawl tasks + checkpoints
+-Dbrowser4.data.agent.dir=E:/BigDisk/agent        # Agent tasks + event logs
+-Dbrowser4.data.swarm.dir=E:/BigDisk/swarm        # Swarm responses
+-Dbrowser4.data.knowledge.dir=D:/PEM               # Knowledge store
+-Dbrowser4.data.logs.dir=F:/SSD/logs              # Rolling logs
+```
+
+### The `relocate data` command
+
+This is the **recommended** way to move everything.  It stops the backend,
+uses `robocopy /E /COPYALL /R:3` on Windows or `rsync -a --delete` on Linux/macOS
+(both are idempotent resume primitives), can write the env var so the backend
+picks up the new root on next launch, and can optionally delete the source
+after a verified copy.
+
+All risky steps are gated:
+
+- Always plan + confirm: the command prints a full step-by-step plan and
+  **blocks on an interactive Y/N prompt before doing anything**.  `--yes`
+  skips it — reserved for CI and tooling.
+- `--delete-source` is off by default.  Even when on, the command **skips
+  deletion** unless copy + verify both succeeded.
+- Every stage writes a JSON-Lines state file at
+  `<target>/.browser4-relocate-state.json` so interrupted runs resume
+  naturally — robocopy/rsync are both idempotent and skip already-copied files.
+
+```bash
+# 1. Preview (no changes)
+browser4-cli relocate data --target D:/Browser4-Data --dry-run
+
+# 2. Execute + persist env var (most common)
+browser4-cli relocate data --target D:/Browser4-Data --env-user
+
+# 3. With CI-safe flags
+browser4-cli relocate data --target D:/Browser4-Data --env-user --yes
+```
+
+### Diagnose current paths
+
+```bash
+browser4-cli doctor           # default: prints the Data Paths table
+browser4-cli doctor --recursive-sizes   # expensive: recursive walk of every subsystem
+```
+
+The Data Paths section shows which JVM property won the priority chain, the
+resolved root, and every subsystem's effective location + on-disk size.
+Backed by `GET /api/doctor/data-paths`.
+
+### Notes
+
+- `BROWSER4_SERVER_OPTS` is **appended to**, not overwritten.  Other flags
+  already there (proxy, `-Xmx`, existing `-Dfoo=bar`) survive intact.
+  `relocate data` also **replaces** any prior `-Dbrowser4.data.root=` entry
+  so multiple runs don't stack duplicate values.
+- Env var changes only propagate to **new terminal processes**.  Restart
+  your shell before `browser4-cli open`.
+- Dev mode (`./b4w.ps1 <cmd>`) always injects a per-workspace
+  `-Dbrowser4.data.root=<state>/app-data` so parallel clones don't share
+  state.  The override still works — `-Dbrowser4.data.root=...` from
+  `BROWSER4_SERVER_OPTS` wins because it's appended last.
+
 ## Navigation
 
 | Command | Description |
@@ -80,7 +161,7 @@ All interaction commands accept a snapshot ref such as `e15` or a CSS selector u
 | `click <ref> [button]` | Click an element. Supports `--modifiers`, `--follow`, `--auto-dismiss-dialogs`. |
 | `dblclick <ref> [button]` | Double-click an element. Supports `--modifiers`, `--follow`, `--auto-dismiss-dialogs`. |
 | `hover <ref>` | Hover over an element. |
-| `fill <ref> <text>` | Clear and fill text into an editable field. Supports `--submit`, `--verify`. |
+| `fill <ref> <text>` | **Replace** an editable element's content — framework-controlled inputs (React/Vue value trackers) and rich-text `contenteditable` editors (Draft.js/ProseMirror/Lexical) included, written in one editor transaction. Supports `--submit`. The write is read back: a page that drops it fails loudly even without `--verify`, and `--verify` also fails when the editor rewrote the text. |
 | `type <text> [ref]` | Type text into the focused element or a target element. Supports `--submit`, `--verify`, `--focus`, `--interactable-timeout`, and `--method auto\|chars\|exec` (requires a target ref; `auto` types short text per-character and bulk-inserts long/multi-line text on textarea/contenteditable via a single `execCommand('insertText')`, `chars` forces per-character typing, `exec` forces the bulk insert). |
 | `press <key> [ref]` | Press a key on the focused element or a target element. Supports `--verify`, `--follow`. |
 | `select <ref> <value>` | Select a dropdown value. Supports `--verify`. |
@@ -238,7 +319,7 @@ These commands require an LLM key.
 | `summarize [instruction]` | Summarize the current page. Supports `--selector`, `--filename`, `--raw`, `--stdout`. |
 | `chat <message>` | Send a plain AI chat request without auto-appended browser context. |
 | `chat result <id>` | Retrieve the result of an async chat task. |
-| `agent run <task>` | Submit an autonomous browser task and immediately receive a task ID. Supports `--wait` (block for the result) and `--wait-timeout <seconds>` (default 600). `--follow` streams every step (tool calls, model text, slow/failed tools) and ends with the result — Ctrl+C cancels the task; `--ndjson` emits that stream as one JSON object per line. `-i` opens an interactive session where a line typed while a task runs steers it (never queued as a second task; `/followup <text>` is delivered instead when the agent would stop, so the same task continues with it), and `/stats` reports the run's LLM rounds/requests, token usage (prompt-cache reads/writes and hit rate included when the provider reports them) and tool calls; the per-task budget counts **cache-miss** tokens (5M by default — prompt-cache reads are free), a budget abort offers a one-key "continue" with the cap doubled, and after every task `-i` predicts 2–3 numbered next *tasks* — the model's own follow-up suggestions first, then what the payload left open (files to review/test/commit, findings to dig into, a failure to diagnose) — never a menu of CLI commands; every task of a session also inherits the **actual conversation** of the earlier ones as a `## Session context` block (instructions, the model's messages, tool calls and results, your steering lines, each task's outcome and files/workspace), which the model compacts with a dedicated compression instruction once it crosses `browser4.agent.session.contextTokens` (24000 by default) into about `browser4.agent.session.memoryTokens` (2000) — the record preserves the instructions as worded, decisions, paths, files/workspace, numbers and outcomes and adds no goals or priorities of its own (`/new` starts a fresh context; `browser4.agent.systemPrompt.*` supplies operator guidance), the conversation survives a backend restart (`browser4.agent.session.contextTtlMinutes`, 12 h default), an unnamed `-i` uses its own `interactive-<hash>` session instead of the backend DEFAULT pool, and a steering line that arrives after the last model round is reported (`⚠ steering not delivered`) and kept for the next task; `/result [--json] [--full]` re-prints the last payload (pretty-printed JSON, or nothing folded). A backend hiccup or an unreadable step never ends the live view: `-i` keeps following a task that still runs and skips the one unreadable step. To go back instead of forward: `--rewind <task-id>` continues this session's CONVERSATION from the point where that task began, with the abandoned branch summarized and carried along (`-i`: `/rewind <task-id>`; it needs the live backend process, and combining it with `--resume` is rejected). Task type is browser by default; `--coding` explicitly marks a pure file/build task (never auto-detected). `--access <preset>` (`full`/`write`/`read-build`/`read`) narrows that task's coding tools and is reset when the task ends; `--unrestricted` runs it with YOUR own OS permissions instead (full preset, no workspace/protected rails, no OS sandbox — and the shell's command allow-list off as well, so programs outside it (a PowerShell cmdlet, for example) run verbatim; shapes the checker cannot decompose, such as `for` loops and inline scripts, are handed to the platform shell in every mode), audited per task and inherited by `--resume`, while the OS credential stores (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gcloud`) and the commands that would kill or rebuild the backend stay refused; `--add-dir <folder>` grants this task an extra **existing** folder besides its workspace (repeatable; readable, writable and usable as a shell working directory — `--access` still bounds what may be written there, credential stores stay refused, and `--resume` inherits the grant; in `-i`, `/add-dir <folder>` grants one mid-session and `/dirs [clear]` lists or drops the grants); a refused step is not a dead end — `coding.requestAccess` files a non-blocking pending request and an operator approves it through `POST /api/agent/<taskId>/access/<requestId>/approve`, while `denyTools`, protected paths and sensitive paths are never approved; a job with no TTY (scripts, CI, submitted tasks) derives `full` with outbound network instead of the server-wide preset (`browser4.agent.access.unattended` narrows it) |
+| `agent run <task>` | Submit an autonomous browser task and immediately receive a task ID. Supports `--wait` (block for the result) and `--wait-timeout <seconds>` (default 600). `--follow` streams every step (tool calls, model text, slow/failed tools) and ends with the result — Ctrl+C cancels the task; `--ndjson` emits that stream as one JSON object per line. `-i` opens an interactive session where a line typed while a task runs steers it (never queued as a second task; `/followup <text>` is delivered instead when the agent would stop, so the same task continues with it), and `/stats` reports the run's LLM rounds/requests, token usage (prompt-cache reads/writes and hit rate included when the provider reports them) and tool calls; the per-task budget counts **cache-miss** tokens (5M by default — prompt-cache reads are free), a budget abort offers a one-key "continue" with the cap doubled, and after every task `-i` predicts 2–3 numbered next *tasks* — the model's own follow-up suggestions first, then what the payload left open (files to review/test/commit, findings to dig into, a failure to diagnose) — never a menu of CLI commands; every task of a session also inherits the **actual conversation** of the earlier ones as a `## Session context` block (instructions, the model's messages, tool calls and results, your steering lines, each task's outcome and files/workspace), which the model compacts with a dedicated compression instruction once it crosses `browser4.agent.session.contextTokens` (24000 by default) into about `browser4.agent.session.memoryTokens` (2000) — the record preserves the instructions as worded, decisions, paths, files/workspace, numbers and outcomes and adds no goals or priorities of its own (`/new` starts a fresh context; `browser4.agent.systemPrompt.*` supplies operator guidance), the conversation survives a backend restart (`browser4.agent.session.contextTtlMinutes`, 12 h default), an unnamed `-i` uses its own `interactive-<hash>` session instead of the backend DEFAULT pool, and a steering line that arrives after the last model round is reported (`⚠ steering not delivered`) and kept for the next task; `/result [--json] [--full]` re-prints the last payload (pretty-printed JSON, or nothing folded). A backend hiccup or an unreadable step never ends the live view: `-i` keeps following a task that still runs and skips the one unreadable step. To go back instead of forward: `--rewind <task-id>` continues this session's CONVERSATION from the point where that task began, with the abandoned branch summarized and carried along (`-i`: `/rewind <task-id>`; it needs the live backend process, and combining it with `--resume` is rejected). Task type is browser by default; `--coding` explicitly marks a pure file/build task (never auto-detected). `--access <preset>` (`full`/`write`/`read-build`/`read`) narrows that task's coding tools and is reset when the task ends; `--unrestricted` runs it with YOUR own OS permissions instead (full preset, no workspace/protected rails, no OS sandbox — and the shell's command allow-list off as well, so programs outside it (a PowerShell cmdlet, for example) run verbatim; shapes the checker cannot decompose, such as `for` loops and inline scripts, are handed to the platform shell in every mode), audited per task and inherited by `--resume`, while the OS credential stores (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gcloud`) and the commands that would kill or rebuild the backend stay refused; `--add-dir <folder>` grants this task an extra **existing** folder besides its workspace (repeatable; readable, writable and usable as a shell working directory — `--access` still bounds what may be written there, credential stores stay refused, and `--resume` inherits the grant; in `-i`, `/add-dir <folder>` grants one mid-session and `/dirs [clear]` lists or drops the grants); `--workspace <dir>` runs this task **in place** in an existing directory you name instead of a per-task workspace — the agent reads and writes there directly, nothing is copied in or merged out, Browser4 never creates, archives or sweeps the folder, and `--coding` too runs in place (no worktree, no merge; the backend's own coding checkout is refused there), incompatible with `--resume` and `--shared-workspace`, and in `-i` it applies to every task of the session; a refused step is not a dead end — `coding.requestAccess` files a non-blocking pending request and an operator approves it through `POST /api/agent/<taskId>/access/<requestId>/approve`, while `denyTools`, protected paths and sensitive paths are never approved; a job with no TTY (scripts, CI, submitted tasks) derives `full` with outbound network instead of the server-wide preset (`browser4.agent.access.unattended` narrows it) |
 | `agent status <id>` | Check a task — the shared status envelope (`status`: queued/running/done/failed/cancelled, plus `statusCode`, `message` and the agent's step count). |
 | `agent result <id>` | Fetch a completed task's result: its summary, `keyFindings`, `filesChanged` and the workspace its deliverables live in. Rendered as sections (`--json` prints the raw envelope). |
 | `agent list` | List tracked agent tasks with the same statuses (refreshed from the backend on every call); `--clear` untracks the finished ones. |
@@ -251,39 +332,30 @@ browser4-cli agent run "Go to amazon.com, compare the first 3 keyboards, write a
 browser4-cli agent status agent-task-1
 ```
 
-## Batch and loop automation
+## Scripted sequences and loop automation
+
+A repeatable sequence belongs in a script: every command is its own invocation, so a
+script is a file of `browser4-cli …` lines run once — and unlike a fixed command list it
+can branch on what an earlier step returned and retry a failed step.
 
 | Command | Description |
 |---|---|
-| `batch [command...]` | Execute multiple commands in one invocation. The steps run on the client — one backend call per step, through the same path as the equivalent standalone command. Supports `--bail` (stop at the first failed step) and `--json` (read the command array from stdin). Exit code 5 means at least one step failed. |
 | `loop [task]` | Run a task repeatedly. Supports `--name`, `-i/--interval`, `-n/--count`, `-t/--timeout`, `--shell`, `--list`, `--pause`, `--resume`, `--pause-all`, `--resume-all`, `--stop`, `--stop-all`, `--status`, `--history`, `--keep-state`. |
 
-Batch-compatible commands:
-
-```text
-goto, go back, go forward, reload, press, key, keyboard, type, keydown, keyup,
-click, dblclick, hover, fill, select, upload, check, uncheck, drag, focus,
-mousemove, mousedown, mouseup, mousewheel, scroll, wait, get, eval,
-snapshot, screenshot, pdf, dialog accept, dialog dismiss, resize,
-tab list, tab new, window new, tab close, tab select, frame,
-htmlsnapshot, htmlsnapshot capture, htmlsnapshot get, htmlsnapshot get all
-```
-
 ```bash
-browser4-cli batch --bail "goto https://example.com" "snapshot" "screenshot"
+# .b4scratch/run.sh — one process per step, page state shared through the session
+browser4-cli goto https://example.com
+browser4-cli snapshot -v 0
+browser4-cli click e12
 browser4-cli loop "load https://example.com and extract the title" -i 300 -n 10
 browser4-cli loop --shell "curl -s https://api.example.com/health" -i 60
 browser4-cli loop --list
 ```
 
-Every batch step is compiled and executed on the client through the same code
-path as the equivalent standalone command, so a step behaves exactly as it would
-on its own: it opens the session when needed, restores the focused element and
-the mouse position, honours `--timeout` and `--verify`, and prints its snapshot.
-The steps are **not** packed into a single backend request — each one is its own
-call. A step that fails is reported on stderr as
-`Batch command N failed (<command>): <reason>` and the batch continues with the
-next step, unless `--bail` was given.
+The legacy `batch [command...]` command still runs (steps on the client, `--bail`,
+`--json`, exit code 5 when a step failed) but is **deprecated**: it is no longer listed in
+`--help` or the quick reference, and every invocation prints a deprecation warning on
+stderr. Write a script instead.
 
 ## Network inspection, HAR recording & request routing
 

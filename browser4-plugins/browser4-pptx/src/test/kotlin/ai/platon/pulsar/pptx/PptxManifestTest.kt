@@ -36,13 +36,14 @@ class PptxManifestTest {
 
         assertNotNull(manifest, "the plugin manifest must be on the classpath")
         assertNotEquals("4.12.1-SNAPSHOT", manifest!!.version)
-        // Resources filtering injects ${project.version} into both fields, so the
-        // version always equals the SDK the plugin was built against.
-        assertEquals(manifest.sdkVersion, manifest.version)
-
-        if (!manifest.version.startsWith("\${")) {
-            // Unfiltered (IDE) resources keep the placeholder; a Maven build resolves it.
-            assertEquals(Browser4Version.version, manifest.version)
+        // sdkVersion is injected from ${parent.version} (host SDK), version from
+        // ${project.version} (the plugin's own release version) — they may differ
+        // because plugins ship to Maven Central on their own cadence.
+        if (!manifest.sdkVersion.startsWith("\${")) {
+            assertEquals(
+                Browser4Version.version, manifest.sdkVersion,
+                "manifest.sdkVersion must match the host SDK"
+            )
         }
     }
 

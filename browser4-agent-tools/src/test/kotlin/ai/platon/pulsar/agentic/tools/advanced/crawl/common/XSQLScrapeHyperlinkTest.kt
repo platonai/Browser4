@@ -48,6 +48,26 @@ class XSQLScrapeHyperlinkTest {
         )
     }
 
+    @Test
+    @DisplayName("the caller's structured args reach the load, where '#' is a literal")
+    fun structuredArgsReachTheLoad() {
+        // The statement's url cannot carry them: it is parsed as a url, and a '#' there starts the
+        // fragment, so `-requireNotBlank '#productTitle'` would lose its value and every option
+        // after it. As the load's own args the same string is ordinary argv.
+        val request = ScrapeRequest(
+            "select dom_text(dom) as t from load_and_select('@url', ':root')",
+        ).also { it.args = "-requireNotBlank '#productTitle' -cbc '#reviews'" }
+        val link = XSQLHyperlink(
+            request,
+            NormXSQL("https://example.com", "", "select dom_text(dom) as t"),
+            fakeSession(),
+        )
+
+        assertTrue(link.args!!.startsWith("-parse"), link.args)
+        assertTrue(link.args!!.contains("-requireNotBlank '#productTitle'"), link.args)
+        assertTrue(link.args!!.contains("-cbc '#reviews'"), link.args)
+    }
+
     /**
      * The hyperlink never touches the session for the onLoaded paths under
      * test, so a no-op dynamic proxy is enough.
@@ -535,6 +555,82 @@ class XSQLScrapeHyperlinkTest {
             "a contentless failure must keep its failure message: ${link.response.message}"
         )
         assertNull(link.response.resultSet, "a fetch with no bytes must not produce a result set")
+    }
+
+    @Test
+    @DisplayName("rows whose data columns are all empty fail the task instead of reporting success")
+    fun allEmptyRowsFailTheTask() {
+        // A query that runs on a page that was fetched fine but whose selectors match nothing
+        // returns a row of empty strings.  The crawl judges that page failed; a swarm task must
+        // not report it as a completed 200 with no data.
+        val html = "<html><body><h3>title</h3></body></html>"
+        val link = XSQLHyperlink(
+            ScrapeRequest("select x from load_and_select('https://example.com', ':root')"),
+            ScrapeAPIUtils.normalize("select x from load_and_select('https://example.com', ':root')"),
+            sessionThatRuns(resultSetOf(listOf("x"), listOf(""))),
+        )
+        val page = fetchedPage(html)
+
+        link.extract(page, document(html))
+        fireLoaded(link, page)
+
+        val response = link.response
+        assertTrue(response.isDone, "the task must reach a terminal state")
+        assertEquals(ResourceStatus.SC_EXPECTATION_FAILED, response.statusCode)
+        assertTrue(
+            response.message?.contains("every field is empty") == true,
+            "the empty extraction must explain itself: ${response.message}"
+        )
+        assertEquals(
+            listOf(mapOf("x" to "")), response.resultSet,
+            "the row is kept as evidence of the empty extraction"
+        )
+    }
+
+    @Test
+    @DisplayName("a row with at least one non-empty field still succeeds")
+    fun partiallyEmptyRowsSucceed() {
+        val html = "<html><body><h3>title</h3></body></html>"
+        val link = XSQLHyperlink(
+            ScrapeRequest("select t, n from load_and_select('https://example.com', ':root')"),
+            ScrapeAPIUtils.normalize("select t, n from load_and_select('https://example.com', ':root')"),
+            sessionThatRuns(resultSetOf(listOf("t", "n"), listOf("title", ""))),
+        )
+        val page = fetchedPage(html)
+
+        link.extract(page, document(html))
+        fireLoaded(link, page)
+
+        val response = link.response
+        assertTrue(response.isDone, "a task with data must complete")
+        assertEquals(ResourceStatus.SC_OK, response.statusCode)
+        assertNull(response.message, "a task with data must not carry a failure message")
+        assertEquals(listOf(mapOf("t" to "title", "n" to "")), response.resultSet)
+    }
+
+    @Test
+    @DisplayName("a query that only selects the page url completes with data")
+    fun urlOnlyQueryCompletesWithData() {
+        // The raw-URL swarm submission interpolates exactly this statement, and the url the page
+        // resolves to is the whole extraction.  Judging such a row as "every field is empty"
+        // turned every raw-URL submission into a 417.
+        val html = "<html><body><h3>title</h3></body></html>"
+        val sql = "select dom_base_uri(dom) as url from load_and_select('https://example.com', ':root')"
+        val link = XSQLHyperlink(
+            ScrapeRequest(sql),
+            ScrapeAPIUtils.normalize(sql),
+            sessionThatRuns(resultSetOf(listOf("url"), listOf("https://example.com"))),
+        )
+        val page = fetchedPage(html)
+
+        link.extract(page, document(html))
+        fireLoaded(link, page)
+
+        val response = link.response
+        assertTrue(response.isDone, "the task must reach a terminal state")
+        assertEquals(ResourceStatus.SC_OK, response.statusCode, "the page url is the extracted data")
+        assertNull(response.message, "an extraction with data must not carry a failure message")
+        assertEquals(listOf(mapOf("url" to "https://example.com")), response.resultSet)
     }
 
     /** A one-row result set, as the engine would hand it back for the statement under test. */

@@ -13,6 +13,7 @@ import ai.platon.pulsar.coding.CodingAgentFileSystem
 import ai.platon.pulsar.coding.CodingAgentShell
 import ai.platon.pulsar.coding.CodingComponents
 import ai.platon.pulsar.coding.CodingWorkspace
+import ai.platon.pulsar.coding.WorkspaceIsolation
 import ai.platon.pulsar.coding.sandbox.ExecutionSandboxes
 import ai.platon.pulsar.agentic.cli.CliStateEnv
 import ai.platon.pulsar.agentic.model.*
@@ -49,6 +50,20 @@ class AgentToolManager constructor(
         private set
 
     /**
+     * Whether [workspaceRoot] was named by the caller (`agent run --workspace <dir>`) instead of
+     * being chosen by the task runner.
+     *
+     * An explicit workspace is used **in place** and belongs to the caller, so it is never
+     * provisioned as a coding mirror: linking the backend checkout's reactor modules into a
+     * caller-named directory would put the repo's module entries into a data corpus the user
+     * simply pointed the task at. Reset by every [rebindWorkspace] call, so a previous task's
+     * choice cannot leak into the next one.
+     */
+    @Volatile
+    var workspaceExplicit: Boolean = false
+        private set
+
+    /**
      * The access policy for the coding domain.
      *
      * Replaced per task by [applyAccessPolicy] (from `command.run(access=…)`) and restored by
@@ -81,6 +96,21 @@ class AgentToolManager constructor(
     @Volatile
     var lastCompletedApprovals: AccessApprovalsSnapshot? = null
         private set
+
+    /**
+     * Per-task state of the browser channel-selection gate, or `null` while no task has it armed.
+     *
+     * Armed by the task runner when a browsing task starts ([armChannelSelection]) and cleared
+     * when it ends ([clearChannelSelection]): the companion agent is shared across tasks, so a
+     * previous task's channel choice must never unlock the next one. Read lazily — the `b4`
+     * executor's gate, the coding shell's veto and the system prompt all follow the live value.
+     */
+    @Volatile
+    var channelSelection: ChannelSelectionState? = null
+        private set
+
+    /** Gate states keyed by [ai.platon.pulsar.agentic.context.ChannelRunToken.runId]. */
+    private val channelSelections = java.util.concurrent.ConcurrentHashMap<String, ChannelSelectionState>()
 
     /** Upper bound for polling document.readyState after a navigation-triggering action. */
     private val navigationPollTimeoutMillis = 30_000L
@@ -246,6 +276,13 @@ class AgentToolManager constructor(
      */
     internal fun provisionCodingWorkspaceMirror() {
         if (!agent.codingMode) return
+        // `agent run --workspace <dir>`: the caller named the tree and it is used as-is. Mirroring
+        // would write the checkout's module entries into it (and a manifest pointing at a repo the
+        // user never mentioned), so the override is the whole workspace provisioning.
+        if (workspaceExplicit) {
+            logger.debug("workspace {} was named by the caller; skipping the coding mirror", workspaceRoot)
+            return
+        }
         val root = workspaceRoot.toAbsolutePath().normalize()
         if (root == ai.platon.pulsar.coding.CodingWorkspace.workspaceRoot.toAbsolutePath().normalize()) return
         // A git work tree is already repository-shaped (every module is right
@@ -308,7 +345,15 @@ class AgentToolManager constructor(
         // worktree has no manifest of its own until this write point, and the
         // task-end Δgit computation must look at the MAIN repository, not the
         // isolated tree.
-        val repo = existing?.sourceRepo?.let { java.nio.file.Path.of(it) } ?: sourceRepo
+        //
+        // `--workspace <dir>` has neither an isolation record nor a manifest on first use, but a
+        // git directory still needs its baseline: without it `filesChanged` would report only the
+        // mutation log, and a change the model made through a shell command would be invisible.
+        // Resolved from the workspace itself — never from the backend checkout.
+        val explicitRepo = if (existing?.sourceRepo == null && sourceRepo == null && workspaceExplicit) {
+            runCatching { WorkspaceIsolation.resolveRepoRoot(root) }.getOrNull()
+        } else null
+        val repo = existing?.sourceRepo?.let { java.nio.file.Path.of(it) } ?: sourceRepo ?: explicitRepo
         // Write point 2: rotate leftover currentTask (crash recovery) then set active.
         runCatching {
             val base = existing ?: ai.platon.pulsar.coding.WorkspaceManifest(
@@ -339,7 +384,16 @@ class AgentToolManager constructor(
                 gitBaseline = lifecycle.captureGitBaseline(repo)
             }
         }.onFailure { logger.warn("beginTask manifest write failed: {}", it.message) }
-        return runCatching { lifecycle.beginTask(root, taskId, instruction, coding, codingFs) }
+        return runCatching {
+            lifecycle.beginTask(
+                root, taskId, instruction, coding, codingFs,
+                // `--workspace <dir>` belongs to the caller: its deliverables are never archived
+                // next to it (the archive lives in `workspaceRoot.parent/workspace.archive`, a
+                // sibling directory the user did not ask for) and no "inherited state" block is
+                // invented for a tree the engine did not hand to the previous task.
+                archiveDeliverables = !workspaceExplicit,
+            )
+        }
             .onFailure { logger.warn("beginTask archive/reset failed: {}", it.message) }
             .getOrNull()?.inheritedSummary
     }
@@ -403,8 +457,21 @@ class AgentToolManager constructor(
 
     // -- workspace rebinding (fresh-workspace) -----------------------------------
 
-    private fun buildCodingShell(root: Path) =
-        CodingComponents.shell(root, accessPolicy, sessionEnv = cliSessionEnv())
+    private fun buildCodingShell(
+        root: Path,
+        channelGate: ChannelSelectionState? = channelSelection,
+    ) =
+        CodingComponents.shell(
+            root, accessPolicy, sessionEnv = cliSessionEnv(),
+            // `coding.shell("browser4-cli goto …")` was the way around the browser-channel gate.
+            // Capture the gate of the task the shell is built for, instead of reading a shared
+            // live field: arming/clearing rebuilds the shell, so this callback cannot see another
+            // run's selection. (`b4` itself resolves by coroutine run token; this callback has no
+            // suspend caller to read it from.)
+            productCliChannelVeto = { args ->
+                channelGate?.let { b4CliChannelRefusal(args, it.selection) }
+            },
+        )
 
     /**
      * Environment seeded into the coding shell so a `browser4-cli` started through
@@ -477,6 +544,12 @@ class AgentToolManager constructor(
         // Per-task policy: `b4.run`'s file:// and upload must obey the same
         // boundary as the coding tools (read lazily — the policy changes per task).
         accessPolicy = { accessPolicy },
+        // Per-task channel-selection gate, read lazily for the same reason: the executor
+        // outlives tasks, `null` keeps a coding task / a switched-off backend ungated.
+        channelState = { null },
+        // Run-scoped: the b4 executor reads the token from its coroutine context and asks
+        // for exactly that run's state. A caller with no token stays ungated.
+        channelStateForRun = { token -> token?.let { channelSelections[it] } },
         // `b4.run` runs the CLI on the same OS boundary as `coding.shell`: it was the widest
         // remaining agent channel (it spawned the CLI at the backend's integrity level). A backend
         // that cannot host the CLI at all (the browse container: profile unreachable, no loopback)
@@ -490,12 +563,19 @@ class AgentToolManager constructor(
 
     /**
      * Point the coding tools at a fresh, isolated workspace root. Used by the
-     * task runner when the caller passes `agent run --fresh-workspace`. The
-     * previous [codingShell]/[codingFs]/[codingTarget] are replaced; callers
+     * task runner when the caller passes `agent run --fresh-workspace` (now the
+     * default) or `--workspace <dir>`. The previous
+     * [codingShell]/[codingFs]/[codingTarget] are replaced; callers
      * that read these properties each dispatch see the new instances.
+     *
+     * @param root the workspace this task runs in
+     * @param explicit true when [root] was named by the caller (`--workspace`) rather than
+     *   chosen by the runner — see [workspaceExplicit]. Every rebind resets the flag, so a
+     *   stale override cannot follow a task into the next one.
      */
-    fun rebindWorkspace(root: Path) {
+    fun rebindWorkspace(root: Path, explicit: Boolean = false) {
         workspaceRoot = root
+        workspaceExplicit = explicit
         codingShell = buildCodingShell(root)
         codingFs = buildCodingFs(root)
         codingTarget = buildCodingTarget(root)
@@ -551,6 +631,85 @@ class AgentToolManager constructor(
         codingFs = buildCodingFs(workspaceRoot)
         codingTarget = buildCodingTarget(workspaceRoot)
     }
+
+    /**
+     * Arm the browser channel-selection gate for the task that is starting.
+     *
+     * From here until the model's `b4.selectChannel` call succeeds, `b4.run`
+     * refuses everything but read-only probes and `close`; `attach` and `open` stay refused
+     * for the whole task outside `b4.selectChannel`. The state starts empty — no environment
+     * collected, no channel selected. The runner arms it per task execution: a resumed or
+     * re-run task walks the flow again; only the retries inside one agent run keep it, so a
+     * channel already selected in that run stays selected.
+     *
+     * @param taskId the task the gate belongs to, carried into the structured decision record
+     *   so a logged selection can be traced back to its task
+     * @param onRecorded called once per successful selection with the decision, so the caller
+     *   that owns the task can put it on the task's own step log. `null` (a caller with no
+     *   task log) keeps the JSON log line only.
+     * @param requiredLoginUrl task-level login requirement (`agent run --require-login`); a
+     *   `selectChannel` without its own value runs one read-only `auth check` against it after
+     *   binding. The task requirement is authoritative over a per-call value.
+     * @param strictLogin with [requiredLoginUrl], refuse to unlock the gate unless the login is
+     *   verified (`AUTH_UNVERIFIED`/`AUTH_INSUFFICIENT`); the selection is not recorded.
+     */
+    fun armChannelSelection(
+        taskId: String? = null,
+        onRecorded: ((ChannelSelection) -> Unit)? = null,
+        requiredLoginUrl: String? = null,
+        strictLogin: Boolean = false,
+    ) {
+        val state = ChannelSelectionState(
+            taskId = taskId,
+            onRecorded = onRecorded,
+            requiredLoginUrl = requiredLoginUrl,
+            strictLogin = strictLogin,
+        )
+        channelSelection = state
+        taskId?.let { channelSelections[it] = state }
+        // The coding-shell veto is a non-suspend callback, so it cannot read a coroutine token.
+        // Rebuilding the shell with this exact gate gives it the same run-scoped answer.
+        rebuildCodingGate(state)
+    }
+
+    /**
+     * Drop the channel-selection state of the task that ended, so the next task starts ungated.
+     *
+     * @param taskId the run to clear; `null` clears every state (a shutdown/test path)
+     */
+    fun clearChannelSelection(taskId: String? = null) {
+        if (taskId == null) {
+            // Every run this manager knows about ends its lease with its gate. Without this the
+            // browser resources of a finished task stay "busy" for the next task in the same
+            // backend until the stale timeout, which is a self-inflicted RESOURCE_BUSY.
+            val ending = channelSelections.keys.toList()
+            channelSelections.clear()
+            channelSelection = null
+            ending.forEach { ai.platon.pulsar.agentic.tools.builtin.BrowserResourceLeases.release(it) }
+        } else {
+            channelSelections.remove(taskId)
+            if (channelSelection?.taskId == taskId) {
+                channelSelection = channelSelections.values.lastOrNull()
+            }
+            ai.platon.pulsar.agentic.tools.builtin.BrowserResourceLeases.release(taskId)
+        }
+        rebuildCodingGate(channelSelection)
+    }
+
+    /** Rebuild the shell so its captured veto matches [state] (null keeps it ungated). */
+    private fun rebuildCodingGate(state: ChannelSelectionState?) {
+        codingShell = buildCodingShell(workspaceRoot, state)
+        codingTarget = buildCodingTarget(workspaceRoot)
+    }
+
+    /**
+     * The gate of the run identified by [runId], or `null` for a caller with no token.
+     *
+     * Test seam; production resolution goes through the coroutine token in
+     * [B4CliToolExecutor.resolveChannelState].
+     */
+    internal fun channelSelectionForRun(runId: String?): ChannelSelectionState? =
+        runId?.let { channelSelections[it] }
 
     /**
      * Register a custom target object for a specific domain.
@@ -692,7 +851,33 @@ class AgentToolManager constructor(
      * @return A [TcEvaluate] with the execution result or exception.
      */
     @Throws(UnsupportedOperationException::class)
-    suspend fun execute(tc: ToolCall): ToolCallResult {
+    suspend fun execute(tc: ToolCall): ToolCallResult = execute(tc, null)
+
+    /**
+     * Execute [tc] with the run token that scopes the browser-channel gate.
+     *
+     * Kept as a separate overload (rather than a default argument) so existing
+     * `execute(any())` stubs/verifications stay one-argument calls: Kotlin's default
+     * argument would surface a second raw matcher and Mockito rejects the stub before
+     * any test runs.
+     */
+    @Throws(UnsupportedOperationException::class)
+    suspend fun execute(tc: ToolCall, runToken: String?): ToolCallResult {
+        // Attach the run token to the coroutine context instead of a ThreadLocal: the tool
+        // body may resume on another thread, and a leaked thread-local would let a later
+        // unrelated call see this run's gate.
+        return if (runToken == null) {
+            executeInternal(tc)
+        } else {
+            kotlinx.coroutines.withContext(
+                ai.platon.pulsar.agentic.context.ChannelRunToken(runToken),
+            ) {
+                executeInternal(tc)
+            }
+        }
+    }
+
+    private suspend fun executeInternal(tc: ToolCall): ToolCallResult {
         val normalized = normalizeToolCall(tc)
         var topDomain = normalized.domain.split(".").first()
         topDomain = domainAlias.getOrDefault(topDomain, topDomain)

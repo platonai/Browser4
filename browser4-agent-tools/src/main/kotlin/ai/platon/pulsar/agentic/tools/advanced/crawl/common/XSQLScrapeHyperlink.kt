@@ -128,7 +128,18 @@ open class XSQLHyperlink(
         response.resultSet = emptyList()
     }
 
-    override var args: String? = "-parse ${sql.args}"
+    /**
+     * The load's own args: `-parse`, the options written next to the url inside the statement, and
+     * the caller's structured options ([ai.platon.pulsar.agentic.tools.advanced.crawl.ScrapeRequest.args]).
+     *
+     * All three have to be here rather than in the statement's url: the url inside the SQL is
+     * parsed as a url, so a `#` in an option value (`-requireNotBlank '#productTitle'`) is dropped
+     * with everything after it.  As the load's argv, `#` is an ordinary character.
+     * */
+    override var args: String? = listOf("-parse", sql.args, request.args.orEmpty())
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .joinToString(" ")
     override var eventHandlers = PageEventHandlersFactory.create(
         loadEventHandlers = LoadEventHandlers(this, response),
         crawlEventHandlers = CrawlEventHandlers(this, response),
@@ -327,12 +338,23 @@ open class XSQLHyperlink(
             response.message = result.error
         }
 
+        // A statement whose selectors matched nothing still returns a row, with every data
+        // column empty.  Reporting that as a successful task hides a whole batch of empty
+        // extractions behind statusCode 200, so the same rule the crawl applies decides this
+        // task's outcome: rows exist, but no field carries data.
+        val rows = result.rows
+        if (result.isSuccess && !rows.isNullOrEmpty() && !ScrapeAPIUtils.hasExtractedData(rows)) {
+            response.statusCode = ResourceStatus.SC_EXPECTATION_FAILED
+            response.message = "The X-SQL extracted no data: every field is empty for '${page.url}'."
+            logger.warn("X-SQL extracted no data: every field is empty | {}", page.url)
+        }
+
         // Always ensure resultSet is non-null before transitioning to a
         // terminal state.  A null resultSet combined with isDone=true creates
         // a race where the CLI fetches an empty resultSet for a "completed"
         // task.  By guaranteeing at least an empty list here, the CLI always
         // sees a consistent (empty or populated) resultSet.
-        response.resultSet = result.rows ?: emptyList()
+        response.resultSet = rows ?: emptyList()
         response.refresh(response.statusCode, page.protocolStatus.minorCode, false)
 
         return result.rows

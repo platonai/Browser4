@@ -1,6 +1,7 @@
 package ai.platon.pulsar.rest.api.entities
 
 import ai.platon.browser4.common.B4Constants.PAGE_STATUS_UNKNOWN
+import ai.platon.pulsar.agentic.agents.AgentGoalStatus
 import ai.platon.pulsar.agentic.tools.TaskEnvelopes
 import ai.platon.pulsar.agentic.tools.advanced.agent.AgentTaskStatus
 import ai.platon.pulsar.agentic.tools.advanced.crawl.PageVisitRequest
@@ -150,6 +151,51 @@ data class CommandStatus(
      * from the memory event log.
      */
     var timings: Map<String, Any?>? = null,
+
+    /**
+     * Structured failure evidence (issue #652): the finish gate's violations and
+     * unlisted files, the failing verification checks, the repair rounds spent and the
+     * isolation decision — assembled from the run's decision events.
+     *
+     * This is what makes a failed task answer "which rule, which files, which check"
+     * from `/result` alone instead of pointing at a backend log only the machine can
+     * read. `null` for a successful task.
+     */
+    var failureDetail: Map<String, Any?>? = null,
+
+    /**
+     * Live progress gauge: the run's cumulative file-mutation count as of its newest
+     * round (`null` = never reported). Paired with [readOnlyRounds], a 2-second status
+     * poll can spot "hundreds of tool calls, zero files changed".
+     */
+    var mutations: Long? = null,
+
+    /** Live progress gauge: consecutive coding rounds without a file mutation. */
+    var readOnlyRounds: Int? = null,
+
+    /**
+     * The goal this task is running toward, plus the plan the run committed to
+     * (`docs-dev/copilot/agent-goal-mode.md`).
+     *
+     * Every agent task has one — the instruction it was submitted with, pinned by the
+     * engine into every request and replaceable only by an explicit operator call
+     * (`POST /api/commands/{id}/goal`, `command.goal`, `/goal`), never by the model.
+     * A supervisor reads the target and the plan's progress here instead of inferring
+     * them from hundreds of steps, and a run that quietly walked away from its goal
+     * becomes visible as an unfinished plan rather than as plausible prose.
+     * `null` for page visits and for rows written before the field existed.
+     */
+    var goal: AgentGoalStatus? = null,
+
+    /**
+     * A short, model-written name for the task (see
+     * `AgentTaskStatus.title`), or `null` when the model gave none or the feature is off.
+     *
+     * On the envelope because the web console's task panel titles a run from its status
+     * poll — a view that attaches late (a `?task=` link, a refresh) must not have to
+     * replay the step log to learn the name.
+     */
+    var title: String? = null,
 ) {
     val status: String get() = ResourceStatus.getStatusText(statusCode)
     var lastModifiedTime: Instant? = null
@@ -363,6 +409,19 @@ fun AgentTaskStatus.toCommandStatus(): CommandStatus {
     // permissions, because every other rail (preset, paths, sandbox) is off for it.
     status.unrestricted = this.unrestricted
     status.timings = this.timings
+    // Structured failure evidence (P0-C) and the live progress gauges (P0-B). Both
+    // travel on the envelope as well as the result: `agent status` is polled every
+    // couple of seconds while a run is in flight, and "which rule rejected it / how
+    // many files changed" must be readable from that poll.
+    status.failureDetail = this.failureDetail
+    status.mutations = this.mutations
+    status.readOnlyRounds = this.readOnlyRounds
+    // The goal and the plan the run committed to (goal mode): part of the envelope for
+    // the same reason as the gauges above — a supervisor polls `agent status`/`/goal`
+    // while the run is in flight, and "what is this run for, is it still on it" must be
+    // answerable from that poll.
+    status.goal = this.goal
+    status.title = this.title
     // The page this task ended on. AgentTaskStatus now carries it (observed from
     // the live page, see DocumentHttpStatus); before that the conversion dropped
     // it and every agent/loop record shipped the model's 201/"created" default.
@@ -430,6 +489,14 @@ fun AgentTaskStatus.toCommandStatus(): CommandStatus {
     result.resumable = this.resumable
     result.effectiveTokenBudget = this.effectiveTokenBudget
     result.timings = this.timings
+    // A client that only reads `result` (the CLI's `agent result --json`) must get the
+    // same structured failure evidence: that is where "which rule / which check" lives.
+    result.failureDetail = this.failureDetail
+    // The model's own closing words, verbatim. Unlike `summary` (engine-composed), this
+    // is the Markdown the model intended to be readable — headings, lists, code fences
+    // included. Set live in the runner's MODEL_TEXT event handler so the result endpoint
+    // always carries it, even after the 1000-event ring buffer evicts older steps.
+    result.finalModelText = this.finalModelText
     // An aborted run's summary must carry what it DID produce, not only the
     // exception text: "wrote top20.csv, resume with …" is what tells the operator
     // whether the work is lost. The files were already there; the summary just did

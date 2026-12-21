@@ -82,7 +82,7 @@ if ($null -ne $result) {
     Assert-True ($result.CodingTaskToolChars -lt $result.FullCliRegistryChars) `
         'disclosure exposes less than the full registry'
     Assert-True ($result.CodingTaskToolChars -gt 20000) `
-        "the initial tool payload is ~22.5k chars (got $($result.CodingTaskToolChars))"
+        "the initial tool payload is ~24.6k chars (got $($result.CodingTaskToolChars))"
 }
 
 # ── 4. -Check passes at the recorded baseline --------------------------------------

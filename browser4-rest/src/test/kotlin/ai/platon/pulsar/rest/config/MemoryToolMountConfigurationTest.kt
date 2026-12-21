@@ -51,8 +51,10 @@ class MemoryToolMountConfigurationTest {
                 assertNotNull(memory)
                 // The backend is scoped to all agents (null agentUuid).
                 assertEquals(null, memory.scope.agentUuid)
-                // Sanity: the shared backend can answer a task listing.
-                assertTrue(runBlocking { memory.queryService.listTasks(memory.scope).isEmpty() })
+                // Sanity: the shared backend can answer a task listing. It may contain
+                // entries written by earlier tests in the same JVM, so only the call is
+                // asserted, not emptiness (the suite's shared store is not test-local).
+                runBlocking { memory.queryService.listTasks(memory.scope) }
             } finally {
                 memory.close()
             }

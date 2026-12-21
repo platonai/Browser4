@@ -23,6 +23,10 @@
   - [🌟 项目简介](#-项目简介)
     - [✨ 核心能力](#-核心能力)
   - [快速开始](#快速开始)
+  - [🖥️ 两种交互方式](#️-两种交互方式)
+    - [方式一：网页 Agent 控制台（agent.html）](#方式一网页-agent-控制台agenthtml)
+    - [方式二：终端交互式会话（agent run -i）](#方式二终端交互式会话agent-run--i)
+    - [衔接点：会话 ID](#衔接点会话-id)
   - [DeepSeek Harness 集成](#deepseek-harness-集成)
   - [🧭 工具选择指南](#-工具选择指南)
     - [如何与页面交互](#如何与页面交互)
@@ -44,24 +48,34 @@
   - [🧩 编程内核（browser4-coding）](#-编程内核browser4-coding)
   - [🧪 测试夹具服务器（MockSite）](#-测试夹具服务器mocksite)
   - [🤝 支持与社区](#-支持与社区)
+    - [联系我们](#联系我们)
   - [📜 文档](#-文档)
-  - [🔧 代理配置](#-代理配置---解锁网站访问)
+  - [🔧 代理配置 - 解锁网站访问](#-代理配置---解锁网站访问)
   - [许可证](#许可证)
   - [友链](#友链)
 <!-- /TOC -->
 
 ## 🌟 项目简介
 
-💖 **Browser4 — 面向 AI Agent 的新一代智能浏览器引擎，连接网页、数据与自动化任务。** 💖
+💖 **Browser4 — 一个 Agent，驱动所有浏览器，规模化智能提取。** 💖
+
+> **一个 Agent，驱动所有浏览器。** 同一套 Rust CLI、同一套 MCP 工具、同一个 skill —— Browser4 覆盖它能接入的每一种浏览器：
+>
+> - **托管启动** —— Chrome、Brave、ego-lite、CloakBrowser、Lightpanda、Moli、Obscura
+> - **CDP 附加** —— Chrome 与 Edge（stable、beta、dev、canary），Brave（stable、beta），ego-lite，Electron，云浏览器，以及任何已运行的 Chromium 端点
+> - **扩展中继** —— Chrome 与 Edge（stable、beta、dev、canary）
+>
+> 流程只写一次；换浏览器只是一个参数。
 
 ### ✨ 核心能力
 
-* 🤖 **Agent Browser** — 通过 Rust CLI、MCP 与 Agent 后端，让 AI Agent 和人类都能驱动真实浏览器：导航、点击、填写、快照、批处理与循环。
+* 🤖 **Agent Browser —— 一个 Agent，所有浏览器** —— AI Agent 与人类通过同一套 CLI、同一个 MCP 接口、同一个 Agent 后端驱动真实浏览器：导航、点击、填写、快照、爬取与循环。上面每一种浏览器，不论是 Browser4 托管启动还是 attach 接入，都暴露完全相同的工具集。
 * 🧬 **零 Token 提取** — 用 X-SQL + CSS 选择器从实时页面或存储的 HTML 快照中确定性提取；WebMiner 机器学习聚类把 HTML 语料整理成电子表格与报告视图，全程不消耗 LLM Token。
 * 🧠 **混合智能** — 融合 LLM 提取、ML 聚类、X-SQL 与渐进式经验库，复用已习得的选择器与障碍处理经验。
 * ⚡ **高性能架构** — 协程安全、CDP 原生，面向单机每天 10 万～20 万复杂网页访问设计，可经 swarm/crawl 横向扩展。
 * 📦 **企业级自动化平台** — 大规模爬取（swarm/crawl）、批处理/循环任务、有状态会话、插件、运行时 skills、浏览器扩展，以及可选的 MCP-over-HTTP 端点。
 * 🛠️ **编程 Agent 内核** — 50+ 个 `coding.*` 工具（沙箱 shell/文件系统、脚手架、校验、自开发），让 Agent 既能构建 Browser4 工件，也能开发 Browser4 本身。
+* 🖥️ **网页 Agent 控制台** — 后端自带的零配置网页界面（`agent.html`），运行任务、实时看每一步、中途插话、读精美排版的结果——无需安装任何前端或打开终端。
 
 ## 快速开始
 
@@ -80,6 +94,35 @@ Read https://browser4.io/SKILL.md, install or upgrade browser4-cli for browser a
 任务条目用中文描述同样可行——agent 只需要读懂 SKILL，之后的指令用什么语言都可以。
 
 `https://browser4.io/SKILL.md` 是本仓库 [skills/browser4-cli/SKILL.md](skills/browser4-cli/SKILL.md) 的发布副本；已经克隆仓库时，建议直接让 agent 读这个本地路径，这样它看到的版本与当前代码一致。
+
+## 🖥️ 两种交互方式
+
+两种方式共用同一套引擎与会话存储——随时可以混用。
+
+### 方式一：网页 Agent 控制台（`agent.html`）
+
+后端自带的零配置静态页面，地址 `http://127.0.0.1:18182/`。会话侧边栏、任务输入框（Ctrl+Enter 提交）、SSE 实时意图/工具追溯、格式化结果卡片——一个浏览器标签页全搞定。
+
+```bash
+browser4-cli status                        # 确认后端在运行
+start "" "http://127.0.0.1:18182/"         # 浏览器打开（Windows）
+```
+
+### 方式二：终端交互式会话（`agent run -i`）
+
+```bash
+browser4-cli agent run -i                  # 启动交互式会话
+# ▸ 输入任务，/help 查看命令，Ctrl+C 取消
+# ▸ /status /stats /tasks /result /quit    # 最常用的几个命令
+```
+
+之后可通过 `agent run -i --continue` 恢复上次会话。
+
+### 衔接点：会话 ID
+
+每个会话都有唯一 id。终端横幅会打印带 id 的网页地址——打开它就能直接进入**同一个会话**的网页控制台（对话上下文、任务列表、实时追溯全部自动同步）。同一个 id 的多个标签页通过 SSE 实时共享更新。
+
+---
 
 ## DeepSeek Harness 集成
 
@@ -111,7 +154,7 @@ dsh plugin --profile web add github:platonai/dsh-browser4  # GitHub
 │  ├─ 等 URL 变化？→ wait --url "**/target"
 │  └─ 等加载 / 网络请求完成？→ wait --load networkidle
 ├─ 需要确认动作之后页面发生了什么变化？→ snapshot、get 或 eval
-└─ 需要连续执行多个 UI 步骤？→ batch "goto ..." "click ..." "fill ..."（步骤在客户端逐条执行）
+└─ 需要连续执行多个 UI 步骤？→ 把步骤写成脚本一次跑完（每条命令仍是独立调用，会话在服务端）
 ```
 
 页面内容嵌在 `<iframe>` 中（支付表单、编辑器、小组件）时，使用内置的 frame 切换：`frames` 列出 frame 树，`frame "<iframe 选择器>"` 把后续元素命令的作用域切到该 iframe（同源 iframe 完整支持），`frame main` 回到主文档——无需手写 `contentDocument` eval。
@@ -296,7 +339,11 @@ browser4-cli pdf --filename page.pdf
 | Aliyun Qwen | `OPENAI_API_KEY`, `OPENAI_MODEL_NAME`, `OPENAI_BASE_URL` |
 
 ```bash
+# Linux / macOS
 export DEEPSEEK_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
+
+# Windows PowerShell
+$env:DEEPSEEK_API_KEY = "sk-xxxxxxxxxxxxxxxxxxxxxxxx"
 ```
 
 ### 常用命令速查
@@ -312,7 +359,7 @@ export DEEPSEEK_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
 | 检查与提取 | `get`、`eval`、`console`、`cdp`、`screenshot`、`pdf`、`htmlsnapshot`、`generate locator`、`resize`、`dialog accept`、`dialog dismiss` |
 | 标签页与存储 | `tab list`、`tab new`、`tab close`、`tab select`、`state save`、`state load`、`cookie`、`localstorage`、`sessionstorage`、`webdb` |
 | AI（需要 LLM key） | `extract`、`summarize`、`chat`、`chat result`、`agent run`、`agent status`、`agent result`、`agent list` |
-| 规模化自动化 | `batch`、`loop`、`swarm`、`crawl`、`webminer` |
+| 规模化自动化 | `loop`、`swarm`、`crawl`、`webminer` |
 | 网络 | `network requests`、`network request`、`network har`、`network route`、`network unroute` |
 | 插件、工具与 skills | `plugin`、`tool list`、`tool call`、`skills`、`skill-*` |
 | 经验记忆 | `experience save`、`experience query`、`experience list`、`experience deep learn` |
@@ -324,7 +371,6 @@ browser4-cli open --headed https://example.com     # 默认是无头模式
 browser4-cli snapshot -i --boxes                   # 取得后续步骤要用的 ref
 browser4-cli fill e4 "john@example.com" --submit
 browser4-cli htmlsnapshot query --sql @query.sql
-browser4-cli batch --bail "goto https://example.com" "snapshot" "screenshot"
 browser4-cli crawl "https://example.com" --depth 2 --out-link-selector "a[href]"
 browser4-cli agent run "compare the first 3 keyboards" --wait
 ```
@@ -332,7 +378,7 @@ browser4-cli agent run "compare the first 3 keyboards" --wait
 四条最容易踩的规则：
 
 - **`htmlsnapshot` 读的是活页面。** 每次读取都先捕获活动标签页，所以页面变化后直接重跑即可；想读页面库里的旧快照就加 `--expires 1d`，标签页完全不动。
-- **`batch` 在客户端执行。** 每一步都是一次独立后端调用，行为与单命令一致；失败步骤会报出，除非给 `--bail` 否则继续执行，只要有步骤失败退出码即为 `5`。
+- **多步序列写成脚本。** 每条命令都是一次独立调用，页面状态在会话里；需要重复执行就把命令写成文件一次跑完，脚本还能根据上一步结果分支、失败重试。
 - **`networkidle` 不等于"结果已渲染"。** 它只证明网络安静了；延迟渲染的内容请轮询元素（`wait "<result-selector>"`）。
 - **`--proxy` 是下载代理。** 只作用于 install/upgrade，不会让页面流量走代理；页面流量请按 [IP 代理](docs/ip-proxy.zh.md) 配置。
 
@@ -348,6 +394,11 @@ browser4-cli agent run "compare the first 3 keyboards" --wait
 export BROWSER4_CLI_INPUT_TIMEOUT_SECS=180
 export BROWSER4_CLI_NAVIGATION_TIMEOUT_SECS=300
 ```
+
+导航的**稳定等待**在后端执行，单位是毫秒：`goto`、`open <url>`、`reload`、历史前进/后退以及会触发
+跳转的交互，在连续两次 DOM 采样一致后立即返回，上限由 `BROWSER4_NAVIGATION_SETTLE_MS` 控制
+（默认 `1000`，设为 `0` 关闭等待）。CLI 启动后端时会传递该环境变量；对已在运行或外部的后端，
+改用 JVM 属性形式：`BROWSER4_SERVER_OPTS="-Dbrowser.navigation.settle.ms=3000"`。
 
 ### 状态持久化
 
@@ -373,7 +424,11 @@ export BROWSER4_CLI_NAVIGATION_TIMEOUT_SECS=300
 
 2. **配置你的 LLM API key**
 
-   > 编辑 [application.properties](application.properties) 并添加 API key，或者通过环境变量配置。支持的提供商和变量名见上文 [LLM 配置](#llm-配置)。
+   > 把 key 放进启动后端进程的环境变量中，或写入后端会读取的配置文件。源码 checkout 可直接使用
+   > 项目根目录的 [application.properties](application.properties)；安装版 CLI 应使用
+   > `~/.browser4/config/conf-enabled/application-private.properties` —— `browser4-cli doctor --fix`
+   > 会在该位置生成一份全部注释掉的模板。后端只在启动时读取一次配置，改完文件需重启后端。
+   > 支持的提供商和变量名见上文 [LLM 配置](#llm-配置)。
 
 3. **构建项目**
    ```shell
@@ -418,6 +473,7 @@ browser4-cli (Rust) ──MCP over HTTP──▶ browser4-rest (Kotlin/Spring) �
 - **CLI**（`cli/browser4-cli`）— 原生 Rust 二进制，通过 MCP tool call 与后端通信
 - **Backend**（`browser4-rest`）— Spring Boot 服务，负责把 MCP 工具请求分发给浏览器驱动
 - **Browser driver**（`browser4-core/browser4-browser`）— 对 Chrome DevTools Protocol 的封装
+- **可替换的浏览器行为**（`browser4-core/browser4-behavior-api` + `browser4-behavior-default`）— 浏览器隐身与交互拟人化的 SPI；当前实现即默认（社区）版，专业版/定制版通过替换该模块提供 — 见 [browser-behavior-modules.md](docs/browser-behavior-modules.md)
 - **Agent tools**（`browser4-agentic`）— 把 MCP 工具名映射到浏览器自动化方法
 - **编程内核**（`browser4-coding`）— 轻依赖 agent 工具箱（沙箱 shell/文件系统、脚手架、校验、自身开发工具），见[下文](#-编程内核browser4-coding)
 

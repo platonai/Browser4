@@ -105,12 +105,14 @@ enum class ToolErrorCode(
      * The endpoint is a live browser but exposes no page target to drive.
      *
      * Attaching would bind a session to a browser it cannot navigate, so it
-     * fails instead. Opening a tab in the target browser makes the identical
-     * call succeed.
+     * fails instead. Opening a tab in the target browser — or re-running the
+     * attach with `createTab=true` (`attach --create-tab`), which opens exactly
+     * one blank tab — makes the identical call succeed.
      */
     ENDPOINT_NO_PAGE_TARGETS(
         false, 409,
-        "Open a tab in the target browser, then retry attach.",
+        "Open a tab in the target browser, then retry attach — or retry with `--create-tab` " +
+            "(`createTab: true`) to have Browser4 open exactly one blank tab there.",
     ),
 
     /**

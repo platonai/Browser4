@@ -38,6 +38,19 @@ package ai.platon.pulsar.rest.api.entities
  */
 data class CommandResult(
     var summary: String? = null,
+    /**
+     * The **verbatim, full-length** natural-language conclusion the model wrote
+     * before the task ended — the last `model.text` event of the run. Unlike
+     * [summary], which is engine-composed ("engine's best guess at what happened"),
+     * this is the model's own closing words, including Markdown headings / lists
+     * / code fences. `null` when the model never produced a text-only answer (a
+     * tool-loop-only run, a task that failed mid-round, etc.).
+     *
+     * Frontend callers should prefer this over [summary] when present, because it
+     * carries the Markdown the model intended to be readable; [summary] is the
+     * fallback when the event log no longer retains the model.text tail.
+     */
+    var finalModelText: String? = null,
     var pageSummary: String? = null,
     var fields: Map<String, String>? = null,
     var links: List<String>? = null,
@@ -62,4 +75,15 @@ data class CommandResult(
      * re-deriving it from the backend's memory event log (plan N3).
      */
     var timings: Map<String, Any?>? = null,
+
+    /**
+     * Structured failure evidence (issue #652): the finish gate's `violations` /
+     * `unlistedFiles`, the verification `verdict.checks` that were red, the `repair`
+     * rounds spent, and the isolation `isolation` decision.
+     *
+     * Present only when the corresponding decision was recorded — an absent
+     * `finishGate` means the gate never ran, not that it passed. `null` for a
+     * successful task.
+     */
+    var failureDetail: Map<String, Any?>? = null,
 )

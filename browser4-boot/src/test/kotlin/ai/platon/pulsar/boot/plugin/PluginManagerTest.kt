@@ -1,5 +1,7 @@
 package ai.platon.pulsar.boot.plugin
 
+import ai.platon.pulsar.agentic.tools.ToolMount
+import ai.platon.pulsar.agentic.tools.builtin.ToolExecutor
 import ai.platon.pulsar.skeleton.plugin.Browser4Plugin
 import ai.platon.pulsar.skeleton.plugin.PageFormatContributorMount
 import ai.platon.pulsar.skeleton.plugin.PageSummaryAlgorithmMount
@@ -24,6 +26,7 @@ import org.junit.jupiter.api.io.TempDir
 import org.mockito.Mockito
 import org.springframework.boot.ApplicationArguments
 import org.springframework.context.ApplicationContext
+import org.springframework.core.Ordered
 import org.springframework.core.env.Environment
 import java.net.URI
 import java.nio.file.Files
@@ -93,6 +96,50 @@ class PluginManagerTest {
             WpsiPageSummaryAlgorithm,
             algorithmRegistry.get(PageSummaryAlgorithmRegistry.DEFAULT_ID)
         )
+    }
+
+    @Test
+    @DisplayName("mounts are wired in @Order order so the readiness gate goes first")
+    fun wiresMountsInOrderAnnotationOrder() {
+        // GET /mcp/ready only reports ready once the session domain is
+        // registered, so `SessionToolMountConfiguration` is @Order(HIGHEST)
+        // and must be wired before mounts whose getToolExecutors() creates
+        // expensive lazy beans.  Regression guard for the wiring order.
+        val wired = mutableListOf<String>()
+        val readinessGate = object : ToolMount, Ordered {
+            override fun getOrder() = Ordered.HIGHEST_PRECEDENCE
+            override fun getToolExecutors(): List<ToolExecutor> {
+                wired += "readiness"
+                return emptyList()
+            }
+        }
+        val expensiveMount = object : ToolMount {
+            override fun getToolExecutors(): List<ToolExecutor> {
+                wired += "expensive"
+                return emptyList()
+            }
+        }
+
+        val environment = Mockito.mock(Environment::class.java)
+        Mockito.`when`(environment.getProperty("browser4.plugins.enable-all", Boolean::class.java, false))
+            .thenReturn(false)
+
+        val context = Mockito.mock(ApplicationContext::class.java)
+        Mockito.`when`(context.environment).thenReturn(environment)
+        // Bean-map order deliberately puts the expensive mount first.
+        Mockito.`when`(context.getBeansOfType(PluginMount::class.java))
+            .thenReturn(
+                linkedMapOf<String, PluginMount>(
+                    "expensiveMount" to expensiveMount,
+                    "readinessGate" to readinessGate,
+                )
+            )
+        Mockito.`when`(context.getBeansOfType(Browser4Plugin::class.java))
+            .thenReturn(emptyMap())
+
+        PluginManager(context).run(Mockito.mock(ApplicationArguments::class.java))
+
+        assertEquals(listOf("readiness", "expensive"), wired)
     }
 
     @Test

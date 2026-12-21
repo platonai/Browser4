@@ -23,7 +23,10 @@ import java.security.MessageDigest
  *
  * All rewriting happens at **append time**, before the message is ever sent:
  * already-sent history keeps its shape, so the conversation only ever grows.
- * Not thread-safe — one instance per [AgentToolCallLoop].
+ * Not thread-safe. The CLI engine keeps ONE instance across the outer rounds of a
+ * run — the fingerprints and the last-view text are what must survive the
+ * per-round tool-loop rebuild — and calls [reset] whenever compression rewrites
+ * the message list, because the recorded indices are positions in that list.
  *
  * @param enabled           master switch.
  * @param diffEnabled       emit diffs for changed views (else full text).
@@ -40,6 +43,11 @@ import java.security.MessageDigest
  *                          volatile regions (bounding boxes, timestamps...)
  *                          that would otherwise make identical pages look
  *                          different.
+ * @param maxFoldsPerContent how many references one content may produce before it
+ *                          is sent in full again (see [MAX_FOLDS_PER_CONTENT_DEFAULT]).
+ *                          A content that keeps recurring across many rounds would
+ *                          otherwise point at a copy that compaction has long since
+ *                          folded away, leaving the model no way to read it.
  * @param ledger            optional compaction ledger recording every fold so
  *                          references stay resolvable after compression
  *                          (see CompactionLedger / compaction-traceability-design.md).
@@ -52,12 +60,24 @@ class PageViewDeduper(
     val duplicateFoldEnabled: Boolean = true,
     val viewToolNames: Set<String> = DEFAULT_VIEW_TOOL_NAMES,
     val stripPatterns: List<Regex> = DEFAULT_STRIP_PATTERNS,
-    private val ledger: CompactionLedger? = null,
+    /** References one content may produce before it is delivered in full again. */
+    val maxFoldsPerContent: Int = MAX_FOLDS_PER_CONTENT_DEFAULT,
+    /**
+     * Optional compaction ledger recording every fold so references stay resolvable
+     * after compression (see CompactionLedger / compaction-traceability-design.md).
+     *
+     * Reassignable because the CLI engine keeps ONE deduper across its outer rounds
+     * while the ledger is per round (its entries are positions in one message list).
+     */
+    var ledger: CompactionLedger? = null,
 ) {
     private val logger = getLogger(PageViewDeduper::class)
 
     /** fingerprint → index in the conversation of the first FULL occurrence. */
     private val seenFingerprints = mutableMapOf<String, Int>()
+
+    /** fingerprint → references emitted since the last full delivery. */
+    private val foldCounts = mutableMapOf<String, Int>()
 
     /** view tool → state of its most recent DISTINCT view. */
     private val lastViewByTool = mutableMapOf<String, ViewState>()
@@ -69,6 +89,7 @@ class PageViewDeduper(
      */
     fun reset() {
         seenFingerprints.clear()
+        foldCounts.clear()
         lastViewByTool.clear()
     }
 
@@ -97,19 +118,36 @@ class PageViewDeduper(
         // For view tools always; for other tools only when enabled.
         val firstIndex = seenFingerprints[fp]
         if (firstIndex != null && (isView || duplicateFoldEnabled)) {
-            logger.debug("dedup: {} folded into a reference to result #{}", tool, firstIndex)
-            ledger?.recordFolded(result.id(), firstIndex, newIndex)
-            return referenceMessage(result, firstIndex, fp, isView)
+            val folds = foldCounts[fp] ?: 0
+            if (folds < maxFoldsPerContent) {
+                foldCounts[fp] = folds + 1
+                logger.debug(
+                    "dedup: {} folded into a reference to result #{} (fold {}/{})",
+                    tool, firstIndex, folds + 1, maxFoldsPerContent,
+                )
+                ledger?.recordFolded(result.id(), firstIndex, newIndex)
+                return referenceMessage(result, firstIndex, fp, isView)
+            }
+            // The reference cycle is exhausted: earlier full copies may since have been
+            // pruned or folded away by compaction, so deliver the content again and
+            // re-anchor the reference on THIS delivery instead of one that is gone.
+            seenFingerprints[fp] = newIndex
+            foldCounts[fp] = 0
+        } else if (firstIndex == null) {
+            seenFingerprints[fp] = newIndex
+            foldCounts[fp] = 0
         }
-        if (firstIndex == null) seenFingerprints[fp] = newIndex
 
         // View diffing: new content of a view tool, compared against the most
         // recent distinct view of the SAME tool (full text kept, so diffs
-        // chain against snapshots, not against earlier diff forms).
+        // chain against snapshots, not against earlier diff forms). No index
+        // guard here: the recorded index is a position in the round that
+        // recorded it, and a later round may legitimately reuse the same
+        // position — the previous view's TEXT is what the diff needs.
         var decorated = result
         if (isView && diffEnabled) {
             val prev = lastViewByTool[tool]
-            if (prev != null && prev.index != newIndex) {
+            if (prev != null) {
                 buildDiff(prev.normalizedText, normalize(text))?.let { diff ->
                     ledger?.recordFolded(result.id(), prev.index, newIndex)
                     decorated = diffMessage(result, prev.index, prev.fingerprint, diff)
@@ -248,6 +286,13 @@ class PageViewDeduper(
 
         const val DIFF_MAX_CHARS_DEFAULT = 3_000
         const val DIGEST_CHARS_DEFAULT = 300
+
+        /**
+         * Default reference cycle length: after this many references one content is
+         * delivered in full again, so a page the model keeps returning to stays
+         * reachable even when compaction folded the first copy away.
+         */
+        const val MAX_FOLDS_PER_CONTENT_DEFAULT = 3
 
         /** Changed lines vs total lines above which a diff is not worth it. */
         const val MAX_CHANGED_RATIO = 0.6

@@ -1,7 +1,7 @@
 {
   "name": "browser4-images",
   "version": "${project.version}",
-  "sdkVersion": "${project.version}",
+  "sdkVersion": "${parent.version}",
   "description": "Image detection and bulk download for Browser4",
   "dependsOn": ["browser4-protocol", "browser4-agentic"],
   "autoConfigurationClasses": ["ai.platon.pulsar.images.config.ImageAutoConfiguration"]

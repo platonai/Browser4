@@ -1,5 +1,7 @@
 package ai.platon.pulsar.agentic.tools.builtin
 
+import ai.platon.browser4.behavior.BrowserBehavior
+import ai.platon.browser4.behavior.humanization.DelaySource
 import ai.platon.browser4.common.model.Box
 import ai.platon.browser4.common.model.BoxSpace
 import ai.platon.pulsar.chrome.Browser4WebDriver
@@ -1776,18 +1778,18 @@ class BrowserTabToolExecutor : AbstractToolExecutor() {
                                 val pulsarDriver = driver as? PulsarWebDriver
                                 if (pulsarDriver != null) {
                                     pulsarDriver.page.focusOnSelector(selector)
+                                    // Pace the characters through the same replaceable
+                                    // humanizer the Browser4 driver uses, so a professional or
+                                    // custom edition applies to this fallback path too.
+                                    val humanizer = BrowserBehavior.humanizer(pulsarDriver.settings.config)
+                                    val delays = DelaySource { bucket -> pulsarDriver.randomDelayMillis(bucket) }
                                     for (charString in Browser4WebDriver.codePoints(text)) {
                                         if (Character.isISOControl(charString.codePointAt(0))) {
                                             pulsarDriver.press(charString)
                                         } else {
                                             pulsarDriver.browserProtocol.insertText(charString)
                                         }
-                                        val typeDelay = pulsarDriver.randomDelayMillis("type")
-                                        if (charString.length > 1) {
-                                            delay(typeDelay * 2)
-                                        } else {
-                                            delay(typeDelay)
-                                        }
+                                        delay(humanizer.typeCharDelayMillis(charString, delays))
                                     }
                                 } else {
                                     driver.type(text, selector)
@@ -1851,16 +1853,24 @@ class BrowserTabToolExecutor : AbstractToolExecutor() {
             }
 
             "fill" -> {
-                validateArgs(args, allowed("selector", "text", "submit", "timeoutMillis"), setOf("selector", "text"), functionName)
+                validateArgs(
+                    args,
+                    allowed("selector", "text", "submit", "timeoutMillis", "verify"),
+                    setOf("selector", "text"),
+                    functionName
+                )
                 val selector = paramString(args, "selector", functionName)!!
                 val timeoutMillis = paramLong(args, "timeoutMillis", functionName, required = false)
+                val verify = paramBool(args, "verify", functionName, required = false) ?: false
                 val fillBlock: suspend () -> Unit = {
                     val text = paramString(args, "text", functionName)!!
                     val b4Driver = driver as? Browser4WebDriver
                     if (b4Driver != null) {
-                        // Use Browser4WebDriver.fillSafe — maxlength-aware
-                        // fill that respects HTMLInputElement.maxLength
-                        b4Driver.fillSafe(selector, text)
+                        // fillSafe replaces the content with a framework-compatible
+                        // write (prototype `value` setter / one editor transaction)
+                        // and reads the result back: a write the page dropped fails
+                        // loudly instead of printing "✓ Filled" for a no-op.
+                        b4Driver.fillSafe(selector, text, verify)
                     } else {
                         // Fallback: same constraint-aware fill as Browser4WebDriver.fillSafe,
                         // via the shared probe/fill helpers.  evaluateValue resolves
@@ -1874,7 +1884,18 @@ class BrowserTabToolExecutor : AbstractToolExecutor() {
                             val probe = driver.evaluateValue(selector, Browser4WebDriver.inputTargetProbeJs())
                             Browser4WebDriver.inputTargetError("fill", selector, probe)
                                 ?.let { throw IllegalArgumentException(it) }
-                            driver.evaluateValue(selector, Browser4WebDriver.fillValueJs(text))
+                            val result = driver.evaluateValue(selector, Browser4WebDriver.fillValueJs(text))
+                            // A driver that returns the shared JS's payload can be held to
+                            // the same "the page actually kept it" contract; one that does
+                            // not (older/custom drivers) keeps its previous behaviour.
+                            val readBack = result as? Map<*, *>
+                            if (readBack != null && readBack["ok"] == true) {
+                                val maxLength = (readBack["maxLength"] as? Number)?.toInt() ?: -1
+                                val expected = if (maxLength > 0) text.take(maxLength) else text
+                                val actual = readBack["text"] as? String ?: ""
+                                Browser4WebDriver.fillVerificationError(selector, expected, actual, verify)
+                                    ?.let { throw IllegalStateException(it) }
+                            }
                         } else {
                             driver.fill(selector, text)
                         }
@@ -2055,6 +2076,19 @@ class BrowserTabToolExecutor : AbstractToolExecutor() {
                     maxNodes = maxNodes
                 )
                 val snapshot = driver.ariaSnapshot(options)
+                // A browser without an accessibility tree answers with the viewport header
+                // (or an empty string) and not a single node.  Silently returning that looked
+                // like a successfully captured but empty page, so callers kept retrying ref
+                // based interactions against a tree that can never contain a ref.  The rule
+                // is engine neutral: a real tree always has at least one `- role ...` line
+                // (Chrome always has a WebArea root), so this only fires when no tree exists.
+                if (snapshot.isNullOrBlank() || snapshot.lines().none { it.trimStart().startsWith("- ") }) {
+                    throw IllegalStateException(
+                        "ariaSnapshot: the browser returned no accessibility tree. " +
+                            "This browser does not expose ARIA nodes, so refs (`@eN`) are unavailable; " +
+                            "use CSS selectors with `htmlsnapshot` or `eval` instead."
+                    )
+                }
                 if (viewportBoxes) boxesAsViewportCoordinates(snapshot, driver) else snapshot
             }
 
@@ -2710,7 +2744,10 @@ class BrowserTabToolExecutor : AbstractToolExecutor() {
                         // (the default) evaluates against the page's own world; `isolated`
                         // stays available for reading the driver runtime.
                         val world = resolveJsWorld(normalizedArgs["world"]?.toString())
-                        driver.evaluateValueDetail(expression, awaitPromise, world)
+                        // A script copied from a function body (`return {...}`) is what
+                        // users write; the driver evaluates expressions and drops a
+                        // leading `return`, which silently lost the value (#658).
+                        driver.evaluateValueDetail(wrapTopLevelReturn(expression), awaitPromise, world)
                     }
 
                     else -> throw IllegalArgumentException(evaluationValueUsage(functionName))
@@ -2738,9 +2775,10 @@ class BrowserTabToolExecutor : AbstractToolExecutor() {
 
                     args.containsKey("expression") -> {
                         validateArgs(args, allowed("expression", "world"), setOf("expression"), functionName)
-                        // Same world contract as the "eval"/"evaluateValue" branch above.
+                        // Same world contract as the "eval"/"evaluateValue" branch above,
+                        // and the same top-level `return` handling (#658).
                         driver.evaluateValueDetail(
-                            paramString(args, "expression", functionName)!!,
+                            wrapTopLevelReturn(paramString(args, "expression", functionName)!!),
                             awaitPromise = false,
                             world = resolveJsWorld(args["world"]?.toString())
                         )

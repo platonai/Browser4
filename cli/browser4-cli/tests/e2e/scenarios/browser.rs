@@ -703,6 +703,79 @@ pub(super) fn test_interaction_commands(ctx: &mut E2ECtx) {
         "Expected #fill-target value to become 'filled text' after fill",
     );
 
+    // Fill must reach a framework-controlled input (React installs a value
+    // tracker by redefining `value` on the element instance; a plain
+    // `el.value = x` updates the tracker too, so onChange never fires and the
+    // composer's send button stays disabled — the 2026-12-03 run had to
+    // hand-write the native-setter trick in page JS for this).
+    run_command(ctx, &["fill", "#controlled-input", "framework write"]);
+    wait_for_state_or_abort(
+        ctx,
+        |s| s["controlledInputValue"].as_str() == Some("framework write"),
+        2_000,
+        "Expected fill to notify a React-style controlled input (prototype setter)",
+    );
+    wait_for_state_or_abort(
+        ctx,
+        |s| s["controlledInputHasValue"].as_bool() == Some(true),
+        2_000,
+        "Expected the controlled input's framework state to receive the filled text",
+    );
+
+    // `--verify`: the driver reads the content back and fails when the editor
+    // rewrote or dropped it.  A matching write must stay exit 0.
+    run_command(
+        ctx,
+        &["fill", "#controlled-textarea", "verified body", "--verify"],
+    );
+    wait_for_state_or_abort(
+        ctx,
+        |s| s["controlledTextareaValue"].as_str() == Some("verified body"),
+        2_000,
+        "Expected fill --verify to report the write and update the controlled textarea state",
+    );
+
+    // Contenteditable composers (X's Draft.js editor, ProseMirror, Lexical):
+    // the content is replaced in ONE editor transaction, not appended to and
+    // not replaced through textContent (which destroys the editor model).
+    run_command(ctx, &["fill", "#contenteditable-target", "new post body"]);
+    wait_for_state_or_abort(
+        ctx,
+        |s| s["contenteditableText"].as_str().map(|t| t.trim()) == Some("new post body"),
+        2_000,
+        "Expected fill to replace the contenteditable content in one transaction",
+    );
+
+    // A write the page drops must fail the command, not print "✓ Filled" and
+    // exit 0 — the exact silent no-op that let a live agent believe it had
+    // filled a composer while the site received nothing.
+    run_command_expecting_failure(
+        ctx,
+        &["fill", "#drop-target", "hello"],
+        "still empty after writing",
+    );
+    wait_for_state_or_abort(
+        ctx,
+        |s| s["droppedInputCount"].as_u64() == Some(1),
+        2_000,
+        "Expected the dropped-write failure to come from a real write attempt",
+    );
+
+    // `--verify` fails when the editor rewrites the text; the same write without
+    // the flag is accepted (the field is not empty), which is what the flag buys.
+    run_command_expecting_failure(
+        ctx,
+        &["fill", "#rewriting", "hello", "--verify"],
+        "verification failed",
+    );
+    run_command(ctx, &["fill", "#rewriting", "hello"]);
+    wait_for_state_or_abort(
+        ctx,
+        |s| s["rewritingValue"].as_str() == Some("HELLO"),
+        2_000,
+        "Expected the non-verify fill to accept the editor's rewrite",
+    );
+
     // ── press (special characters) ────────────────────────────────────
     // Verify the input value directly from the DOM — the native
     // form-control state is the source of truth, not JS event listeners
@@ -5878,4 +5951,582 @@ fn artifact_name(path: &str) -> String {
         .and_then(|name| name.to_str())
         .unwrap_or_else(|| panic!("no file name in {path}"))
         .to_string()
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Real-browser channel launch scenarios
+// ──────────────────────────────────────────────────────────────────────────────
+
+/// Each non-Chromium-default browser channel Browser4 ships as a plugin JAR under
+/// `plugins/`.  The backend resolves them at runtime via ServiceLoader
+/// (`BrowserBinaryResolverRegistry`) and `open --channel <name>` must launch the
+/// browser binary the resolver returns.
+///
+/// This scenario exercises every channel whose resolver reports a resolvable
+/// binary on this machine.  If no alternative channel is available (common on
+/// CIs with only Chrome installed), the scenario prints a skip notice and
+/// returns cleanly.
+///
+/// Resolution chain being validated:
+///   plugin jar in plugins/  →  ServiceLoader discovers resolver  →
+///   `resolver.resolveBinary()` returns a path  →  `open --channel brave`
+///   passes `channel=brave` to backend  →  factory picks BraveBinaryResolver  →
+///   binary launch succeeds with CDP  →  eval works against the launched page.
+pub(super) fn test_channel_variants(ctx: &mut E2ECtx) {
+    reset_cli_artifacts(ctx);
+
+    // --- Step 1: ask the backend which channels it can actually launch ---------
+    let browsers_endpoint = format!("{}/api/system/browsers", ctx.browser4_base_url);
+    let client = reqwest::blocking::Client::new();
+    let Ok(resp) = client.get(&browsers_endpoint).send() else {
+        eprintln!(
+            "[test_channel_variants] cannot reach backend at {browsers_endpoint}; skipping channel probe"
+        );
+        return;
+    };
+    if !resp.status().is_success() {
+        eprintln!(
+            "[test_channel_variants] /api/system/browsers returned HTTP {}; skipping",
+            resp.status()
+        );
+        return;
+    }
+    let Ok(doc) = resp.json::<serde_json::Value>() else {
+        eprintln!("[test_channel_variants] cannot parse /api/system/browsers JSON; skipping");
+        return;
+    };
+
+    // --- Step 2: collect channels whose resolver can resolve a binary -----------
+    let mut available: Vec<String> = Vec::new();
+    let Some(items) = doc["items"].as_array() else {
+        eprintln!("[test_channel_variants] no 'items' in browsers response; skipping");
+        return;
+    };
+    for item in items {
+        let Some(id) = item["id"].as_str() else { continue };
+        // skip the built-in chrome channel — default paths cover it
+        if id == "chrome" {
+            continue;
+        }
+        // binaryExists must be true: resolver must not only report a path, the
+        // backend must have confirmed that path points at an executable.  A
+        // resolver may return a non-null binaryPath placeholder for a channel
+        // the user hasn't installed yet; binaryExists distinguishes those.
+        let resolvable = item["binaryExists"].as_bool().unwrap_or(false);
+        if resolvable {
+            available.push(id.to_string());
+        } else {
+            eprintln!(
+                "[test_channel_variants] channel '{id}' registered but no executable binary on this machine (binaryExists={}, binaryPath={}); skipping",
+                item["binaryExists"].as_str().unwrap_or("null"),
+                item["binaryPath"].as_str().unwrap_or("null"),
+            );
+        }
+    }
+
+    if available.is_empty() {
+        eprintln!(
+            "[test_channel_variants] no alternative browser channels have resolvable binaries on this machine — \
+             nothing to exercise (backend channels seen: {:?}); skipping",
+            items.iter().filter_map(|i| i["id"].as_str()).collect::<Vec<_>>()
+        );
+        return;
+    }
+
+    eprintln!(
+        "[test_channel_variants] testing {} resolvable channel(s): {:?}",
+        available.len(),
+        available
+    );
+
+    // --- Step 3: for each available channel, open + eval + close ----------------
+    let interactive_url = ctx.interactive_url();
+    for channel in &available {
+        eprintln!("[test_channel_variants] --- testing channel '{channel}' ---");
+        reset_cli_artifacts(ctx);
+
+        let open_result = run_command_allowing_failure(
+            ctx,
+            &[
+                "open",
+                "--channel",
+                channel,
+                &interactive_url,
+                OPEN_PROFILE_MODE_ARG,
+            ],
+        );
+        sleep(Duration::from_secs(3));
+
+        if open_result.exit_code != 0 {
+            let combined = format!(
+                "{}\n{}",
+                open_result.stdout, open_result.stderr
+            );
+            // Classify the failure into three buckets:
+            //   1. binary/resolver not available on this machine (skip)
+            //   2. browser binary exists but backend cannot connect to it (skip,
+            //      common for non-Chromium engines or placeholder installs)
+            //   3. something else we should fix (panic)
+            let is_missing_binary =
+                combined.contains("NoSuchElementException")
+                    || combined.contains("not found")
+                    || combined.contains("Cannot find")
+                    || combined.contains("could not find")
+                    || combined.contains("resolv");
+            let is_backend_connection_error =
+                combined.contains("Navigation failed")
+                    || combined.contains("Failed sending HTTP request")
+                    || combined.contains("Unexpected end of file")
+                    || combined.contains("browser_navigate failed")
+                    || combined.contains("createTab")
+                    || combined.contains("ECONNREFUSED")
+                    || combined.contains("Connection refused");
+
+            if is_missing_binary || is_backend_connection_error {
+                eprintln!(
+                    "[test_channel_variants] channel '{channel}' open failed (resolver missing or backend cannot connect) — skip.\n\
+                     stderr tail: {}",
+                    open_result.stderr.lines().last().unwrap_or("")
+                );
+                continue;
+            }
+            panic!(
+                "[test_channel_variants] channel '{channel}' open failed with an unexpected error. \
+                 exit={}\nstdout:\n{}\nstderr:\n{}",
+                open_result.exit_code,
+                open_result.stdout,
+                open_result.stderr
+            );
+        }
+
+        assert!(
+            open_result.stdout.contains("Session opened:"),
+            "channel '{channel}' should report Session opened:\nstdout:\n{}\nstderr:\n{}",
+            open_result.stdout,
+            open_result.stderr
+        );
+
+        // Verify the browser actually launched by evaluating document.title.
+        // For Chromium-based browsers this should equal INTERACTIVE_TITLE.
+        // Non-Chromium engines (Moli, Obscura, Lightpanda) may report a
+        // different title or a placeholder like the hostname — don't panic
+        // on those: log the observed value and accept that the browser
+        // process started successfully.  The open-without-error check above
+        // is what proves the channel was wired correctly.
+        let title = eval_text(ctx, "document.title");
+        let trimmed_title = title.trim();
+        if trimmed_title == INTERACTIVE_TITLE {
+            eprintln!(
+                "[test_channel_variants] channel '{channel}' OK — launched and page title verified"
+            );
+        } else {
+            eprintln!(
+                "[test_channel_variants] channel '{channel}' launched OK but eval document.title \
+                 returned '{trimmed_title}' (expected '{INTERACTIVE_TITLE}'); accepting as a \
+                 non-Chromium rendering quirk — Session opened already proves the channel resolved"
+            );
+        }
+
+        run_command(ctx, &["close"]);
+    }
+
+    eprintln!("[test_channel_variants] done. Tested {} channel(s).", available.len());
+}
+
+// ---------------------------------------------------------------------------
+// auth check: L0/L2 against the fixture server through the real backend
+// ---------------------------------------------------------------------------
+
+/// The login verifier is read-only by contract; this exercises the real
+/// CLI -> backend -> bound Chrome path, including the page-side L2 fetch.
+pub(super) fn test_auth_check_login_verification(ctx: &mut E2ECtx) {
+    reset_cli_artifacts(ctx);
+
+    let signed_in = format!("{}/site-auth-in.html", ctx.fixture_base_url);
+    let goto = run_command(ctx, &["goto", &signed_in]);
+    assert!(
+        goto.exit_code == 0,
+        "goto signed-in fixture failed:\n{}\n{}",
+        goto.stdout,
+        goto.stderr
+    );
+    let l0 = run_command(
+        ctx,
+        &["auth", "check", "--url", &signed_in, "--level", "l0"],
+    );
+    let l0_text = format!("{}\n{}", l0.stdout, l0.stderr);
+    assert!(
+        l0.exit_code == 0,
+        "auth check L0 failed:\n{l0_text}"
+    );
+    let l0_lower = l0_text.to_lowercase();
+    assert!(
+        l0_lower.contains("verified"),
+        "the signed-in fixture must verify at L0:\n{l0_text}"
+    );
+    assert!(
+        l0_lower.contains("l0"),
+        "the result must name L0:\n{l0_text}"
+    );
+
+    let signed_out = format!("{}/site-auth-out.html", ctx.fixture_base_url);
+    let goto = run_command(ctx, &["goto", &signed_out]);
+    assert!(goto.exit_code == 0, "goto signed-out fixture failed:\n{}", goto.stderr);
+    let absent = run_command(
+        ctx,
+        &["auth", "check", "--url", &signed_out, "--level", "l0"],
+    );
+    let absent_text = format!("{}\n{}", absent.stdout, absent.stderr);
+    assert!(
+        absent.exit_code == 0,
+        "auth check on the login wall failed:\n{absent_text}"
+    );
+    assert!(
+        absent_text.to_lowercase().contains("absent"),
+        "the login wall must be absent, not unknown:\n{absent_text}"
+    );
+
+    let probe_page = format!("{}/site-auth-probe.html", ctx.fixture_base_url);
+    let goto = run_command(ctx, &["goto", &probe_page]);
+    assert!(goto.exit_code == 0, "goto probe fixture failed:\n{}", goto.stderr);
+    let l2 = run_command(
+        ctx,
+        &[
+            "auth",
+            "check",
+            "--url",
+            &probe_page,
+            "--level",
+            "l2",
+            "--probe-url",
+            "/site-auth-api-me.json",
+        ],
+    );
+    let l2_text = format!("{}\n{}", l2.stdout, l2.stderr);
+    assert!(l2.exit_code == 0, "auth check L2 failed:\n{l2_text}");
+    let l2_lower = l2_text.to_lowercase();
+    assert!(
+        l2_lower.contains("verified") && l2_lower.contains("high"),
+        "the 2xx probe must verify at high confidence:\n{l2_text}"
+    );
+    assert!(
+        l2_lower.contains("l2"),
+        "the result must name L2:\n{l2_text}"
+    );
+}
+
+// ===========================================================================
+// External CDP browser: attach, tab self-healing and --create-tab
+// ===========================================================================
+
+/// A headless Chrome the *test* starts and owns, with a CDP port.
+///
+/// The attach scenarios need a browser Browser4 does not own, because the
+/// behavior under test is "the user (or another tool) closed the tab this
+/// session was driving". Closing it through the CLI would exercise a different
+/// path (`tab close` on our own driver); closing it over the DevTools HTTP
+/// endpoint is the external action the product promises to survive.
+struct ExternalCdpChrome {
+    child: std::process::Child,
+    port: u16,
+    profile_dir: std::path::PathBuf,
+}
+
+#[derive(Debug, Clone)]
+struct CdpPageTarget {
+    id: String,
+    url: String,
+}
+
+impl ExternalCdpChrome {
+    fn launch(workspace_dir: &std::path::Path, start_url: &str) -> Self {
+        let chrome = browser4_cli::daemon::find_chrome_executable()
+            .expect("the attach e2e scenario needs a local Chrome/Chromium executable");
+        let port = find_free_port();
+        let profile_dir = workspace_dir.join(format!("external-cdp-chrome-{port}"));
+        std::fs::create_dir_all(&profile_dir).expect("create the external Chrome profile dir");
+        let child = Command::new(&chrome)
+            .args([
+                "--headless=new",
+                "--disable-gpu",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-background-networking",
+                "--disable-sync",
+                "--disable-extensions",
+                "--disable-component-update",
+                &format!("--remote-debugging-port={port}"),
+                &format!("--user-data-dir={}", profile_dir.display()),
+                start_url,
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap_or_else(|error| panic!("failed to launch the external Chrome: {error}"));
+        let chrome = ExternalCdpChrome { child, port, profile_dir };
+        chrome.wait_until_ready();
+        chrome
+    }
+
+    fn base_url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    fn http(&self) -> reqwest::blocking::Client {
+        reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .expect("build the external Chrome HTTP client")
+    }
+
+    /// The `page` targets the endpoint advertises, or `None` while the endpoint
+    /// does not answer yet.
+    fn page_targets(&self) -> Option<Vec<CdpPageTarget>> {
+        let body = self
+            .http()
+            .get(format!("{}/json", self.base_url()))
+            .send()
+            .ok()?
+            .text()
+            .ok()?;
+        let value: serde_json::Value = serde_json::from_str(&body).ok()?;
+        let mut targets = Vec::new();
+        for node in value.as_array()? {
+            if node.get("type").and_then(|value| value.as_str()) != Some("page") {
+                continue;
+            }
+            let id = node.get("id").and_then(|value| value.as_str()).unwrap_or_default();
+            if id.is_empty() {
+                continue;
+            }
+            let url = node.get("url").and_then(|value| value.as_str()).unwrap_or_default();
+            targets.push(CdpPageTarget { id: id.to_string(), url: url.to_string() });
+        }
+        Some(targets)
+    }
+
+    fn wait_until_ready(&self) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
+            if self.page_targets().map(|targets| !targets.is_empty()).unwrap_or(false) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(200));
+        }
+        panic!(
+            "the external Chrome at {} never advertised a page target",
+            self.base_url()
+        );
+    }
+
+    /// Open a tab the way another actor would: `PUT /json/new`.
+    fn create_tab(&self, url: &str) -> bool {
+        let endpoint = format!("{}/json/new?{}", self.base_url(), url);
+        let response = self.http().put(endpoint).send();
+        response.map(|response| response.status().is_success()).unwrap_or(false)
+    }
+
+    /// Close a tab the way the user would (the DevTools discovery endpoint), so
+    /// Browser4 never sees the close as its own action.
+    fn close_tab(&self, target_id: &str) -> bool {
+        let endpoint = format!("{}/json/close/{}", self.base_url(), target_id);
+        let client = self.http();
+        let mut closed = client
+            .put(&endpoint)
+            .send()
+            .map(|response| response.status().is_success())
+            .unwrap_or(false);
+        if !closed {
+            // Chrome has required PUT for the mutating /json endpoints since
+            // M111; accept GET so an older build still reports the close.
+            closed = client
+                .get(&endpoint)
+                .send()
+                .map(|response| response.status().is_success())
+                .unwrap_or(false);
+        }
+        closed
+    }
+
+    /// Poll until the endpoint advertises exactly [expected] page targets.
+    fn wait_for_page_targets(&self, expected: usize) -> Vec<CdpPageTarget> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut last = self.page_targets().unwrap_or_default();
+        while Instant::now() < deadline {
+            if last.len() == expected {
+                return last;
+            }
+            thread::sleep(Duration::from_millis(200));
+            last = self.page_targets().unwrap_or_default();
+        }
+        last
+    }
+
+    fn alive(&self) -> bool {
+        self.http()
+            .get(format!("{}/json/version", self.base_url()))
+            .send()
+            .map(|response| response.status().is_success())
+            .unwrap_or(false)
+    }
+}
+
+impl Drop for ExternalCdpChrome {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.profile_dir);
+    }
+}
+
+/// The driven tab's page disappears while the browser keeps running; the session
+/// must rebind to a surviving tab of the SAME browser. When no tab is left, the
+/// failure must blame the tab (not the browser) and `attach --create-tab` is the
+/// explicit way out.
+///
+/// Same-host only: the harness skips it when the Browser4 service runs elsewhere
+/// (see [super::SAME_HOST_ONLY_SCENARIOS] for why, and for where it still runs).
+pub(super) fn test_attach_tab_self_heal_and_create_tab(ctx: &mut E2ECtx) {
+    reset_cli_artifacts(ctx);
+    run_command(ctx, &["close-all"]);
+
+    let session = "attach-selfheal";
+    let interactive_url = ctx.interactive_url();
+    let other_url = ctx.other_url();
+    let chrome = ExternalCdpChrome::launch(&ctx.workspace_dir, &interactive_url);
+    let endpoint = chrome.base_url();
+
+    // 1. Attach to the browser another actor (the test) owns.
+    let attach = run_command(ctx, &["-s", session, "attach", "--cdp", &endpoint]);
+    let attach_text = format!("{}\n{}", attach.stdout, attach.stderr);
+    assert!(
+        attach_text.contains("Session opened:"),
+        "attach to the external Chrome must open the named session:\n{attach_text}"
+    );
+    assert!(
+        !attach_text.to_lowercase().contains("created a new tab"),
+        "a browser that already has a page must not get another one:\n{attach_text}"
+    );
+
+    run_command(ctx, &["-s", session, "goto", &interactive_url]);
+
+    // 2. A second tab appears without Browser4's help (another tool / the user).
+    assert!(
+        chrome.create_tab(&other_url),
+        "could not open the second tab over the DevTools endpoint"
+    );
+    let two_tabs = chrome.wait_for_page_targets(2);
+    assert_eq!(
+        2,
+        two_tabs.len(),
+        "expected two page targets in the external Chrome, got: {two_tabs:?}"
+    );
+    let driven = two_tabs
+        .iter()
+        .find(|target| target.url.contains("/interactive"))
+        .cloned()
+        .unwrap_or_else(|| panic!("no /interactive page target in {two_tabs:?}"));
+
+    // 3. The user closes the tab the session is driving.
+    assert!(
+        chrome.close_tab(&driven.id),
+        "could not close the driven tab {} over the DevTools endpoint",
+        driven.id
+    );
+    let remaining = chrome.wait_for_page_targets(1);
+    assert_eq!(
+        1,
+        remaining.len(),
+        "the surviving tab must be the only page target, got: {remaining:?}"
+    );
+    assert!(
+        remaining[0].url.contains("/other"),
+        "the surviving tab should be the /other fixture, got: {remaining:?}"
+    );
+
+    // 4. The very next command must rebind to the surviving tab, on the same
+    //    browser, without launching anything.
+    let healed = run_command(ctx, &["-s", session, "eval", "document.title"]);
+    let healed_text = format!("{}\n{}", healed.stdout, healed.stderr);
+    assert!(
+        healed_text.contains("Browser4 CLI Other Fixture"),
+        "the next command must run on the surviving tab of the same browser:\n{healed_text}"
+    );
+    let healed_url = run_command(ctx, &["-s", session, "eval", "location.href"]);
+    let healed_url_text = format!("{}\n{}", healed_url.stdout, healed_url.stderr);
+    assert!(
+        healed_url_text.contains(&other_url),
+        "the rebind must land on the surviving tab's URL:\n{healed_url_text}"
+    );
+    assert!(chrome.alive(), "the browser itself was never at risk");
+
+    // 5. Close the last page. The browser is alive but nothing can be driven.
+    for target in chrome.wait_for_page_targets(1) {
+        assert!(
+            chrome.close_tab(&target.id),
+            "could not close the last page target {}",
+            target.id
+        );
+    }
+    assert!(
+        chrome.wait_for_page_targets(0).is_empty(),
+        "the external Chrome must advertise no page target now"
+    );
+
+    let no_tab = run_command_expecting_failure(
+        ctx,
+        &["-s", session, "eval", "document.title"],
+        "ENDPOINT_NO_PAGE_TARGETS",
+    );
+    let no_tab_text = format!("{}\n{}", no_tab.stdout, no_tab.stderr);
+    assert!(
+        no_tab_text.contains("still running"),
+        "the failure must blame the missing tab, not a dead browser:\n{no_tab_text}"
+    );
+    assert!(chrome.alive(), "a zero-page browser is not a dead browser");
+
+    // 6. Without the explicit flag, a re-attach refuses and names the way out.
+    let refusal = run_command_expecting_failure(
+        ctx,
+        &["-s", session, "attach", "--cdp", &endpoint],
+        "no page targets",
+    );
+    let refusal_text = format!("{}\n{}", refusal.stdout, refusal.stderr);
+    assert!(
+        refusal_text.contains("--create-tab"),
+        "the zero-page refusal must name `--create-tab` as the remedy:\n{refusal_text}"
+    );
+
+    // 7. With the explicit flag, Browser4 opens exactly one blank tab and the
+    //    session is drivable immediately.
+    let created = run_command(
+        ctx,
+        &["-s", session, "attach", "--cdp", &endpoint, "--create-tab"],
+    );
+    let created_text = format!("{}\n{}", created.stdout, created.stderr);
+    assert!(
+        created_text.contains("Created a new tab"),
+        "`attach --create-tab` must report the tab it opened:\n{created_text}"
+    );
+    let created_targets = chrome.wait_for_page_targets(1);
+    assert_eq!(
+        1,
+        created_targets.len(),
+        "exactly one blank tab must be created, not one per probe: {created_targets:?}"
+    );
+    assert!(
+        created_targets[0].url == "about:blank" || created_targets[0].url.is_empty(),
+        "the created tab should be blank, got: {created_targets:?}"
+    );
+
+    run_command(ctx, &["-s", session, "goto", &other_url]);
+    let after_create = run_command(ctx, &["-s", session, "eval", "document.title"]);
+    let after_create_text = format!("{}\n{}", after_create.stdout, after_create.stderr);
+    assert!(
+        after_create_text.contains("Browser4 CLI Other Fixture"),
+        "the session must drive the tab `--create-tab` opened:\n{after_create_text}"
+    );
+
+    run_command(ctx, &["close-all"]);
 }

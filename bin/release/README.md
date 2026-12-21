@@ -45,6 +45,16 @@ node bin/version.mjs cli auto --dry-run  # Preview CLI bump
 node bin/version.mjs check             # Full version consistency check
 ```
 
+**Plugin versions follow the repo version.** Plugins under `browser4-plugins/`
+have no `<version>` of their own: they inherit the reactor version, and the
+root `dependencyManagement` pins them at `${project.version}`. `sync`, `bump`,
+`auto` and `release` therefore move every plugin together with the rest of the
+project, and the runtime bundle only ships JARs built from the checked-out
+version.
+
+`release` fails loudly when any reactor pom still carries `-SNAPSHOT` after the
+rewrite, so a release build never mixes final and snapshot artifacts.
+
 ### `bump-version.ps1` → `version.mjs bump`
 
 **Deprecated.** Use `node bin/version.mjs bump <part>` instead.
@@ -56,6 +66,11 @@ Bumps the project version by the specified part (major, minor, or patch).
 - Runs `check-publish-status.ps1` as a precheck (verifies the current version is
   the latest GitHub release and that the `pulsar-bom` artifact is on Maven Central).
 - Updates `pom.xml`, `VERSION`, and commits the changes to Git.
+- Materializes the next release's winget manifest
+  (`cli/browser4-launcher/installer/winget/Browser4/<version>/`) from the
+  previous version through `bin/release/new-winget-manifest.ps1`, so the tag
+  gate never depends on a hand-written copy. An rc bump skips it — prereleases
+  ship no installer.
 
 ```
 node bin/version.mjs bump patch         # patch bump
@@ -103,6 +118,20 @@ checks and previews the tag and release notes; it never creates or pushes anythi
   push, and re-run. `release.yml` independently hard-fails any tag that points
   at neither the latest main nor the tip of the matching maintenance branch —
   the workflow never force-resyncs main to a tag.
+- **Winget manifest gate**: a stable release ships the Windows installer, and
+  `release.yml`'s `Stamp winget installer hash` step throws when
+  `cli/browser4-launcher/installer/winget/Browser4/<version>/` is missing, or
+  when its `PackageVersion`/`InstallerUrl` still name the previous version.
+  Both failures land about 30 minutes into the run, after the tag is pushed and
+  `browser4-cli` is already on npm — v4.17.1, v4.17.2, v4.17.3 and v4.17.4 each
+  needed a second run because of it. `trigger-release.ps1` therefore checks the
+  winget manifest before tagging: dry-run warns, `-Apply` aborts. The manifest
+  is no longer hand-written: `node bin/version.mjs bump` (and
+  `monitor-release.ps1`'s post-release bump) derives it from the previous
+  version via `bin/release/new-winget-manifest.ps1` — the four files are copied,
+  `PackageVersion` is rewritten in all of them, `InstallerUrl` is rebuilt, and
+  `InstallerSha256` is reset to zeros (the workflow stamps the real hash).
+  Prereleases (`-rc.N`) skip the installer job and are not gated.
 - Creates and pushes a `v{version}` tag (e.g. `v4.13.0`), which triggers
   the release workflow via the `on.push.tags` trigger.
 - Shows changes since the previous release tag for release notes.
@@ -162,9 +191,12 @@ actually trigger and monitor.
 - Reports the final conclusion (success/failure) and exits with the same code.
 - On **success**, automatically bumps the version to the next patch
   (`X.Y.Z-SNAPSHOT` → `X.Y.(Z+1)-SNAPSHOT`) across `VERSION`, all `pom.xml`,
-  `cli/package.json`, `cli/browser4-cli/Cargo.toml` and `Cargo.lock`, then commits
-  and pushes it as `Auto-bump version to X.Y.(Z+1)-SNAPSHOT` — so the next
-  release starts from the next patch. It then fast-forwards `main` to the new
+  `cli/package.json`, `cli/browser4-cli/Cargo.toml` and `Cargo.lock`, and also
+  materializes the next release's winget manifest (same generator the `bump`
+  command uses), then commits and pushes it as
+  `Auto-bump version to X.Y.(Z+1)-SNAPSHOT` — so the next release starts from
+  the next patch. Plugins under `browser4-plugins/` follow the repo version like
+  every other module. It then fast-forwards `main` to the new
   tip and pushes it, so main carries the release **and** the bump commit instead
   of drifting behind. Pass `-SkipVersionBump` to disable the bump (main is still
   left at the release commit by `trigger-release.ps1`).
@@ -271,6 +303,11 @@ Invoke-Pester .\bin\release\tests\monitor-release.tests.ps1
 1. Ensure all tests pass and your changes are merged into `main`.
 2. Run `check-publish-status.ps1` to verify the current version is published.
 3. Run `node bin/version.mjs bump <major|minor|patch>` to bump the version and commit.
+   The bump also materializes the winget manifest for the new version
+   (`cli/browser4-launcher/installer/winget/Browser4/<version>/`, derived from the
+   previous release by `bin/release/new-winget-manifest.ps1`), so no hand-written
+   copy is needed. `trigger-release.ps1` still refuses to tag when it is missing
+   (see the winget gate above).
 4. On `main` (or the matching `X.Y.x` maintenance branch for patch releases),
    run `.\bin\release\trigger-release.ps1 -Apply` to push the tag and start the CI release build.
    **The script syncs `main` for you**: when HEAD is ahead of `origin/main` it
@@ -294,6 +331,26 @@ mandatory gate for `publish-github-release`.
 
 - The former `cross-platform-smoke.yml` was an exact duplicate of that job
   (same script, same matrix) and has been removed — do not re-add it.
+- **Windows uses a pinned Chrome for Testing build, and verifies it.** The
+  `win25` runner image changed its preinstalled Chrome mid-release once
+  (v4.14.3: `155.0.8059.40` → `156.0.8078.48`, first navigation failed only on
+  Windows), so the job downloads a pinned build instead of trusting the image.
+  A pin ages badly, though: `155.0.8059.40` later stopped starting on
+  `windows-latest` at all — `--version` never exits, its sandbox reports
+  "Cannot access executable … Access is denied", its network service
+  crash-loops — and because the runtime bundle retries five 60-second launches
+  per navigation, the smoke gate ran into its job timeout and **cancelled the
+  whole release run**. That is how v4.17.1–v4.17.4 shipped with a red Windows
+  gate (v4.17.4 needed three attempts to publish). The step therefore starts
+  the pinned build once (`--version`, 60 s deadline) and falls back to the
+  runner image's Chrome, with a warning, when the download fails *or* the
+  build does not answer. Measured 2026-12-05: pinned `158.0.8127.89` and the
+  runner's `158.0.8127.89` both pass the full 11-step harness against the
+  published v4.17.4 artifacts.
+- The smoke script itself bails out after the navigation gates when `open` /
+  `goto` failed: the remaining interaction steps cannot assert anything on a
+  page that never loaded, and on Windows x64 walking them one by one pushed
+  the job past its timeout. `close` / `kill-all` still run.
 - Additional coverage in the release path: full CLI E2E suite (Linux, inside
   `build-core-and-docker`) and install-script tests (Linux + Windows).
 - `release-cli.yml` (the `v*-cli` tag flow) keeps its own native

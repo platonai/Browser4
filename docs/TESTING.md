@@ -194,28 +194,49 @@ AND NOT ManualOnly
 
   过滤后先看 `Running <类名>` 行确认真的跑起来了。
 
-### PowerShell / skills 文档门禁（`ps1-tests.yml` 的两步）
+### PowerShell / skills 文档门禁（两个独立 workflow）
 
-`PowerShell Tests` job 就是两步：`./bin/test.ps1 ps`（Pester 测试）→ `./bin/skill-doc-lint.ps1`
-（skills/ 文档合规 M1-M8）。这两步现在一条命令就能在本地跑完：
+这两件事在 2026-11 之前被焊在同一个 job 里，结果是**文档超行数会报成 PowerShell 失败**：
+`test.ps1 ps` 先打印 `[PASS] PowerShell tests: 25 passed, 0 failed`，紧接着
+`[FAIL] Skill document conformance`，而单独命名的 `Skill document conformance` 步骤因为前一步
+已失败被 **skipped**。`ps1-tests` 最近 100 次运行里 34 次失败，其中 **24 次**是 skills/ 文档的
+M6 行数规则，Pester 的 25 个文件在每一次里都全绿。
+
+现在拆成两个 workflow、两个独立的 check：
+
+| Workflow | 检查 | 触发路径 | 预算 |
+| --- | --- | --- | --- |
+| `ps1-tests.yml` | `./bin/test.ps1 ps -SkipDocs`（Pester） | `**/*.ps1` 等 | ~3 min |
+| `skill-docs.yml` | `./bin/skill-doc-lint.ps1`（M1-M8） | `skills/**/*.md`、linter 及其边界测试 | ~15 s |
+
+`-SkipDocs` 是关键：CI 的 PowerShell job 在原理上就不可能因为一份文档而红。
+
+本地对应命令：
 
 ```powershell
-pwsh bin/test.ps1 ps          # Pester 测试 + 紧随其后的 skills/ 合规检查
-pwsh bin/test.ps1 skills      # 先跑合规检查（约 1s），再跑 Maven 的 *Skill* 测试
-pwsh bin/skill-doc-lint.ps1   # 只跑合规检查（与 CI 那一步等价的原文）
+pwsh bin/test.ps1 ps                  # Pester + skills/ 合规检查（本地默认，一条命令覆盖两个门禁）
+pwsh bin/test.ps1 ps -SkipDocs        # 只跑 Pester（与 CI 的 ps1-tests job 完全一致）
+pwsh bin/skill-doc-lint.ps1           # 只跑合规检查（与 skill-docs job 等价）
+pwsh bin/skill-doc-lint.ps1 -Strict   # advisory 也当失败（发版 / 还债时用）
 ```
 
-* 挂进 `ps` / `skills` / `mcp-contract` 的原因：`crawl.md` 的 M6（procedure 上限 500 行，
-  当时 512 行）在 13 小时内**三次**把 `ps1-tests` 打红，而本地没有任何入口跑这个 linter ——
-  CI 是它唯一的读者。现在文档漂移在推送前失败，而不是在 CI 里失败。
-* `skills` / `mcp-contract` 组里合规检查跑在**最前面**：文档不合规就 1 秒失败，不浪费一次构建。
-* `pr.yml` / `ci.yml` 仍各自显式跑 `./bin/skill-doc-lint.ps1`（步骤名
-  `Skill document conformance (methodology M1-M8)`）；本地挂载不改变 CI 的判定。
-* 挂载本身的回归保护在 `bin/tests/test.ps1.tests.ps1`（退出码契约 + 三个组的 `-Show` 可达性）。
-* `ps` 只认 `-Quiet`（转发给每个测试脚本，Pester 分支转成 `-Show None`）；**其余参数一律报错**
-  （仅当 `ps` 是唯一目标时；`ps fast -pl x` 这类组合仍按原样透传）。此前未识别的参数会被静静转发、
-  再被测试脚本丢弃，所以 `ps --list` 不是列文件而是把整套测试跑了一遍——长到看起来像卡死。
-  要列文件用 `pwsh bin/test.ps1 -Show ps`。
+* M6 现在是**分层**规则，而不是一个 500 行的悬崖：
+  * `SKILL.md`（每次激活整篇载入）—— 硬上限 500，超过即失败，并直接告出"移多少行到 references/"；
+  * `decision` / `procedure` 参考文档（按需读取，方法论对它给的是 target 而非机器测试）——
+    501–700 行只报 **advisory**（计数、可被 `-Strict` 升级），> 700 行才算失败（该拆分了）；
+  * `catalog` 仍然不限长度。
+  依据见 [ps1 门禁失败分析](../docs-dev/copilot/ps1-ci-gate-failure-analysis.md)。
+* 不靠"提高上限"或"失败重试"：这些失败是**确定性**的（同一断言、同一份文档，100 次里 10 次是同一个
+  map 漂移断言），自动重试只会掩盖；历史 24 次 M6 失败中没有一次对应真实的 PowerShell 缺陷。
+* `skills` / `mcp-contract` 组里合规检查仍跑在**最前面**：文档不合规就 1 秒失败，不浪费一次构建。
+* `pr.yml` / `ci.yml` 仍各自显式跑 `./bin/skill-doc-lint.ps1`；`skill-docs.yml` 是它在 push 分支上的
+  独立看门人（含 nightly cron），不改变既有判定。
+* 挂载与 `-SkipDocs` 的回归保护在 `bin/tests/test.ps1.tests.ps1`；M6 边界在
+  `bin/tests/skill-doc-lint.tests.ps1`（500 / 501 / 700 / 701、`-Strict`、catalog 无上限）。
+* `ps` 只认 `-Quiet`（转发给每个测试脚本，Pester 分支转成 `-Show None`）与 `-SkipDocs`；
+  **其余参数一律报错**（仅当 `ps` 是唯一目标时；`ps fast -pl x` 这类组合仍按原样透传）。
+  此前未识别的参数会被静静转发、再被测试脚本丢弃，所以 `ps --list` 不是列文件而是把整套测试跑了一遍
+  ——长到看起来像卡死。要列文件用 `pwsh bin/test.ps1 -Show ps`。
 
 ---
 
@@ -252,6 +273,12 @@ runner 上证明稳定，把该 job 提到 `--level=BASIC` 只是一个词的改
 `Enforce CI Gate`）：JVM 阶段失败不再让 Docker 构建、应用启动和 CLI e2e 阶段被跳过，
 一轮就能同时拿到两侧结论（`.github/workflows/nightly.yml`、`ci.yml` 的 `Check Test Status` 只记录状态）。
 
+两者的 checkout 之后、构建之前还有一道 **版本一致性** 前置步骤（`node bin/version.mjs check`）：它除根 pom 外
+还沿根 pom 的 `<modules>` 遍历 reactor，逐个校验项目 `<version>` 与仓内 `<parent><version>`。某个模块的父版本
+一旦滞后（例如版本 bump 发生在维护分支、而该模块只存在于 main，2026-11-08 nightly 即为此），Maven 会按旧版本
+构建它，依赖 `${project.version}` 的兄弟模块随即报 `Could not find artifact ...:jar:<version>`。该步骤在数秒内
+点名父模块失败，而不是三分钟后再在 reactor 里失败；模板/generated 等不在 reactor 内的 pom 不在校验范围。
+
 ### CLI e2e 的 experience 覆盖（本轮补齐）
 
 `experience save|query|list|deep-learn` 原先标 `E2eCoverage::Excluded`：Rust 参数映射单测、REST 派发单测
@@ -274,6 +301,30 @@ runner 上证明稳定，把该 job 提到 `--level=BASIC` 只是一个词的改
 - 本地跑：
   `cargo test --test e2e -- --nocapture --level EXTENDED --scenario=test_e2e_experience_web_roundtrip`
   （真实网站变体加 `--enable-all`）。
+
+### CLI e2e 里"只能同机跑"的场景（attach）
+
+`nightly.yml` 用 Docker 起后端（`BROWSER4_E2E_SERVICE_URL=http://localhost:18182` +
+`BROWSER4_E2E_FIXTURE_HOST=host.docker.internal`）跑 CLI e2e。这种跨容器形态下，
+**"测试进程自己拉起浏览器、再交给后端 attach"的场景跑不了**：
+`test_e2e_attach_tab_self_heal_and_create_tab` 会在测试机上启动一个自有 Chrome，把
+`http://127.0.0.1:<port>` 交给后端 —— 而容器里的 `127.0.0.1` 是容器自己。这不是"调一调就能通"的方向：
+
+- **Chrome 的 DevTools 发现端点只绑回环**。Chrome 158 实测：`--remote-debugging-address=0.0.0.0` 被忽略
+  （`netstat` 仍是 `127.0.0.1:<port>`）；带主机名的 `Host` 头（如 `host.docker.internal:<port>`）
+  直接返回 **HTTP 500**（DNS-rebinding 防护），只有 IP 形式的 `Host` 才被接受，并被原样回写进
+  `webSocketDebuggerUrl`。所以"把 fixture 主机名换成容器网关 IP"也不行 —— 端点根本没在回环之外监听。
+- **后端 attach 之后按端口在本机回环建驱动**（`PulsarSessionManager.createAttachedSession` →
+  `PulsarBrowser(port = port)`，端点的主机名被丢弃），所以即使探测能通，容器也驱动不了宿主上的浏览器。
+
+因此该场景在注册表里被标成"需要后端与测试进程同机"（`scenarios::SAME_HOST_ONLY_SCENARIOS`），
+由 runner **在启动任何东西之前**跳过：进度行打印 `=> SKIPPED`，摘要逐条列出原因，
+`test-report.json` 里该场景 `result: "skip"`，且**不计入 passed**（跳过的场景永远不会显示成 `ok`）。
+判定依据是 `BROWSER4_E2E_FIXTURE_HOST` 是否仍是回环 —— harness 只在后端位于别处时才覆盖它。
+覆盖并没有丢：`release-cli.yml`（runner 上自起后端，同机）与任何本地
+`cargo test --test e2e -- --scenario=test_e2e_attach_tab_self_heal_and_create_tab` 都会真跑它。
+注册表里写了不存在的场景名会在 suite 启动时直接炸（改名不会静默丢失这个跳过）。
+背景：[attach e2e 同机限制诊断](../docs-dev/copilot/nightly-attach-e2e-same-host-2026-12-07.md)。
 
 ### 权限 / 沙箱端到端套件（`browser4-tests/permission-e2e/`）
 

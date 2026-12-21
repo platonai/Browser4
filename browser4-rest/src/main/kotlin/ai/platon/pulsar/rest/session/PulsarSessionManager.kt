@@ -17,7 +17,9 @@ import ai.platon.pulsar.chrome.session.ProfileCleanupReport
 import ai.platon.pulsar.chrome.session.SessionProfileReaper
 import ai.platon.pulsar.common.AppPaths
 import ai.platon.browser4.common.B4Constants.ATTACHED_CAPABILITY
+import ai.platon.browser4.common.B4Constants.BROWSER_CHANNEL
 import ai.platon.browser4.common.B4Constants.BROWSER_PROFILE_MODE
+import ai.platon.browser4.common.B4Constants.CHANNEL_CAPABILITY
 import ai.platon.browser4.common.B4Constants.CONTEXT_DIR_CAPABILITY
 import ai.platon.browser4.common.B4Constants.DEFAULT_SESSION_ID
 import ai.platon.browser4.common.B4Constants.PROFILE_MODE_CAPABILITY
@@ -31,6 +33,7 @@ import ai.platon.pulsar.agentic.context.AgenticContexts
 import ai.platon.pulsar.agentic.tools.AttachFailureException
 import ai.platon.pulsar.agentic.tools.ToolErrorCode
 import ai.platon.pulsar.api.AbstractBrowser
+import ai.platon.pulsar.api.AbstractWebDriver
 import ai.platon.pulsar.api.model.BrowserSettings
 import ai.platon.pulsar.common.CheckState
 import ai.platon.pulsar.common.browser.BrowserProfileMode
@@ -38,6 +41,8 @@ import ai.platon.pulsar.common.browser.BrowserType
 import ai.platon.pulsar.common.config.CapabilityTypes.BROWSER_CONTEXT_MODE
 import ai.platon.pulsar.common.serialize.json.pulsarObjectMapper
 import ai.platon.pulsar.core.api.PulsarSettings
+import ai.platon.pulsar.protocol.browser.attach.CdpBrowserConnectorRegistry
+import ai.platon.pulsar.protocol.browser.resolver.BrowserBinaryResolverRegistry
 import ai.platon.pulsar.skeleton.session.choosePageTab
 import kotlinx.coroutines.runBlocking
 import org.slf4j.LoggerFactory
@@ -74,6 +79,16 @@ import java.util.concurrent.TimeUnit
  *   next access (same session ID, fresh browser); attached sessions are never
  *   recreated implicitly.
  */
+/**
+ * How long a health verdict may be reused by the CDP liveness gate, ms.
+ *
+ * The tool dispatcher resolves a session's health immediately before the gate, so a verdict
+ * this fresh needs no second probe; anything older is re-checked. Kept short on purpose: a
+ * browser or tab that dies inside the window makes the command itself fail with a CDP error,
+ * which is the same outcome as before, only without the friendly typing.
+ */
+private const val ATTACHED_HEALTH_VERDICT_FRESH_MS = 500L
+
 class PulsarSessionManager(
     val agenticContext: AgenticContext,
     /** Idle timeout after which non-default sessions are reaped. */
@@ -230,7 +245,30 @@ class PulsarSessionManager(
         normalizedCapabilities[SESSION_ID_CAPABILITY] = sessionId
         // normalizedCapabilities[BROWSER_PROFILE_MODE] = browserProfileMode
 
+        // A session-level channel is honoured end to end now (ChannelAwareBrowserFetcher builds
+        // channel-scoped browser components), so the concurrency ceiling must come from the
+        // engine the session asked for — moli allows one page in flight even on a Chrome-default
+        // backend (issue #664 / I1, I4).
+        val requestedChannel = normalizedCapabilities[CHANNEL_CAPABILITY]?.trim()?.takeIf { it.isNotEmpty() }
+        val serverChannel = runCatching {
+            (agenticContext as? AbstractAgenticContext)?.configuration?.get(BROWSER_CHANNEL)
+        }.getOrNull()
+        val concurrencyChannel = requestedChannel ?: serverChannel
+
+        // Clamp BEFORE parsing so the settings the swarm session is built with already carry the
+        // limit, instead of letting the pool thrash and return empty pages (#664 / I4).
+        clampSwarmConcurrency(normalizedCapabilities, engineMaxConcurrentPages(concurrencyChannel))?.let { note ->
+            logger.warn("Swarm session {} on '{}': {}", sessionId, concurrencyChannel ?: "chrome", note)
+        }
+
         val settings = PulsarSettings.parse(normalizedCapabilities)
+
+        // Refuse only a channel the backend cannot resolve: a known channel is honoured per
+        // session now, so it no longer has to match the server configuration (#664 / I1).
+        swarmChannelRefusal(settings.channel)?.let { refusal ->
+            logger.warn("Refusing swarm session channel='{}': {}", settings.channel, refusal)
+            throw IllegalArgumentException(refusal)
+        }
         val agenticSession = AgenticContexts.ensureSwarmSession(settings, (agenticContext as AbstractAgenticContext).applicationContext)
 
         // val pulsarSession = session.agenticSession
@@ -322,6 +360,7 @@ class PulsarSessionManager(
         val session = sessions.computeIfAbsent(resolvedId) {
             createManagedSession(resolvedId, normalizedCapabilities)
         }
+        applyRequestedCapabilityOverrides(session, normalizedCapabilities)
 
         val activeSession = resolveHealthySession(resolvedId, normalizedCapabilities, session)
 
@@ -347,9 +386,34 @@ class PulsarSessionManager(
         val session = sessions.computeIfAbsent(requestedId) {
             createManagedSession(requestedId, normalizedCapabilities)
         }
+        applyRequestedCapabilityOverrides(session, normalizedCapabilities)
         val activeSession = resolveHealthySession(requestedId, normalizedCapabilities, session)
         activeSession.lastAccessedAt = System.currentTimeMillis()
         return activeSession
+    }
+
+    /**
+     * After [computeIfAbsent] returns an already-existing session, apply any
+     * caller-requested capabilities overrides that were normalized on this call
+     * but never reached the session because creation was skipped.
+     *
+     * Only the capabilities keys that the caller can legitimately change after
+     * first creation are synced here — currently only [PROFILE_MODE_CAPABILITY].
+     * Other fields (SESSION_ID_CAPABILITY, CONTEXT_DIR_CAPABILITY, …) are
+     * structural and once set by creation must not silently be rewritten.
+     */
+    private fun applyRequestedCapabilityOverrides(
+        session: ManagedSession,
+        normalizedCapabilities: Map<String, String?>
+    ) {
+        val existing = session.capabilities ?: return
+        val newProfileMode = normalizedCapabilities[PROFILE_MODE_CAPABILITY]?.toString()
+        if (newProfileMode == null) return
+        val existingProfileMode = existing[PROFILE_MODE_CAPABILITY]?.toString()
+        if (newProfileMode == existingProfileMode) return
+        session.capabilities = LinkedHashMap(existing).apply {
+            put(PROFILE_MODE_CAPABILITY, newProfileMode)
+        }
     }
 
     fun checkHealthyBlocking(session: ManagedSession): CheckState {
@@ -367,6 +431,12 @@ class PulsarSessionManager(
      * the last-known URL from `currentUrl`, `null` from `evaluate`, etc. That
      * hides the fact that the target browser is gone.
      *
+     * A driven tab disappearing is not a dead session: the browser is routinely
+     * alive, and the same rebind a re-attach performs is attempted here first
+     * ([rebindCdpAttachedDriverToLiveTab]). Only when even that cannot produce a
+     * drivable tab does the call fail, with the failure that states which link
+     * died.
+     *
      * Returns the user-facing failure — the message plus the code a client
      * branches on — when the bound browser can no longer drive the session's
      * page, or `null` when the call may proceed. Browser4-launched and
@@ -379,9 +449,33 @@ class PulsarSessionManager(
         // error instead of masking it with a liveness message.
         if (session.agenticSession.boundBrowser == null) return null
 
-        if (checkHealthyBlocking(session).isOK) return null
+        // The dispatcher resolved this session's health (`getOrRecoverSession`) immediately
+        // before the gate. Re-probing here would pay a second `WebDriver.healthy()` CDP round
+        // trip for every command, so a fresh verdict is reused; an old one is re-checked.
+        val freshVerdict = session.healthCheckedAtMs > 0 &&
+            System.currentTimeMillis() - session.healthCheckedAtMs <= ATTACHED_HEALTH_VERDICT_FRESH_MS
+        val healthy = if (freshVerdict) session.lastHealthOk else checkHealthyBlocking(session).isOK
+        if (healthy) return null
+
+        // The driven tab may be gone while the browser is perfectly fine. That is
+        // not a dead session: rebind to another live page tab of the SAME browser
+        // (the recovery a re-attach performs) and let the call proceed, so
+        // `tab list` / `tab select` keep working after a user closes a tab. The
+        // tab the stale driver was last on is preferred.
+        val rebind = rebindCdpAttachedDriverToLiveTab(session)
+        if (rebind == CdpAttachedRebind.REBOUND) {
+            markSessionActive(session)
+            recordHealthVerdict(session, healthy = true)
+            logger.info(
+                "Attached session {} recovered in place: its driven tab was gone, its driver was " +
+                    "rebound to another live tab of the same browser",
+                session.sessionId
+            )
+            return null
+        }
 
         markSessionInactive(session)
+        recordHealthVerdict(session, healthy = false)
         val label = session.browserIdentity
             ?.let { listOfNotNull(it.name, it.version).joinToString(" ").ifBlank { null } }
             ?.let { " ($it)" }
@@ -391,20 +485,25 @@ class PulsarSessionManager(
         // answers: the browser process is gone, or the browser is alive and only
         // the tab/driver link died. One "it was closed or crashed" sentence for
         // both made users chase a crash that never happened, while `curl` on the
-        // CDP port answered 200 (attach-remote-debug#4). The browser is asked
-        // directly; a browser that cannot answer is reported as unreachable,
-        // which is the answer that assumes the least.
-        val browserAlive = runCatching {
-            runBlocking { session.agenticSession.boundBrowser?.healthy() }
-        }.getOrNull()?.isOK == true
+        // CDP port answered 200 (attach-remote-debug#4). The rebind attempt above
+        // already asked the browser; a browser that cannot answer is reported as
+        // unreachable, which is the answer that assumes the least.
+        val browserAlive = when (rebind) {
+            CdpAttachedRebind.NO_LIVE_TAB -> true
+            CdpAttachedRebind.BROWSER_GONE -> false
+            // No pulsar browser wrapper (or an unexpected state): ask directly.
+            else -> runCatching {
+                runBlocking { session.agenticSession.boundBrowser?.healthy() }
+            }.getOrNull()?.isOK == true
+        }
 
         return if (browserAlive) {
             AttachLivenessFailure(
                 "The browser$label for session '${session.sessionId}' is still running — only the tab " +
                     "this session was driving is gone (closed, replaced, or its DevTools connection " +
-                    "dropped). Nothing was lost with the browser, and Browser4 will not restart it. " +
-                    "Re-attach to pick up a live tab: browser4-cli attach --cdp <endpoint> " +
-                    "(or attach --extension).",
+                    "dropped) and no other live tab could be bound. Nothing was lost with the browser, " +
+                    "and Browser4 will not restart it. Open a tab there if the browser shows none, then " +
+                    "re-attach: browser4-cli attach --cdp <endpoint> (or attach --extension).",
                 ToolErrorCode.ENDPOINT_NO_PAGE_TARGETS,
             )
         } else {
@@ -415,6 +514,76 @@ class PulsarSessionManager(
                     "browser4-cli attach --cdp <endpoint> (or attach --extension).",
                 ToolErrorCode.ENDPOINT_UNREACHABLE,
             )
+        }
+    }
+
+    /** How an in-place rebind of a CDP-attached session ended (see [rebindCdpAttachedDriverToLiveTab]). */
+    private enum class CdpAttachedRebind {
+        /** A replacement driver is bound to a live page tab of the attached browser. */
+        REBOUND,
+
+        /** The browser answers, but offers no page tab this session can drive. */
+        NO_LIVE_TAB,
+
+        /** The browser itself does not answer: only a re-attach to a new endpoint helps. */
+        BROWSER_GONE,
+
+        /** Not a CDP-attached session, or nothing is bound: the gate does not apply. */
+        NOT_APPLICABLE,
+    }
+
+    /**
+     * Rebind a CDP-attached session whose driven tab is gone to a live page tab of
+     * the browser it is attached to.
+     *
+     * Why: an attached browser outlives the tab this session was driving routinely
+     * — the user closes it, the page crashes, an OAuth flow replaces it. The
+     * browser process, profile, logins and every other tab are untouched, so
+     * demanding a manual re-attach for that case is unnecessary interference:
+     * `attach` would just perform this same rebind. The tab the stale driver was
+     * last on is preferred, so a recovery lands back on the page the task was
+     * using instead of whichever tab happens to be first.
+     *
+     * Nothing is launched and no tab is created: when the browser offers no page
+     * tab the session is left exactly as it was, and the caller reports
+     * `ENDPOINT_NO_PAGE_TARGETS`. The dead link is never used — `navigateUrl` is a
+     * plain field read.
+     *
+     * @return how the attempt ended; only [CdpAttachedRebind.REBOUND] means the
+     *   session is usable again
+     */
+    private fun rebindCdpAttachedDriverToLiveTab(session: ManagedSession): CdpAttachedRebind {
+        if (session.kind != SessionKind.CDP_ATTACHED) return CdpAttachedRebind.NOT_APPLICABLE
+        val agenticSession = session.agenticSession
+        val browser = agenticSession.boundBrowser as? PulsarBrowser
+            ?: return CdpAttachedRebind.NOT_APPLICABLE
+
+        // A browser that cannot answer its own health check has no live tab to
+        // bind; the caller reports it as unreachable.
+        val browserAlive = runCatching { runBlocking { browser.healthy() } }
+            .getOrNull()?.isOK == true
+        if (!browserAlive) return CdpAttachedRebind.BROWSER_GONE
+
+        // Serialised per session: two tool calls failing together must not bind
+        // two drivers and leave one of them orphaned.
+        return synchronized(session) {
+            val staleDriver = agenticSession.boundDriver
+            val lastUrl = (staleDriver as? PulsarWebDriver)?.navigateUrl
+            val replacement = runCatching {
+                bindToExistingPageTab(
+                    browser,
+                    agenticSession,
+                    preferUrl = lastUrl,
+                    staleDriver = staleDriver,
+                )
+            }.onFailure {
+                logger.warn(
+                    "Failed to rebind attached session {} to a live tab of its browser: {}",
+                    session.sessionId, it.message
+                )
+            }.getOrNull()
+
+            if (replacement != null) CdpAttachedRebind.REBOUND else CdpAttachedRebind.NO_LIVE_TAB
         }
     }
 
@@ -445,10 +614,12 @@ class PulsarSessionManager(
                 // For extension-attached sessions, the driver's CDP target may
                 // not be "alive" until the first CDP command initializes the
                 // protocol (Page.enable, etc.).  As long as the driver exists
-                // and has left INIT state, the session is usable.
+                // and has left INIT state, the session is usable — but its own
+                // state flags are still checked: a closed/quit/crashed driver
+                // (the relay's tab was closed) must not be reported healthy.
                 val isExtensionSession = extensionBrowsers.containsKey(session.sessionId)
                 if (isExtensionSession && driver != null && driver.readableState != "INIT") {
-                    // Driver is ready — skip the strict healthy() check.
+                    healthy = (driver as? AbstractWebDriver)?.quickCheckHealthy() ?: CheckState()
                 } else {
                     healthy = driver?.healthy() ?: CheckState()
                 }
@@ -468,7 +639,20 @@ class PulsarSessionManager(
             )
         }
 
+        recordHealthVerdict(session, healthy.isOK)
         return healthy
+    }
+
+    /**
+     * Remember the health verdict [checkHealthy] just produced for [session].
+     *
+     * The CDP liveness gate runs right after the dispatcher resolved the session's health, and
+     * a verdict taken moments ago is enough to skip its duplicate probe — `WebDriver.healthy()`
+     * is a CDP round trip, not a flag read.
+     */
+    private fun recordHealthVerdict(session: ManagedSession, healthy: Boolean) {
+        session.lastHealthOk = healthy
+        session.healthCheckedAtMs = System.currentTimeMillis()
     }
 
     private fun resolveHealthySession(
@@ -506,6 +690,26 @@ class PulsarSessionManager(
             // All non-owned sessions without a connected browser: check
             // health, but never recreate.  The user must re-attach manually.
             if (checkHealthyBlocking(session).isOK) {
+                return markSessionActive(session)
+            }
+
+            // …but a CDP-attached browser is routinely alive while only the tab this
+            // session was driving is gone. Rebinding to another live page tab of
+            // THAT browser is not recreation: nothing is launched, no tab is
+            // created, and the user's profile/logins/other tabs are untouched — it
+            // is the same rebind a re-attach performs, without the round trip.
+            if (session.kind == SessionKind.CDP_ATTACHED &&
+                rebindCdpAttachedDriverToLiveTab(session) == CdpAttachedRebind.REBOUND
+            ) {
+                // The heal produced a drivable session: record it, or the liveness gate that
+                // runs right after this resolution would see the pre-heal "unhealthy" verdict
+                // as fresh and try to heal again.
+                recordHealthVerdict(session, healthy = true)
+                logger.info(
+                    "Non-owned session {} recovered in place: its driven tab was gone, its driver was " +
+                        "rebound to another live tab of the same browser",
+                    sessionId
+                )
                 return markSessionActive(session)
             }
 
@@ -600,6 +804,17 @@ class PulsarSessionManager(
      *   channel's family BEFORE anything is bound — a wrong-family endpoint
      *   ([ToolErrorCode.ENDPOINT_WRONG_BROWSER]) leaves no session, driver or
      *   tab behind.
+     * @param createTab When the endpoint advertises no page target, create ONE
+     *   blank tab in it instead of refusing the attach. This is the explicit
+     *   authorization for a visible side effect in a browser Browser4 does not
+     *   own (`attach --create-tab`); the default is to refuse with
+     *   [ToolErrorCode.ENDPOINT_NO_PAGE_TARGETS] and touch nothing.
+     * @param cdpFormat How a WebSocket [cdpEndpoint] is classified, from
+     *   `attach --cdp-format`: `auto` (default, infer from the path), `browser`
+     *   (drive it over the socket, path and query preserved) or `page` (reduce
+     *   to host:port and discover over HTTP). `browser` is what makes a hosted
+     *   provider's browser-level socket — `wss://provider/browser-run?token=…`,
+     *   no `/devtools/browser` path — attachable at all.
      * @return The created managed session with the external browser bound.
      * @throws AttachFailureException when the endpoint cannot host a session, or
      *   reports a browser family other than the requested channel's.
@@ -609,6 +824,8 @@ class PulsarSessionManager(
         cdpPort: Int? = null,
         capabilities: Map<String, String?>? = null,
         expectedChannel: String? = null,
+        createTab: Boolean = false,
+        cdpFormat: String? = null,
     ): ManagedSession {
         require(cdpEndpoint != null || cdpPort != null) {
             "attach_browser requires either 'cdpEndpoint' (URL) or 'cdpPort' (number)"
@@ -617,17 +834,30 @@ class PulsarSessionManager(
         val normalizedCapabilities = normalizeCapabilities(capabilities = capabilities)
         val sessionId = normalizedCapabilities.getValue(SESSION_ID_CAPABILITY).toString()
 
+        // A browser-level WebSocket is a first-class endpoint: it is the only one
+        // Chrome's built-in remote debugging (chrome://inspect/#remote-debugging)
+        // publishes — that mode answers every /json* request with 404 — so it must
+        // be driven over the socket instead of probed over HTTP. The caller can
+        // also say so explicitly (`--cdp-format browser`), because a hosted
+        // provider's browser-level socket lives under its own route.
+        //
+        // Endpoints the core does not classify may still be claimed by a
+        // `compat.patch` provider (a non-Chromium engine that serves its whole CDP
+        // on a root socket). The core only asks the registry — the probe and the
+        // transport live in the patch, and a standard browser is unaffected
+        // because no patch claims its endpoints.
+        val format = normalizeCdpFormat(cdpFormat)
+        val browserWebSocketUrl = cdpEndpoint?.let { endpoint ->
+            browserLevelWebSocketUrl(endpoint, format) ?: compatClaimedEndpoint(endpoint, format)
+        }
+
         val port = when {
             cdpPort != null -> cdpPort
+            browserWebSocketUrl != null -> webSocketPort(browserWebSocketUrl)
             cdpEndpoint != null -> parsePortFromEndpoint(cdpEndpoint)
             else -> throw IllegalArgumentException("No CDP endpoint or port provided")
         }
 
-        // A browser-level WebSocket is a first-class endpoint: it is the only one
-        // Chrome's built-in remote debugging (chrome://inspect/#remote-debugging)
-        // publishes — that mode answers every /json* request with 404 — so it must
-        // be driven over the socket instead of probed over HTTP.
-        val browserWebSocketUrl = cdpEndpoint?.let { browserLevelWebSocketUrl(it) }
         if (browserWebSocketUrl != null) {
             return createWebSocketAttachedSession(
                 sessionId = sessionId,
@@ -635,6 +865,7 @@ class PulsarSessionManager(
                 port = port,
                 browserWebSocketUrl = browserWebSocketUrl,
                 expectedChannel = expectedChannel,
+                createTab = createTab,
             )
         }
 
@@ -647,13 +878,20 @@ class PulsarSessionManager(
         val normalizedEndpoint = cdpEndpoint?.let { normalizeCdpEndpoint(it, port) }
             ?: "http://127.0.0.1:$port"
         val verification = verifyCdpEndpoint(normalizedEndpoint)
-        describeAttachFailure(normalizedEndpoint, verification)?.let { failure ->
+        describeAttachFailure(normalizedEndpoint, verification, createTab = createTab)?.let { failure ->
+            // A WebSocket URL that was classified as page-level by its path is
+            // the one case where the failure is very likely our inference rather
+            // than the endpoint: name the flag that overrides it.
+            val hint = opaqueBrowserSocketHint(cdpEndpoint, format)
             // The code travels with the failure so the client branches on the
             // OBSERVED condition instead of inferring it from prose: "nothing is
             // listening" and "no page target" need different fixes, and neither
             // is a retryable browser rejection (which is what the generic CDP
             // rule inferred from the words "CDP endpoint").
-            throw AttachFailureException(failure, attachFailureCode(verification))
+            throw AttachFailureException(
+                if (hint == null) failure else "$failure. $hint",
+                attachFailureCode(verification)
+            )
         }
         // The requested channel vs the product that actually answered. Runs
         // before the session is created and before any driver exists, so a
@@ -668,6 +906,43 @@ class PulsarSessionManager(
             normalizedEndpoint, verification.browser, verification.pageTargetCount
         )
 
+        // A browser on ANOTHER machine cannot be driven through the HTTP wrapper:
+        // `PulsarBrowser(port = port)` builds `ChromeImpl(port)`, whose host is
+        // always `localhost`, so the attach would verify the remote endpoint and
+        // then drive this machine's loopback — a browser nobody verified, or
+        // nothing at all. That is what the documented remote form
+        // (`attach --endpoint http://browser4-server:18182 --cdp <browser-url>`)
+        // used to do. The advertised browser-level socket carries the host it was
+        // reached on (a browser echoes the request's Host), so a remote endpoint is
+        // driven over that instead — the same transport the extension relay and
+        // Chrome's built-in remote debugging already use.
+        val endpointHost = attachEndpointHost(cdpEndpoint ?: "http://127.0.0.1:$port", port)
+        if (!isLoopbackHost(endpointHost)) {
+            val remoteSocket = verification.browserWebSocketUrl
+                ?: throw AttachFailureException(
+                    "CDP endpoint $normalizedEndpoint is on another host ($endpointHost) and " +
+                        "advertised no browser-level WebSocket (GET /json/version carried no " +
+                        "webSocketDebuggerUrl), so there is no transport that can drive it from " +
+                        "here. Every Chrome/Edge DevTools endpoint advertises one; a proxy that " +
+                        "strips it is the usual cause. Attach over that socket instead: " +
+                        "browser4-cli attach --cdp ws://$endpointHost:$port/devtools/browser/<id>",
+                    ToolErrorCode.ENDPOINT_NOT_CDP,
+                )
+            logger.info(
+                "Attach: endpoint {} is on another host; driving it over the advertised " +
+                    "browser-level socket {}",
+                normalizedEndpoint, remoteSocket
+            )
+            return createWebSocketAttachedSession(
+                sessionId = sessionId,
+                capabilities = normalizedCapabilities,
+                port = port,
+                browserWebSocketUrl = remoteSocket,
+                expectedChannel = expectedChannel,
+                createTab = createTab,
+            )
+        }
+
         // Mark the session CDP_ATTACHED (non-owned) so resolveHealthySession
         // never silently recreates it with a fresh Browser4-launched Chrome —
         // that would sever the link to the user's browser and lose its profile.
@@ -681,29 +956,31 @@ class PulsarSessionManager(
         session.browserIdentity = BrowserIdentity.parse(verification.browser)
 
         // Idempotent re-attach: if the session already has a healthy driver on
-        // the same browser port, keep the existing binding. Creating a fresh
-        // PulsarBrowser wrapper + driver on every attach would leak their
-        // DevTools connections until the session closes.
+        // the same browser endpoint (host AND port), keep the existing binding.
+        // Creating a fresh PulsarBrowser wrapper + driver on every attach would
+        // leak their DevTools connections until the session closes.
         val existingDriver = session.agenticSession.boundDriver
-        if (existingDriver != null && (existingDriver.browser as? PulsarBrowser)?.port == port &&
+        val existingBrowser = existingDriver?.browser as? PulsarBrowser
+        if (existingDriver != null && existingBrowser?.port == port &&
+            sameCdpHost(existingBrowser?.host, endpointHost) &&
             runCatching { runBlocking { existingDriver.healthy().isOK } }.getOrDefault(false)
         ) {
             (existingDriver.browser as? AbstractBrowser)?.frontDriver = existingDriver
             logger.info(
-                "Re-attached session {} to browser at port {} (existing driver kept)",
-                sessionId, port
+                "Re-attached session {} to browser at {}:{} (existing driver kept)",
+                sessionId, existingBrowser?.host, port
             )
             return session
         }
 
-        // An explicit attach by the SAME session id to a DIFFERENT port is a
+        // An explicit attach by the SAME session id to a DIFFERENT endpoint is a
         // deliberate re-attach; rebind rather than fail, but say so loudly — it
         // must never look like the previous binding silently moved.
-        val previousPort = (existingDriver?.browser as? PulsarBrowser)?.port
+        val previousPort = existingBrowser?.port
         if (existingDriver != null) {
             logger.warn(
-                "Session {} is explicitly re-attaching from browser port {} to port {}; rebinding now",
-                sessionId, previousPort, port
+                "Session {} is explicitly re-attaching from browser {}:{} to {}:{}; rebinding now",
+                sessionId, existingBrowser?.host ?: "unknown", previousPort, endpointHost, port
             )
         }
 
@@ -721,12 +998,14 @@ class PulsarSessionManager(
             )
         }
 
-        // Bind the external browser to the session
+        // Bind the external browser to the session. This endpoint is on THIS
+        // machine (a remote one took the WebSocket route above), so the port-only
+        // wrapper is exactly right: it binds `localhost:<port>`.
         val browser = PulsarBrowser(port = port, settings = BrowserSettings())
 
         // Verify the wrapper really drives the browser that was probed. Both
-        // readings are taken from the same port moments apart, so a difference
-        // means the port changed hands between the probe and the bind — binding
+        // readings are taken from the same endpoint moments apart, so a difference
+        // means the endpoint changed hands between the probe and the bind — binding
         // it would drive a browser nobody verified. Fail loud, naming both
         // products and everything that was observed.
         val boundProduct = runCatching { browser.chrome.version.browser }.getOrNull()
@@ -736,20 +1015,52 @@ class PulsarSessionManager(
         ) {
             runCatching { browser.close() }
             throw AttachFailureException(
-                "attach refused: port $port answered as '$verifiedProduct' during verification but the " +
-                    "browser bound to session '$sessionId' reports '$boundProduct' — the endpoint changed " +
-                    "between probe and bind (verified page targets: " +
+                "attach refused: $endpointHost:$port answered as '$verifiedProduct' during verification " +
+                    "but the browser bound to session '$sessionId' reports '$boundProduct' — the endpoint " +
+                    "changed between probe and bind (verified page targets: " +
                     "${verification.pageTargetUrls.ifEmpty { listOf("<none>") }.joinToString()}). " +
-                    "Re-run attach with an explicit --cdp http://127.0.0.1:<port> of the browser you mean.",
+                    "Re-run attach with an explicit --cdp http://$endpointHost:$port of the browser you mean.",
                 ToolErrorCode.ENDPOINT_UNREACHABLE,
             )
+        }
+
+        // `--create-tab` is the caller's explicit authorization to touch the
+        // user's browser: the endpoint verified reachable but advertised no page
+        // target, so the attach would otherwise be refused (see
+        // [describeAttachFailure]). Create the tab BEFORE the session is bound:
+        // a browser that cannot create targets must fail the attach, not leave a
+        // half-bound session behind. A stale driver from an earlier binding does
+        // not change the decision — with no page target it cannot be healthy, and
+        // it is replaced below.
+        val createdDriver = if (shouldCreateFirstTab(createTab, verification.pageTargetCount)) {
+            createFirstPageTab(browser, normalizedEndpoint)
+        } else {
+            null
         }
 
         session.agenticSession.bindBrowser(browser)
         // A re-attach binds a NEW browser wrapper, so the driver left over from
         // the previous binding must be replaced with it here — while attach can
-        // still see and report what happened (attach-remote-debug#1).
-        if (existingDriver != null) {
+        // still see and report what happened (attach-remote-debug#1). A driver
+        // created for the first page is bound instead of the re-bind attempt.
+        if (createdDriver != null) {
+            if (existingDriver != null) {
+                runCatching { session.agenticSession.unbindDriver(existingDriver) }
+                    .onFailure {
+                        logger.warn(
+                            "attach: could not unbind the stale driver of session {} ({}); " +
+                                "the created-tab driver is bound next",
+                            sessionId, it.message
+                        )
+                    }
+            }
+            session.agenticSession.bindDriver(createdDriver)
+            (browser as? AbstractBrowser)?.frontDriver = createdDriver
+            logger.info(
+                "Attach: {} advertised no page target; created one blank tab for session {}",
+                normalizedEndpoint, sessionId
+            )
+        } else if (existingDriver != null) {
             rebuildDriverAfterReattach(session, browser, existingDriver)
         }
         session.attachEvidence = AttachEvidence(
@@ -760,6 +1071,7 @@ class PulsarSessionManager(
             pageTargetUrls = verification.pageTargetUrls,
             ownedBySessionId = foreignOwnerSessionId,
             reboundFromPort = previousPort?.takeIf { it != port },
+            createdTab = createdDriver != null,
         )
 
         logger.info(
@@ -785,24 +1097,53 @@ class PulsarSessionManager(
      * Every live session currently bound to a browser listening on [port],
      * ignoring [excludeSessionId] — the list form a close needs, because an
      * attached endpoint can be shared by more than two sessions.
+     *
+     * [host] narrows the question to sessions bound to THAT machine: the port
+     * alone stopped being an identity once a session could attach to a browser on
+     * another host, where two different browsers routinely share a port.
      */
-    private fun findSessionsOwningBrowserPort(port: Int, excludeSessionId: String): List<String> {
-        return findForeignBrowserOwners(port, boundBrowserPortBindings(), excludeSessionId)
+    private fun findSessionsOwningBrowserPort(
+        port: Int,
+        excludeSessionId: String,
+        host: String? = null,
+    ): List<String> {
+        return findForeignBrowserOwners(port, boundBrowserPortBindings(host), excludeSessionId)
     }
 
     /**
      * `sessionId to boundPort` for every live session whose browser reports a
      * port. The port is read from the bound browser itself, never from a
      * recorded value: the question is who is on that browser *now*.
+     *
+     * When [host] is given, only sessions bound to that host are reported.
      */
-    private fun boundBrowserPortBindings(): List<Pair<String, Int>> =
+    private fun boundBrowserPortBindings(host: String? = null): List<Pair<String, Int>> =
         sessions.values.mapNotNull { candidate ->
             runCatching {
-                (candidate.agenticSession.boundBrowser as? PulsarBrowser)?.port
-                    ?.takeIf { it > 0 }
-                    ?.let { candidate.sessionId to it }
+                val bound = candidate.agenticSession.boundBrowser as? PulsarBrowser
+                val boundPort = bound?.port?.takeIf { it > 0 } ?: return@runCatching null
+                if (host != null && !sameCdpHost(bound.host, host)) return@runCatching null
+                candidate.sessionId to boundPort
             }.getOrNull()
         }
+
+    /**
+     * An endpoint a `compat.patch` provider claims, for a non-Chromium engine whose whole
+     * CDP lives on a URL the core does not classify as browser-level.
+     *
+     * The core deliberately knows Chrome's routes only; it asks the registry and lets the
+     * patch decide ([CdpBrowserConnectorRegistry.find] probes the endpoint itself). A
+     * standard browser is unaffected: no patch claims its endpoints, so the classification
+     * result stays exactly what the Chrome heuristic produced.
+     *
+     * @return the trimmed endpoint when a patch claims it, otherwise null
+     */
+    private fun compatClaimedEndpoint(endpoint: String, cdpFormat: String): String? {
+        if (cdpFormat != CDP_FORMAT_AUTO) return null
+        val trimmed = endpoint.trim()
+        if (!trimmed.startsWith("ws://") && !trimmed.startsWith("wss://")) return null
+        return trimmed.takeIf { CdpBrowserConnectorRegistry.find(it) != null }
+    }
 
     /**
      * Bind a session to a browser reached through its **browser-level CDP
@@ -825,14 +1166,20 @@ class PulsarSessionManager(
         port: Int,
         browserWebSocketUrl: String,
         expectedChannel: String? = null,
+        createTab: Boolean = false,
     ): ManagedSession {
         // Constructing the wrapper must not leak a raw platform exception: the
         // caller needs the endpoint and what to do about it.
         val browser = try {
-            PulsarBrowser(
-                browserWebSocketUrl = browserWebSocketUrl,
-                settings = BrowserSettings()
-            )
+            val settings = BrowserSettings()
+            // A browser-engine plugin may own the endpoint: engines that serve their whole CDP
+            // on a single root socket (lightpanda) cannot use the page-socket transport.
+            CdpBrowserConnectorRegistry.find(browserWebSocketUrl)
+                ?.connect(browserWebSocketUrl, BrowserId.external(sessionId), settings)
+                ?: PulsarBrowser(
+                    browserWebSocketUrl = browserWebSocketUrl,
+                    settings = settings
+                )
         } catch (e: Exception) {
             throw AttachFailureException(
                 webSocketAttachFailure(browserWebSocketUrl, e),
@@ -849,12 +1196,13 @@ class PulsarSessionManager(
                 ToolErrorCode.ENDPOINT_UNREACHABLE,
             )
         }
-        if (tabs.isEmpty()) {
+        if (tabs.isEmpty() && !shouldCreateFirstTab(createTab, tabs.size)) {
             runCatching { browser.close() }
             throw AttachFailureException(
                 "CDP endpoint $browserWebSocketUrl is reachable but lists no page target. " +
                     "Open a tab in that browser, then retry attach — or attach through the extension: " +
-                    "browser4-cli attach --extension",
+                    "browser4-cli attach --extension. Pass `--create-tab` to have Browser4 open one " +
+                    "blank tab instead",
                 ToolErrorCode.ENDPOINT_NO_PAGE_TARGETS,
             )
         }
@@ -888,11 +1236,15 @@ class PulsarSessionManager(
         }
         session.browserIdentity = BrowserIdentity.parse(browserIdentity)
 
-        // Idempotent re-attach: keep a healthy driver already bound to this port
-        // rather than leaking one more DevTools connection. The probe wrapper is
+        // Idempotent re-attach: keep a healthy driver already bound to this
+        // ENDPOINT — the socket's host too, because a browser on another host that
+        // happens to use the same port is a different browser. The probe wrapper is
         // discarded — closing it only drops connections, never the browser.
+        val socketHost = runCatching { URI(browserWebSocketUrl).host }.getOrNull()
         val existingDriver = session.agenticSession.boundDriver
-        if (existingDriver != null && (existingDriver.browser as? PulsarBrowser)?.port == port &&
+        val existingBrowser = existingDriver?.browser as? PulsarBrowser
+        if (existingDriver != null && existingBrowser?.port == port &&
+            sameCdpHost(existingBrowser?.host, socketHost) &&
             runCatching { runBlocking { existingDriver.healthy().isOK } }.getOrDefault(false)
         ) {
             runCatching { browser.close() }
@@ -904,11 +1256,40 @@ class PulsarSessionManager(
             return session
         }
 
+        // Same explicit-authorization rule as the HTTP path: create the first
+        // page tab only when `--create-tab` was given and the socket listed none,
+        // and do it before the session is bound so a browser that cannot create
+        // targets fails the attach instead of leaving a half-bound session. A
+        // stale driver does not change the decision: with no page target it
+        // cannot be healthy, and it is replaced below.
+        val createdDriver = if (shouldCreateFirstTab(createTab, tabs.size)) {
+            createFirstPageTab(browser, browserWebSocketUrl)
+        } else {
+            null
+        }
+
         session.agenticSession.bindBrowser(browser)
         // Same rule as the HTTP path: a stale driver would keep driving the
         // previous wrapper and every later command would fail on it
         // (attach-remote-debug#1).
-        if (existingDriver != null) {
+        if (createdDriver != null) {
+            if (existingDriver != null) {
+                runCatching { session.agenticSession.unbindDriver(existingDriver) }
+                    .onFailure {
+                        logger.warn(
+                            "attach: could not unbind the stale driver of session {} ({}); " +
+                                "the created-tab driver is bound next",
+                            sessionId, it.message
+                        )
+                    }
+            }
+            session.agenticSession.bindDriver(createdDriver)
+            (browser as? AbstractBrowser)?.frontDriver = createdDriver
+            logger.info(
+                "Attach: {} listed no page target; created one blank tab for session {}",
+                browserWebSocketUrl, sessionId
+            )
+        } else if (existingDriver != null) {
             rebuildDriverAfterReattach(session, browser, existingDriver)
         } else {
             runCatching { bindToExistingPageTab(browser, session.agenticSession) }
@@ -916,6 +1297,19 @@ class PulsarSessionManager(
                     logger.warn("attach --cdp: no existing page tab bound for {}; {}", sessionId, it.message)
                 }
         }
+
+        // Evidence mirrors the HTTP path, including `createdTab`, so the attach
+        // report never has to guess what the endpoint looked like before the
+        // bind. The HTTP path records the observed page URLs; a socket probe only
+        // has the target list, whose URLs it keeps in discovery order.
+        session.attachEvidence = AttachEvidence(
+            endpoint = browserWebSocketUrl,
+            port = port,
+            verifiedBrowser = browserIdentity,
+            pageTargetCount = tabs.size,
+            pageTargetUrls = tabs.mapNotNull { it.url },
+            createdTab = createdDriver != null,
+        )
 
         logger.info(
             "Attached session {} to the browser WebSocket {} (port {})",
@@ -961,6 +1355,11 @@ class PulsarSessionManager(
      *   advertised, in discovery order. Observed evidence: a failure (or a
      *   mis-bind) is reported with the targets that were actually there, so the
      *   caller can tell which browser it really reached.
+     * @property browserWebSocketUrl the browser-level socket `GET /json/version`
+     *   advertised, or `null` when the endpoint published none. A browser on
+     *   another host is driven over this socket: the port-only wrapper
+     *   (`PulsarBrowser(port)`) binds `localhost`, which would drive this machine
+     *   instead of the browser that was verified.
      */
     data class CdpEndpointVerification(
         val reachable: Boolean,
@@ -969,6 +1368,7 @@ class PulsarSessionManager(
         val detail: String,
         val versionStatus: Int? = null,
         val pageTargetUrls: List<String> = emptyList(),
+        val browserWebSocketUrl: String? = null,
     )
 
     /**
@@ -985,6 +1385,19 @@ class PulsarSessionManager(
         /** Interval between idle-session scans (minutes). */
         private const val IDLE_REAP_INTERVAL_MINUTES = 30L
 
+        /** Capability key: open tabs per browser context. */
+        private const val MAX_OPEN_TABS_CAPABILITY = "maxOpenTabs"
+
+        /** Capability key [PulsarSettings.parse] reads for the browser-context count. */
+        private const val MAX_BROWSERS_CAPABILITY = "maxBrowsers"
+
+        /** Capability key the CLI sends and the session report shows for the context count. */
+        private const val MAX_BROWSER_CONTEXTS_CAPABILITY = "maxBrowserContexts"
+
+        /** A bare `swarm create` ends up with these (they are the CLI's documented defaults). */
+        private const val DEFAULT_SWARM_MAX_OPEN_TABS = 8
+        private const val DEFAULT_SWARM_MAX_BROWSER_CONTEXTS = 2
+
         /** The context group that holds dedicated named-session profiles. */
         private const val NAMED_CONTEXT_GROUP = "named"
 
@@ -995,35 +1408,194 @@ class PulsarSessionManager(
         private const val HTTP_NOT_FOUND = 404
 
         /**
-         * The endpoint when it is a browser-level CDP WebSocket URL
-         * (`ws://host:port/devtools/browser/<uuid>`), else `null`.
-         *
-         * Page-level sockets (`ws://…/devtools/page/<id>`) are deliberately
-         * excluded: they carry a single tab and cannot answer browser-level
-         * commands such as `Target.getTargets`. They keep going through the
-         * HTTP-discovery path, which reuses their host:port.
+         * Status a DevTools endpoint answers when it refuses the request outright;
+         * Chrome uses it for a `Host` header that is a name rather than an IP
+         * literal (its DNS-rebinding protection).
          */
-        fun browserLevelWebSocketUrl(endpoint: String): String? {
+        private const val HTTP_SERVER_ERROR = 500
+
+        /**
+         * The endpoint when it is a browser-level CDP WebSocket URL
+         * (`ws://host:port/devtools/browser/<uuid>` or a bare root socket
+         * `ws://host:port/`), else `null`.
+         *
+         * A bare root socket is browser-level for engines that serve their whole
+         * CDP there (lightpanda). Page-level sockets (`ws://…/devtools/page/<id>`)
+         * are deliberately excluded: they carry a single tab and cannot answer
+         * browser-level commands such as `Target.getTargets`. They keep going
+         * through the HTTP-discovery path, which reuses their host:port.
+         *
+         * @param cdpFormat explicit classification (`attach --cdp-format`):
+         *   [CDP_FORMAT_BROWSER] drives any `ws(s)://` value over its socket —
+         *   which is how a hosted provider's browser-level socket under a
+         *   provider-specific path is attached — and [CDP_FORMAT_PAGE] forces
+         *   the HTTP-discovery path even when the path looks like a browser
+         *   socket. `null`/`auto` keeps the path heuristic.
+         */
+        fun browserLevelWebSocketUrl(endpoint: String, cdpFormat: String? = null): String? {
             val trimmed = endpoint.trim()
             if (!trimmed.startsWith("ws://") && !trimmed.startsWith("wss://")) return null
-            return trimmed.takeIf { it.contains("/devtools/browser") }
+            return when (normalizeCdpFormat(cdpFormat)) {
+                CDP_FORMAT_BROWSER -> trimmed
+                CDP_FORMAT_PAGE -> null
+                else -> {
+                    if (trimmed.contains("/devtools/browser")) trimmed else null
+                }
+            }
+        }
+
+        /** `auto`: classify a WebSocket by its path. */
+        const val CDP_FORMAT_AUTO = "auto"
+
+        /** `browser`: drive the WebSocket itself as a browser-level socket. */
+        const val CDP_FORMAT_BROWSER = "browser"
+
+        /** `page`: reduce the WebSocket to host:port and discover over HTTP. */
+        const val CDP_FORMAT_PAGE = "page"
+
+        /**
+         * Normalize the `cdpFormat` argument (`attach --cdp-format`).
+         *
+         * A typo must not silently mean `auto`: the difference decides whether
+         * the caller's URL is driven or discarded, so an unknown word is an
+         * error that names the accepted ones.
+         */
+        fun normalizeCdpFormat(cdpFormat: String?): String {
+            val value = cdpFormat?.trim()?.lowercase().orEmpty()
+            if (value.isEmpty()) return CDP_FORMAT_AUTO
+            return when (value) {
+                CDP_FORMAT_AUTO, CDP_FORMAT_BROWSER, CDP_FORMAT_PAGE -> value
+                else -> throw IllegalArgumentException(
+                    "attach_browser: 'cdpFormat' must be one of " +
+                        "$CDP_FORMAT_AUTO, $CDP_FORMAT_BROWSER, $CDP_FORMAT_PAGE — received '$cdpFormat'"
+                )
+            }
+        }
+
+        /**
+         * The hint appended to a failed attach whose WebSocket URL was
+         * classified by path alone.
+         *
+         * Providers hand out browser-level sockets under their own routes
+         * (`wss://provider/browser-run?token=…`). Classified as page-level, such
+         * a URL is reduced to its host:port and probed over HTTP, so the attach
+         * times out with nothing pointing at the real cause.
+         *
+         * @return the hint, or `null` when the classification was explicit or
+         *   the URL is a Chrome route the heuristic knows
+         */
+        fun opaqueBrowserSocketHint(endpoint: String?, cdpFormat: String? = null): String? {
+            val trimmed = endpoint?.trim() ?: return null
+            if (normalizeCdpFormat(cdpFormat) != CDP_FORMAT_AUTO) return null
+            if (!trimmed.startsWith("ws://") && !trimmed.startsWith("wss://")) return null
+            // Already driven by the path heuristic (Chrome's /devtools/browser route) —
+            // the classification is not the reason it failed.
+            if (browserLevelWebSocketUrl(trimmed, CDP_FORMAT_AUTO) != null) return null
+            return "The value was a WebSocket URL without Chrome's /devtools/browser/<id> path, so it " +
+                "was treated as a page-level socket and reduced to its host:port for HTTP " +
+                "discovery. If it is your provider's browser-level socket, attach over it " +
+                "explicitly with --cdp-format $CDP_FORMAT_BROWSER (attach_browser cdpFormat=" +
+                "$CDP_FORMAT_BROWSER)"
+        }
+
+        /**
+         * The port a browser-level WebSocket names, or its scheme default.
+         *
+         * A hosted endpoint can omit the port entirely (`wss://provider/browser-run`),
+         * and the port is only session bookkeeping here — the socket URL is what
+         * gets driven — so a missing port must not fail the attach.
+         */
+        fun webSocketPort(socketUrl: String): Int {
+            val trimmed = socketUrl.trim()
+            val uri = runCatching { URI(trimmed) }.getOrNull()
+            val explicit = uri?.port ?: -1
+            if (explicit > 0) return explicit
+            return if (trimmed.startsWith("wss://", ignoreCase = true)) 443 else 80
         }
 
         fun normalizeCdpEndpoint(endpoint: String, port: Int): String {
             val trimmed = endpoint.trim()
+            // A bare port names no host, so it means loopback — the same rule the
+            // CLI applies before it sends the value. Without this, "9222" reads as
+            // a host called "9222" and the endpoint is probed as http://9222:9222,
+            // which then looks like a browser on another machine.
+            if (trimmed.isNotEmpty() && trimmed.all { it.isDigit() }) {
+                return "http://127.0.0.1:${trimmed.toIntOrNull() ?: port}"
+            }
             return when {
                 trimmed.startsWith("http://") || trimmed.startsWith("https://") ->
                     trimmed.trimEnd('/')
-                trimmed.startsWith("ws://") -> {
-                    val withoutScheme = trimmed.removePrefix("ws://")
-                    val host = withoutScheme.substringBefore('/')
-                    "http://$host"
-                }
+                // A WebSocket endpoint's discovery URL shares its TLS setting: a
+                // `wss://` service was previously probed as `http://wss://…`
+                // (host "wss"), which only ever timed out.
+                trimmed.startsWith("ws://") -> "http://" + trimmed.removePrefix("ws://").substringBefore('/')
+                trimmed.startsWith("wss://") -> "https://" + trimmed.removePrefix("wss://").substringBefore('/')
                 else -> "http://$trimmed"
             }.let { base ->
                 // Ensure a port is present; ws/http endpoints may omit it.
                 val uri = URI(base)
-                if (uri.port > 0) base else "http://${uri.host ?: "127.0.0.1"}:$port"
+                if (uri.port > 0) base else "${uri.scheme ?: "http"}://${uri.host ?: "127.0.0.1"}:$port"
+            }
+        }
+
+        /**
+         * The host an attached browser's CDP service must talk to: the host of
+         * the endpoint that was verified.
+         *
+         * `PulsarBrowser(port = port)` builds `ChromeImpl(port)`, whose host is
+         * always `localhost`. That was silently wrong for the remote form the CLI
+         * documents (`attach --endpoint http://browser4-server:18182 --cdp
+         * http://browser-host:9222`): the probe reached the endpoint, then the
+         * driver bound THIS machine's loopback — a browser nobody verified (or
+         * nothing at all). The verified host is the host that gets driven.
+         *
+         * Loopback keeps the exact previous behaviour, because `localhost` is what
+         * the port-only constructor used.
+         */
+        fun attachEndpointHost(endpoint: String, port: Int): String {
+            val normalized = normalizeCdpEndpoint(endpoint, port)
+            return runCatching { URI(normalized).host }.getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?: "127.0.0.1"
+        }
+
+        /**
+         * Whether two CDP endpoint hosts denote the same machine.
+         *
+         * The loopback spellings are interchangeable — `localhost` (the wrapper's
+         * default), `127.0.0.1` and `::1` — so a re-attach that merely spelled the
+         * same endpoint differently keeps its healthy driver instead of rebuilding
+         * one, while a re-attach to a DIFFERENT host is a different browser and
+         * must never keep the old driver.
+         */
+        fun sameCdpHost(left: String?, right: String?): Boolean {
+            fun normalize(value: String?): String? = value?.trim()?.lowercase()?.let { host ->
+                when (host) {
+                    "localhost", "127.0.0.1", "::1", "[::1]" -> "loopback"
+                    else -> host
+                }
+            }
+            return normalize(left) == normalize(right)
+        }
+
+        /** Whether [host] is a loopback spelling, i.e. this machine. */
+        fun isLoopbackHost(host: String?): Boolean = host != null && sameCdpHost(host, "127.0.0.1")
+
+        /**
+         * Whether [host] is an IP literal, which needs no name resolution and is
+         * the only non-loopback `Host` a Chrome DevTools endpoint accepts.
+         */
+        fun isIpLiteralHost(host: String?): Boolean {
+            val value = host?.trim()?.removeSurrounding("[", "]") ?: return false
+            if (value.isEmpty()) return false
+            if (value.contains(':')) {
+                // IPv6 literal: hex groups and at most one "::".
+                return value.matches(Regex("^[0-9a-fA-F:]+$")) && value.count { it == ':' } >= 2
+            }
+            return value.split('.').let { parts ->
+                parts.size == 4 && parts.all { part ->
+                    part.isNotEmpty() && part.length <= 3 && part.toIntOrNull()?.let { it in 0..255 } == true
+                }
             }
         }
 
@@ -1067,6 +1639,15 @@ class PulsarSessionManager(
                     ?: body.path("browser").asText("")
             }.getOrNull()
 
+            // The browser-level socket the endpoint advertises. It is the only
+            // transport that carries a host of its own (the HTTP wrapper of a
+            // port-only browser is bound to `localhost`), so an endpoint on
+            // another machine is attached over it.
+            val browserWebSocketUrl = runCatching {
+                val body = com.fasterxml.jackson.databind.ObjectMapper().readTree(version.body())
+                body.path("webSocketDebuggerUrl").asText("").takeIf { it.isNotBlank() }
+            }.getOrNull()
+
             val pageTargets = try {
                 val request = HttpRequest.newBuilder(URI.create("$baseUrl/json"))
                     .timeout(Duration.ofSeconds(3))
@@ -1079,7 +1660,8 @@ class PulsarSessionManager(
                         browser = browser,
                         pageTargetCount = 0,
                         detail = "GET /json → HTTP ${response.statusCode()}",
-                        versionStatus = version.statusCode()
+                        versionStatus = version.statusCode(),
+                        browserWebSocketUrl = browserWebSocketUrl,
                     )
                 }
                 val array = com.fasterxml.jackson.databind.ObjectMapper().readTree(response.body())
@@ -1100,7 +1682,8 @@ class PulsarSessionManager(
                     browser = browser,
                     pageTargetCount = 0,
                     detail = "GET /json failed: ${e.message ?: e.javaClass.simpleName}",
-                    versionStatus = version.statusCode()
+                    versionStatus = version.statusCode(),
+                    browserWebSocketUrl = browserWebSocketUrl,
                 )
             }
 
@@ -1110,7 +1693,8 @@ class PulsarSessionManager(
                 pageTargetCount = pageTargets.size,
                 detail = "browser=$browser pages=${pageTargets.size}",
                 versionStatus = version.statusCode(),
-                pageTargetUrls = pageTargets
+                pageTargetUrls = pageTargets,
+                browserWebSocketUrl = browserWebSocketUrl,
             )
         }
 
@@ -1125,6 +1709,7 @@ class PulsarSessionManager(
         fun describeAttachFailure(
             normalizedEndpoint: String,
             verification: CdpEndpointVerification,
+            createTab: Boolean = false,
         ): String? {
             if (!verification.reachable) {
                 // An HTTP 404 means SOMETHING answered HTTP, just not on the
@@ -1140,19 +1725,52 @@ class PulsarSessionManager(
                         "with no /json page targets; if that is the browser you mean, attach through the " +
                         "extension instead: browser4-cli attach --extension"
                 }
+                // A remote Chrome answers 500 to a Host header that is a NAME:
+                // DevTools' DNS-rebinding protection accepts only an IP literal or
+                // localhost, so `--cdp http://browser-host:9222` can never work and
+                // must say so instead of reading as "nothing is listening".
+                if (verification.versionStatus == HTTP_SERVER_ERROR) {
+                    val host = runCatching { URI(normalizedEndpoint).host }.getOrNull()
+                    val targetPort = runCatching { URI(normalizedEndpoint).port }.getOrDefault(0)
+                    if (!isIpLiteralHost(host) && !isLoopbackHost(host)) {
+                        return "CDP endpoint $normalizedEndpoint answered HTTP 500 to GET /json/version. " +
+                            "A DevTools endpoint on another machine only accepts an IP literal (or " +
+                            "localhost) in the Host header — anything else is a DNS-rebinding attempt it " +
+                            "refuses with 500 — so attach by the browser's IP address, e.g. " +
+                            "attach --cdp http://<ip>:$targetPort"
+                    }
+                }
                 // Transport-level failure: surface plain language instead of a raw
                 // Java exception class name (e.g. "ConnectException").
                 val cause = humanizeConnectionFailure(verification.detail)
                 return "CDP endpoint $normalizedEndpoint is not reachable: $cause. " +
                     "Start the target browser with --remote-debugging-port and retry attach."
             }
+            if (shouldCreateFirstTab(createTab, verification.pageTargetCount)) {
+                // The caller explicitly allowed the visible side effect: the bind
+                // path creates exactly one blank tab. Not a failure.
+                return null
+            }
             if (verification.pageTargetCount == 0) {
                 return "CDP endpoint $normalizedEndpoint is reachable but has no page targets " +
                     "(${verification.detail}). Open a tab in the target browser, then retry attach — " +
-                    "or attach through the extension: browser4-cli attach --extension"
+                    "or attach through the extension: browser4-cli attach --extension. Pass " +
+                    "`--create-tab` to have Browser4 open one blank tab instead"
             }
             return null
         }
+
+        /**
+         * Whether an attach must create the first page tab.
+         *
+         * Deliberately small and unit-testable, because it is the whole decision
+         * behind `--create-tab`: Browser4 mutates a browser it does NOT own only
+         * when the caller said so (`createTab`), and only when the verified
+         * endpoint really advertised nothing to drive. A browser that already
+         * has a page never gets another one from this flag.
+         */
+        fun shouldCreateFirstTab(createTab: Boolean, observedPageTargets: Int): Boolean =
+            createTab && observedPageTargets == 0
 
         /**
          * The code for the condition [describeAttachFailure] just described.
@@ -1176,17 +1794,23 @@ class PulsarSessionManager(
         }
 
         /**
-         * The browser family a channel name selects: `"edge"`, `"chrome"`, or
-         * null for a name that selects neither (a raw endpoint, a custom name).
+         * The browser family a channel name selects: `"edge"`, `"brave"`,
+         * `"chrome"`, or null for a name that selects neither (a raw endpoint,
+         * a custom name).
          *
          * Token-based like the CLI's own channel parser, so `msedge-dev` and
-         * `edge` are Edge while `chrome-canary` is Chrome. The backend does not
-         * import the CLI's channel enum: the wire value is a plain string.
+         * `edge` are Edge while `chrome-canary` is Chrome and `brave-beta`
+         * is Brave. The backend does not import the CLI's channel enum:
+         * the wire value is a plain string.
+         *
+         * Order matters: "edge" before "chrome" (Chrome substring is in
+         * "msedge"), and "brave" before "chrome" (same reason).
          */
         fun channelFamily(channel: String): String? {
             val lower = channel.trim().lowercase()
             return when {
                 "edge" in lower -> "edge"
+                "brave" in lower -> "brave"
                 "chrome" in lower || "chromium" in lower -> "chrome"
                 else -> null
             }
@@ -1196,11 +1820,15 @@ class PulsarSessionManager(
          * Why a requested channel does not match the browser that answered, or
          * `null` when there is nothing to object to.
          *
-         * Chrome and Edge share the conventional debugging port 9222, so a
-         * channel name can resolve the other family's browser — the attach must
-         * say so instead of binding it. A chrome request accepts Chromium forks
-         * (Brave/Opera/Vivaldi: family `chromium-other`) because there is no
-         * closer channel name for them; an edge request accepts Edge only.
+         * Chrome, Edge, and Brave all share the conventional debugging port
+         * 9222, so a channel name can resolve another family's browser —
+         * the attach must say so instead of binding it. Family matching
+         * rules:
+         *
+         * - Edge request → Edge only
+         * - Brave request → Brave only
+         * - Chrome request → Chrome + generic Chromium forks (Opera/Vivaldi)
+         *   but NOT Edge or Brave (each has its own channel now)
          *
          * Pure so the decision is unit-testable without a browser.
          */
@@ -1215,18 +1843,93 @@ class PulsarSessionManager(
             // No identity reported (an older endpoint, or a socket that refused
             // Browser.getVersion): nothing was observed, so nothing is refused.
             if (identity.family == "unknown") return null
-            val matches = if (requestedFamily == "edge") {
-                identity.family == "edge"
-            } else {
-                identity.family != "edge"
+            val matches = when (requestedFamily) {
+                "edge" -> identity.family == "edge"
+                "brave" -> identity.family == "brave"
+                "chrome" -> identity.family in setOf("chrome", "chromium-other")
+                else -> true // unknown requested family = no constraint
             }
             if (matches) return null
             val reported = identity.name ?: identity.family
             return "attach refused: channel '$channel' was requested, but $endpointDescription " +
                 "reports $reported (${actualBrowser ?: identity.family}) — a different browser family. " +
-                "Chrome and Edge share the conventional debugging port, so a channel name can resolve " +
-                "the wrong browser. Name the channel you meant (`--cdp msedge` / `--cdp chrome`), or " +
-                "pass that browser's exact endpoint so the wrong instance cannot be picked."
+                "Chrome, Edge, and Brave share the conventional debugging port, so a channel name can resolve " +
+                "the wrong browser. Name the channel you meant (`--cdp brave` / `--cdp chrome` / `--cdp msedge`), " +
+                "or pass that browser's exact endpoint so the wrong instance cannot be picked."
+        }
+
+        /**
+         * Why a swarm session's requested channel cannot be honoured, or `null` when it can.
+         *
+         * A known channel is honoured per session: `ChannelAwareBrowserFetcher` builds
+         * channel-scoped browser components for pages whose `conf` names another engine, so the
+         * request no longer has to match the server's `browser.channel`. Only a name the backend
+         * cannot resolve is refused here — with the supported aliases, so the caller can fix the
+         * typo without reading the registry.
+         *
+         * Pure so the decision is unit-testable without a browser (same contract as
+         * [channelMismatch]).
+         */
+        fun swarmChannelRefusal(requestedChannel: String?): String? {
+            val requested = requestedChannel?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            if (runCatching { BrowserBinaryResolverRegistry.select(requested) }.isSuccess) return null
+            val supported = runCatching {
+                BrowserBinaryResolverRegistry.all().flatMap { it.channelAliases }.distinct().sorted()
+            }.getOrDefault(emptyList())
+            return "swarm channel '$requested' is not a known browser channel. Supported channels: " +
+                supported.joinToString(", ") { "'$it'" } +
+                ". See https://github.com/platonai/Browser4/issues/664"
+        }
+
+        /**
+         * The concurrency ceiling the pool engine declares
+         * ([BrowserBinaryResolver.maxConcurrentPages]), or `null` when it declares none (or the
+         * channel cannot be resolved).
+         */
+        fun engineMaxConcurrentPages(channel: String?): Int? = runCatching {
+            BrowserBinaryResolverRegistry.select(channel).maxConcurrentPages
+        }.getOrNull()
+
+        /**
+         * Clamp a swarm session's concurrency to the pool engine's page-load ceiling.
+         *
+         * `maxOpenTabs × maxBrowserContexts` is the number of pages the pool would load at once.
+         * An engine that declares [maxConcurrentPages] gets `tabs ≤ cap` and
+         * `contexts ≤ max(1, cap / tabs)`, so the product never exceeds the ceiling: moli
+         * declaring 1 means one context with one tab, instead of the 6×2 that produced empty
+         * pages and a retry storm (issue #664 / I4).
+         *
+         * Capabilities without either key are treated as the CLI's documented defaults
+         * (8 tabs, 2 contexts), because that is what a bare `swarm create` ends up using.
+         *
+         * Opens both spellings (`maxBrowsers` — what [PulsarSettings.parse] reads — and
+         * `maxBrowserContexts` — what the CLI sends and the session report shows) so every
+         * reader sees the clamped value.
+         *
+         * @return the note to log when something was lowered, or `null` when nothing changed.
+         * Pure: [maxConcurrentPages] is already resolved by the caller, so no resolver or
+         * browser is needed to test the arithmetic.
+         */
+        fun clampSwarmConcurrency(
+            capabilities: MutableMap<String, String?>,
+            maxConcurrentPages: Int?,
+        ): String? {
+            val cap = maxConcurrentPages?.takeIf { it > 0 } ?: return null
+            val requestedTabs = capabilities[MAX_OPEN_TABS_CAPABILITY]?.trim()?.toIntOrNull()?.takeIf { it > 0 }
+            val requestedContexts = (capabilities[MAX_BROWSERS_CAPABILITY]
+                ?: capabilities[MAX_BROWSER_CONTEXTS_CAPABILITY])
+                ?.trim()?.toIntOrNull()?.takeIf { it > 0 }
+
+            val tabs = minOf(requestedTabs ?: DEFAULT_SWARM_MAX_OPEN_TABS, cap)
+            val contexts = minOf(requestedContexts ?: DEFAULT_SWARM_MAX_BROWSER_CONTEXTS, maxOf(1, cap / tabs))
+            if (tabs == requestedTabs && contexts == requestedContexts) return null
+
+            capabilities[MAX_OPEN_TABS_CAPABILITY] = tabs.toString()
+            capabilities[MAX_BROWSERS_CAPABILITY] = contexts.toString()
+            capabilities[MAX_BROWSER_CONTEXTS_CAPABILITY] = contexts.toString()
+            return "engine caps concurrent page loads at $cap: maxOpenTabs " +
+                "${requestedTabs ?: "(default)"} -> $tabs, maxBrowserContexts " +
+                "${requestedContexts ?: "(default)"} -> $contexts"
         }
 
         /**
@@ -1554,6 +2257,66 @@ class PulsarSessionManager(
         return extensionBrowsers.containsKey(sessionId)
     }
 
+    /**
+     * 所有已连接 Extension 浏览器的汇总 —— 供 UI 面板展示。
+     *
+     * 每条记录来自一个 [ManagedSession]（SessionKind.EXTENSION_ATTACHED）：
+     * - 是否已建立 WebSocket 连接
+     * - 连接后观察到的浏览器身份（family / name / version）
+     * - 用户请求的 channel hint
+     * - 对应 sessionId 和当前状态
+     *
+     * 同时包含仍在等待 Extension 连接的 pending session。
+     */
+    fun listExtensionBrowserInfo(): ExtensionBrowserInfoSummary {
+        val connected = extensionBrowsers.keys.mapNotNull { sid -> sessions[sid] }.map { s ->
+            ExtensionBrowserInfo(
+                sessionId = s.sessionId,
+                status = s.status.wire,
+                connected = true,
+                family = s.browserIdentity?.family,
+                name = s.browserIdentity?.name,
+                version = s.browserIdentity?.version,
+                attachChannel = s.attachChannel,
+                createdAt = s.createdAt,
+            )
+        }
+        val pending = pendingExtensionConnections.keys.mapNotNull { sid -> sessions[sid] }.map { s ->
+            ExtensionBrowserInfo(
+                sessionId = s.sessionId,
+                status = s.status.wire,
+                connected = false,
+                family = s.browserIdentity?.family,
+                name = s.browserIdentity?.name,
+                version = s.browserIdentity?.version,
+                attachChannel = s.attachChannel,
+                createdAt = s.createdAt,
+            )
+        }
+        return ExtensionBrowserInfoSummary(
+            connectedCount = connected.size,
+            pendingCount = pending.size,
+            items = connected + pending,
+        )
+    }
+
+    data class ExtensionBrowserInfo(
+        val sessionId: String,
+        val status: String,
+        val connected: Boolean,
+        val family: String?,
+        val name: String?,
+        val version: String?,
+        val attachChannel: String?,
+        val createdAt: Long,
+    )
+
+    data class ExtensionBrowserInfoSummary(
+        val connectedCount: Int,
+        val pendingCount: Int,
+        val items: List<ExtensionBrowserInfo>,
+    )
+
     // ------------------------------------------------------------------
     // Internal data classes
     // ------------------------------------------------------------------
@@ -1638,7 +2401,18 @@ class PulsarSessionManager(
                     } else {
                         logger.warn("Concurrent cached session {} is unhealthy, creating a replacement", sessionId)
                     }
-                    createManagedSession(sessionId, capabilities)
+                    // The replacement must keep what the session was CREATED with —
+                    // above all its browser channel. Rebuilding it from the current
+                    // request alone silently turned a moli session into a Chrome one
+                    // whenever a caller addressed the session only by id (a crawl
+                    // does exactly that), so the crawl ran on the wrong engine while
+                    // the moli session was reported as the fetch session. Requested
+                    // capabilities still win, so an explicit override on the
+                    // re-creating call is honored.
+                    val inherited = LinkedHashMap<String, String?>()
+                    existingSession.capabilities?.let { inherited.putAll(it) }
+                    inherited.putAll(capabilities)
+                    createManagedSession(sessionId, inherited)
                 }
             }
         }!!
@@ -1758,6 +2532,32 @@ class PulsarSessionManager(
         }
 
         normalizedCapabilities[SESSION_ID_CAPABILITY] = sessionId
+        // Resolve "is this a DEFAULT session?" BEFORE the profileMode tree,
+        // because `sessionId` has already been rewritten from the literal
+        // "DEFAULT" to a stable UUID (line 1722-1731) — comparing `sessionId`
+        // against DEFAULT_SESSION_ID here would always be false, making the
+        // three DEFAULT branches below dead code. Checking both the explicit
+        // single-arg path and the capabilities-map path covers every caller.
+        // Also resolve "no session id given" (null / blank) as the DEFAULT
+        // slot — the capabilities-only overload (no explicitSessionId arg,
+        // no SESSION_ID_CAPABILITY) addresses the same DEFAULT session as
+        // getOrCreateSession("DEFAULT"). Without this branch the two entry
+        // points diverge: explicit DEFAULT is an isDefaultSession (and falls
+        // through to DEFAULT/SEQUENTIAL guard rails below) but a blank one
+        // looked like a named session and always got SEQUENTIAL.
+        val isDefaultSession = when {
+            hasExplicitSessionId && explicitSessionId.equals(
+                DEFAULT_SESSION_ID, ignoreCase = true
+            ) -> true
+            !requestedSessionId.isNullOrBlank() &&
+                requestedSessionId.equals(DEFAULT_SESSION_ID, ignoreCase = true) -> true
+            // Only the capabilities-only (no explicitSessionId) overload with
+            // a blank/null SESSION_ID_CAPABILITY is the DEFAULT slot. If the
+            // caller passed an explicit sessionId (even "team-f") we must
+            // not absorb that into DEFAULT — it was a deliberate choice.
+            !hasExplicitSessionId && requestedSessionId.isNullOrBlank() -> true
+            else -> false
+        }
         val profileMode = when {
             sessionId.equals(SWARM_SESSION_ID, ignoreCase = true) -> when (requestedProfileMode) {
                 BrowserProfileMode.TEMPORARY -> BrowserProfileMode.TEMPORARY
@@ -1765,17 +2565,15 @@ class PulsarSessionManager(
                 else -> BrowserProfileMode.SEQUENTIAL
             }
 
-            hasExplicitSessionId && sessionId.equals(
-                DEFAULT_SESSION_ID,
-                ignoreCase = true
-            ) -> BrowserProfileMode.DEFAULT
+            // DEFAULT sessions honor an explicit SEQUENTIAL override (so the
+            // named-session-style pool can be used as a fallback), but any
+            // other mode (TEMPORARY, PROTOTYPE, SYSTEM_DEFAULT, null) reverts
+            // to DEFAULT — the caller must not silently turn a long-lived
+            // shared session into a disposable TEMPORARY or a deprecated
+            // SYSTEM_DEFAULT by passing a capability.
+            isDefaultSession && requestedProfileMode == BrowserProfileMode.SEQUENTIAL -> BrowserProfileMode.SEQUENTIAL
+            isDefaultSession -> BrowserProfileMode.DEFAULT
 
-            sessionId.equals(
-                DEFAULT_SESSION_ID,
-                ignoreCase = true
-            ) && requestedProfileMode == BrowserProfileMode.SEQUENTIAL -> BrowserProfileMode.SEQUENTIAL
-
-            sessionId.equals(DEFAULT_SESSION_ID, ignoreCase = true) -> BrowserProfileMode.DEFAULT
             // Named sessions below: honor an explicit TEMPORARY request;
             // otherwise keep SEQUENTIAL as the mode marker while `contextDir`
             // pins the session's dedicated profile.
@@ -1988,8 +2786,17 @@ class PulsarSessionManager(
             // drove — and the shared browser object stays for the survivor.
             // Only attached sessions can share a browser object: a Browser4-launched
             // session owns its own, on its own port.
+            //
+            // "Same endpoint" includes the HOST: a session may now attach to a
+            // browser on another machine, and two machines routinely use the same
+            // DevTools port. A different host means a different browser, which this
+            // close must not mistake for a shared one.
             sharedWith = if (session.kind == SessionKind.CDP_ATTACHED) {
-                findSessionsOwningBrowserPort((browser as? PulsarBrowser)?.port ?: 0, resolvedId)
+                findSessionsOwningBrowserPort(
+                    (browser as? PulsarBrowser)?.port ?: 0,
+                    resolvedId,
+                    (browser as? PulsarBrowser)?.host,
+                )
             } else {
                 emptyList()
             }
@@ -2324,23 +3131,77 @@ class PulsarSessionManager(
     }
 
     /**
-     * Binds a driver to an existing page tab on [browser], preferring a
-     * non-about:blank tab. Sets [AbstractBrowser.frontDriver] so switchTab /
-     * listTabs track the active tab correctly after attach or reconnect.
+     * Create exactly one blank page tab in an attached browser that advertises
+     * none, and return a driver for it.
+     *
+     * Only called when [shouldCreateFirstTab] is true — that is, the caller
+     * passed `--create-tab` and the verified endpoint had no page target. The
+     * tab is created over the browser's own target-management channel
+     * (`Target.createTarget`, or Chrome's `PUT /json/new` over HTTP), so no
+     * navigation and no other state change is involved.
+     *
+     * Fails loudly: a caller that explicitly asked for a drivable browser must
+     * not be handed a bound-but-undrivable session.
+     */
+    private fun createFirstPageTab(browser: PulsarBrowser, endpointDescription: String): WebDriver {
+        return try {
+            toBrowser4Driver(browser.newDriver("about:blank"))
+        } catch (e: Exception) {
+            runCatching { browser.close() }
+            throw AttachFailureException(
+                "Attach to $endpointDescription was given --create-tab, but the browser refused to " +
+                    "create a tab: ${e.message ?: e.javaClass.simpleName}. Open a tab in that browser " +
+                    "and retry attach without --create-tab, or use a browser that allows target creation.",
+                ToolErrorCode.ENDPOINT_NO_PAGE_TARGETS,
+            )
+        }
+    }
+
+    /**
+     * Binds a driver to an existing page tab on [browser].
+     *
+     * A tab whose URL starts with [preferUrl] wins — the page the session was
+     * last driving, so a re-attach or an in-place recovery lands back where the
+     * task was instead of on whichever tab happens to be first. Without it (or
+     * when the URL is gone) the preference is a non-about:blank page tab, then
+     * the first page tab.
+     *
+     * [staleDriver] is unbound only after the replacement driver has been built,
+     * so a rebind that cannot succeed leaves the session exactly as it was (see
+     * [rebindCdpAttachedDriverToLiveTab]).
+     *
+     * Sets [AbstractBrowser.frontDriver] so switchTab / listTabs track the active
+     * tab correctly after attach or reconnect.
      *
      * Returns the bound driver, or null when the browser has no page tab yet.
      */
     private fun bindToExistingPageTab(
         browser: PulsarBrowser,
         agenticSession: AgenticSession,
+        preferUrl: String? = null,
+        staleDriver: WebDriver? = null,
     ): WebDriver? {
         val tabs = runCatching { browser.listTabs() }.getOrNull()?.toList().orEmpty()
-        val chosen = choosePageTab(tabs) ?: return null
+        val chosen = choosePageTab(tabs, preferUrl = preferUrl) ?: return null
 
-        val b4Driver = toBrowser4Driver(browser.newDriverForTab(chosen))
-        agenticSession.bindDriver(b4Driver)
-        (browser as? AbstractBrowser)?.frontDriver = b4Driver
-        return b4Driver
+        // Build the replacement BEFORE touching the session's bindings: if the
+        // driver cannot be created (the tab vanished in between), the session must
+        // not be left without one.
+        val replacement = toBrowser4Driver(browser.newDriverForTab(chosen))
+
+        if (staleDriver != null) {
+            runCatching { agenticSession.unbindDriver(staleDriver) }
+                .onFailure {
+                    logger.warn(
+                        "attach: could not unbind the previous driver ({}); the replacement is bound next",
+                        it.message
+                    )
+                }
+        }
+
+        agenticSession.bindDriver(replacement)
+        (browser as? AbstractBrowser)?.frontDriver = replacement
+        return replacement
     }
 
     /**
@@ -2364,6 +3225,11 @@ class PulsarSessionManager(
      * page, and a re-attach must not cost them a tab; its DevTools connection is
      * released when the session closes.
      *
+     * The tab at the stale driver's last address is preferred: a re-attach is
+     * how a task recovers from a closed tab, so it must not silently land on some
+     * other page of the same browser. The address is a plain field read on the
+     * stale driver — the dead link is never used.
+     *
      * @return the replacement driver, or null when the browser offers no page tab
      *   to drive (the normal lazy path then creates one on first use, as it does
      *   after a first attach).
@@ -2374,6 +3240,7 @@ class PulsarSessionManager(
         staleDriver: WebDriver,
     ): WebDriver? {
         val agenticSession = session.agenticSession
+        val lastUrl = (staleDriver as? PulsarWebDriver)?.navigateUrl
 
         runCatching { agenticSession.unbindDriver(staleDriver) }
             .onFailure {
@@ -2384,7 +3251,7 @@ class PulsarSessionManager(
                 )
             }
 
-        return runCatching { bindToExistingPageTab(browser, agenticSession) }
+        return runCatching { bindToExistingPageTab(browser, agenticSession, preferUrl = lastUrl) }
             .onFailure {
                 logger.warn(
                     "attach: session {} rebound to a browser but no driver could be bound to its page " +

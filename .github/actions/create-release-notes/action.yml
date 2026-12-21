@@ -107,8 +107,8 @@ runs:
 
         # Interact using refs from the snapshot
         browser4-cli click e15
-        browser4-cli type e15 "Hello World"
-        browser4-cli press e15 Enter
+        browser4-cli type "Hello World" e15
+        browser4-cli press Enter e15
         browser4-cli keydown Shift
         browser4-cli mousemove 150 300
         browser4-cli mousewheel 0 100
@@ -120,23 +120,9 @@ runs:
         # Use a custom server URL
         browser4-cli open --server http://localhost:9090
 
-        # Execute multiple commands in one process
-        browser4-cli batch "open https://browser4.io" "snapshot"
-
-        # Stop on the first batch failure
-        browser4-cli batch --bail "open https://browser4.io" "click e1" "screenshot"
-
-        # Advanced: pipe batch commands as JSON via stdin
-        echo '[
-          ["goto", "https://example.com/form-filling"],
-          ["click", "#reset-btn"],
-          ["fill", "#first-name", "Bob"],
-          ["fill", "#last-name", "Smith"],
-          ["fill", "#email", "bob@example.com"],
-          ["select", "#country", "uk"],
-          ["check", "#agree-terms"],
-          ["click", "#submit-btn"]
-        ]' | browser4-cli batch --json
+        # Repeatable multi-step flows belong in a script: one command per line,
+        # run it once — each step is its own invocation, and page state lives in
+        # the session, not in the process
 
         # Close the session when done
         browser4-cli close

@@ -1233,6 +1233,99 @@ pub async fn get_command_stats_with_timeout(
     send_rest_response(client.get(url).timeout(timeout)).await
 }
 
+/// List a task's trace artifacts: `GET /api/commands/{id}/trace`.
+///
+/// The trace directory is keyed by the agent's own uuid, so this endpoint is the only way a
+/// caller holding a task id can find the audit trail behind it (issue #652, gap 5). A 404 means
+/// "no trace indexed": tracing was off for the run, or retention already removed it.
+pub async fn get_command_trace(
+    client: &Client,
+    base_url: &str,
+    task_id: &str,
+) -> Result<RestResponse, String> {
+    let url = build_endpoint_url(base_url, &format!("/api/commands/{task_id}/trace"));
+    send_rest_response(
+        client
+            .get(url)
+            .timeout(std::time::Duration::from_secs(30)),
+    )
+    .await
+}
+
+/// One page of one trace artifact:
+/// `GET /api/commands/{id}/trace/file?name=<name>&offset=<offset>&limit=<limit>`.
+///
+/// `name` is a query parameter, not a path segment: a prompt dump lives under `cli-prompt/`, and
+/// a `/` cannot appear in a Spring path variable.
+pub async fn get_command_trace_file(
+    client: &Client,
+    base_url: &str,
+    task_id: &str,
+    name: &str,
+    offset: u64,
+    limit: usize,
+) -> Result<RestResponse, String> {
+    let url = build_endpoint_url(
+        base_url,
+        &format!(
+            "/api/commands/{task_id}/trace/file?name={}&offset={offset}&limit={limit}",
+            urlencoding::encode(name)
+        ),
+    );
+    send_rest_response(
+        client
+            .get(url)
+            .timeout(std::time::Duration::from_secs(30)),
+    )
+    .await
+}
+
+/// Fetch a task's goal and the plan the run committed to:
+/// `GET /api/commands/{id}/goal`.
+///
+/// Every agent task runs under a goal — the instruction it was submitted with, pinned by
+/// the engine into every model request — so this answers "what is this run for, and is it
+/// still on it" without pulling a status envelope whose agent history can be large.
+/// A 404 means the id is unknown (finished and aged out, or another process's task).
+pub async fn get_command_goal(
+    client: &Client,
+    base_url: &str,
+    task_id: &str,
+) -> Result<RestResponse, String> {
+    let url = build_endpoint_url(base_url, &format!("/api/commands/{task_id}/goal"));
+    send_rest_response(
+        client
+            .get(url)
+            .timeout(std::time::Duration::from_secs(30)),
+    )
+    .await
+}
+
+/// Replace the goal of a running task: `POST /api/commands/{id}/goal`.
+///
+/// The operator's only channel for moving a target the model cannot move — the change
+/// reaches the agent at its next round boundary and is recorded as a `goal.changed` step.
+pub async fn post_command_goal(
+    client: &Client,
+    base_url: &str,
+    task_id: &str,
+    text: &str,
+    reason: Option<&str>,
+) -> Result<RestResponse, String> {
+    let url = build_endpoint_url(base_url, &format!("/api/commands/{task_id}/goal"));
+    let mut body = serde_json::json!({ "text": text });
+    if let Some(reason) = reason.map(str::trim).filter(|reason| !reason.is_empty()) {
+        body["reason"] = serde_json::Value::String(reason.to_string());
+    }
+    send_rest_response(
+        client
+            .post(url)
+            .json(&body)
+            .timeout(std::time::Duration::from_secs(30)),
+    )
+    .await
+}
+
 /// Queue a user message for a running agent task:
 /// `POST /api/commands/{id}/input`.
 ///
@@ -1865,6 +1958,38 @@ mod tests {
         assert!(
             error.contains("endpoint=http://"),
             "Expected endpoint diagnostics, got: {error}"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn test_call_tool_timeout_override_bounds_a_silent_backend() {
+        // The `discover` preflight asks for `Some(3)`: a backend that accepts the
+        // connection and never answers must surface a timeout then, not hold the command
+        // for the client's 30 s default. This is the regression the override exists for.
+        let base_url = spawn_hanging_server();
+        let client = make_client();
+        let started = std::time::Instant::now();
+
+        let error = call_tool_with_timeout_override(
+            &client,
+            &base_url,
+            "list_sessions",
+            json!({}),
+            Some(1),
+        )
+        .await
+        .expect_err("a silent endpoint must time out");
+
+        assert!(is_timeout_error(&error), "expected a timeout, got: {error}");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(4),
+            "the override must bound the call; took {:?}: {error}",
+            started.elapsed()
+        );
+        // `discover` classifies this as a bounded skip, not as a hard failure.
+        assert!(
+            crate::is_backend_unreachable_error(&error),
+            "discover's skip branch must classify this error: {error}"
         );
     }
 

@@ -16,9 +16,11 @@
 package ai.platon.pulsar.markdown
 
 import ai.platon.pulsar.common.serialize.json.pulsarObjectMapper
+import ai.platon.pulsar.skeleton.plugin.Browser4Version
 import com.fasterxml.jackson.module.kotlin.readValue
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
@@ -58,10 +60,14 @@ class PluginManifestTest {
             VERSION_PATTERN.matches(version),
             "manifest version must be a resolved build version, actual='$version'"
         )
-        assertTrue(
-            version == sdkVersion,
-            "manifest version ('$version') must be filtered from \${project.version} like " +
-                "sdkVersion ('$sdkVersion')"
+        // `version` is filtered from ${project.version} (the plugin's own release
+        // version — plugins publish to Maven Central on their own cadence and are
+        // deliberately not bumped with the repo), while `sdkVersion` is filtered
+        // from ${parent.version} and must always name the host SDK it was built
+        // against.  They legitimately differ.
+        assertEquals(
+            Browser4Version.version, sdkVersion,
+            "manifest sdkVersion must name the host SDK the plugin was built against"
         )
     }
 }

@@ -16,13 +16,30 @@ data class ScrapeRequest(
     var sql: String,
     /** Optional id shared by every task of one batch submission. */
     var batchId: String? = null,
-)
+) {
+    /**
+     * The caller's LoadOptions, when they did **not** travel inside [sql].
+     *
+     * A `@url` placeholder can only carry the url: the statement's url is one string, and a `#` in
+     * an option value there is dropped by the url parser together with every option after it.  A
+     * caller that has structured options (a `QueryRequest`) hands them over here instead, and the
+     * hyperlink passes them on as the load's own args — where `#` is a literal.
+     *
+     * Declared in the class body, **not** in the primary constructor, on purpose: this class is
+     * resolved by the independently versioned `browser4-swarm` plugin, and adding a constructor
+     * parameter would change the synthetic default-argument constructor signature that an already
+     * released plugin links against (`NoSuchMethodError` at `submit(query)` for every older
+     * plugin).  A body property leaves the constructor ABI alone.
+     * */
+    var args: String? = null
+}
 
 /**
  * An X-SQL based query request.
  *
- * The query is an X-SQL with `@url` variable that can be used to refer to the URL and args passed in the request,
- * e.g. `select dom_first_text(dom, '#title') as title from load_and_select('@url', ':root')`.
+ * The query is an X-SQL with an `@url` variable that stands for the **url** of the request, e.g.
+ * `select dom_first_text(dom, '#title') as title from load_and_select('@url', ':root')`.  The
+ * `args` are not interpolated into that placeholder — see [toSQL].
  * */
 data class QueryRequest @JsonCreator constructor(
     @param:JsonProperty("url") var url: String = "",
@@ -34,8 +51,17 @@ data class QueryRequest @JsonCreator constructor(
         require(query.isNotBlank()) { "query must not be blank" }
     }
 
+    /**
+     * The statement with `@url` substituted by the url **only**.
+     *
+     * The LoadOptions do not belong in this placeholder: the url inside the statement is parsed as
+     * a url, so a `#` in an option value is dropped along with every option after it — the
+     * `-requireNotBlank '#productTitle'` case, which then never reaches the page-quality gate.
+     * They travel as [ScrapeRequest.args] instead and are handed to the load as its own args
+     * (`XSQLHyperlink`), where every option token is an ordinary argv word.
+     */
     fun toSQL(): String {
-        return SQLTemplate(query).createSQL("$url $args")
+        return SQLTemplate(query).createSQL(url.trim())
     }
 }
 
@@ -62,6 +88,7 @@ data class ScrapeResponse(
      * every client (CLI, MCP tools, tests) and the docs read `isDone`.
      */
     @field:JsonInclude(JsonInclude.Include.ALWAYS)
+    @field:Volatile
     @get:JsonProperty("isDone")
     @set:JsonProperty("isDone")
     var isDone: Boolean = false,
@@ -89,6 +116,7 @@ data class ScrapeResponse(
     var startedTime: Instant? = null
 
     /** Set on every status change. */
+    @Volatile
     var lastModifiedTime: Instant? = null
 
     /** Set when the task reaches a terminal state (done or failed). */
@@ -157,7 +185,14 @@ data class ScrapeResponse(
 fun ScrapeResponse.refresh(isDone: Boolean = false) {
     val now = Instant.now()
     lastModifiedTime = now
-    this.isDone = isDone
+    // Terminal is a one-way transition: a stale-task reaper or a session-close
+    // abort may already have finished this task while the worker is still
+    // unwinding.  A later non-terminal refresh must not resurrect it, otherwise
+    // a client polling `isDone` sees true -> false -> true and the batch
+    // counters flap between pending and settled.
+    if (isDone || !this.isDone) {
+        this.isDone = isDone
+    }
     // Record the first time a worker touches this task.
     if (startedTime == null) {
         startedTime = now
@@ -171,10 +206,24 @@ fun ScrapeResponse.refresh(statusCode: Int, pageStatusCode: Int, isDone: Boolean
     lastModifiedTime = now
     this.statusCode = statusCode
     this.pageStatusCode = pageStatusCode
-    this.isDone = isDone
+    if (isDone || !this.isDone) {
+        this.isDone = isDone
+    }
     if (startedTime == null) {
         startedTime = now
     }
+}
+
+/**
+ * Refresh the activity timestamp without touching the status or emitting an event.
+ *
+ * A page waiting for a free engine slot is progressing, not hung, but the wait is
+ * reported by the fetch layer (see `FetchWaitListener`), not by a crawl event.
+ * The swarm stale-task reaper decides "hung" from `lastModifiedTime`, so the
+ * heartbeat has to land here.
+ * */
+fun ScrapeResponse.touch() {
+    lastModifiedTime = Instant.now()
 }
 
 fun ScrapeResponse.failed(statusCode: Int): ScrapeResponse {
@@ -203,6 +252,23 @@ fun ScrapeResponse.emitEvent(event: String) {
 fun ScrapeResponse.failed(statusCode: Int, pageStatusCode: Int): ScrapeResponse {
     refresh(statusCode, pageStatusCode, isDone = true)
     return this
+}
+
+/**
+ * Marks a task that could not be handed to the session as terminal.
+ *
+ * Submission happens after the task is cached and persisted, so an exception
+ * from `submit` used to leave the task queued with no worker — nothing would
+ * ever complete it and the HTTP 201 lied to the caller.  The page status stays
+ * untouched: the page was never loaded.
+ * */
+fun ScrapeResponse.failedToSubmit(e: Throwable) {
+    statusCode = ResourceStatus.SC_INTERNAL_SERVER_ERROR
+    message = "Failed to submit the task: ${e.message ?: e.javaClass.simpleName}"
+    isDone = true
+    val now = Instant.now()
+    lastModifiedTime = now
+    finishTime = now
 }
 
 fun ScrapeResponse.done() {

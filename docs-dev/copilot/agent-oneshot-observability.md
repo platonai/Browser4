@@ -4,7 +4,7 @@
 > 对象：`agent run "<task>"` 全链路（CLI → MCP `command.run` → `UserCommandExecutor` →
 > `StatefulAgentRunner` → `RobustBrowserAgent` CLI 工具循环 → `b4.run` 子进程）
 > 读者：要在这条链路上做外部监督（人或智能体）的实现者
-> 状态：**分析完成；P0 计划待实施**（本文不改变任何现有行为）
+> 状态：**P0-A…P0-F 已实施**（issue #652；实施记录见 §9）
 
 ---
 
@@ -560,3 +560,51 @@ curl -s "localhost:18182/api/commands/$TID/events?after=0&limit=5"   # 记 nextS
 | MCP 工具定义 | `browser4-rest/.../agent/tool/CommandToolExecutor.kt` |
 | 任务信封 | `browser4-agentic/.../tools/TaskEnvelopes.kt` |
 | CLI 跟随渲染 | `cli/browser4-cli/src/agent_interactive.rs` |
+
+---
+
+## 9. 实施记录（2026-11-22，issue #652）
+
+P0-A…P0-F 全部落地，全部为**新增可空字段 / 新增事件类型 / 新增工具**，旧消费方零改动。
+
+### 9.1 落地清单
+
+| 项 | 落点 | 关键点 |
+|---|---|---|
+| P0-A | `AgentTaskEvent` / `AgentRunEvent` 各加 `callId`、`detail`、`schemaVersion`（后者仅 TaskEvent）、`mutations`、`readOnlyRounds`；`AgentToolCallLoop.onToolRequest` 改为三参回调 | `AgentTaskEventSanitizer.detail()` 负责脱敏 + 预算：字符串 preview 240、数组 ≤20、字典 ≤12 键、嵌套 ≤2 层、序列化 ≤4 KB；任何裁剪都置 `detail["truncated"]=true`；超预算时先按半减数组、再丢尾部键 |
+| P0-A 埋点 | `RobustBrowserAgent`：`verify.verdict`（VERDICT_JSON 解析处）、`gate.evaluated`（每次评估，含通过）、`repair.round` / `repair.exhausted`、`finish.repair` / `finish.amend`、`nudge`（coding / budget）；`StatefulAgentRunner.markIsolationRefused` + `finishIsolation`（`isolation.merge`） | 每个埋点紧贴既有的 tracer / logger 调用，成本近零；`task.failed` 之前发射，保证终态能取到 |
+| P0-B | `round.start` 带 `mutations` / `readOnlyRounds`（gauge）；`RunStatsAccumulator` 覆盖式记录；`AgentTaskRunStats` / `AgentTaskStatus` / `CommandStatus` / 状态信封暴露 | 编码任务才有值，浏览任务保持 `null`（未知 ≠ 0） |
+| P0-C | `StatefulAgentRunner.attachFailureDetail()` 在**终态行落盘前**汇总 `verify.verdict` / `gate.evaluated` / `repair.*` / `isolation.merge`；`AgentTaskStatus.failureDetail` → `CommandStatus` → `CommandResult` | 不是"失败时解析日志"，而是失败时把证据搬到结果里；`detachedSnapshot()` 显式复制，重启后仍可读 |
+| P0-D | `AgentTaskEventPage`（`AgentTaskEventLog.page()`）+ `CommandEventsResponse.firstRetainedSeq/dropped/resynced` | `resynced = after > 0 && firstRetained > 0 && after < firstRetained - 1`；空页 `nextSeq` 仍是请求游标（幂等） |
+| P0-E | `CommandToolExecutor.events/stats/input`；`TaskPolicy.eventsTool/statsTool` → 提交信封；`TaskEnvelopes.of(eventsTool, statsTool, mutations, readOnlyRounds)` + `EVENTS_SCHEMA` / `STATS_SCHEMA` | `CommandEvents.page()` 由 REST 与 MCP 共用，两条通道不会给出不同的 `status`/`done`/游标 |
+| P0-F | CLI：`TaskEvent` 新增 `callId` / `detail` / `schemaVersion` / `mutations` / `readOnlyRounds`，`--ndjson` 原样透传；`EventsPage` 新增三个游标字段；`gate.evaluated` / `repair.round` / `finish.amend` 三条人类行；`resynced` 时一行警告（ndjson 下是一条 `{"type":"events.resynced"}` 记录） | `--ndjson` 的字段名与后端一致，不需要第二套解析 |
+
+### 9.2 事件类型总表（实际）
+
+生命周期 `task.created|started|done|failed|cancelled`；轮次 `round.start`（带 gauge）；工具
+`tool.call|tool.result`（带 `callId`）；模型 `model.text`、`run.usage`；干预
+`steer`、`steering.undelivered`、`follow_up`、`follow_up.undelivered`；裁决
+`verify.verdict`、`gate.evaluated`、`repair.round`、`repair.exhausted`、`finish.repair`、
+`finish.amend`、`isolation.merge`；引擎决策 `nudge`。
+
+`schemaVersion = 1` 由 `AgentTaskEventLog.append()` 统一盖章。
+
+### 9.3 追加的 P1 项（同一轮一并落地）
+
+| 项 | 落点 | 说明 |
+|---|---|---|
+| P1-1 预览保留尾部 | `AgentTaskEventSanitizer.previewKeepingTail()`；`StatefulAgentRunner.recordRunEvent` 只对 `tool.result` 使用 | 工具输出的"结论"在末尾（编译器错误、`Tests run: …`），原来的头部截断恰好把它切掉。现在输出 `head…tail`，共享 240 字预算（尾部 45%），仍是一行、仍在码点边界切断；模型文本保持头部截断（它的开头才是重点） |
+| P1-5 干预 correlationId | `PendingUserMessage`（agentic）、`StatefulAgentRunner.enqueueInput` 返回 `inputId`、`POST /{id}/input` 与 `command.input` 回带 `inputId`、交付的 `steer` / `follow_up` 步骤带 `detail.inputIds` | `accepted=true` 只证明"入队"；现在调用方能在事件流里认出自己那条消息。未交付的线（`steering.undelivered` / `follow_up.undelivered`）带同一个 `inputId`，两种结局都可对照 |
+| P1-6 权限审批进流 | `AccessApprovals.observer` + `AccessApprovalEvent`（browser4-coding）；`StatefulAgentRunner.recordAccessEvent` 写入 `access.requested` / `access.resolved`，观察者在 applyAccessPolicy 后安装、任务结束时清除 | 无人值守时"卡在等审批"与"工具很慢"外观相同；现在是一条明确的步骤，且 `/approve` / `/deny` 的结果也回到流里。观察者异常被吞掉，绝不影响审批裁决 |
+| P1 事件持久化 | `AgentTaskEventStore`（每任务 `<data>/agent/events/<taskId>.jsonl`，写后台线程 + 有界队列 + 4 MB 轮转 + TTL 清理）；`AgentTaskEventLog.onAdopt/restore()`；`StatefulAgentRunner` 在日志创建时回填、`events/stats/eventsPage` 走 `persistedEventLog()` | 解决 issue §4 的另一半（"重启后有状态无过程"）：恢复的步骤保留原 `seq`（游标仍有效），计数器按恢复的事件重算；写盘是 write-behind，队列满就丢（只影响磁盘历史，不影响运行），读取容忍崩溃留下的半行。恢复后的 `dropped` 从 0 起（重启前淘汰的步骤在分片里也已不存在） |
+| P2 `agent supervise <id>` | `cli/browser4-cli/src/agent_supervise.rs`（纯读聚合：`command_status` + `/stats` + `/events` + `/api/agent/{id}/access`）+ `agent supervise` 命令；状态信封新增 `failureDetail`（`TaskEnvelopes` / `STATUS_SCHEMA`） | 把 P0/P1 导出的判据做成开箱即用的一屏：工具数与文件改动并列、gate/verify 裁决与红掉的 check、repair 轮次、待审批项、步骤窗口（`resynced`）。`--json` 同源；四个来源各自可失败（某一源 404/超时只让该段显示"unknown"） |
+| P1 事件级 SSE | `GET /api/commands/{id}/events/stream`（`CommandController.streamSteps`；`ServerSentEvents.kt` 新增 `toServerSentEventsOf`，一个流可同时产出数据帧与注释保活帧） | 每帧带 `id: <seq>`，`Last-Event-ID` 或 `?after=` 决定起点，终态步骤之后立刻 complete，静默 15s 发注释保活，`?maxSeconds=` 可限时；慢读者只推迟下一次读取，不会丢步。CLI 跟随器仍用轮询（本轮未改），该端点面向看板/其它 agent |
+
+| P1 trace 写侧脱敏 + 保留 | `SecretRedactor`（agentic `common`：敏感键/正则/URL 参数的**唯一**规则源，事件流 `AgentTaskEventSanitizer` 改为委托）；`CliLoopTracer.logTool` / `logPageView` 写盘前脱敏（`toolTracePayload` 抽成可测函数）；`AgentPaths.pruneTraceRuns()` + `browser4.agent.trace.retentionDays`（默认 7 天，`0`=永久）挂到 runner 的周期压缩 | issue §5 的两半：`cli-tool-trace.jsonl` 曾是唯一把 `coding.shell` 的命令、表单里的密码**明文**写到磁盘的地方；现在参数/结果/URL 查询参数在写入前即脱敏，记录形状不变（旧读者不受影响），整轮 trace 目录按 7 天老化删除（原先从不清理）。读取侧 API 未做（见 §9.4） |
+| P1 trace 读取 API | `AgentTraceIndex`（`<data>/agent/trace-index.jsonl`，一行 `taskId → runDir`，按字节+行数双重上限压缩，目录被保留策略删掉时解析为 null）；`StatefulAgentRunner` 任务开始时记录；`GET /api/commands/{id}/trace`（列 `*.jsonl` 审计流）与 `/{id}/trace/{file}?offset=&limit=`（按行分页，读侧再脱敏一次） | 补上 issue §5 的最后一段：trace 目录按 agent uuid 命名，持有 taskId 的审阅者原先根本找不到它。现在可按 taskId 列出并分页读取完整过程（工具调用/用量/时间线/压缩账本），读取前对整行再脱敏一次（覆盖老版本写的明文 trace）；`cli-prompt/` 原始 prompt 转储**不**通过 API 暴露（其逐条消息的凭据尚未脱敏），仍是本地审计面 |
+| P1 prompt 转储逐条脱敏 | `promptMessagePayload()`（agentic，抽成可测函数）：system/user/ai/tool_result 每条消息的 `text`、每个工具请求的 `arguments` 在写盘前脱敏；`CliLoopTracer.logPrompt` 改用它；trace API 因此开放 `cli-prompt/<ts>.<seq>.request.json` | `cli-prompt/` 是"模型看到的确切提示"，一份里同时有用户任务/指令、模型的工具请求、以及**完整**的工具结果——它也是最后一个把密码明文写盘的地方。逐条脱敏后，trace API 才能把它一起提供（此前只能列 `*.jsonl`）。记录形状不变（`type`/`text`/`toolExecutionRequests`），旧读者不受影响 |
+| P2 `agent trace <id>` | `cli/browser4-cli/src/agent_trace.rs`（列表/分页/JSON 三种投影）+ `agent trace` 命令（`--file/--offset/--limit/--json`）+ mock-server e2e；REST 端点改为 `GET /{id}/trace/file?name=`（`/` 不能出现在 Spring 路径变量里，prompt 转储在 `cli-prompt/` 下） | 把"完整过程"送到用户手上：`agent events` 是摘要，trace 才是审计面。列表与分页都只读既有端点，`--json` 原样输出后端信封；缺 trace 时报出两个原因（tracing 关闭 / 保留策略已删），而不是打印空面板 |
+### 9.4 未做（仍留在 §7 后续路线）
+
+`b4.run` 子进程 span、结构化目标/计划检查点 —— 这两项已拆到 [#653](https://github.com/platonai/Browser4/issues/653) 跟踪。
+这些属于 P1/P2，不阻断"外部智能体监督"。

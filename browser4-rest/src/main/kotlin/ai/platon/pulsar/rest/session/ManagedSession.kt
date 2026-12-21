@@ -19,7 +19,16 @@ import kotlinx.coroutines.sync.withLock
 data class ManagedSession(
     val sessionId: String,
     val agenticSession: AgenticSession,
-    val capabilities: Map<String, String?>?,
+    /**
+     * The capabilities used to create the [AgenticSession].
+     *
+     * Mutable because session reuse through `computeIfAbsent` can carry a
+     * new caller-requested [PROFILE_MODE_CAPABILITY] override that must be
+     * observable via `getSession` — the normalized map from
+     * `PulsarSessionManager.normalizeCapabilities` is always the source of
+     * truth when it differs from what the session was first created with.
+     */
+    var capabilities: Map<String, String?>?,
     var url: String? = null,
     var status: SessionStatus = SessionStatus.ACTIVE,
     /** Explicit session kind — drives ownership and lifecycle decisions. */
@@ -40,6 +49,22 @@ data class ManagedSession(
     var attachEvidence: AttachEvidence? = null,
 ) {
     val mutex: Mutex = Mutex()
+
+    /**
+     * When [PulsarSessionManager.checkHealthy] last produced a verdict for this session
+     * (epoch ms; 0 = never checked), and that verdict.
+     *
+     * Tool dispatch resolves a session's health immediately before the CDP liveness gate, and
+     * both used to probe the browser and the driver. `PulsarWebDriver.healthy()` is a CDP
+     * `Target.getTargets` round trip, so repeating the probe here doubled the health cost of
+     * every command. The gate trusts a verdict this fresh instead.
+     */
+    @Volatile
+    var healthCheckedAtMs: Long = 0
+
+    /** The last [checkHealthy] verdict; only meaningful with [healthCheckedAtMs]. */
+    @Volatile
+    var lastHealthOk: Boolean = false
 
     val driver get() = agenticSession.getOrCreateBoundDriver()
     val agent: PerceptiveAgent get() = agenticSession.companionAgent
@@ -73,6 +98,11 @@ data class ManagedSession(
  *   there is one — the observed conflict, not a guess
  * @property reboundFromPort the port this session was bound to before this
  *   attach, when the attach moved it
+ * @property createdTab true when Browser4 created the first page tab because the
+ *   endpoint advertised none and the caller passed `--create-tab`. The page
+ *   counts above stay the OBSERVED pre-attach values, so a caller can tell "the
+ *   browser had nothing to drive and we opened one blank tab" apart from "the
+ *   browser already had a page".
  */
 data class AttachEvidence(
     val endpoint: String,
@@ -82,6 +112,7 @@ data class AttachEvidence(
     val pageTargetUrls: List<String> = emptyList(),
     val ownedBySessionId: String? = null,
     val reboundFromPort: Int? = null,
+    val createdTab: Boolean = false,
 )
 
 /**
@@ -91,15 +122,16 @@ data class AttachEvidence(
  * The two ways an attached session becomes undrivable look alike in prose and
  * are nothing alike in fact: the browser process is gone (only re-attaching to
  * a new endpoint helps), or the browser is fine and only the tab/driver link
- * died (the user should pick another tab, and their browser was never at risk).
+ * died (Browser4 rebinds to another live tab, and reports this only when none
+ * could be bound — the browser was never at risk).
  * Reporting both as "the browser was closed or crashed" sent users hunting for a
  * crash that never happened (attach-remote-debug#4), so the code travels beside
  * the message and a client never has to infer the condition from wording.
  *
  * @property message the user-facing explanation and recovery
  * @property code [ToolErrorCode.ENDPOINT_UNREACHABLE] when the browser itself is
- *   gone, [ToolErrorCode.ENDPOINT_NO_PAGE_TARGETS] when it is alive but the
- *   session's page is not
+ *   gone, [ToolErrorCode.ENDPOINT_NO_PAGE_TARGETS] when it is alive but no page
+ *   tab could be bound
  */
 data class AttachLivenessFailure(
     val message: String,
@@ -138,8 +170,10 @@ data class BrowserIdentity(
          * token, so Edge-family markers must be checked FIRST — otherwise every
          * Edge would be classified as Chrome.  Android Edge is `EdgA/`, iOS
          * Edge is `EdgiOS/`; the legacy EdgeHTML UA used a plain `Edge/`.
-         * Chromium forks without an Edge marker (Brave/Opera/Vivaldi) carry
-         * `Chrome/` and are conservatively bucketed as `chromium-other`.
+         * Brave UAs carry a distinct `Brave/` token so they get their own
+         * family.  The remaining Chromium forks (Opera/Vivaldi) carry
+         * `Chrome/` without an Edge or Brave marker and are conservatively
+         * bucketed as `chromium-other`.
          */
         fun parse(raw: String?): BrowserIdentity {
             val ua = raw?.trim().orEmpty()
@@ -154,7 +188,7 @@ data class BrowserIdentity(
                     )
                 }
                 Regex("""Brave/""", RegexOption.IGNORE_CASE).containsMatchIn(ua) -> {
-                    BrowserIdentity("chromium-other", "Brave", extractVersion(ua, Regex("""Chrome/([\d.]+)""")), ua)
+                    BrowserIdentity("brave", "Brave", extractVersion(ua, Regex("""Chrome/([\d.]+)""")), ua)
                 }
                 Regex("""OPR/|Opera/""", RegexOption.IGNORE_CASE).containsMatchIn(ua) -> {
                     BrowserIdentity("chromium-other", "Opera", extractVersion(ua, Regex("""(?:OPR|Chrome)/([\d.]+)""")), ua)

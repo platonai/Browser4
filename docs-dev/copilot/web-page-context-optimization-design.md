@@ -111,6 +111,7 @@
 | `browser4.agent.toolLoop.pageViewDigestChars` | 300 | 引用/摘要 digest 长度 |
 | `browser4.agent.toolLoop.viewToolNames` | ariaSnapshot,snapshot,dump,htmlsnapshot,extract | 视为页面视图的工具名 |
 | `browser4.agent.toolLoop.duplicateFoldEnabled` | true | Layer 2 通用重复折叠 |
+| `browser4.agent.toolLoop.maxFoldsPerContent` | 3 | 同一内容最多折叠引用次数；用尽后重新发全文并把引用重新锚定到新副本（被压缩折叠掉的旧副本不再可达） |
 | `browser4.agent.toolLoop.maxToolResultTokens` | 20000 | 每请求工具结果 token 预算 |
 | `browser4.agent.toolLoop.retainLatestPageView` | true | 压缩保留最新完整页面视图 |
 
@@ -177,6 +178,7 @@
 | `browser4.agent.toolLoop.pageViewDiffMaxChars` | 3000 | 差异文本上限，超限回退全文 |
 | `browser4.agent.toolLoop.pageViewDigestChars` | 300 | 引用 digest 长度 |
 | `browser4.agent.toolLoop.duplicateFoldEnabled` | true | 非视图工具精确重复折叠 |
+| `browser4.agent.toolLoop.maxFoldsPerContent` | 3 | 同一内容引用次数上限，用尽后重新发全文并重新锚定 |
 | `browser4.agent.toolLoop.viewToolNames` | ariaSnapshot,textContent,snapshot,dump,htmlsnapshot,extract | 视图工具名（支持 `domain.` 前缀匹配） |
 | `browser4.agent.toolLoop.retainLatestPageView` | true | 压缩保留最新完整页面视图 |
 | `browser4.agent.toolLoop.maxToolResultTokens` | 20000 | 每请求工具结果 token 预算（0=关） |
