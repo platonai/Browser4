@@ -33,6 +33,11 @@ import java.util.function.Consumer
  * resolves the base library's `this instanceof HTMLElement` guard against the element's own
  * realm before the command is sent.
  *
+ * The page transport is additionally wrapped in [MoliRuntimeInjectionTransport]: moli resolves a
+ * `Runtime.evaluate` that carries no `contextId` against the main world, where the Browser4
+ * runtime (`__pulsar_utils__`) never exists, so runtime-dependent evaluations are routed into the
+ * isolated world that holds the runtime (see [MoliRuntimeInjectionPatch]).
+ *
  * This class is the moli-specific behaviour override; per the repository compatibility
  * policy it sits under `ai.platon.pulsar.browser.compat.patch.moli` and no core code knows
  * about it.
@@ -174,7 +179,9 @@ internal class MoliChromeService(
             // Runtime.callFunctionOn must also be repaired on the way out: moli compiles the
             // function in the main realm while `this` may be a frame element (see
             // MoliCdpCommandPatch).
-            PayloadAdaptingTransport(pageTransport, MoliCdpEventPatch::patch, MoliCdpCommandPatch::patch),
+            MoliRuntimeInjectionTransport(
+                PayloadAdaptingTransport(pageTransport, MoliCdpEventPatch::patch, MoliCdpCommandPatch::patch)
+            ),
             config,
         )
     }
