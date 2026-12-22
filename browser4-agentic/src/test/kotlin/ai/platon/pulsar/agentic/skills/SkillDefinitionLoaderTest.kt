@@ -51,7 +51,7 @@ class SkillDefinitionLoaderTest {
             assertEquals("1.0.0", it.version)
             assertTrue(it.description.isNotBlank())
             assertTrue(it.tags.contains("browser"))
-            assertTrue(it.tags.contains("automation"))
+            assertTrue(it.tags.contains("browser-automation"))
             assertTrue(it.dependencies.isEmpty())
         }
     }
