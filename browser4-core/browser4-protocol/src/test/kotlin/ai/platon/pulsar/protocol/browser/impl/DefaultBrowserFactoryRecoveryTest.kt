@@ -38,6 +38,33 @@ class DefaultBrowserFactoryRecoveryTest {
     }
 
     @Test
+    @DisplayName("builds the browser WebSocket URL from the published port and path")
+    fun buildsWebSocketUrlFromPublishedEndpoint() {
+        val userDataDir = tempDir()
+        writePortFile(userDataDir, "9222\n/devtools/browser/6f2f0a3c-1d1b-4a5f-9a1e-2b3c4d5e6f70")
+
+        val endpoint = readPublishedDevToolsEndpoint(userDataDir, publishedAfter = null)
+
+        assertEquals(9222, endpoint?.port)
+        assertEquals(
+            "ws://127.0.0.1:9222/devtools/browser/6f2f0a3c-1d1b-4a5f-9a1e-2b3c4d5e6f70",
+            endpoint?.webSocketUrl()
+        )
+    }
+
+    @Test
+    @DisplayName("has no WebSocket URL when the port file carries no browser path")
+    fun hasNoWebSocketUrlWithoutBrowserPath() {
+        val userDataDir = tempDir()
+        writePortFile(userDataDir, "9222")
+
+        val endpoint = readPublishedDevToolsEndpoint(userDataDir, publishedAfter = null)
+
+        assertEquals(9222, endpoint?.port)
+        assertNull(endpoint?.webSocketUrl())
+    }
+
+    @Test
     @DisplayName("returns null when the browser published no endpoint")
     fun returnsNullWithoutPortFile() {
         assertNull(readPublishedDevToolsPort(tempDir(), publishedAfter = null))

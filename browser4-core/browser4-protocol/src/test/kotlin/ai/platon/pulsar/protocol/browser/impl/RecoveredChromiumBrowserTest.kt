@@ -22,7 +22,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * The endpoint is simulated with a real [ServerSocket] instead of a mocked connect, because the
  * behaviour under test is "kill only while the adopted endpoint still answers" — a mock would
- * always agree with whatever the test asserts.
+ * always agree with whatever the test asserts. The launcher mock closes that socket when asked to
+ * kill, the observable effect of a kill that works; the real browser scenario lives in
+ * [ChromiumProfileAdoptionE2ETest].
  */
 @Tag("Unit")
 @Tag("Fast")
@@ -33,8 +35,8 @@ class RecoveredChromiumBrowserTest {
     fun closeClosesDelegateAndReaps() {
         ServerSocket(0).use { endpoint ->
             val delegate = liveBrowser(endpoint.localPort)
-            val launcher = mock<ChromeLauncher>()
-            val browser = RecoveredChromiumBrowser(delegate, launcher)
+            val launcher = stoppingLauncher(endpoint)
+            val browser = newWrapper(delegate, launcher)
 
             browser.close()
 
@@ -49,8 +51,8 @@ class RecoveredChromiumBrowserTest {
     fun closeIsIdempotent() {
         ServerSocket(0).use { endpoint ->
             val delegate = liveBrowser(endpoint.localPort)
-            val launcher = mock<ChromeLauncher>()
-            val browser = RecoveredChromiumBrowser(delegate, launcher)
+            val launcher = stoppingLauncher(endpoint)
+            val browser = newWrapper(delegate, launcher)
 
             browser.close()
             browser.close()
@@ -66,7 +68,7 @@ class RecoveredChromiumBrowserTest {
         val closedEndpoint = ServerSocket(0).use { it.localPort }
         val delegate = liveBrowser(closedEndpoint)
         val launcher = mock<ChromeLauncher>()
-        val browser = RecoveredChromiumBrowser(delegate, launcher)
+        val browser = newWrapper(delegate, launcher)
 
         browser.close()
 
@@ -84,8 +86,8 @@ class RecoveredChromiumBrowserTest {
                 on { isActive } doAnswer { !delegateClosed.get() }
                 on { isClosed } doAnswer { delegateClosed.get() }
             }
-            val launcher = mock<ChromeLauncher>()
-            val browser = RecoveredChromiumBrowser(delegate, launcher)
+            val launcher = stoppingLauncher(endpoint)
+            val browser = newWrapper(delegate, launcher)
 
             // In the product the session closes the browser its driver holds, i.e. the delegate.
             delegateClosed.set(true)
@@ -109,8 +111,8 @@ class RecoveredChromiumBrowserTest {
     fun destroyForciblyReaps() {
         ServerSocket(0).use { endpoint ->
             val delegate = liveBrowser(endpoint.localPort)
-            val launcher = mock<ChromeLauncher>()
-            val browser = RecoveredChromiumBrowser(delegate, launcher)
+            val launcher = stoppingLauncher(endpoint)
+            val browser = newWrapper(delegate, launcher)
 
             browser.destroyForcibly()
 
@@ -118,6 +120,20 @@ class RecoveredChromiumBrowserTest {
             verify(delegate).destroyForcibly()
             assertTrue(browser.isClosed)
         }
+    }
+
+    /** Short reap waits: without a browser socket the CDP close fallback is not attempted. */
+    private fun newWrapper(delegate: Browser, launcher: ChromeLauncher) =
+        RecoveredChromiumBrowser(
+            delegate, launcher,
+            browserWebSocketUrl = null,
+            reapWaitMillis = 50,
+            cdpCloseWaitMillis = 50,
+        )
+
+    /** A launcher whose kill releases the simulated endpoint, so the reap is observed as done. */
+    private fun stoppingLauncher(endpoint: ServerSocket): ChromeLauncher = mock {
+        on { destroyForcibly() } doAnswer { endpoint.close() }
     }
 
     /** A delegate that looks alive: a default mock reports `isActive = false` and would be reaped at once. */
