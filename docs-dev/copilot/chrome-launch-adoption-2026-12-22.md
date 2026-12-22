@@ -39,9 +39,11 @@
 2. **自启动（fast path）**：`launchChromiumWithDevToolsEndpoint()` 自己 spawn Chromium：
    - `chromeOptions` 已由 stealth 层处理；补上基库 `ChromeLauncher` 会做的两件事：
      `settings.chromeArguments` 追加、无 GUI 主机强制 headless；
-   - 参数 = `chromeOptions.toList()`（缺省补 `--remote-debugging-port=0`）+
-     `--user-data-dir=<profile>`；
+   - 参数 = `chromeOptions.toList()` + `--user-data-dir=<profile>`；端口不需要额外补，
+     `ChromeOptions.remoteDebuggingPort` 的默认值就是 0；
    - 同 profile 用 JVM `ReentrantLock` + profile 内 `.browser4-launch.lock` 文件锁串行化；
+     拿到锁后**再查一次**已发布端点，命中即借用（并发时另一个会话刚启动的浏览器不能被
+     当成本次启动的产物，否则关闭时会误杀它），未命中才记录 mtime 快照并 spawn；
    - stdout/stderr 丢弃，轮询 `DevToolsActivePort`（只认本次启动之后写出的）并确认 CDP
      应答；子进程 `exit 0` 后给 8s 宽限（委托启动的浏览器通常 1–2s 内发布端点）；
    - 成功则返回 `RecoveredChromiumBrowser`（持有端口与浏览器 WS URL）。
@@ -60,16 +62,24 @@
 ## 验证
 
 - 单测：`DefaultBrowserFactoryRecoveryTest`（7）、`RecoveredChromiumBrowserTest`（5）。
-- 真实浏览器 E2E：`ChromiumProfileAdoptionE2ETest`（`E2E` + `RequiresBrowser` + `Slow`）——
-  同 profile 连续两次 `DefaultBrowserFactory.launch`，断言第二次借用同一端口、不重写
-  `DevToolsActivePort`、关闭借用句柄不杀进程、关闭 owner 后端口关闭。运行：
+- 参数与基库一致性核对：`applyConfiguredArguments()` 用的就是 `settings.chromeArguments`，
+  落到 `ChromeOptions.rawArguments`，与自启动路径的 `addArguments` 同一条链路；`toList()`
+  对同 key 折叠，重复追加不会产生重复参数。基库额外写的 port/pid/cdp 标记文件在仓库内没有
+  生产代码读取，回退路径下由基库自行重建。
+- 真实浏览器 E2E：`ChromiumProfileAdoptionE2ETest`（`E2E` + `RequiresBrowser` + `Slow`），3 例：
+  1. headless：同 profile 连续两次 `DefaultBrowserFactory.launch`，断言第二次借用同一端口、
+     不重写 `DevToolsActivePort`、关闭借用句柄不杀进程、关闭 owner 后端口关闭；
+  2. GUI：同上，`headless=false`，无显示器环境自动 skip；
+  3. 并发：两个 factory 实例同时 launch 同一 profile（`launch()` 的 `@Synchronized` 是实例级，
+     真正起作用的只有 profile 锁），断言两者落在同一端口、恰好一个是
+     `RecoveredChromiumBrowser`、关闭借用句柄不影响共享浏览器。
 
   ```bash
   ./mvnw.cmd -pl browser4-core/browser4-protocol test \
       -Dtest=ChromiumProfileAdoptionE2ETest -Dsurefire.excludedGroups=ManualOnly
   ```
 
-  自启动路径下该用例约 7s（此前经基库启动器约 127s）。
+  三例合计约 16s（此前经基库启动器单例就约 127s）。
 - 通道集成：`CommandXSqlTest -Dbrowser.channel=chrome` 2/2 通过；日志显示
   `Launching Chromium …` → `Chromium is serving port …` 约 0.8s，结束后无残留 chrome。
 - 通道对比：`pwsh bin/tests/moli/run-channel-comparison.ps1 -Stage core`

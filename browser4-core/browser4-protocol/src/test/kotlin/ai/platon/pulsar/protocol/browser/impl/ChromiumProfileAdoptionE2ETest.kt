@@ -8,6 +8,7 @@ import ai.platon.pulsar.api.LauncherOptions
 import ai.platon.pulsar.api.model.BrowserSettings
 import ai.platon.pulsar.chrome.ChromeDestroyer
 import ai.platon.pulsar.chrome.ChromeLauncher
+import ai.platon.pulsar.common.Runtimes
 import ai.platon.pulsar.common.browser.BrowserType
 import ai.platon.pulsar.common.config.ImmutableConfig
 import org.junit.jupiter.api.AfterEach
@@ -25,6 +26,9 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * Real-browser check of the pre-flight in [DefaultBrowserFactory]: a profile that already has a
@@ -75,9 +79,56 @@ class ChromiumProfileAdoptionE2ETest {
 
     @Test
     @DisplayName("a second launch borrows the browser already serving the profile, and only the first one reaps it")
-    fun secondLaunchBorrowsTheServingBrowser() {
-        val (factory, launcherOptions) = newFactory()
+    fun secondLaunchBorrowsTheServingBrowser() = assertSecondLaunchBorrows(headless = true)
+
+    @Test
+    @DisplayName("the same borrowing holds when the browser runs with a GUI window")
+    fun secondLaunchBorrowsTheServingBrowserInGuiMode() {
+        assumeTrue(!Runtimes.hasOnlyHeadlessBrowser(), "GUI mode requires a display")
+        assertSecondLaunchBorrows(headless = false)
+    }
+
+    @Test
+    @DisplayName("concurrent launches of one profile serialize onto a single browser")
+    fun concurrentLaunchesSerializeOntoOneBrowser() {
+        // Two factory instances: launch() is synchronized per instance, so only the per-profile
+        // lock can keep them apart - which is exactly what this asserts.
+        val factories = listOf(newFactory(), newFactory())
         val launchOptions = ChromeOptions().apply { headless = true }
+        val started = CountDownLatch(1)
+        val ready = CountDownLatch(factories.size)
+        val results = CopyOnWriteArrayList<Result<Browser>>()
+
+        factories.mapIndexed { index, (factory, launcherOptions) ->
+            Thread({
+                started.await()
+                results += runCatching { factory.launch(browserId, launcherOptions, launchOptions) }
+                ready.countDown()
+            }, "b4-concurrent-launch-$index").apply { isDaemon = true; start() }
+        }
+        started.countDown()
+        assertTrue(ready.await(LAUNCH_TIMEOUT_SECONDS, TimeUnit.SECONDS), "both launches must finish")
+
+        val launched = results.map { it.getOrThrow() }
+        browsers += launched
+        assertEquals(factories.size, launched.size)
+        assertEquals(
+            1, launched.map { it.port }.distinct().size,
+            "concurrent launches of one profile must end up on one browser, got ports ${launched.map { it.port }}"
+        )
+        assertEquals(
+            1, launched.count { it is RecoveredChromiumBrowser },
+            "exactly one launch started the browser; the others must borrow it instead of owning it"
+        )
+
+        val port = launched.first().port
+        launched.first { it !is RecoveredChromiumBrowser }.close()
+        assertTrue(isPortOpen(port), "closing a borrowing handle must not stop the shared browser")
+    }
+
+    private fun assertSecondLaunchBorrows(headless: Boolean) {
+        val (factory, launcherOptions) = newFactory()
+        val launchOptions = ChromeOptions().apply { this.headless = headless }
 
         val owner = factory.launch(browserId, launcherOptions, launchOptions)
         browsers += owner
@@ -153,5 +204,8 @@ class ChromiumProfileAdoptionE2ETest {
 
         /** Graceful launcher shutdown plus process exit under load. */
         const val REAP_TIMEOUT_MILLIS = 20_000L
+
+        /** A cold start plus the wait for the per-profile lock; generous so load cannot flake it. */
+        const val LAUNCH_TIMEOUT_SECONDS = 120L
     }
 }

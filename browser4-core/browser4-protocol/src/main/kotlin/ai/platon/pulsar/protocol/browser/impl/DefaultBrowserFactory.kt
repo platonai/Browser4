@@ -140,7 +140,7 @@ class DefaultBrowserFactory(
         // avoids the base launcher's stdout-based readiness check and its retry loop (which waits
         // for a "DevTools listening on …" line the delegated child never prints, then sleeps and
         // kills on every retry: ~50 s per launch on Windows, Browser4base#28).
-        launchChromiumWithDevToolsEndpoint(binary, browserId, launcherOptions, launchOptions, publishedBefore)
+        launchChromiumWithDevToolsEndpoint(binary, browserId, launcherOptions, launchOptions)
             ?.let { return it }
 
         // Fallback: the base launcher, keeping its behaviour and error semantics for the cases the
@@ -185,7 +185,6 @@ class DefaultBrowserFactory(
         browserId: BrowserId,
         launcherOptions: LauncherOptions,
         launchOptions: ChromeOptions,
-        publishedBefore: Long?,
     ): Browser? {
         val userDataDir = browserId.userDataDir
         // The system-default mode opens the user's daily browser, which has no profile dir of ours
@@ -204,6 +203,20 @@ class DefaultBrowserFactory(
 
         return try {
             withProfileLaunchLock(userDataDir) {
+                // Re-check under the lock: another session may have launched this profile while we
+                // were waiting for it. Spawning then would only start a Chromium that forwards to
+                // the existing one and exits, and the endpoint we would attach to belongs to that
+                // other session, not to us — borrowing keeps it out of our reaping.
+                attachPublishedBrowser(browserId, launcherOptions, publishedAfter = null)?.let { attached ->
+                    logger.info(
+                        "Reusing the browser already serving this profile | {} | port {}",
+                        browserId, attached.browser.port
+                    )
+                    return@withProfileLaunchLock attached.browser
+                }
+
+                // Only an endpoint published after this moment belongs to the attempt below.
+                val publishedBefore = devToolsActivePortModifiedTime(userDataDir)
                 spawnAndAttachChromium(binary, browserId, launcherOptions, launchOptions, publishedBefore)
             }
         } catch (e: Exception) {
@@ -235,10 +248,9 @@ class DefaultBrowserFactory(
             launchOptions.headless = true
         }
 
+        // ChromeOptions already emits --remote-debugging-port=0 (its field default) unless the
+        // config file sets another port, which is passed through like any other raw argument.
         val arguments = launchOptions.toList().toMutableList()
-        if (arguments.none { it.startsWith("--remote-debugging-port") }) {
-            arguments += "--remote-debugging-port=0"
-        }
         arguments += "--user-data-dir=$userDataDir"
 
         Files.createDirectories(userDataDir)
