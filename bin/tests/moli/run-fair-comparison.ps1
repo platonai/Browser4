@@ -158,22 +158,43 @@ function Clear-SurefireReports([string] $ModuleDir) {
     if (Test-Path $reports) { Remove-Item -Path $reports -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
+# Counts a Surefire report's testcases apart from the ones that never ran. A skipped case
+# is not a pass: Surefire writes it without timing, so it must neither satisfy the baseline
+# gate nor enter the timing series.
+function Get-SurefireCounts([string] $Path) {
+    $doc = New-Object System.Xml.XmlDocument
+    $doc.Load($Path)
+    $cases = @($doc.SelectNodes('//testcase'))
+    $skipped = @($cases | Where-Object { $_.SelectSingleNode('skipped') }).Count
+    $failed = $doc.SelectNodes('//failure').Count + $doc.SelectNodes('//error').Count
+    return [pscustomobject]@{ Tests = $cases.Count; Skipped = $skipped; Failed = $failed }
+}
+
+function New-SurefireStats([int] $Count, [int] $Tests, [int] $Skipped, [int] $Failed) {
+    return [pscustomobject]@{
+        Count = $Count; Tests = $Tests; Skipped = $Skipped; Failed = $Failed
+        # What actually produced a timing sample.
+        Executed = $Tests - $Skipped
+    }
+}
+
 function Copy-SurefireReports([string] $ModuleDir, [string] $Destination) {
     $reports = Join-Path (Join-Path $RepoRoot $ModuleDir) 'target/surefire-reports'
-    if (-not (Test-Path $reports)) { return [pscustomobject]@{ Count = 0; Failed = 0 } }
+    if (-not (Test-Path $reports)) { return (New-SurefireStats 0 0 0 0) }
     if (Test-Path $Destination) { Remove-Item -Path $Destination -Recurse -Force -ErrorAction SilentlyContinue }
     New-Item -ItemType Directory -Force -Path $Destination | Out-Null
     $files = @(Get-ChildItem -Path $reports -Filter 'TEST-*.xml' -ErrorAction SilentlyContinue)
-    $failed = 0
+    $tests = 0; $skipped = 0; $failed = 0
     foreach ($file in $files) {
         Copy-Item $file.FullName -Destination $Destination -Force
         try {
-            $doc = New-Object System.Xml.XmlDocument
-            $doc.Load($file.FullName)
-            $failed += $doc.SelectNodes('//failure').Count + $doc.SelectNodes('//error').Count
+            $counts = Get-SurefireCounts -Path $file.FullName
+            $tests += $counts.Tests
+            $skipped += $counts.Skipped
+            $failed += $counts.Failed
         } catch { Write-Warning "Unreadable Surefire report: $($file.FullName)" }
     }
-    return [pscustomobject]@{ Count = $files.Count; Failed = $failed }
+    return (New-SurefireStats $files.Count $tests $skipped $failed)
 }
 
 function Get-Percentile([double[]] $Values, [double] $Percentile) {
@@ -200,6 +221,81 @@ try {
     if (-not $catalogue.ContainsKey($Stage)) {
         throw "Unknown stage '$Stage'. Known stages: $($catalogue.Keys -join ', ')"
     }
+function Start-MemorySampler([string] $EngineName, [string] $OutDir, [string] $Label) {
+    # Engine RSS is sampled only for processes this run owns (command line under .browser4 or the
+    # run's output dir), so a browser the user has open — or one left over from another session —
+    # cannot inflate an arm. The sample loop runs in a job because the measured Maven fork blocks.
+    $samplePath = Join-Path $OutDir "$Label-memory.csv"
+    $stopPath = Join-Path $OutDir "$Label-memory.stop"
+    Remove-Item -Force $stopPath, $samplePath -ErrorAction SilentlyContinue
+    $job = Start-Job -ScriptBlock {
+        param($engine, $outDir, $samplePath, $stopPath)
+        $rows = New-Object System.Collections.Generic.List[string]
+        while (-not (Test-Path $stopPath)) {
+            $totalProcs = 0; $totalMiB = 0.0
+            $rendererProcs = 0; $rendererMiB = 0.0
+            $browserProcs = 0; $browserMiB = 0.0
+            foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='$engine'" -ErrorAction SilentlyContinue)) {
+                $cmd = $p.CommandLine
+                if (-not $cmd) { continue }
+                if ($cmd -notlike '*.browser4*' -and $cmd -notlike "*$outDir*") { continue }
+                $mb = [double]$p.WorkingSetSize / 1MB
+                $totalProcs++; $totalMiB += $mb
+                if ($cmd -like '*--type=renderer*') {
+                    $rendererProcs++; $rendererMiB += $mb
+                } elseif ($cmd -notlike '*--type=*') {
+                    $browserProcs++; $browserMiB += $mb
+                }
+            }
+            if ($totalProcs -gt 0) {
+                $rows.Add(("{0},{1},{2},{3},{4},{5},{6}" -f (Get-Date -Format 'HH:mm:ss'),
+                        $totalProcs, [math]::Round($totalMiB, 1),
+                        $rendererProcs, [math]::Round($rendererMiB, 1),
+                        $browserProcs, [math]::Round($browserMiB, 1)))
+            }
+            Start-Sleep -Seconds 2
+        }
+        $rows | Set-Content -Path $samplePath -Encoding UTF8
+    } -ArgumentList $EngineName, $OutDir, $samplePath, $stopPath
+    return [pscustomobject]@{ Job = $job; StopPath = $stopPath; SamplePath = $samplePath }
+}
+
+function Stop-MemorySampler($Sampler) {
+    if ($null -eq $Sampler) { return $null }
+    New-Item -ItemType File -Force -Path $Sampler.StopPath | Out-Null
+    try { Wait-Job -Job $Sampler.Job -Timeout 30 | Out-Null } catch { }
+    Receive-Job -Job $Sampler.Job -ErrorAction SilentlyContinue | Out-Null
+    Remove-Job -Job $Sampler.Job -Force -ErrorAction SilentlyContinue
+    $empty = [pscustomobject]@{
+        PeakMiB = $null; AvgMiB = $null; Procs = $null; Samples = 0
+        RendererPeakMiB = $null; RendererAvgMiB = $null; RendererProcs = $null
+        BrowserPeakMiB = $null; BrowserProcs = $null
+    }
+    if (-not (Test-Path $Sampler.SamplePath)) { return $empty }
+    # time,totalProcs,totalMiB,rendererProcs,rendererMiB,browserProcs,browserMiB
+    $rows = @(Get-Content $Sampler.SamplePath | Where-Object { $_ -match '^\d' } | ForEach-Object {
+            $parts = $_ -split ','
+            [pscustomobject]@{
+                Procs = [int]$parts[1]; MiB = [double]$parts[2]
+                RendererProcs = [int]$parts[3]; RendererMiB = [double]$parts[4]
+                BrowserProcs = [int]$parts[5]; BrowserMiB = [double]$parts[6]
+            }
+        })
+    if ($rows.Count -eq 0) { return $empty }
+    $rendererRows = @($rows | Where-Object { $_.RendererProcs -gt 0 })
+    return [pscustomobject]@{
+        PeakMiB         = [math]::Round(($rows | Measure-Object MiB -Maximum).Maximum, 1)
+        AvgMiB          = [math]::Round(($rows | Measure-Object MiB -Average).Average, 1)
+        Procs           = ($rows | Measure-Object Procs -Maximum).Maximum
+        Samples         = $rows.Count
+        RendererPeakMiB = if ($rendererRows.Count -gt 0) { [math]::Round(($rendererRows | Measure-Object RendererMiB -Maximum).Maximum, 1) } else { $null }
+        RendererAvgMiB  = if ($rendererRows.Count -gt 0) { [math]::Round(($rendererRows | Measure-Object RendererMiB -Average).Average, 1) } else { $null }
+        RendererProcs   = ($rows | Measure-Object RendererProcs -Maximum).Maximum
+        BrowserPeakMiB  = [math]::Round(($rows | Measure-Object BrowserMiB -Maximum).Maximum, 1)
+        BrowserProcs    = ($rows | Measure-Object BrowserProcs -Maximum).Maximum
+    }
+}
+
     if ($Rounds -lt 1) { throw "-Rounds must be >= 1" }
     if ($Warmup -lt 0) { throw "-Warmup must be >= 0" }
 
@@ -232,7 +328,6 @@ try {
         if (-not $KeepBackend) { [void](Stop-BackendOnPort 18182) }
         Clear-SurefireReports -ModuleDir $suite.Module
     }
-    $after = if ($DryRun) { $null } else { Get-EnvironmentSnapshot }
 
     # `pwsh -File` merges comma-separated arguments into one string, so flatten
     # both forms: an array (direct call) and a comma-separated single string.
@@ -303,27 +398,34 @@ try {
 
         $runStarted = Get-Date
         Clear-SurefireReports -ModuleDir $suite.Module
+        $sampler = $null
+        if ($phase -eq 'measure') {
+            $engineName = if ($channel -eq 'chrome') { 'chrome.exe' } else { 'moli.EXE' }
+            $sampler = Start-MemorySampler -EngineName $engineName -OutDir $Out -Label ("fair-$channel-$Stage-$round")
+        }
         & $mvnCmd @mvnArgs
         $exitCode = $LASTEXITCODE
+        $memory = Stop-MemorySampler $sampler
         $durationSeconds = [math]::Round(((Get-Date) - $runStarted).TotalSeconds, 1)
 
         if ($phase -eq 'measure') {
             $reportStats = Copy-SurefireReports -ModuleDir $suite.Module -Destination $reportDir
         } else {
             # Warmup reports are deliberately not copied: summarize must not see them.
-            $reportStats = [pscustomobject]@{ Count = 0; Failed = 0 }
+            $reportStats = New-SurefireStats 0 0 0 0
             $raw = Join-Path (Join-Path $RepoRoot $suite.Module) 'target/surefire-reports'
             if (Test-Path $raw) {
                 $files = @(Get-ChildItem $raw -Filter 'TEST-*.xml' -ErrorAction SilentlyContinue)
-                $failed = 0
+                $tests = 0; $skipped = 0; $failed = 0
                 foreach ($file in $files) {
                     try {
-                        $doc = New-Object System.Xml.XmlDocument
-                        $doc.Load($file.FullName)
-                        $failed += $doc.SelectNodes('//failure').Count + $doc.SelectNodes('//error').Count
+                        $counts = Get-SurefireCounts -Path $file.FullName
+                        $tests += $counts.Tests
+                        $skipped += $counts.Skipped
+                        $failed += $counts.Failed
                     } catch { }
                 }
-                $reportStats = [pscustomobject]@{ Count = $files.Count; Failed = $failed }
+                $reportStats = New-SurefireStats $files.Count $tests $skipped $failed
             }
         }
 
@@ -331,12 +433,22 @@ try {
                 channel = $channel; stage = $Stage; phase = $phase; round = $round
                 module = $suite.Module; tests = @($suite.Tests); exitCode = $exitCode
                 durationSeconds = $durationSeconds; reportCount = $reportStats.Count
+                executedTests = $reportStats.Executed; skippedTests = $reportStats.Skipped
                 failedTests = $reportStats.Failed; reportDir = $reportDir; dryRun = $false
+                memoryPeakMiB = $memory.PeakMiB; memoryAvgMiB = $memory.AvgMiB
+                memoryPeakProcs = $memory.Procs; memorySamples = $memory.Samples
+                memoryRendererPeakMiB = $memory.RendererPeakMiB; memoryRendererAvgMiB = $memory.RendererAvgMiB
+                memoryRendererProcs = $memory.RendererProcs
+                memoryBrowserPeakMiB = $memory.BrowserPeakMiB; memoryBrowserProcs = $memory.BrowserProcs
             })
 
-        $broken = ($reportStats.Count -eq 0) -or ($reportStats.Failed -gt 0)
+        # A round that produced no executed testcase carries no measurement: all-skipped is the
+        # shape that used to read as a clean pass and silently green-light an empty comparison.
+        $broken = ($reportStats.Count -eq 0) -or ($reportStats.Executed -le 0) -or ($reportStats.Failed -gt 0)
         if ($broken) {
-            $reason = if ($reportStats.Count -eq 0) { 'no Surefire reports were produced' } else { "$($reportStats.Failed) failing test(s)" }
+            $reason = if ($reportStats.Count -eq 0) { 'no Surefire reports were produced' }
+            elseif ($reportStats.Executed -le 0) { "every testcase was skipped ($($reportStats.Skipped) skipped)" }
+            else { "$($reportStats.Failed) failing test(s)" }
             if ($channel -eq $Channels[0]) {
                 throw "Baseline ($channel) failed in $label ($reason, exit $exitCode). A failed baseline invalidates the comparison."
             }
@@ -345,6 +457,9 @@ try {
     }
 
     if (-not $DryRun) {
+        # Snapshotted after the last Maven fork: memory, power plan and leftover automation
+        # browsers are what a post-run audit needs, so they must not be read before the run.
+        $after = Get-EnvironmentSnapshot
         $meta = [ordered]@{
             runId = Split-Path -Leaf $Out
             startedAt = $startedAt.ToString('o')
@@ -384,11 +499,17 @@ try {
                                 $doc.Load($file.FullName)
                             } catch { continue }
                             foreach ($tc in $doc.SelectNodes('//testcase')) {
+                                # A skipped case never ran and carries no timing; Surefire writes
+                                # it with time="0", which would drag the median toward zero and
+                                # make the faster engine look like the one that skipped more.
+                                if ($tc.SelectSingleNode('skipped')) { continue }
+                                $rawTime = $tc.GetAttribute('time')
+                                if ([string]::IsNullOrWhiteSpace($rawTime)) { continue }
+                                $time = 0.0
+                                if (-not [double]::TryParse($rawTime, [System.Globalization.NumberStyles]::Float,
+                                        [System.Globalization.CultureInfo]::InvariantCulture, [ref]$time)) { continue }
                                 $id = "$($tc.GetAttribute('classname'))#$($tc.GetAttribute('name'))"
                                 if (-not $series.ContainsKey($id)) { $series[$id] = @{ chrome = @(); moli = @() } }
-                                $time = 0.0
-                                [void][double]::TryParse($tc.GetAttribute('time'), [System.Globalization.NumberStyles]::Float,
-                                    [System.Globalization.CultureInfo]::InvariantCulture, [ref]$time)
                                 $series[$id][$channel] = @($series[$id][$channel]) + $time
                             }
                         }
@@ -434,13 +555,47 @@ try {
             fasterChrome = @($metricCases | Where-Object { $null -ne $_.ratioMedian -and $_.ratioMedian -gt 1.1 }).Count
             tieBand = @($metricCases | Where-Object { $null -ne $_.ratioMedian -and $_.ratioMedian -ge 0.9 -and $_.ratioMedian -le 1.1 }).Count
         }
+        $memoryByChannel = @{}
+        foreach ($channel in $Channels) {
+            $measured = @($runs | Where-Object {
+                    $_.channel -eq $channel -and $_.phase -eq 'measure' -and
+                    $null -ne $_.memoryPeakMiB -and $_.memoryPeakMiB -gt 0
+                })
+            $memoryByChannel[$channel] = if ($measured.Count -eq 0) {
+                $null
+            } else {
+                # Renderer/browser rows are null when the engine has no such process (moli renders
+                # in-process), so each series is filtered before it is aggregated.
+                $rendererPeaks = @($measured | ForEach-Object { $_.memoryRendererPeakMiB } | Where-Object { $null -ne $_ })
+                $rendererAvgs = @($measured | ForEach-Object { $_.memoryRendererAvgMiB } | Where-Object { $null -ne $_ })
+                $rendererProcs = @($measured | ForEach-Object { $_.memoryRendererProcs } | Where-Object { $null -ne $_ })
+                $browserPeaks = @($measured | ForEach-Object { $_.memoryBrowserPeakMiB } | Where-Object { $null -ne $_ })
+                $browserProcs = @($measured | ForEach-Object { $_.memoryBrowserProcs } | Where-Object { $null -ne $_ })
+                [ordered]@{
+                    measuredRuns      = $measured.Count
+                    peakMiB           = ($measured | Measure-Object memoryPeakMiB -Maximum).Maximum
+                    avgMiB            = [math]::Round(($measured | Measure-Object memoryAvgMiB -Average).Average, 1)
+                    peakProcs         = ($measured | Measure-Object memoryPeakProcs -Maximum).Maximum
+                    rendererPeakMiB   = if ($rendererPeaks.Count -gt 0) { ($rendererPeaks | Measure-Object -Maximum).Maximum } else { $null }
+                    rendererAvgMiB    = if ($rendererAvgs.Count -gt 0) { [math]::Round(($rendererAvgs | Measure-Object -Average).Average, 1) } else { $null }
+                    rendererPeakProcs = if ($rendererProcs.Count -gt 0) { ($rendererProcs | Measure-Object -Maximum).Maximum } else { $null }
+                    browserPeakMiB    = if ($browserPeaks.Count -gt 0) { ($browserPeaks | Measure-Object -Maximum).Maximum } else { $null }
+                    browserPeakProcs  = if ($browserProcs.Count -gt 0) { ($browserProcs | Measure-Object -Maximum).Maximum } else { $null }
+                }
+            }
+        }
         $metrics = [ordered]@{
             runId = Split-Path -Leaf $Out
             stage = $Stage
             warmup = $Warmup
             rounds = $Rounds
             order = 'alternating'
-            metric = 'surefire testcase time (seconds), warmup excluded'
+            metric = 'surefire testcase time (seconds), warmup and skipped cases excluded'
+            memory = [ordered]@{
+                metric = 'summed working set of Browser4-owned engine processes (MiB), sampled every 2 s during each measured run'
+                chrome = $memoryByChannel['chrome']
+                moli   = $memoryByChannel['moli']
+            }
             totals = $totals
             cases = $metricCases.ToArray()
         }
@@ -450,7 +605,7 @@ try {
         $md = New-Object System.Collections.Generic.List[string]
         $md.Add('# Fair comparison metrics')
         $md.Add('')
-        $md.Add("Stage: ``$Stage`` | warmup: $Warmup (discarded) | measured rounds: $Rounds | order: alternating")
+        $md.Add("Stage: ``$Stage`` | warmup: $Warmup (discarded) | measured rounds: $Rounds | order: alternating | skipped cases excluded")
         $md.Add('')
         $md.Add("| Cases | Chrome median sum (s) | moli median sum (s) | moli / Chrome | moli faster (<0.90) | Chrome faster (>1.10) | tie (0.90-1.10) |")
         $md.Add('|---|---|---|---|---|---|---|')
@@ -461,6 +616,22 @@ try {
         foreach ($case in @($metricCases | Sort-Object { $_.ratioMedian })) {
             $md.Add("| ``$($case.id)`` | $($case.chrome.median) | $($case.chrome.p90) | $($case.moli.median) | $($case.moli.p90) | $($case.ratioMedian) |")
         }
+        $md.Add('')
+        $md.Add('## Engine RSS during measured runs')
+        $md.Add('')
+        $md.Add('| Channel | Scope | Peak RSS (MiB) | Avg RSS (MiB) | Peak procs |')
+        $md.Add('|---|---|---|---|---|')
+        foreach ($channel in $Channels) {
+            $m = $memoryByChannel[$channel]
+            if ($null -eq $m) { $md.Add("| $channel | total | - | - | - |"); continue }
+            $md.Add("| $channel | total ($($m.measuredRuns) measured runs) | $($m.peakMiB) | $($m.avgMiB) | $($m.peakProcs) |")
+            $md.Add("| $channel | renderer (--type=renderer) | $($m.rendererPeakMiB) | $($m.rendererAvgMiB) | $($m.rendererPeakProcs) |")
+            $md.Add("| $channel | browser/UI (no --type=) | $($m.browserPeakMiB) | - | $($m.browserPeakProcs) |")
+        }
+        $md.Add('')
+        $md.Add('moli renders every tab inside its single per-context process, so its renderer row is 0 by design and its browser/UI row is the whole engine; compare the chrome renderer row with the moli total row for page-rendering memory.')
+        $md.Add('')
+        $md.Add('RSS covers only engine processes owned by this run (command line under `.browser4` or the run output directory), sampled every 2 s; unrelated browsers are excluded and warmup runs are not sampled.')
         $mdPath = Join-Path $Out 'fair-metrics.md'
         $md -join [Environment]::NewLine | Set-Content -Path $mdPath -Encoding UTF8
         Write-Host "Wrote $metricsPath"
