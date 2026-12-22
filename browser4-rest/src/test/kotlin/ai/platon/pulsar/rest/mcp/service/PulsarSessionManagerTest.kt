@@ -1,5 +1,6 @@
 package ai.platon.pulsar.rest.mcp.service
 
+import ai.platon.browser4.common.B4Constants.BROWSER_PROFILE_MODE
 import ai.platon.browser4.common.B4Constants.DEFAULT_SESSION_ID
 import ai.platon.browser4.common.B4Constants.SWARM_SESSION_ID
 import ai.platon.pulsar.agentic.AgenticSession
@@ -119,6 +120,43 @@ class PulsarSessionManagerTest {
 
         assertNull(session.capabilities?.get("contextDir"))
         assertEquals("C:/tmp/browser-profile", session.capabilities?.get("profilePath"))
+    }
+
+    @Test
+    fun namedSessionWithExplicitContextDirKeepsIt() {
+        val session = sessionManager.getOrCreateSession(
+            mapOf("sessionId" to "team-explicit-context", "contextDir" to "C:/tmp/custom-context")
+        )
+
+        assertEquals("C:/tmp/custom-context", session.capabilities?.get("contextDir"))
+        assertEquals("SEQUENTIAL", session.capabilities?.get("profileMode"))
+    }
+
+    @Test
+    fun capabilityLessReuseDoesNotDowngradeExplicitTemporarySession() {
+        val first = sessionManager.getOrCreateSession(
+            mapOf("sessionId" to "team-keep-temporary", "profileMode" to "TEMPORARY")
+        )
+        val second = sessionManager.getOrCreateSession(
+            mapOf("sessionId" to "team-keep-temporary")
+        )
+
+        assertSame(first, second)
+        assertEquals("TEMPORARY", second.capabilities?.get("profileMode"))
+    }
+
+    @Test
+    fun explicitProfileModeOverrideUpdatesReportedCapabilityAndSessionConfig() {
+        val first = sessionManager.getOrCreateSession(
+            mapOf("sessionId" to "team-sync-config", "profileMode" to "TEMPORARY")
+        )
+        val second = sessionManager.getOrCreateSession(
+            mapOf("sessionId" to "team-sync-config", "profileMode" to "SEQUENTIAL")
+        )
+
+        assertSame(first, second)
+        assertEquals("SEQUENTIAL", second.capabilities?.get("profileMode"))
+        verify(second.agenticSession.sessionConfig).set(BROWSER_PROFILE_MODE, "SEQUENTIAL")
     }
 
     @Test
@@ -453,6 +491,32 @@ class PulsarSessionManagerTest {
         )
         assertEquals("8", second.capabilities?.get("maxOpenTabs"))
         assertEquals("4", second.capabilities?.get("maxBrowserContexts"))
+    }
+
+    @Test
+    fun ensureSwarmSessionRebuildsWhenRequestedProfileModeChanges() {
+        val first = sessionManager.ensureSwarmSession(mapOf("profileMode" to "SEQUENTIAL"))
+        val second = sessionManager.ensureSwarmSession(mapOf("profileMode" to "TEMPORARY"))
+
+        assertNotSame(
+            first.agenticSession,
+            second.agenticSession,
+            "a different requested profile mode must rebuild the swarm session"
+        )
+        assertEquals("TEMPORARY", second.capabilities?.get("profileMode"))
+    }
+
+    @Test
+    fun ensureSwarmSessionReusesWhenRequestedProfileModeMatches() {
+        val first = sessionManager.ensureSwarmSession(mapOf("profileMode" to "TEMPORARY"))
+        val second = sessionManager.ensureSwarmSession(mapOf("profileMode" to "temporary"))
+
+        assertSame(
+            first.agenticSession,
+            second.agenticSession,
+            "an unchanged profile mode must not tear down a live swarm session"
+        )
+        assertEquals("TEMPORARY", second.capabilities?.get("profileMode"))
     }
 
     @Test

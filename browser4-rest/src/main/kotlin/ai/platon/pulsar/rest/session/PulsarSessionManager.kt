@@ -227,10 +227,10 @@ class PulsarSessionManager(
     /**
      * The swarm session is a special session that used for swarm use cases. It is created on demand and shared
      * across all requests that specify the swarm session ID. The profile mode is pinned to SEQUENTIAL or TEMPORARY
-     * based on the input capabilities, but defaults to SEQUENTIAL if not specified or invalid. The swarm session
-     * is designed to be shared across multiple requests, so it should not be recreated if it already exists.
-     * The capabilities can be used to create the swarm session profile if the swarm session does not exist,
-     * or will be ignored if the swarm session is already exists.
+     * based on the input capabilities (or the server default when the capability is omitted), but defaults to
+     * SEQUENTIAL if neither selects TEMPORARY. The swarm session is designed to be shared across multiple requests,
+     * so it should not be recreated if it already exists. The capabilities can be used to create the swarm session
+     * profile if the swarm session does not exist, or will be ignored if the swarm session is already exists.
      *
      * The swarm session may launch multiple browser contexts, each browser context isolated and has its own profile,
      * but all browser contexts share the same session-level profile which is determined by the profile mode.
@@ -244,7 +244,6 @@ class PulsarSessionManager(
         val pinnedCapabilities = resolveSwarmProfile(capabilities)
         val normalizedCapabilities = normalizeCapabilities(sessionId, pinnedCapabilities).toMutableMap()
         normalizedCapabilities[SESSION_ID_CAPABILITY] = sessionId
-        // normalizedCapabilities[BROWSER_PROFILE_MODE] = browserProfileMode
 
         // A session-level channel is honoured end to end now (ChannelAwareBrowserFetcher builds
         // channel-scoped browser components), so the concurrency ceiling must come from the
@@ -276,19 +275,6 @@ class PulsarSessionManager(
             logger.warn("Refusing swarm session channel='{}': {}", settings.channel, refusal)
             throw IllegalArgumentException(refusal)
         }
-        val agenticSession = AgenticContexts.ensureSwarmSession(settings, (agenticContext as AbstractAgenticContext).applicationContext)
-
-        // val pulsarSession = session.agenticSession
-
-        // post check if the session is a swarm session
-//        require(pulsarSession.boundBrowser == null)
-//        require(pulsarSession.boundDriver == null)
-        val conf = agenticSession.sessionConfig
-
-        val browserProfileMode = conf.getWithFallback(BROWSER_PROFILE_MODE, BROWSER_CONTEXT_MODE)
-        require(browserProfileMode == BrowserProfileMode.SEQUENTIAL.name || browserProfileMode == BrowserProfileMode.TEMPORARY.name) {
-            "Swarm session must have profile mode SEQUENTIAL or TEMPORARY, but got $browserProfileMode"
-        }
 
         // A `swarm create` that asks for a different shape must not silently hand back the
         // previous session (#678): the caller would plan and measure against a pool it never
@@ -296,12 +282,22 @@ class PulsarSessionManager(
         // same goes for a session whose browsers were killed between runs — reusing it leaves
         // every submitted task queued with nothing to run it. Both cases rebuild the session;
         // its pending tasks are aborted by SwarmService when it observes the new session id.
+        // The old session is released BEFORE resolving the swarm session, so the replacement
+        // is created from the new settings instead of wrapping the closed old session.
         sessions[sessionId]?.let { existing ->
-            swarmSessionRebuildReason(existing, normalizedCapabilities)?.let { reason ->
+            swarmSessionRebuildReason(existing, normalizedCapabilities, pinnedCapabilities)?.let { reason ->
                 logger.warn("Rebuilding swarm session {}: {}", sessionId, reason)
                 runCatching { deleteSession(sessionId) }
                     .onFailure { logger.warn("Failed to release the old swarm session {}: {}", sessionId, it.message) }
             }
+        }
+
+        val agenticSession = AgenticContexts.ensureSwarmSession(settings, (agenticContext as AbstractAgenticContext).applicationContext)
+        val conf = agenticSession.sessionConfig
+
+        val browserProfileMode = conf.getWithFallback(BROWSER_PROFILE_MODE, BROWSER_CONTEXT_MODE)
+        require(browserProfileMode == BrowserProfileMode.SEQUENTIAL.name || browserProfileMode == BrowserProfileMode.TEMPORARY.name) {
+            "Swarm session must have profile mode SEQUENTIAL or TEMPORARY, but got $browserProfileMode"
         }
 
         val session = sessions.computeIfAbsent(sessionId) {
@@ -324,14 +320,21 @@ class PulsarSessionManager(
     private fun swarmSessionRebuildReason(
         session: ManagedSession,
         requested: Map<String, String?>,
+        explicit: Map<String, String?>?,
     ): String? {
-        val shapeKeys = listOf(CHANNEL_CAPABILITY, MAX_OPEN_TABS_CAPABILITY, MAX_BROWSER_CONTEXTS_CAPABILITY)
-        if (shapeKeys.none { requested[it]?.isNotBlank() == true }) return null
+        val shapeKeys = listOf(
+            CHANNEL_CAPABILITY,
+            MAX_OPEN_TABS_CAPABILITY,
+            MAX_BROWSER_CONTEXTS_CAPABILITY,
+            PROFILE_MODE_CAPABILITY,
+        )
+        if (shapeKeys.none { explicit?.get(it)?.isNotBlank() == true }) return null
 
         val current = session.capabilities
         val defaults = mapOf(
             MAX_OPEN_TABS_CAPABILITY to DEFAULT_SWARM_MAX_OPEN_TABS.toString(),
             MAX_BROWSER_CONTEXTS_CAPABILITY to DEFAULT_SWARM_MAX_BROWSER_CONTEXTS.toString(),
+            PROFILE_MODE_CAPABILITY to BrowserProfileMode.SEQUENTIAL.name,
         )
         val changed = shapeKeys.mapNotNull { key ->
             val want = requested[key]?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
@@ -380,7 +383,7 @@ class PulsarSessionManager(
     private fun resolveSwarmProfile(capabilities: Map<String, String?>?): Map<String, String?>? {
         if (capabilities == null) return null
         val profileSession = capabilities["profileSession"]?.trim()?.takeIf { it.isNotEmpty() }
-        val profilePath = capabilities["profilePath"]?.trim()?.takeIf { it.isNotEmpty() }
+        val profilePath = capabilities[PROFILE_PATH_CAPABILITY]?.trim()?.takeIf { it.isNotEmpty() }
         require(profileSession == null || profilePath == null) {
             "profileSession and profilePath are mutually exclusive: reuse an existing session's profile, " +
                 "or name a Chrome user-data directory"
@@ -407,8 +410,8 @@ class PulsarSessionManager(
 
         return LinkedHashMap(capabilities).apply {
             remove("profileSession")
-            remove("profilePath")
-            put("contextDir", contextDir)
+            remove(PROFILE_PATH_CAPABILITY)
+            put(CONTEXT_DIR_CAPABILITY, contextDir)
             // One browser per user-data directory: a second context would fail to launch.
             put("maxBrowserContexts", "1")
         }
@@ -432,7 +435,7 @@ class PulsarSessionManager(
         val session = sessions.computeIfAbsent(resolvedId) {
             createManagedSession(resolvedId, normalizedCapabilities)
         }
-        applyRequestedCapabilityOverrides(session, normalizedCapabilities)
+        applyRequestedCapabilityOverrides(session, capabilities, normalizedCapabilities)
 
         val activeSession = resolveHealthySession(resolvedId, normalizedCapabilities, session)
 
@@ -458,7 +461,7 @@ class PulsarSessionManager(
         val session = sessions.computeIfAbsent(requestedId) {
             createManagedSession(requestedId, normalizedCapabilities)
         }
-        applyRequestedCapabilityOverrides(session, normalizedCapabilities)
+        applyRequestedCapabilityOverrides(session, capabilities, normalizedCapabilities)
         val activeSession = resolveHealthySession(requestedId, normalizedCapabilities, session)
         activeSession.lastAccessedAt = System.currentTimeMillis()
         return activeSession
@@ -476,16 +479,26 @@ class PulsarSessionManager(
      */
     private fun applyRequestedCapabilityOverrides(
         session: ManagedSession,
+        requestedCapabilities: Map<String, String?>?,
         normalizedCapabilities: Map<String, String?>
     ) {
+        // Only an explicit caller capability may override a live session. The normalized
+        // map always carries a profileMode (the session-kind default or the server default),
+        // so applying it unconditionally would silently downgrade a session created with an
+        // explicit TEMPORARY mode on the next capability-less reuse.
+        val explicitProfileMode = requestedCapabilities?.get(PROFILE_MODE_CAPABILITY)?.toString()?.trim()
+        if (explicitProfileMode.isNullOrEmpty()) return
         val existing = session.capabilities ?: return
-        val newProfileMode = normalizedCapabilities[PROFILE_MODE_CAPABILITY]?.toString()
-        if (newProfileMode == null) return
+        val newProfileMode = normalizedCapabilities[PROFILE_MODE_CAPABILITY]?.toString() ?: return
         val existingProfileMode = existing[PROFILE_MODE_CAPABILITY]?.toString()
         if (newProfileMode == existingProfileMode) return
         session.capabilities = LinkedHashMap(existing).apply {
             put(PROFILE_MODE_CAPABILITY, newProfileMode)
         }
+        // Keep the effective session config in step with the reported capability; the browser
+        // is launched lazily from this config, so reporting TEMPORARY while launching DEFAULT
+        // would make the override a lie.
+        session.agenticSession.sessionConfig[BROWSER_PROFILE_MODE] = newProfileMode
     }
 
     fun checkHealthyBlocking(session: ManagedSession): CheckState {
@@ -2620,9 +2633,13 @@ class PulsarSessionManager(
             else -> resolveSessionId(requestedSessionId)
         }
 
-        val requestedProfileMode = BrowserProfileMode.fromString(
-            normalizedCapabilities[PROFILE_MODE_CAPABILITY]?.toString()
-        )
+        val explicitProfileMode = normalizedCapabilities[PROFILE_MODE_CAPABILITY]?.toString()?.trim()
+        val requestedProfileMode = if (!explicitProfileMode.isNullOrEmpty()) {
+            BrowserProfileMode.fromString(explicitProfileMode)
+        } else {
+            // Omitted capability: fall back to the server-wide default profile mode.
+            serverDefaultProfileMode()
+        }
 
         // The stable UUID that DEFAULT resolves to (if it has been resolved
         // already). Both the literal "DEFAULT" and this UUID address the
@@ -2683,9 +2700,9 @@ class PulsarSessionManager(
             // DEFAULT sessions honor an explicit SEQUENTIAL override (so the
             // named-session-style pool can be used as a fallback), but any
             // other mode (TEMPORARY, PROTOTYPE, SYSTEM_DEFAULT, null) reverts
-            // to DEFAULT — the caller must not silently turn a long-lived
-            // shared session into a disposable TEMPORARY or a deprecated
-            // SYSTEM_DEFAULT by passing a capability.
+            // to DEFAULT — the caller (or a server default) must not silently
+            // turn a long-lived shared session into a disposable TEMPORARY or
+            // a deprecated SYSTEM_DEFAULT.
             isDefaultSession && requestedProfileMode == BrowserProfileMode.SEQUENTIAL -> BrowserProfileMode.SEQUENTIAL
             isDefaultSession -> BrowserProfileMode.DEFAULT
 
@@ -2697,11 +2714,21 @@ class PulsarSessionManager(
             else -> BrowserProfileMode.SEQUENTIAL
         }
         normalizedCapabilities[PROFILE_MODE_CAPABILITY] = profileMode.name
-        if (isNamedSession && profileMode == BrowserProfileMode.SEQUENTIAL) {
+        if (isNamedSession && profileMode == BrowserProfileMode.SEQUENTIAL &&
+            normalizedCapabilities[PROFILE_PATH_CAPABILITY].isNullOrBlank() &&
+            normalizedCapabilities[CONTEXT_DIR_CAPABILITY].isNullOrBlank()
+        ) {
             normalizedCapabilities[CONTEXT_DIR_CAPABILITY] = computeNamedSessionContextDir(sessionId).toString()
         }
 
         return normalizedCapabilities
+    }
+
+    private fun serverDefaultProfileMode(): BrowserProfileMode? {
+        val conf = runCatching { (agenticContext as? AbstractAgenticContext)?.configuration }.getOrNull()
+            ?: return null
+        val raw = runCatching { conf.get(BROWSER_PROFILE_MODE) }.getOrNull()
+        return raw?.trim()?.takeIf { it.isNotEmpty() }?.let { BrowserProfileMode.fromString(it) }
     }
 
     /**
