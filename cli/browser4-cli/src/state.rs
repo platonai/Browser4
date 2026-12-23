@@ -2515,8 +2515,17 @@ impl AsyncTasksStore {
                 ),
             ));
         }
-        let fallback_dir = fallback_state_dir();
-        let guard = AsyncTasksGuard::acquire_in(&fallback_dir)?.ok_or_else(|| {
+        Self::relocated(&primary_dir, &fallback_state_dir())
+    }
+
+    /// Open the store in `fallback_dir`, which is what `primary_dir`'s refusal
+    /// means when the configured dir is only the implicit default.
+    ///
+    /// Split out from [`Self::acquire`] so the mechanics of a relocation — the
+    /// lock, the read and the write all happening in the directory that can
+    /// actually hold them — are testable without an unwritable home directory.
+    fn relocated(primary_dir: &Path, fallback_dir: &Path) -> std::io::Result<Self> {
+        let guard = AsyncTasksGuard::acquire_in(fallback_dir)?.ok_or_else(|| {
             std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 format!(
@@ -2527,7 +2536,7 @@ impl AsyncTasksStore {
             )
         })?;
         Ok(Self {
-            dir: fallback_dir,
+            dir: fallback_dir.to_path_buf(),
             _guard: guard,
         })
     }
@@ -4821,6 +4830,65 @@ mod tests {
         assert!(
             elapsed < std::time::Duration::from_secs(2),
             "must not wait for the {ASYNC_TASKS_LOCK_TIMEOUT:?} lock timeout, waited {elapsed:?}"
+        );
+    }
+
+    /// A relocated store keeps the lock, the read and the write in the same
+    /// directory: a task recorded while the configured dir refuses files lands
+    /// in the fallback dir, and the task an earlier relocated write left there
+    /// survives instead of being replaced by a one-entry file.
+    #[test]
+    fn a_relocated_store_locks_reads_and_writes_in_one_directory() {
+        let tmp = test_temp_dir();
+        // A regular file where the configured state dir should be: it can never
+        // hold the lock file — the same refusal a read-only home directory gives.
+        let primary = tmp.path().join("state");
+        fs::write(&primary, "not a directory").unwrap();
+        let fallback = tmp.path().join("relocated");
+        fs::create_dir_all(&fallback).unwrap();
+        write_task_file(
+            &AsyncTaskFile {
+                tasks: vec![make_listed_task("earlier", "2026-12-23T01:00:00Z", "completed")],
+                tombstones: Vec::new(),
+            },
+            &fallback.join(ASYNC_TASKS_FILE),
+        )
+        .unwrap();
+
+        let started = std::time::Instant::now();
+        let store = AsyncTasksStore::relocated(&primary, &fallback).unwrap();
+        assert_eq!(
+            store.dir, fallback,
+            "the store must operate in the writable directory"
+        );
+
+        let mut file = store.read(Some(&primary)).unwrap();
+        file.tasks.push(make_listed_task(
+            "later",
+            "2026-12-23T01:00:01Z",
+            "queued",
+        ));
+        store.write(&file, Some(&primary)).unwrap();
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "the relocation must not wait for the {ASYNC_TASKS_LOCK_TIMEOUT:?} lock timeout"
+        );
+        drop(store);
+
+        let ids: Vec<String> = read_async_tasks_at(&fallback.join(ASYNC_TASKS_FILE))
+            .unwrap()
+            .tasks
+            .iter()
+            .map(|t| t.task_id.clone())
+            .collect();
+        assert_eq!(
+            ids,
+            vec!["earlier".to_string(), "later".to_string()],
+            "the relocated file must keep the task it already held"
+        );
+        assert!(
+            !fallback.join(ASYNC_TASKS_LOCK_FILE).exists(),
+            "the lock must live in, and be released from, the writable directory"
         );
     }
 
