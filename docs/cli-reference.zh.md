@@ -23,6 +23,8 @@
 | `doctor log [name]` | 列出、查看、tail 或 grep 后端日志文件。支持 `--tail`、grep 风格参数，以及 `doctor log <name> grep <pattern>`。 |
 | `doctor metrics [filter]` | 列出、过滤或 grep 后端指标。支持 `doctor metrics grep <pattern>`。 |
 | `doctor status [--section <name>] [--verbose]` | 在终端分层显示状态面板聚合报告：默认显示概要层，`--verbose` 显示完整明细，`--section` 钻取单个报告（health、build、runtime、llm、sessions、pulsar-sessions、swarm、url-pool、browsers、drivers、privacy、plugins、skills、metrics、logs），`--json` 输出机器可读 JSON。 |
+| `llm status` | 显示当前 LLM 配置：各 key 及其来源、选中的 provider/key/model、被忽略的 key、多 key 策略与配置警告。 |
+| `llm use <provider\|auto>` | 写入或清除启用的 LLM 配置文件中的 `llm.provider` 并重启本地后端；`auto` 表示恢复自动选择。支持 `--no-restart`。 |
 | `delete data` | 删除会话数据。 |
 | `install` | 安装 Browser4 运行时 bundle。支持 `--tag <version>` 与 `--force`。 |
 | `upgrade` | 升级 CLI / 运行时 bundle。支持 `--tag <version>` 与 `--force`。 |

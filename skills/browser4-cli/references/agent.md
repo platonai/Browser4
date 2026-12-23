@@ -30,7 +30,7 @@ default model and base URL in [Providers](../../../docs/config.md#providers).
 export DEEPSEEK_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
 ```
 
-> The key must reach the backend server process, not just your CLI shell: `browser4-cli doctor` confirms "✓ LLM is configured", and `doctor --fix` writes a commented template (`~/.browser4/config/conf-enabled/application-private.properties`) without touching an existing file. Configure **exactly one** provider — leftover keys compete in Browser4's provider order (`deepseek` > `openai` > `groq`); `doctor` names the winner (`Selected key`) and the model (`Active model`), and `llm.provider.deny.list=deepseek` excludes one. See [LLM configuration](../../../docs/config.md#which-provider-is-used). Without a valid key, `agent run` fails fast with a clear error.
+> The key must reach the backend server process, not just your CLI shell: `browser4-cli doctor` confirms "✓ LLM is configured" and shows the active key (`Selected key`) and model (`Active model`), and `doctor --fix` writes a commented template (`~/.browser4/config/conf-enabled/application-private.properties`) without touching an existing file. See [LLM configuration](../../../docs/config.md#which-provider-is-used). Without a valid key, `agent run` fails fast with a clear error.
 
 ### Missing key — agent playbook
 

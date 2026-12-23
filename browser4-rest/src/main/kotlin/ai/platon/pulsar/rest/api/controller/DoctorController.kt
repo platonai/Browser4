@@ -123,16 +123,40 @@ class DoctorController(
 
     /**
      * Report whether an LLM is configured, and which provider the requests will
-     * actually go to.
-     *
-     * The second half matters as much as the first: a configured `OPENAI_API_KEY`
-     * is silently ignored when another provider key (a leftover `DEEPSEEK_API_KEY`
-     * in the same properties file, for example) sits higher in the built-in
-     * priority list.  See [LlmStatusReporter].
+     * actually go to, including configured key sources and selection policy details.
+     * See [LlmStatusReporter].
      */
     @GetMapping("llm-status")
     fun llmStatus(): ResponseEntity<Map<String, Any?>> {
         return ResponseEntity.ok(LlmStatusReporter.report(agenticContext.configuration))
+    }
+
+    /**
+     * Set or clear the explicit `llm.provider` selection in the enabled LLM
+     * configuration file without touching any other property.
+     */
+    @PostMapping("llm-config/provider")
+    fun setLlmProvider(@RequestParam provider: String): ResponseEntity<Map<String, Any?>> {
+        return try {
+            val update = LlmConfigTemplate.setProvider(provider)
+            ResponseEntity.ok(
+                mapOf(
+                    "provider" to update.provider,
+                    "enabledPath" to update.enabledPath.toAbsolutePath().toString(),
+                    "enabledPathDisplay" to LlmConfigTemplate.displayPath(update.enabledPath),
+                    "restartRequired" to true,
+                    "message" to if (update.provider == "auto") {
+                        "Removed llm.provider; the backend will auto-detect the provider after restart."
+                    } else {
+                        "Set llm.provider=${update.provider}; restart the backend to apply it."
+                    },
+                )
+            )
+        } catch (e: IllegalArgumentException) {
+            ResponseEntity.badRequest().body(mapOf("error" to (e.message ?: "invalid provider")))
+        } catch (e: Exception) {
+            ResponseEntity.internalServerError().body(mapOf("error" to (e.message ?: "unknown error")))
+        }
     }
 
     /**

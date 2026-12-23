@@ -132,6 +132,8 @@ pub fn public_command_name(name: &str) -> &str {
         "webdb-normalize" => "webdb normalize",
         "doctor-log" => "doctor log",
         "doctor-metrics" => "doctor metrics",
+        "llm-status" => "llm status",
+        "llm-use" => "llm use",
         "experience-save" => "experience save",
         "experience-query" => "experience query",
         "experience-list" => "experience list",
@@ -5777,6 +5779,19 @@ const CLI_EXAMPLES: &[(&str, &[&str])] = &[
         &[
             "browser4-cli doctor status",
             "browser4-cli doctor status --section llm --verbose",
+        ],
+    ),
+    (
+        "llm-status",
+        &[
+            "browser4-cli llm status",
+        ],
+    ),
+    (
+        "llm-use",
+        &[
+            "browser4-cli llm use openai",
+            "browser4-cli llm use auto",
         ],
     ),
     (
