@@ -47,6 +47,9 @@ realm/context 语义（求值落在哪个世界）、时序与重试（就绪判
 | 6 | 单页成本与批次成本不一致 | 单页 `crawl`：**6–7 s/页**；swarm 批次：4 页 451 s、8 页 447–497 s、160 页首个完成 423 s——与页数无关的固定开销 | 同类批次开销约 45 s | **待区分**（同样指向 #1：固定开销 ≈ 4 次 × 75 s 探针超时） | 同上 |
 | 7 | 进程与内存模型 | 同 160 页、32 并发的峰值 RSS **0.70 GiB / 4 进程**；renderer 档不适用（进程内渲染） | **16.9 GiB / 247 进程**；renderer 档 14.9 GiB / 227 进程，browser/UI 档 783 MiB / 4 进程 | **引擎架构差异，非缺陷**：页面渲染内存差约 21×，但 browser 主进程基线接近（≈176 vs ≈194 MiB/进程），差距来自「每标签页一渲染进程」 | 三次测量稳定（692 / 702 / 705 MiB vs 16.9–17.0 GiB） |
 | 8 | 任务注册丢失：`swarm submit` 退出码 0，但批次只登记 152–159/160 个任务；缺失任务既不是 failed 也不是 pending，`swarm list` 的 total 随之缩小 | 4 次实测：`tf-moli-wave-01-001100` 158/160、`tf-chrome-wave-01-001659` 159/160、`tf-moli-wave-01-011032` 159/160、`tf-chrome-wave-01-011608` **152/160** | chrome 臂同样出现（159/160、152/160） | **产品侧缺陷，与引擎无关**（丢失率 0.6%–5%，两臂都有） | 脚本改为以**种子页数**为分母校验 `unaccounted`，非 0 直接抛错并保留原始 list；结论见 `docs-dev/copilot/moli-vs-chrome-throughput-comparison-2026-12-23.md` |
+| 9 | 浏览器级 CDP socket 断开后，**引擎进程照旧活着、照旧占着 profile 锁**，而 `NonChromiumBrowser` 的回收判据 `isClosed \|\| !isActive` 把 `Active,Disconnected` 当成"还活着" | 断连后 pid 仍存活（CPU 0 s、49 MiB）、`/json/version` 返回 200、`/json/list` 里页面还在，另开一条浏览器级 WS 可立刻 `Target.getTargets` | Chrome 路径靠 `attachPublishedBrowser` 复用已发布端点，不会陷入"再拉一个" | **产品侧缺陷（通用非 Chromium 路径）** | 已修：watcher 每 2 s 做一次真实探活（`Browser.getVersion`），连续 2 次失败即回收引擎释放锁；`onClose`/`onError` 提到 INFO 并带 status/reason |
+| 10 | moli 对 `--profile-dir` 是**排他锁**，同一 profile 第二个 `moli serve` 立刻 `exit 1`；工厂丢弃子进程控制台，于是只剩 `did not become ready within 15s` | 手工复现：`Error: browser profile '<dir>' is already locked by '<dir>\moli-profile.lock'`，退出码 1；硬杀后同 profile 重启 502 ms 就绪 | Chrome 复用同一进程，不会出现该错误 | **引擎差异 + 产品侧诊断缺陷** | 已修：子进程控制台写入 `<profile>/browser4-engine-console.log`；端口等待在子进程非 0 退出时立即失败并把退出码 + 控制台尾部塞进异常 |
+| 11 | 单 socket 共享一条 CDP 连接：Browser4 在读线程上同步投递帧，工具协程就地恢复后等待同步方法，与"等待响应的持有锁线程"互等 → **死锁**，整机所有 CDP 命令静默卡住 | 线程转储：读线程 `BLOCKED` 在 `PulsarBrowser.healthy()` 监视器；持有者卡在 `Target.closeTarget` 等响应 | Chrome 每页一条 socket、各有读线程，同类问题只影响单页，不会全局卡死 | **产品侧缺陷（通用单 socket 传输）** | 已修：每通道独立投递线程，读线程只解析与路由 |
 
 2026-12-23 更新（归因更正）：刷新 runtime bundle 后 #5/#6 症状消失——moli 160 页
 160/160、任务跨度 101–103 s、79–90 页/分；chrome 同参数 105–107 s、86–90 页/分。
@@ -59,6 +62,28 @@ bisect 验证**，归属仍为「待区分」。`MoliRuntimeInjectionTransport` 
 
 已知但尚未验证的怀疑项（未列入上表，验证后再补）：HTTP 状态码（`mainResponseStatus`）可用性、
 `Page.addScriptToEvaluateOnNewDocument` 是否真正生效、`Page.createIsolatedWorld` 的 world 复用语义。
+
+### B 档 3 个批量交互用例的失败链（已修，2026-12-23）
+
+`testCommandBatchFormSubmission` / `testCommandBatchStatefulFocusAndMouseFlow` /
+`testCommandBatchInteractiveFlow` 在 moli 臂曾稳定失败（190.4 s / 153.9 s / 192 s，Chrome 同用例 3–6 s）。
+单跑复现、`moli before: 0 / after: 0`，与历史残留进程无关。根因分三层，逐层修掉：
+
+1. **根因（Browser4 单 socket 路径的死锁）**：`SingleSocketSessionChannel.deliver` 在 WebSocket
+   读线程上同步调用消费者；devtools 的响应分发器用 `CompletableDeferred.complete` 唤醒等待中的
+   协程，协程在**当前线程**恢复后继续跑工具代码。线程转储现场：
+   读线程 `BLOCKED` 在 `PulsarBrowser.healthy()` 的监视器上，而持有该监视器的线程
+   （`closeDrivers → closeTab → Target.closeTarget`）正在等一个只有读线程才能送来的响应。
+   Chrome 的每页 socket 各自有读线程，所以这个结构性缺陷只在单 socket 的 moli 上致命。
+   修复：每条通道一个投递线程（守护线程，顺序不变），读线程只解析与路由。
+2. **放大项（30 倍）**：引擎因 profile 锁冲突立刻退出，但工厂丢弃子进程控制台、又不看退出码，
+   于是每次失败都空等 15 s 报 `did not become ready within 15s`，上层的步骤级重试把单步放大到 91 s。
+   修复：控制台写入 `<profile>/browser4-engine-console.log`；子进程非 0 退出立即失败并带出退出码与控制台尾部。
+3. **滞留项**：会话被判死后引擎进程仍存活并占着 profile 锁，替换会话的启动永远被锁挡住。
+   修复：watcher 每 2 s 做一次真实探活（`Browser.getVersion`），连续两次失败即回收引擎。
+
+修复后同用例 18.87 s 通过，全部步骤 ok（click 893 ms / snapshot 240 ms / screenshot 63 ms），
+`moli before: 0 / after: 0`。
 
 ## 测试方法（分层）
 

@@ -95,6 +95,17 @@ param(
     # across two runs is what removes the OS-cache/Defender advantage of the second arm.
     [ValidateSet('chrome-first', 'moli-first')]
     [string] $ArmOrder = 'chrome-first',
+    # Server-side JVM options (e.g. '-Dbrowser4.diagnosis=true -Dbrowser4.diag.skipRpaWait=true').
+    # The harness restarts the backend with them and then reads the JVM command line back: on Windows
+    # the detached spawn can drop BROWSER4_SERVER_OPTS silently, and a dropped option would make a
+    # diagnostic tier indistinguishable from the product-default tier.
+    # Only an installed bundle backend honours the variable: a backend started from a source checkout
+    # ignores it entirely (verified by reading its JVM command line), so the restart check fails loudly.
+    # The tier runs that need JVM options go through run-fair-comparison.ps1 -ExtraMavenArgs instead.
+    [string] $ServerOpts = '',
+    # Diagnostics only: report a batch where some seeded pages never registered instead of throwing.
+    # Such a run is marked DEGRADED and its throughput counts only the pages that did register.
+    [switch] $AllowMissing,
     [string] $ChromePath = '',
     [ValidateSet('swarm', 'cdp-tabs')] [string] $ChromeTopology = 'swarm',
     [ValidateSet('swarm', 'processes', 'parallel-tabs')] [string] $MoliTopology = 'swarm',
@@ -319,7 +330,64 @@ classpath (bin/install-non-chromium-browsers.ps1 -Only Moli), then retry.
     return $name
 }
 
-function Get-BatchCounts([string] $ListOutput) {
+function Assert-ServerOptsHonoured {
+    # A backend started by the repo wrapper runs target/Browser4.jar and its JVM command line never
+    # carries BROWSER4_SERVER_OPTS (read back from the live process), so a restart would silently
+    # measure the product-default tier. Fail before the run, with the route that does work.
+    if (-not $script:CliPath) { return }
+    # `git rev-parse` 返回正斜杠路径，CLI 路径是反斜杠：先规范化再比较，否则永远判成"不在仓库内"。
+    $rootFull = [System.IO.Path]::GetFullPath($RepoRoot)
+    $cliFull = [System.IO.Path]::GetFullPath($script:CliPath)
+    if (-not $cliFull.StartsWith($rootFull, [System.StringComparison]::OrdinalIgnoreCase)) { return }
+    throw @"
+-ServerOpts cannot take effect from a source checkout.
+
+The dev wrapper starts the backend from target/Browser4.jar, and that backend ignores
+BROWSER4_SERVER_OPTS: the running JVM command line contains none of the requested options.
+Stopping and reopening would therefore measure the product-default tier while looking like a
+diagnostic run.
+
+Diagnostic tiers that need JVM options belong to run-fair-comparison.ps1, where the options reach
+the surefire JVM that actually drives the browser:
+
+    ./run-fair-comparison.ps1 ``
+        -ExtraMavenArgs '-Dbrowser4.diagnosis=true,-Dbrowser4.diag.skipRpaWait=true'
+"@
+}
+
+function Restart-ServerWithOpts([string] $Opts) {
+    $tokens = @($Opts -split '\s+' | Where-Object { $_ })
+    if ($tokens.Count -eq 0) { return }
+    $env:BROWSER4_SERVER_OPTS = $Opts
+    $stopped = Invoke-Cli -CliArgs @('stop')
+    Write-Host "  stop exit $($stopped.ExitCode)"
+    $opened = Invoke-Cli -CliArgs @('open', '--headless')
+    if ($opened.ExitCode -ne 0) {
+        throw "Failed to start the backend with -ServerOpts '$Opts': exit $($opened.ExitCode)`n$($opened.Output)"
+    }
+    $status = Invoke-Cli -CliArgs @('status')
+    if ($status.Output -notmatch 'Server URL:\s*http://[^:/\s]+:(\d+)') {
+        throw "Cannot determine the backend port from `status`:`n$($status.Output)"
+    }
+    $port = [int]$matches[1]
+    $listener = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $listener) { throw "No listener on port $port after the backend start." }
+    $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$($listener.OwningProcess)"
+    $missing = @($tokens | Where-Object { $proc.CommandLine -notlike "*$_*" })
+    if ($missing.Count -gt 0) {
+        throw @"
+The backend JVM on port $port does not carry: $($missing -join ', ').
+BROWSER4_SERVER_OPTS was set, so the option was dropped on the way to the JVM (Windows detached
+spawn keeps the provider's environment). A run started this way measures the product-default tier,
+not the requested one, so it is rejected instead of reported.
+Backend command line: $($proc.CommandLine)
+"@
+    }
+    Write-Host "  backend pid $($listener.OwningProcess) on port $port carries the requested -D options"
+}
+
+function Get-BatchCounts(
+    [string] $ListOutput) {
     # `swarm list --batch` summarises as "Status: 32 total, 32 completed" for a clean batch and
     # "Status: 32 total, 13 failed, 8 processing, 11 queued" while some tasks are still live.
     if ($ListOutput -match 'Status:\s*(\d+)\s+total,\s*(.+)') {
@@ -568,14 +636,19 @@ Refusing to report a throughput number for a batch whose outcome was never verif
 "@
         }
         if ($counts.Unaccounted -ne 0) {
-            throw @"
+            if (-not $AllowMissing) {
+                throw @"
 Batch $batchId has $($counts.Unaccounted) task(s) that are neither completed, failed nor pending
 (Status: $($counts.Total) total, $($counts.Completed) completed, $($counts.Failed) failed, $($counts.Pending) pending).
 
 $($list.Output)
 
 A batch with unaccounted tasks cannot be reported as a throughput measurement; the task list is $listPath.
+Pass -AllowMissing only for diagnostics: the run is then reported as DEGRADED and the throughput
+is computed from the pages that actually registered.
 "@
+            }
+            Write-Warning "Batch $batchId is DEGRADED: $($counts.Unaccounted) seeded page(s) never registered (-AllowMissing)."
         }
         Write-Host ("  submit exit {0}, wall clock {1:N1} s, task span {2} s, in-flight peak {3}, completed {4} failed {5} pending {6}" -f `
                 $submit.ExitCode, $sw.Elapsed.TotalSeconds, $taskSpan, $inFlightPeak, $counts.Completed, $counts.Failed, $counts.Pending)
@@ -933,6 +1006,9 @@ try {
     $waveFiles = New-WaveFiles -AllSeeds $seedUrls -Dir $Out -PerWave $Concurrency
     Write-Host "seeds: $($seedUrls.Count) unique, $($waveFiles.Count) wave file(s)"
 
+    # A diagnostic tier only means something if the JVM actually received the switches.
+    if ($ServerOpts) { Assert-ServerOptsHonoured }
+
     if ($DryRun) {
         Write-Banner 'Dry run'
         Write-Host "CLI: $script:CliPath"
@@ -957,6 +1033,9 @@ try {
         Write-Host 'No browser was started.'
         return
     }
+
+    # A diagnostic tier only means something if the JVM actually received the switches.
+    if ($ServerOpts) { Restart-ServerWithOpts -Opts $ServerOpts }
 
     # Release the channel-scoped pool through the official path first; only then reap what is
     # left. Killing browsers while the backend still owns a session leaves it holding dead
