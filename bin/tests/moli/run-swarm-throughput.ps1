@@ -183,7 +183,9 @@ function Invoke-Cli {
         [string[]] $CliArgs,
         [int] $TimeoutSeconds = 600
     )
-    $full = if ([string]::IsNullOrWhiteSpace($Server)) { $CliArgs } else { @('--server', $Server) + $CliArgs }
+    # The `@(...)` wrapper matters: a single-element `if` expression unrolls to a scalar string,
+    # and splatting a string passes it to pwsh one character at a time (`status` -> s t a t u s).
+    $full = @(if ([string]::IsNullOrWhiteSpace($Server)) { $CliArgs } else { @('--server', $Server) + $CliArgs })
     $output = & pwsh -NoProfile -File $script:CliPath @full 2>&1
     return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = ($output | Out-String) }
 }
