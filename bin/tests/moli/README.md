@@ -193,6 +193,8 @@ A 档的算术依据：105 s 任务跨度 / 32 槽位 / 160 页 ≈ 每页每槽
 ```bash
 # 环境：MockSite 与后端（moli 通道）
 pwsh ./bin/test.ps1 mock-site -Dmock.site.port=18080
+# swarm 吞吐脚本对 moli 臂默认带 -Dmoli.block-private-networks=false（可用 -ServerOpts 覆盖，
+# 默认值在重启后用 jcmd 回读校验）；下面手动 open/crawl 与诊断档不在脚本内，仍需显式设置：
 $env:BROWSER4_SERVER_OPTS = '-Dbrowser.channel=moli -Dmoli.block-private-networks=false'
 
 # 单页基线（对照 swarm 路径）

@@ -96,13 +96,23 @@ param(
     [ValidateSet('chrome-first', 'moli-first')]
     [string] $ArmOrder = 'chrome-first',
     # Server-side JVM options (e.g. '-Dbrowser4.diagnosis=true -Dbrowser4.diag.skipRpaWait=true').
-    # The harness restarts the backend with them and then reads the JVM command line back: on Windows
-    # the detached spawn can drop BROWSER4_SERVER_OPTS silently, and a dropped option would make a
-    # diagnostic tier indistinguishable from the product-default tier.
-    # Only an installed bundle backend honours the variable: a backend started from a source checkout
-    # ignores it entirely (verified by reading its JVM command line), so the restart check fails loudly.
-    # The tier runs that need JVM options go through run-fair-comparison.ps1 -ExtraMavenArgs instead.
-    [string] $ServerOpts = '',
+    #
+    # Default: '-Dmoli.block-private-networks=false', because moli blocks private/link-local
+    # addresses unless told otherwise while the MockSite fixtures live on localhost:18080 — with
+    # the resolver default every moli page lands on chrome-error://chromewebdata and waits out the
+    # script timeout. The switch is server configuration, and a dev backend started from the
+    # runtime bundle inherits neither the config file nor an environment variable the caller never
+    # set, so the harness passes it itself. It is applied only when the moli arm actually runs
+    # (or when the caller binds -ServerOpts explicitly); a chrome-only run does not bounce the
+    # backend for it. Pass `-ServerOpts ''` to disable the restart entirely.
+    #
+    # The harness restarts the backend with them and then verifies them against the live JVM.
+    # The verification reads `jcmd <pid> VM.system_properties`, NOT the process command line: the
+    # dev backend is launched as `java @<argfile>` and the argfile is deleted after startup, so the
+    # command line never shows the -D options (an earlier version concluded from that empty command
+    # line that a source-checkout backend ignores the variable; the options were in fact reaching
+    # the JVM, and that false negative blocked every diagnostic tier).
+    [string] $ServerOpts = '-Dmoli.block-private-networks=false',
     # Diagnostics only: report a batch where some seeded pages never registered instead of throwing.
     # Such a run is marked DEGRADED and its throughput counts only the pages that did register.
     [switch] $AllowMissing,
@@ -330,32 +340,71 @@ classpath (bin/install-non-chromium-browsers.ps1 -Only Moli), then retry.
     return $name
 }
 
-function Assert-ServerOptsHonoured {
-    # A backend started by the repo wrapper runs target/Browser4.jar and its JVM command line never
-    # carries BROWSER4_SERVER_OPTS (read back from the live process), so a restart would silently
-    # measure the product-default tier. Fail before the run, with the route that does work.
-    if (-not $script:CliPath) { return }
-    # `git rev-parse` 返回正斜杠路径，CLI 路径是反斜杠：先规范化再比较，否则永远判成"不在仓库内"。
-    $rootFull = [System.IO.Path]::GetFullPath($RepoRoot)
-    $cliFull = [System.IO.Path]::GetFullPath($script:CliPath)
-    if (-not $cliFull.StartsWith($rootFull, [System.StringComparison]::OrdinalIgnoreCase)) { return }
-    throw @"
--ServerOpts cannot take effect from a source checkout.
+function Resolve-Jcmd {
+    $candidate = (Get-Command jcmd -ErrorAction SilentlyContinue).Source
+    if ($candidate) { return $candidate }
+    if ($env:JAVA_HOME) {
+        $exe = if ($IsWindows -or $env:OS -eq 'Windows_NT') { 'jcmd.exe' } else { 'jcmd' }
+        $fallback = Join-Path $env:JAVA_HOME (Join-Path 'bin' $exe)
+        if (Test-Path $fallback) { return $fallback }
+    }
+    return $null
+}
 
-The dev wrapper starts the backend from target/Browser4.jar, and that backend ignores
-BROWSER4_SERVER_OPTS: the running JVM command line contains none of the requested options.
-Stopping and reopening would therefore measure the product-default tier while looking like a
-diagnostic run.
+function Get-ServerJvmSystemProperties([int] $ProcessId) {
+    # The dev backend is started as `java @<argfile>` and the argfile is removed once the JVM is
+    # up, so the process command line exposes neither the -D options nor the program arguments.
+    # Reading that command line and concluding "the option was dropped" is a measurement
+    # artifact -- jcmd's system-property snapshot is the authoritative readback. Returns $null
+    # when no jcmd is available or it refuses to attach.
+    $jcmd = Resolve-Jcmd
+    if (-not $jcmd) { return $null }
+    $text = @(& $jcmd $ProcessId VM.system_properties 2>$null)
+    if ($LASTEXITCODE -ne 0 -or $text.Count -eq 0) { return $null }
+    $props = @{}
+    foreach ($line in $text) {
+        $idx = $line.IndexOf('=')
+        if ($idx -le 0) { continue }
+        # jcmd escapes '=', ':' and '\\' inside a value (e.g. port\=18182).
+        $props[$line.Substring(0, $idx)] = ($line.Substring($idx + 1) -replace '\\(.)', '$1')
+    }
+    return $props
+}
 
-Diagnostic tiers that need JVM options belong to run-fair-comparison.ps1, where the options reach
-the surefire JVM that actually drives the browser:
+function Get-MissingServerOpts {
+    # Pure arithmetic of the restart check: which requested options the live JVM does not carry.
+    # -D tokens are compared against the jcmd system-property snapshot; everything else against
+    # `sun.java.command`, where Spring's program arguments appear.
+    param($Properties, [string[]] $Tokens)
+    $missing = @()
+    foreach ($token in $Tokens) {
+        if ($token.StartsWith('-D')) {
+            $eq = $token.IndexOf('=')
+            $key = if ($eq -gt 2) { $token.Substring(2, $eq - 2) } else { $token.Substring(2) }
+            $expected = if ($eq -gt 2) { $token.Substring($eq + 1) } else { '' }
+            $actual = $Properties[$key]
+            if ($null -eq $actual -or ($expected -and $actual -ne $expected)) {
+                $seen = if ($null -eq $actual) { '<absent>' } else { $actual }
+                $missing += "$token (jvm: $seen)"
+            }
+        } elseif (-not ([string]$Properties['sun.java.command'] -like "*$token*")) {
+            $missing += "$token (not in sun.java.command)"
+        }
+    }
+    return $missing
+}
 
-    ./run-fair-comparison.ps1 ``
-        -ExtraMavenArgs '-Dbrowser4.diagnosis=true,-Dbrowser4.diag.skipRpaWait=true'
-"@
+function Merge-ServerOpts([string] $Opts) {
+    # A restart must not drop options the caller already exported (e.g. -Dbrowser4.diagnosis).
+    # Java keeps the LAST -D for a key, so the options this run decided on go after the existing
+    # ones and win any conflict.
+    $existing = @($env:BROWSER4_SERVER_OPTS -split '\s+' | Where-Object { $_ })
+    $wanted = @($Opts -split '\s+' | Where-Object { $_ })
+    return (@($existing) + @($wanted)) -join ' '
 }
 
 function Restart-ServerWithOpts([string] $Opts) {
+    $Opts = Merge-ServerOpts -Opts $Opts
     $tokens = @($Opts -split '\s+' | Where-Object { $_ })
     if ($tokens.Count -eq 0) { return }
     $env:BROWSER4_SERVER_OPTS = $Opts
@@ -372,18 +421,26 @@ function Restart-ServerWithOpts([string] $Opts) {
     $port = [int]$matches[1]
     $listener = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $listener) { throw "No listener on port $port after the backend start." }
-    $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$($listener.OwningProcess)"
-    $missing = @($tokens | Where-Object { $proc.CommandLine -notlike "*$_*" })
+    $props = Get-ServerJvmSystemProperties -ProcessId $listener.OwningProcess
+    if ($null -eq $props) {
+        throw @"
+Cannot read the effective options of the backend JVM on port $port (jcmd unavailable or refused).
+
+The backend runs as `java @<argfile>` and the argfile is deleted after startup, so its command
+line cannot prove which -D options reached the JVM. Install a JDK that ships jcmd (or point
+JAVA_HOME at one) and retry, rather than reporting a diagnostic tier that was never verified.
+"@
+    }
+    $missing = @(Get-MissingServerOpts -Properties $props -Tokens $tokens)
     if ($missing.Count -gt 0) {
         throw @"
 The backend JVM on port $port does not carry: $($missing -join ', ').
 BROWSER4_SERVER_OPTS was set, so the option was dropped on the way to the JVM (Windows detached
 spawn keeps the provider's environment). A run started this way measures the product-default tier,
 not the requested one, so it is rejected instead of reported.
-Backend command line: $($proc.CommandLine)
 "@
     }
-    Write-Host "  backend pid $($listener.OwningProcess) on port $port carries the requested -D options"
+    Write-Host "  backend pid $($listener.OwningProcess) on port $port carries the requested options (verified via jcmd)"
 }
 
 function Get-BatchCounts(
@@ -1006,13 +1063,19 @@ try {
     $waveFiles = New-WaveFiles -AllSeeds $seedUrls -Dir $Out -PerWave $Concurrency
     Write-Host "seeds: $($seedUrls.Count) unique, $($waveFiles.Count) wave file(s)"
 
-    # A diagnostic tier only means something if the JVM actually received the switches.
-    if ($ServerOpts) { Assert-ServerOptsHonoured }
+    # The default -ServerOpts exists for the moli arm (private-network blocking). A chrome-only
+    # run keeps its backend untouched unless the caller bound the parameter; `$PSBoundParameters`
+    # is the only way to tell an explicit `-ServerOpts ''` (no restart) from the default.
+    $moliArmRequested = $Arm -eq 'moli' -or $Arm -eq 'both'
+    $effectiveServerOpts = if ($PSBoundParameters.ContainsKey('ServerOpts') -or $moliArmRequested) {
+        $ServerOpts
+    } else { '' }
 
     if ($DryRun) {
         Write-Banner 'Dry run'
         Write-Host "CLI: $script:CliPath"
         Write-Host "data dir (HTML count): $(Resolve-DataDir)"
+        Write-Host "server opts: $(if ($effectiveServerOpts) { $effectiveServerOpts } else { '(none - the running backend is kept)' })"
         $i = 1
         foreach ($f in $waveFiles) { Write-Host ("  wave {0}: {1} ({2} urls)" -f $i, $f, @(Get-Content $f).Count); $i++ }
         Write-Host "load options: $LoadOptions"
@@ -1034,8 +1097,9 @@ try {
         return
     }
 
-    # A diagnostic tier only means something if the JVM actually received the switches.
-    if ($ServerOpts) { Restart-ServerWithOpts -Opts $ServerOpts }
+    # A diagnostic tier only means something if the JVM actually received the switches; the
+    # restart helper reads them back from the live JVM and fails loudly when they are missing.
+    if ($effectiveServerOpts) { Restart-ServerWithOpts -Opts $effectiveServerOpts }
 
     # Release the channel-scoped pool through the official path first; only then reap what is
     # left. Killing browsers while the backend still owns a session leaves it holding dead
