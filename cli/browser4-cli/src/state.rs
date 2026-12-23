@@ -1148,7 +1148,17 @@ fn write_state_to_dir(
 /// concurrent CLI invocations do not stomp on each other's temp files (the
 /// last rename wins, but the file itself stays intact).
 fn atomic_write(path: &Path, contents: &[u8]) -> std::io::Result<()> {
-    let tmp_path = PathBuf::from(format!("{}.{}.tmp", path.display(), std::process::id()));
+    // Unique per call, not just per process: two threads of one process (or two
+    // writers that only *think* they are alone) must not share a temp file —
+    // the second rename then fails with NotFound on the file the first moved.
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = PathBuf::from(format!(
+        "{}.{}.{}.tmp",
+        path.display(),
+        std::process::id(),
+        seq
+    ));
     if let Err(e) = fs::write(&tmp_path, contents) {
         let _ = fs::remove_file(&tmp_path);
         return Err(e);
@@ -2175,6 +2185,208 @@ fn write_async_tasks_to_path(list: &AsyncTaskList, path: &Path) -> std::io::Resu
     atomic_write(path, content.as_bytes())
 }
 
+/// Lock file serialising read-modify-write access to `async-tasks.json`.
+const ASYNC_TASKS_LOCK_FILE: &str = "async-tasks.lock";
+
+/// How long a writer waits for the lock before giving up.
+const ASYNC_TASKS_LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Age after which an abandoned lock file is reclaimed.  A holder only keeps it
+/// for a read + write of a small JSON file, so anything this old was left by a
+/// process that died (Ctrl-C, crash) and must not wedge every later command.
+const ASYNC_TASKS_LOCK_STALE_AGE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Cross-process guard for the tracked-task store.
+///
+/// `async-tasks.json` is mutated by read-modify-write from several CLI
+/// processes at once: `swarm submit` appends one entry per URL while a caller
+/// polls `swarm list`, which rewrites the whole file after refreshing statuses.
+/// Without mutual exclusion the poll replaced the newer file with its stale
+/// snapshot, so submitted tasks were silently forgotten — a 160-seed batch
+/// tracked 157 tasks, all of them "completed", and nothing anywhere reported an
+/// error (issue #679).
+struct AsyncTasksGuard {
+    path: PathBuf,
+}
+
+impl AsyncTasksGuard {
+    fn acquire(state_dir: Option<&Path>) -> std::io::Result<Self> {
+        let path = async_tasks_path(state_dir).with_file_name(ASYNC_TASKS_LOCK_FILE);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let deadline = std::time::Instant::now() + ASYNC_TASKS_LOCK_TIMEOUT;
+        loop {
+            // `create_new` is atomic on every supported platform (O_EXCL on
+            // Unix, CREATE_NEW on Windows), so exactly one contender wins.
+            let last_error = match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(mut file) => {
+                    use std::io::Write;
+                    let _ = write!(file, "{}", std::process::id());
+                    return Ok(Self { path });
+                }
+                Err(e) => e,
+            };
+            // `AlreadyExists` is the normal "someone else holds it" answer.  On
+            // Windows a lock file its holder has just removed lingers briefly in
+            // a delete-pending state, and opening that name reports
+            // `PermissionDenied`; both mean "try again in a moment".
+            let contended = matches!(
+                last_error.kind(),
+                std::io::ErrorKind::AlreadyExists
+                    | std::io::ErrorKind::PermissionDenied
+                    | std::io::ErrorKind::NotFound
+            );
+            if !contended {
+                return Err(last_error);
+            }
+            let stale = fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age >= ASYNC_TASKS_LOCK_STALE_AGE);
+            if stale {
+                let _ = fs::remove_file(&path);
+                continue;
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    format!(
+                        "Timed out waiting for the tracked-task lock {} ({})",
+                        path.display(),
+                        last_error
+                    ),
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+}
+
+impl Drop for AsyncTasksGuard {
+    fn drop(&mut self) {
+        // Only remove the lock we still own.  If this holder stalled long enough
+        // to be reclaimed as stale, another process owns the file by now and
+        // deleting it would let a third writer in alongside that one.
+        let ours = fs::read_to_string(&self.path)
+            .map(|content| content.trim() == std::process::id().to_string())
+            .unwrap_or(false);
+        if ours {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Mutate the tracked-task store under the cross-process lock.
+///
+/// Every read-modify-write caller must go through this: reading the file,
+/// changing it and writing it back outside the lock is what let one CLI process
+/// overwrite another's freshly appended tasks.
+pub fn update_async_tasks<F>(state_dir: Option<&Path>, mutate: F) -> std::io::Result<()>
+where
+    F: FnOnce(&mut AsyncTaskList),
+{
+    let _guard = AsyncTasksGuard::acquire(state_dir)?;
+    let mut list = read_async_tasks_for_update(state_dir)?;
+    mutate(&mut list);
+    write_async_tasks(&list, state_dir)
+}
+
+/// Read the store for a read-modify-write cycle.
+///
+/// Unlike [`read_async_tasks`], a failed read is an error rather than an empty
+/// list: writing an empty list back after a transient read failure would erase
+/// every tracked task.
+fn read_async_tasks_for_update(state_dir: Option<&Path>) -> std::io::Result<AsyncTaskList> {
+    match fs::read_to_string(async_tasks_path(state_dir)) {
+        Ok(content) => Ok(serde_json::from_str(&content).unwrap_or_default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(AsyncTaskList::default()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Rank a lifecycle label so a stale snapshot cannot move a task backwards.
+fn async_status_rank(status: &str) -> u8 {
+    if status.is_empty() {
+        0
+    } else if is_terminal_async_status(status) {
+        3
+    } else if status == "processing" {
+        2
+    } else {
+        1
+    }
+}
+
+/// Persist status refreshes from `snapshot` without replacing the file.
+///
+/// `snapshot` was read before a long round of per-task status queries, so it
+/// predates anything another process appended while those queries ran.  The
+/// file on disk therefore stays authoritative for membership; only the fields
+/// these refresh loops observe are copied across, keyed by task id, and a status
+/// never moves backwards (a slow poll must not downgrade `completed` back to
+/// `processing`).
+///
+/// `prune` decides which entries the caller wants removed (expired history,
+/// tasks the backend no longer knows, an explicit `--clear`); it is evaluated
+/// against the on-disk entries, so an entry appended after the snapshot is
+/// never dropped by a predicate that has not seen it.
+///
+/// Returns the number of entries removed.
+pub fn persist_async_task_refresh_with<F>(
+    snapshot: &AsyncTaskList,
+    prune: F,
+    state_dir: Option<&Path>,
+) -> std::io::Result<usize>
+where
+    F: Fn(&AsyncTaskEntry) -> bool,
+{
+    let _guard = AsyncTasksGuard::acquire(state_dir)?;
+    let mut on_disk = read_async_tasks_for_update(state_dir)?;
+    let refreshed: HashMap<&str, &AsyncTaskEntry> = snapshot
+        .tasks
+        .iter()
+        .map(|t| (t.task_id.as_str(), t))
+        .collect();
+
+    for entry in on_disk.tasks.iter_mut() {
+        let Some(fresh) = refreshed.get(entry.task_id.as_str()) else {
+            continue;
+        };
+        if async_status_rank(&fresh.last_status) >= async_status_rank(&entry.last_status) {
+            entry.last_status = fresh.last_status.clone();
+        }
+        // Keep the first completion timestamp, like the refresh loops do.
+        if entry.completed_at.is_none() {
+            entry.completed_at = fresh.completed_at.clone();
+        }
+        if fresh.started_at.is_some() {
+            entry.started_at = fresh.started_at.clone();
+        }
+        if fresh.duration_ms.is_some() {
+            entry.duration_ms = fresh.duration_ms;
+        }
+        if fresh.batch_id.is_some() {
+            entry.batch_id = fresh.batch_id.clone();
+        }
+    }
+
+    let before = on_disk.tasks.len();
+    on_disk.tasks.retain(|t| !prune(t));
+    let removed = before - on_disk.tasks.len();
+    write_async_tasks(&on_disk, state_dir)?;
+    Ok(removed)
+}
+
+/// Persist status refreshes only (no pruning); see [`persist_async_task_refresh_with`].
+pub fn persist_async_task_refresh(
+    snapshot: &AsyncTaskList,
+    state_dir: Option<&Path>,
+) -> std::io::Result<()> {
+    persist_async_task_refresh_with(snapshot, |_| false, state_dir).map(|_| ())
+}
+
 /// Add a task to the tracked list and persist.
 pub fn track_async_task(
     task_id: &str,
@@ -2193,40 +2405,39 @@ pub fn track_async_task_in_batch(
     batch_id: Option<&str>,
     state_dir: Option<&std::path::Path>,
 ) -> std::io::Result<()> {
-    let mut list = read_async_tasks(state_dir);
-    list.tasks.push(AsyncTaskEntry {
-        task_id: task_id.to_string(),
-        command: command.to_string(),
-        description: description.to_string(),
-        submitted_at: chrono::Utc::now().to_rfc3339(),
-        last_status: String::new(),
-        completed_at: None,
-        batch_id: batch_id.map(|s| s.to_string()),
-        started_at: None,
-        duration_ms: None,
-                ..Default::default()
-    });
-    write_async_tasks(&list, state_dir)
+    update_async_tasks(state_dir, |list| {
+        list.tasks.push(AsyncTaskEntry {
+            task_id: task_id.to_string(),
+            command: command.to_string(),
+            description: description.to_string(),
+            submitted_at: chrono::Utc::now().to_rfc3339(),
+            last_status: String::new(),
+            completed_at: None,
+            batch_id: batch_id.map(|s| s.to_string()),
+            started_at: None,
+            duration_ms: None,
+            ..Default::default()
+        });
+    })
 }
 
 /// Remove completed/failed/cancelled tasks from the tracked list.
 #[allow(dead_code)]
 pub fn prune_async_tasks(state_dir: Option<&std::path::Path>) -> std::io::Result<usize> {
-    let mut list = read_async_tasks(state_dir);
-    let before = list.tasks.len();
-    list.tasks.retain(|entry| {
-        let s = entry.last_status.as_str();
-        if s.is_empty() {
-            return true; // keep — not yet polled
-        }
-        // Standard lifecycle labels from friendly_agent_status / friendly_crawl_status,
-        // including the shared envelope's `cancelled` terminal state.
-        !is_terminal_async_status(s)
-    });
-    let removed = before - list.tasks.len();
-    if removed > 0 {
-        write_async_tasks(&list, state_dir)?;
-    }
+    let mut removed = 0;
+    update_async_tasks(state_dir, |list| {
+        let before = list.tasks.len();
+        list.tasks.retain(|entry| {
+            let s = entry.last_status.as_str();
+            if s.is_empty() {
+                return true; // keep — not yet polled
+            }
+            // Standard lifecycle labels from friendly_agent_status / friendly_crawl_status,
+            // including the shared envelope's `cancelled` terminal state.
+            !is_terminal_async_status(s)
+        });
+        removed = before - list.tasks.len();
+    })?;
     Ok(removed)
 }
 
@@ -2247,17 +2458,16 @@ pub fn update_async_task_status(
     status: &str,
     state_dir: Option<&std::path::Path>,
 ) -> std::io::Result<()> {
-    let mut list = read_async_tasks(state_dir);
-    if let Some(entry) = list.tasks.iter_mut().find(|t| t.task_id == task_id) {
-        entry.last_status = status.to_string();
-        // Set completed_at when transitioning to a terminal state, but only
-        // if it hasn't been set yet (keep the first completion timestamp).
-        if is_terminal_async_status(status) && entry.completed_at.is_none() {
-            entry.completed_at = Some(chrono::Utc::now().to_rfc3339());
+    update_async_tasks(state_dir, |list| {
+        if let Some(entry) = list.tasks.iter_mut().find(|t| t.task_id == task_id) {
+            entry.last_status = status.to_string();
+            // Set completed_at when transitioning to a terminal state, but only
+            // if it hasn't been set yet (keep the first completion timestamp).
+            if is_terminal_async_status(status) && entry.completed_at.is_none() {
+                entry.completed_at = Some(chrono::Utc::now().to_rfc3339());
+            }
         }
-        write_async_tasks(&list, state_dir)?;
-    }
-    Ok(())
+    })
 }
 
 /// Format a list of tracked async tasks for CLI display.
@@ -4163,6 +4373,120 @@ mod tests {
         unparsable.submitted_at = String::new();
         unparsable.completed_at = Some("2026-07-22T00:01:00Z".to_string());
         assert_eq!(task_elapsed_ms(&unparsable), None);
+    }
+
+    // -----------------------------------------------------------------------
+    // Tracked-task store: concurrent writers (issue #679)
+    // -----------------------------------------------------------------------
+
+    /// A `swarm list` poll reads the file, spends seconds refreshing each task
+    /// and writes its snapshot back.  When that write ignored the lock it
+    /// replaced tasks `swarm submit` appended in the meantime — a 160-seed batch
+    /// tracked 157, all of them "completed", with no error anywhere.
+    #[test]
+    fn a_slow_status_refresh_cannot_drop_concurrently_appended_tasks() {
+        let tmp = test_temp_dir();
+        let dir = tmp.path();
+
+        track_async_task_in_batch("first", "swarm-submit", "https://a.com", Some("b"), Some(dir))
+            .unwrap();
+        // The poll's snapshot: one task, refreshed to completed.
+        let mut snapshot = read_async_tasks(Some(dir));
+        snapshot.tasks[0].last_status = "completed".to_string();
+        snapshot.tasks[0].completed_at = Some("2026-12-23T01:00:00Z".to_string());
+
+        // The submit loop appends while the poll is still querying.
+        track_async_task_in_batch("second", "swarm-submit", "https://b.com", Some("b"), Some(dir))
+            .unwrap();
+
+        persist_async_task_refresh(&snapshot, Some(dir)).unwrap();
+
+        let list = read_async_tasks(Some(dir));
+        let ids: Vec<&str> = list.tasks.iter().map(|t| t.task_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["first", "second"],
+            "a task appended during the refresh must survive the snapshot write"
+        );
+        assert_eq!(list.tasks[0].last_status, "completed");
+    }
+
+    /// Two writers never overwrite each other's tasks, whatever the
+    /// interleaving of their read-modify-write cycles.
+    #[test]
+    fn concurrent_trackers_keep_every_task() {
+        let tmp = test_temp_dir();
+        let dir = tmp.path().to_path_buf();
+        let handles: Vec<_> = (0..8)
+            .map(|i| {
+                let dir = dir.clone();
+                std::thread::spawn(move || {
+                    for j in 0..10 {
+                        let id = format!("{}-{}", i, j);
+                        track_async_task_in_batch(
+                            &id,
+                            "swarm-submit",
+                            "https://x.com",
+                            None,
+                            Some(&dir),
+                        )
+                        .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert_eq!(read_async_tasks(Some(&dir)).tasks.len(), 80);
+    }
+
+    /// A poll that finished late must not move a completed task backwards.
+    #[test]
+    fn a_stale_refresh_cannot_downgrade_a_terminal_status() {
+        let tmp = test_temp_dir();
+        let dir = tmp.path();
+        track_async_task_in_batch("t", "swarm-submit", "https://a.com", None, Some(dir)).unwrap();
+        update_async_task_status("t", "completed", Some(dir)).unwrap();
+
+        let mut stale = read_async_tasks(Some(dir));
+        stale.tasks[0].last_status = "processing".to_string();
+        persist_async_task_refresh(&stale, Some(dir)).unwrap();
+
+        assert_eq!(read_async_tasks(Some(dir)).tasks[0].last_status, "completed");
+    }
+
+    /// Pruning is evaluated against the on-disk entries, so an entry appended
+    /// after the snapshot is neither resurrected nor dropped unseen.
+    #[test]
+    fn refreshing_with_a_prune_predicate_removes_only_matching_entries() {
+        let tmp = test_temp_dir();
+        let dir = tmp.path();
+        track_async_task_in_batch("keep", "swarm-submit", "https://a.com", None, Some(dir)).unwrap();
+        let snapshot = read_async_tasks(Some(dir));
+        track_async_task_in_batch("late", "swarm-submit", "https://b.com", None, Some(dir)).unwrap();
+
+        let removed =
+            persist_async_task_refresh_with(&snapshot, |t| t.task_id == "keep", Some(dir)).unwrap();
+        assert_eq!(removed, 1);
+        let ids: Vec<String> = read_async_tasks(Some(dir))
+            .tasks
+            .iter()
+            .map(|t| t.task_id.clone())
+            .collect();
+        assert_eq!(ids, vec!["late".to_string()]);
+    }
+
+    /// The lock must never outlive the update it guards.
+    #[test]
+    fn the_tracking_lock_is_released_after_each_update() {
+        let tmp = test_temp_dir();
+        let dir = tmp.path();
+        track_async_task_in_batch("a", "swarm-submit", "https://a.com", None, Some(dir)).unwrap();
+        assert!(
+            !dir.join(ASYNC_TASKS_LOCK_FILE).exists(),
+            "the lock file must be gone once the update finished"
+        );
     }
 
     /// `swarm list` / `crawl list` must show time-to-result without `--json`.

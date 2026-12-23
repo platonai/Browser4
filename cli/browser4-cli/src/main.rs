@@ -88,10 +88,10 @@ use snapshot::{
 };
 use state::{
     clear_all_state, clear_state, epoch_millis_to_display, format_async_task_list,
-    format_timestamp_display, read_async_tasks, read_state, resolve_default_state_dir,
-    resolve_global_state_dir, resolve_ref, summarize_async_tasks, track_async_task,
-    track_async_task_in_batch, update_async_task_status, write_async_tasks, write_state, CliState,
-    MousePosition, Table, WORKSPACES_DIR_NAME,
+    format_timestamp_display, persist_async_task_refresh, persist_async_task_refresh_with,
+    read_async_tasks, read_state, resolve_default_state_dir, resolve_global_state_dir, resolve_ref,
+    summarize_async_tasks, track_async_task, track_async_task_in_batch, update_async_task_status,
+    update_async_tasks, write_state, CliState, MousePosition, Table, WORKSPACES_DIR_NAME,
 };
 
 const VERSION: &str = env!("BROWSER4_CLI_VERSION");
@@ -18158,7 +18158,10 @@ fn sync_agent_status_to_local(task_id: &str, status_json: &str) {
         return;
     };
     entry.last_status = fresh;
-    let _ = write_async_tasks(&list, None);
+    // Merge into the file rather than writing this snapshot back: another CLI
+    // process (a `swarm submit`, `crawl`, …) may have appended tasks since this
+    // list was read, and a verbatim write would drop them.
+    let _ = persist_async_task_refresh(&list, None);
 }
 
 async fn handle_agent_supervise(
@@ -18532,7 +18535,6 @@ async fn handle_agent_list(
             }
         }
 
-        let before = list.tasks.len();
         // What `--all` detaches, with the status observed for it: a task confirmed
         // running is named as such, a task we could not poll is marked unverified
         // rather than asserted to be alive.
@@ -18556,10 +18558,16 @@ async fn handle_agent_list(
         // inverse of "drop": non-agent tasks always stay, and the default
         // (non-`--all`) clear keeps queued/processing and never-polled
         // (empty last_status) entries.
-        list.tasks.retain(|t| !agent_clear_drops_task(t, remove_all));
-        let removed = before - list.tasks.len();
+        // Remove through the locked store so a task another process appended
+        // during the status refresh is neither resurrected nor silently dropped.
+        let removed = persist_async_task_refresh_with(
+            &list,
+            |t| agent_clear_drops_task(t, remove_all),
+            None,
+        )
+        .map_err(|e| e.to_string())?;
+        let list = read_async_tasks(None);
         let kept = list.tasks.iter().filter(|t| t.command == "agent").count();
-        write_async_tasks(&list, None).map_err(|e| e.to_string())?;
         cli_println!("Cleared {} tracked agent task(s).", removed);
         if !remove_all && kept > 0 {
             let live = list
@@ -18606,7 +18614,7 @@ async fn handle_agent_list(
             }
             let _ = refresh_tracked_agent_task(client, base_url, entry).await;
         }
-        let _ = write_async_tasks(&list, None);
+        let _ = persist_async_task_refresh(&list, None);
     } else {
         cli_println!("Note: Backend unreachable — showing cached statuses. Run `agent run <task>` or `open <url>` to auto-start the backend for live status.");
     }
@@ -18925,7 +18933,14 @@ async fn handle_swarm_create(
         existing
             .tasks
             .retain(|t| !(is_swarm_task(t) && is_terminal(t)));
-        let _ = write_async_tasks(&existing, None);
+        // Prune through the locked store: the removal predicate is re-evaluated
+        // against the file, so a batch submitted while the statuses above were
+        // refreshed is neither lost nor cleaned by a snapshot that never saw it.
+        let _ = persist_async_task_refresh_with(
+            &existing,
+            |t| is_swarm_task(t) && is_terminal(t),
+            None,
+        );
         // Name the tasks that were removed: a script that relies on retained
         // tracking must be able to see (and re-submit) what was cleaned.  The
         // non-TTY path auto-cleans without asking, so silence here is
@@ -18951,7 +18966,8 @@ async fn handle_swarm_create(
                 .tasks
                 .retain(|t| !is_swarm_task(t));
             let removed = before - existing.tasks.len();
-            write_async_tasks(&existing, None).map_err(|e| e.to_string())?;
+            persist_async_task_refresh_with(&existing, is_swarm_task, None)
+                .map_err(|e| e.to_string())?;
             cli_println!("Cleared {} stale swarm task(s) from prior sessions.", removed);
             json_field("cleared_stale_tasks", json!(removed));
         } else {
@@ -18981,7 +18997,8 @@ async fn handle_swarm_create(
                                 .tasks
                                 .retain(|t| !is_swarm_task(t));
                             let removed = before - existing.tasks.len();
-                            write_async_tasks(&existing, None).map_err(|e| e.to_string())?;
+                            persist_async_task_refresh_with(&existing, is_swarm_task, None)
+                                .map_err(|e| e.to_string())?;
                             cli_println!("Cleared {} stale swarm task(s).", removed);
                             json_field("cleared_stale_tasks", json!(removed));
                         } else {
@@ -19196,7 +19213,9 @@ async fn handle_swarm_close(
     // `swarm list` reflects the cleanup even when the backend was unreachable.
     // Completed tasks are never marked.
     let locally_closed = mark_local_swarm_tasks_closed(&mut list);
-    let _ = write_async_tasks(&list, None);
+    // Merge the refreshed/closing statuses into the store: the refresh above is
+    // slow and a concurrent submit may have appended tasks meanwhile.
+    let _ = persist_async_task_refresh(&list, None);
 
     // Close the swarm session — ignore errors if already closed.
     let _ = call_tool(
@@ -20455,12 +20474,14 @@ async fn handle_swarm_list(
         .and_then(|v| v.as_bool())
         .unwrap_or(false)
     {
-        let mut list = read_async_tasks(None);
-        let before = list.tasks.len();
-        list.tasks
-            .retain(|t| t.command != "swarm-submit" && t.command != "swarm-query");
-        let removed = before - list.tasks.len();
-        write_async_tasks(&list, None).map_err(|e| e.to_string())?;
+        let mut removed = 0usize;
+        update_async_tasks(None, |list| {
+            let before = list.tasks.len();
+            list.tasks
+                .retain(|t| t.command != "swarm-submit" && t.command != "swarm-query");
+            removed = before - list.tasks.len();
+        })
+        .map_err(|e| e.to_string())?;
         cli_println!("Cleared {} tracked swarm task(s).", removed);
         json_field("cleared", json!(removed));
         return Ok(());
@@ -20476,8 +20497,10 @@ async fn handle_swarm_list(
         cli_println!("Note: Backend unreachable — showing cached statuses. Run `swarm query <url>` or `open <url>` to auto-start the backend for live status.");
     }
 
-    // Persist updated statuses so prune_async_tasks works next time.
-    let _ = write_async_tasks(&list, None);
+    // Persist updated statuses so prune_async_tasks works next time.  The merge
+    // keeps tasks a concurrent `swarm submit` appended while this listing was
+    // refreshing its statuses (dropping them silently is issue #679).
+    let _ = persist_async_task_refresh(&list, None);
 
     let mut filtered: Vec<_> = list
         .tasks
@@ -21263,11 +21286,13 @@ async fn handle_crawl_list(
         .and_then(|v| v.as_bool())
         .unwrap_or(false)
     {
-        let mut list = read_async_tasks(None);
-        let before = list.tasks.len();
-        list.tasks.retain(|t| t.command != "crawl");
-        let removed = before - list.tasks.len();
-        write_async_tasks(&list, None).map_err(|e| e.to_string())?;
+        let mut removed = 0usize;
+        update_async_tasks(None, |list| {
+            let before = list.tasks.len();
+            list.tasks.retain(|t| t.command != "crawl");
+            removed = before - list.tasks.len();
+        })
+        .map_err(|e| e.to_string())?;
         cli_println!("Cleared {} tracked crawl task(s).", removed);
         json_field("cleared", json!(removed));
         return Ok(());
@@ -21340,7 +21365,18 @@ async fn handle_crawl_list(
         list.tasks
             .retain(|t| t.command != "crawl" || t.submitted_at >= age_cutoff_str);
         let aged_out = before - list.tasks.len();
-        let _ = write_async_tasks(&list, None);
+        // Prune through the locked store, against the on-disk entries: a crawl
+        // started while this listing refreshed its statuses must survive.
+        let stale = &stale_ids;
+        let cutoff = age_cutoff_str.as_str();
+        let _ = persist_async_task_refresh_with(
+            &list,
+            |t| {
+                stale.contains(&t.task_id)
+                    || (t.command == "crawl" && t.submitted_at.as_str() < cutoff)
+            },
+            None,
+        );
         if aged_out > 0 {
             cli_println!(
                 "Dropped {} task record(s) older than the 24h local retention window \
@@ -21865,13 +21901,13 @@ async fn handle_crawl_clear(
     // Remove ALL crawl tasks from local tracking (server-side clear removes
     // all terminal tasks; local entries pointing to cleared tasks show
     // "not found" if left behind).
-    let mut list = read_async_tasks(None);
-    let before = list.tasks.len();
-    list.tasks.retain(|t| t.command != "crawl");
-    let removed = before - list.tasks.len();
-    if removed > 0 {
-        let _ = write_async_tasks(&list, None);
-    }
+    let mut removed = 0usize;
+    update_async_tasks(None, |list| {
+        let before = list.tasks.len();
+        list.tasks.retain(|t| t.command != "crawl");
+        removed = before - list.tasks.len();
+    })
+    .map_err(|e| e.to_string())?;
     if removed > 0 {
         cli_println!("Removed {} crawl task(s) from local tracking.", removed);
     }
