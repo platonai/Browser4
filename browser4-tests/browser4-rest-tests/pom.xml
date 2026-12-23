@@ -15,7 +15,7 @@
     <parent>
         <groupId>ai.platon.pulsar</groupId>
         <artifactId>browser4</artifactId>
-        <version>4.17.9-SNAPSHOT</version>
+        <version>4.17.10-SNAPSHOT</version>
         <relativePath>../../pom.xml</relativePath>
     </parent>
 
@@ -67,6 +67,14 @@
         <dependency>
             <groupId>ai.platon.pulsar</groupId>
             <artifactId>browser4-browser-moli</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- Same reason as moli above: the lightpanda resolver is a ServiceLoader
+             plugin, so `browser.channel=lightpanda` is only resolvable in the
+             test JVM when this jar is on its classpath. -->
+        <dependency>
+            <groupId>ai.platon.pulsar</groupId>
+            <artifactId>browser4-browser-lightpanda</artifactId>
             <scope>test</scope>
         </dependency>
         <dependency>
