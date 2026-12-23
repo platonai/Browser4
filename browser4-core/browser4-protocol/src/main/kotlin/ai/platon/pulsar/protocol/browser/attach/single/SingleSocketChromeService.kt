@@ -7,6 +7,7 @@ import ai.platon.pulsar.chrome.ChromeDevToolsService
 import ai.platon.pulsar.chrome.ChromeService
 import ai.platon.pulsar.chrome.util.ChromeIOException
 import ai.platon.pulsar.chrome.util.ChromeServiceException
+import ai.platon.pulsar.protocol.browser.CdpLivenessProbe
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.slf4j.LoggerFactory
@@ -46,7 +47,7 @@ internal class SingleSocketChromeService(
     override val port: Int,
     val browserWebSocketUrl: String,
     private val transportFactory: SingleSocketTransportFactory = JdkWebSocketTransportFactory,
-) : ChromeService {
+) : ChromeService, CdpLivenessProbe {
 
     private companion object {
         const val ABOUT_BLANK = "about:blank"
@@ -94,6 +95,36 @@ internal class SingleSocketChromeService(
             browserCommand("Browser.getVersion", timeoutMillis = 2_000)
             true
         }.getOrDefault(false)
+    }
+
+    /**
+     * Bounded, tri-state liveness of the shared socket.
+     *
+     * The socket state is known here, so a slow engine is not reported as a dead one: a command
+     * that times out while the socket is still open is [CdpLivenessProbe.Result.UNRESPONSIVE],
+     * and only a socket that is actually gone is [CdpLivenessProbe.Result.CLOSED]. A lost
+     * connection is never rebuilt (see [mux]), so the state read after the failure is final.
+     */
+    override fun probe(timeoutMillis: Long): CdpLivenessProbe.Result {
+        if (closed.get()) {
+            return CdpLivenessProbe.Result.CLOSED
+        }
+        val socket = synchronized(connectionLock) { mux }
+        if (socket != null && !socket.isOpen) {
+            return CdpLivenessProbe.Result.CLOSED
+        }
+        return runCatching { browserCommand("Browser.getVersion", timeoutMillis = timeoutMillis) }
+            .fold(
+                onSuccess = { CdpLivenessProbe.Result.ALIVE },
+                onFailure = {
+                    val current = synchronized(connectionLock) { mux }
+                    if (current != null && current.isOpen) {
+                        CdpLivenessProbe.Result.UNRESPONSIVE
+                    } else {
+                        CdpLivenessProbe.Result.CLOSED
+                    }
+                },
+            )
     }
 
     /**

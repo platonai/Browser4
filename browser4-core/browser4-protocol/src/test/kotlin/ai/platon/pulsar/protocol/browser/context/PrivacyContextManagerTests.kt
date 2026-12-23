@@ -7,7 +7,7 @@ import ai.platon.pulsar.api.model.UserAgent
 import ai.platon.pulsar.browser.privacy.PrivacyContext
 import ai.platon.pulsar.common.browser.BrowserType
 import ai.platon.pulsar.common.browser.fingerprint.Fingerprint
-import ai.platon.pulsar.common.config.ImmutableConfig
+import ai.platon.pulsar.common.config.MutableConfig
 import ai.platon.pulsar.common.getLogger
 import ai.platon.pulsar.common.printlnPro
 import ai.platon.pulsar.api.WebDriver
@@ -38,13 +38,16 @@ class PrivacyContextManagerTests {
     private val contextPathBase = Files.createTempDirectory("test-")
     private val contextPath = contextPathBase.resolve("cx.5kDMDS2")
     private val contextPath2 = contextPathBase.resolve("cx.7KmtAC2")
-    private val conf = ImmutableConfig()
+    private val conf = MutableConfig()
     private lateinit var driverPoolManager: WebDriverPoolManager
 
     @BeforeTest
     fun setup() {
-        PulsarSettings.maxBrowserContexts(6).maxOpenTabs(10)
-        BrowserSettings.withSequentialBrowsers(15)
+        // Keep these settings in the session config: the conf-less overloads write JVM-wide
+        // system properties (browser.context.number, browser.max.open.tabs, ...), which leak
+        // into every other test sharing this fork.
+        PulsarSettings.maxBrowserContexts(6, conf).maxOpenTabs(10, conf)
+        BrowserSettings.withSequentialBrowsers(15, conf)
         driverPoolManager = DefaultWebDriverPoolManager(conf)
     }
 

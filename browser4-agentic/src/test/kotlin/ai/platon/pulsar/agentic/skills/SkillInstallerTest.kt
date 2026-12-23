@@ -223,7 +223,7 @@ class SkillInstallerTest {
         val doc = installer.readDocumentation("browser4-cli")
 
         assertNotNull(doc)
-        assertTrue(doc.contains("Browser Automation with browser4-cli"))
+        assertTrue(doc.contains("Browser4 — Agentic Browser Automation"))
     }
 
     @Test
@@ -281,7 +281,7 @@ class SkillInstallerTest {
         )
 
         assertTrue(result is String)
-        assertTrue((result as String).contains("Browser Automation with browser4-cli"))
+        assertTrue((result as String).contains("Browser4 — Agentic Browser Automation"))
     }
 
     @Test

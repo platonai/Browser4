@@ -52,6 +52,8 @@ class MultiPrivacyContextManagerRetryTest {
     @Test
     fun `pool full wait derives from the configured non-SPA page timeout and SPA falls back`() {
         val shorterPageTimeout = MutableConfig().apply {
+            // Pin non-SPA mode so a leaked JVM-wide system property cannot shadow it.
+            set("browser.spa.mode", "false")
             set("fetch.task.timeout", "3m")
         }
         assertEquals(180_000L, MultiPrivacyContextManager.waitBudgetMillis(shorterPageTimeout))

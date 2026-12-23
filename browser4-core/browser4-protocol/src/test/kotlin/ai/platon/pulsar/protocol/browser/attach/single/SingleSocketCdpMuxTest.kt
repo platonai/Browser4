@@ -25,6 +25,18 @@ class SingleSocketCdpMuxTest {
         return received
     }
 
+    /**
+     * 帧投递在通道自己的线程上完成（读线程只解析与路由，见 [SingleSocketSessionChannel.deliver]），
+     * 所以断言前要等投递落地，而不是假定 `push` 返回时消费者已经跑过。
+     */
+    private fun awaitSize(received: List<String>, expected: Int, timeoutMillis: Long = 3_000): Int {
+        val deadline = System.currentTimeMillis() + timeoutMillis
+        while (System.currentTimeMillis() < deadline && received.size < expected) {
+            Thread.sleep(10)
+        }
+        return received.size
+    }
+
     @Test
     @DisplayName("two sessions sending id=1 each get their own response")
     fun sessionsDoNotCrossResponses() {
@@ -39,8 +51,8 @@ class SingleSocketCdpMuxTest {
             second.send("""{"id":1,"method":"Runtime.evaluate","params":{}}""")
         }
 
-        assertEquals(1, firstReceived.size, "first session must get exactly one response: $firstReceived")
-        assertEquals(1, secondReceived.size, "second session must get exactly one response: $secondReceived")
+        assertEquals(1, awaitSize(firstReceived, 1), "first session must get exactly one response: $firstReceived")
+        assertEquals(1, awaitSize(secondReceived, 1), "second session must get exactly one response: $secondReceived")
         assertTrue(firstReceived.single().contains("\"session\":\"S-1\""), firstReceived.single())
         assertTrue(secondReceived.single().contains("\"session\":\"S-2\""), secondReceived.single())
         // The original id is restored for the client library's own pending map.
@@ -74,7 +86,7 @@ class SingleSocketCdpMuxTest {
 
         transport.push("""{"method":"Target.targetCreated","params":{"targetInfo":{"type":"page"}}}""")
 
-        assertEquals(1, primaryReceived.size, "the primary browser channel must see the event")
+        assertEquals(1, awaitSize(primaryReceived, 1), "the primary browser channel must see the event")
         assertEquals(0, secondaryReceived.size, "a second tab must not see the same browser event")
     }
 
@@ -90,7 +102,7 @@ class SingleSocketCdpMuxTest {
         transport.push("""{"method":"Target.targetCreated","params":{"targetInfo":{"type":"page"}}}""")
 
         assertEquals(0, controlReceived.size, "the control RPC drops events without an id")
-        assertEquals(1, devtoolsReceived.size, "the first devtools channel must receive browser events")
+        assertEquals(1, awaitSize(devtoolsReceived, 1), "the first devtools channel must receive browser events")
     }
 
     @Test
@@ -104,7 +116,7 @@ class SingleSocketCdpMuxTest {
         runBlocking { session.send("""{"id":7,"method":"Page.enable"}""") }
         session.close()
 
-        assertEquals(1, received.size, "the pending request must fail immediately: $received")
+        assertEquals(1, awaitSize(received, 1), "the pending request must fail immediately: $received")
         assertTrue(received.single().contains("\"error\""), received.single())
         assertEquals(7L, idOf(received.single()), "the original id must be restored on the error")
     }
@@ -121,7 +133,7 @@ class SingleSocketCdpMuxTest {
         transport.push("""{"method":"Page.loadEventFired","sessionId":"S-2","params":{}}""")
 
         assertEquals(0, firstReceived.size)
-        assertEquals(1, secondReceived.size)
+        assertEquals(1, awaitSize(secondReceived, 1))
     }
 
     @Test

@@ -16,6 +16,9 @@ import ai.platon.browser4.common.B4Constants.BROWSER_LAUNCH_POLICY
 import ai.platon.browser4.common.B4Constants.BROWSER_LAUNCH_POLICY_ATTACHED
 import ai.platon.browser4.common.B4Constants.BROWSER_PROFILE_PATH
 import ai.platon.browser4.common.B4Constants.CHANNEL_CAPABILITY
+import ai.platon.browser4.common.B4Constants.CONTEXT_DIR_CAPABILITY
+import ai.platon.browser4.common.B4Constants.PROFILE_MODE_CAPABILITY
+import ai.platon.browser4.common.B4Constants.PROFILE_PATH_CAPABILITY
 import ai.platon.pulsar.core.api.PulsarSettings
 
 /**
@@ -158,11 +161,11 @@ data class PulsarSettings(
                 ?.takeIf { it.isNotEmpty() }
                 ?.let { InteractSettings.fromJsonOrNull(it) }
             val interactLevel = parseInteractLevel(capabilities)
-            val profileMode = capabilities?.get("profileMode")?.toString()?.trim()
+            val profileMode = capabilities?.get(PROFILE_MODE_CAPABILITY)?.toString()?.trim()
                 ?.takeIf { it.isNotEmpty() }
                 ?.let { BrowserProfileMode.fromString(it) }
-            val profilePath = capabilities?.get("profilePath")?.toString()?.trim()?.takeIf { it.isNotEmpty() }
-            val contextDir = capabilities?.get("contextDir")?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+            val profilePath = capabilities?.get(PROFILE_PATH_CAPABILITY)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+            val contextDir = capabilities?.get(CONTEXT_DIR_CAPABILITY)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
             val attached = capabilities?.get(ATTACHED_CAPABILITY)?.toString()?.trim()?.toBooleanStrictOrNull()
             val channel = capabilities?.get(CHANNEL_CAPABILITY)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
 

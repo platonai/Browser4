@@ -9,7 +9,7 @@
 //! on Windows).  See [`resolve_runtime_data_dir`].
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1148,7 +1148,17 @@ fn write_state_to_dir(
 /// concurrent CLI invocations do not stomp on each other's temp files (the
 /// last rename wins, but the file itself stays intact).
 fn atomic_write(path: &Path, contents: &[u8]) -> std::io::Result<()> {
-    let tmp_path = PathBuf::from(format!("{}.{}.tmp", path.display(), std::process::id()));
+    // Unique per call, not just per process: two threads of one process (or two
+    // writers that only *think* they are alone) must not share a temp file —
+    // the second rename then fails with NotFound on the file the first moved.
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = PathBuf::from(format!(
+        "{}.{}.{}.tmp",
+        path.display(),
+        std::process::id(),
+        seq
+    ));
     if let Err(e) = fs::write(&tmp_path, contents) {
         let _ = fs::remove_file(&tmp_path);
         return Err(e);
@@ -2120,6 +2130,76 @@ pub struct AsyncTaskList {
     pub tasks: Vec<AsyncTaskEntry>,
 }
 
+/// A task removed from the store, with when it was removed.
+///
+/// Without it a deletion could be undone by the merge: the other copy of the
+/// store (see [`AsyncTasksStore`]) still contains the task, and "keep every task
+/// only one copy knows about" would put it straight back.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct TaskTombstone {
+    #[serde(rename = "taskId")]
+    task_id: String,
+    #[serde(rename = "deletedAt")]
+    deleted_at: String,
+}
+
+/// How long a tombstone is kept: long enough to outlive a read-only spell of the
+/// configured state dir, short enough that the list stays bounded.
+const ASYNC_TASK_TOMBSTONE_TTL_HOURS: i64 = 30 * 24;
+
+/// On-disk shape of the tracked-task store.
+///
+/// Kept separate from [`AsyncTaskList`] so callers (and their tests) never deal
+/// with tombstones; a file written by an older CLI has only `tasks` and still
+/// parses.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct AsyncTaskFile {
+    #[serde(rename = "tasks", default)]
+    tasks: Vec<AsyncTaskEntry>,
+    #[serde(rename = "tombstones", default, skip_serializing_if = "Vec::is_empty")]
+    tombstones: Vec<TaskTombstone>,
+}
+
+impl AsyncTaskFile {
+    fn list(&self) -> AsyncTaskList {
+        AsyncTaskList {
+            tasks: self.tasks.clone(),
+        }
+    }
+
+    /// Drop every task whose id has a tombstone.
+    fn apply_tombstones(&mut self) {
+        if self.tombstones.is_empty() {
+            return;
+        }
+        let deleted: HashSet<&str> = self.tombstones.iter().map(|t| t.task_id.as_str()).collect();
+        self.tasks.retain(|t| !deleted.contains(t.task_id.as_str()));
+    }
+
+    /// Record that `task_id` was removed; an existing tombstone only moves its
+    /// timestamp forward.
+    fn record_tombstone(&mut self, task_id: &str) {
+        let now = chrono::Utc::now().to_rfc3339();
+        match self.tombstones.iter_mut().find(|t| t.task_id == task_id) {
+            Some(existing) => existing.deleted_at = now,
+            None => self.tombstones.push(TaskTombstone {
+                task_id: task_id.to_string(),
+                deleted_at: now,
+            }),
+        }
+    }
+
+    /// Forget tombstones older than [`ASYNC_TASK_TOMBSTONE_TTL_HOURS`].
+    fn prune_tombstones(&mut self) {
+        let cutoff = chrono::Utc::now() - chrono::Duration::hours(ASYNC_TASK_TOMBSTONE_TTL_HOURS);
+        self.tombstones.retain(|tombstone| {
+            // An unparseable timestamp is kept: dropping it would resurrect the
+            // task it protects.
+            parse_timestamp(&tombstone.deleted_at).map_or(true, |at| at > cutoff)
+        });
+    }
+}
+
 /// File name for async task persistence.
 const ASYNC_TASKS_FILE: &str = "async-tasks.json";
 
@@ -2131,48 +2211,514 @@ fn async_tasks_path(state_dir: Option<&std::path::Path>) -> std::path::PathBuf {
 }
 
 /// Load the persisted async task list.
-/// When the implicit default dir is used, also checks the fallback directory.
+///
+/// With the implicit default dir the store can live in two places (see
+/// [`AsyncTasksStore`]); both copies are read and merged by task id, so a store
+/// that was relocated while the default dir was read-only is still visible and
+/// a store that moved back does not hide the tasks written in the meantime.
 pub fn read_async_tasks(state_dir: Option<&std::path::Path>) -> AsyncTaskList {
-    let path = async_tasks_path(state_dir);
-    match std::fs::read_to_string(&path) {
-        Ok(content) => serde_json::from_str(&content).unwrap_or_default(),
-        Err(_) if is_implicit_default_dir(state_dir) => {
-            let fallback_path = fallback_state_dir().join(ASYNC_TASKS_FILE);
-            std::fs::read_to_string(&fallback_path)
-                .ok()
-                .and_then(|c| serde_json::from_str(&c).ok())
-                .unwrap_or_default()
-        }
-        Err(_) => AsyncTaskList::default(),
+    let primary = read_async_tasks_at(&async_tasks_path(state_dir)).ok();
+    if !is_implicit_default_dir(state_dir) {
+        return primary.map(AsyncTaskFile::into_list).unwrap_or_default();
+    }
+    let fallback = read_async_tasks_at(&fallback_state_dir().join(ASYNC_TASKS_FILE)).ok();
+    match (primary, fallback) {
+        (Some(primary), Some(fallback)) => merge_task_files(&primary, &fallback).into_list(),
+        (Some(primary), None) => primary.into_list(),
+        (None, Some(fallback)) => fallback.into_list(),
+        (None, None) => AsyncTaskList::default(),
     }
 }
 
-/// Save an async task list to disk, with fallback on PermissionDenied.
-pub fn write_async_tasks(
-    list: &AsyncTaskList,
-    state_dir: Option<&std::path::Path>,
-) -> std::io::Result<()> {
-    let path = async_tasks_path(state_dir);
+fn read_async_tasks_at(path: &Path) -> std::io::Result<AsyncTaskFile> {
+    let content = std::fs::read_to_string(path)?;
+    Ok(serde_json::from_str(&content).unwrap_or_default())
+}
 
-    match write_async_tasks_to_path(list, &path) {
-        Ok(()) => Ok(()),
-        Err(e)
-            if e.kind() == std::io::ErrorKind::PermissionDenied
-                && is_implicit_default_dir(state_dir) =>
-        {
-            let fallback_path = fallback_state_dir().join(ASYNC_TASKS_FILE);
-            write_async_tasks_to_path(list, &fallback_path)
-        }
-        Err(e) => Err(e),
+impl AsyncTaskFile {
+    /// The task list with its own tombstones applied.
+    fn into_list(mut self) -> AsyncTaskList {
+        self.apply_tombstones();
+        AsyncTaskList { tasks: self.tasks }
     }
 }
 
-fn write_async_tasks_to_path(list: &AsyncTaskList, path: &Path) -> std::io::Result<()> {
+/// Merge two on-disk copies: union of tasks, union of tombstones, then drop every
+/// task either copy has tombstoned.
+fn merge_task_files(preferred: &AsyncTaskFile, other: &AsyncTaskFile) -> AsyncTaskFile {
+    let mut tasks = merge_async_tasks(&preferred.list(), &other.list()).tasks;
+
+    let mut deleted_at_by_id: HashMap<&str, &str> = HashMap::new();
+    for tombstone in preferred.tombstones.iter().chain(other.tombstones.iter()) {
+        deleted_at_by_id
+            .entry(tombstone.task_id.as_str())
+            .and_modify(|at| {
+                if tombstone.deleted_at.as_str() > *at {
+                    *at = tombstone.deleted_at.as_str();
+                }
+            })
+            .or_insert(tombstone.deleted_at.as_str());
+    }
+    let mut tombstones: Vec<TaskTombstone> = deleted_at_by_id
+        .into_iter()
+        .map(|(task_id, deleted_at)| TaskTombstone {
+            task_id: task_id.to_string(),
+            deleted_at: deleted_at.to_string(),
+        })
+        .collect();
+    tombstones.sort_by(|a, b| a.task_id.cmp(&b.task_id));
+
+    let deleted: HashSet<&str> = tombstones.iter().map(|t| t.task_id.as_str()).collect();
+    tasks.retain(|t| !deleted.contains(t.task_id.as_str()));
+
+    let mut merged = AsyncTaskFile { tasks, tombstones };
+    merged.prune_tombstones();
+    merged
+}
+
+/// Union two copies of the store by task id.
+///
+/// `preferred` is the copy of the directory this cycle writes to; on a conflict
+/// its record wins unless the other copy has advanced the task further (see
+/// [`merge_task_entries`]).  An entry that only exists in `other` is kept: a
+/// store relocated while the default dir was read-only must not lose what was
+/// written before the move, and a default dir that became writable again must
+/// absorb the relocated copy instead of ignoring it.
+fn merge_async_tasks(preferred: &AsyncTaskList, other: &AsyncTaskList) -> AsyncTaskList {
+    if other.tasks.is_empty() {
+        return preferred.clone();
+    }
+    if preferred.tasks.is_empty() {
+        return other.clone();
+    }
+
+    let mut by_id: HashMap<String, AsyncTaskEntry> = other
+        .tasks
+        .iter()
+        .map(|t| (t.task_id.clone(), t.clone()))
+        .collect();
+    for entry in &preferred.tasks {
+        let merged = match by_id.get(&entry.task_id) {
+            Some(existing) => merge_task_entries(entry, existing),
+            None => entry.clone(),
+        };
+        by_id.insert(entry.task_id.clone(), merged);
+    }
+
+    let mut tasks: Vec<AsyncTaskEntry> = by_id.into_values().collect();
+    // Deterministic, chronological order: the two copies were written at
+    // different times, so file order cannot be trusted after a merge.
+    tasks.sort_by(|a, b| {
+        a.submitted_at
+            .cmp(&b.submitted_at)
+            .then_with(|| a.task_id.cmp(&b.task_id))
+    });
+    AsyncTaskList { tasks }
+}
+
+/// Pick the fresher of two records of the same task.
+///
+/// The lifecycle label only moves forward (queued → processing → terminal), so
+/// the higher rank wins regardless of which copy it came from; a terminal copy
+/// donates its completion timestamp.  Every other field comes from `preferred`.
+fn merge_task_entries(
+    preferred: &AsyncTaskEntry,
+    other: &AsyncTaskEntry,
+) -> AsyncTaskEntry {
+    let (winner, loser) = if async_status_rank(&other.last_status)
+        > async_status_rank(&preferred.last_status)
+    {
+        (other, preferred)
+    } else {
+        (preferred, other)
+    };
+    let mut merged = winner.clone();
+    if merged.completed_at.is_none() {
+        merged.completed_at = loser.completed_at.clone();
+    }
+    if merged.started_at.is_none() {
+        merged.started_at = loser.started_at.clone();
+    }
+    if merged.duration_ms.is_none() {
+        merged.duration_ms = loser.duration_ms;
+    }
+    if merged.batch_id.is_none() {
+        merged.batch_id = loser.batch_id.clone();
+    }
+    merged
+}
+
+fn write_task_file(file: &AsyncTaskFile, path: &Path) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let content = serde_json::to_string_pretty(list)?;
+    let content = serde_json::to_string_pretty(file)?;
     atomic_write(path, content.as_bytes())
+}
+
+/// Lock file serialising read-modify-write access to `async-tasks.json`.
+const ASYNC_TASKS_LOCK_FILE: &str = "async-tasks.lock";
+
+/// How long a writer waits for the lock before giving up.
+const ASYNC_TASKS_LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Age after which an abandoned lock file is reclaimed.  A holder only keeps it
+/// for a read + write of a small JSON file, so anything this old was left by a
+/// process that died (Ctrl-C, crash) and must not wedge every later command.
+const ASYNC_TASKS_LOCK_STALE_AGE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Cross-process guard for the tracked-task store.
+///
+/// `async-tasks.json` is mutated by read-modify-write from several CLI
+/// processes at once: `swarm submit` appends one entry per URL while a caller
+/// polls `swarm list`, which rewrites the whole file after refreshing statuses.
+/// Without mutual exclusion the poll replaced the newer file with its stale
+/// snapshot, so submitted tasks were silently forgotten — a 160-seed batch
+/// tracked 157 tasks, all of them "completed", and nothing anywhere reported an
+/// error (issue #679).
+struct AsyncTasksGuard {
+    path: PathBuf,
+}
+
+impl AsyncTasksGuard {
+    /// Take the lock in `dir`, or report that the directory cannot hold the store.
+    ///
+    /// `Ok(None)` means the directory refuses file creation outright — a
+    /// read-only or protected state dir — which is not contention. Waiting ten
+    /// seconds for a lock that can never be created there is what turned an
+    /// unwritable home directory into a stall on every tracked task; the caller
+    /// relocates to the fallback directory instead of writing there.
+    fn acquire_in(dir: &Path) -> std::io::Result<Option<Self>> {
+        let path = dir.join(ASYNC_TASKS_LOCK_FILE);
+        if fs::create_dir_all(dir).is_err() {
+            return Ok(None);
+        }
+        let deadline = std::time::Instant::now() + ASYNC_TASKS_LOCK_TIMEOUT;
+        // Whether this directory accepts *any* new file.  Probed only when
+        // `create_new` fails in a way that could also mean "not writable", and
+        // remembered for the rest of this call.
+        let mut accepts_files: Option<bool> = None;
+        loop {
+            // `create_new` is atomic on every supported platform (O_EXCL on
+            // Unix, CREATE_NEW on Windows), so exactly one contender wins.
+            let last_error = match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(mut file) => {
+                    use std::io::Write;
+                    let _ = write!(file, "{}", std::process::id());
+                    return Ok(Some(Self { path }));
+                }
+                Err(e) => e,
+            };
+            // `AlreadyExists` is the normal "someone else holds it" answer.  On
+            // Windows a lock file its holder has just removed lingers briefly in
+            // a delete-pending state, and opening that name reports
+            // `PermissionDenied`; both mean "try again in a moment".
+            let ambiguous = matches!(
+                last_error.kind(),
+                std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound
+            );
+            if last_error.kind() != std::io::ErrorKind::AlreadyExists && !ambiguous {
+                return Err(last_error);
+            }
+            if ambiguous {
+                let writable = *accepts_files.get_or_insert_with(|| dir_accepts_files(dir));
+                if !writable {
+                    return Ok(None);
+                }
+            }
+            let stale = fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age >= ASYNC_TASKS_LOCK_STALE_AGE);
+            if stale {
+                let _ = fs::remove_file(&path);
+                continue;
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    format!(
+                        "Timed out waiting for the tracked-task lock {} ({})",
+                        path.display(),
+                        last_error
+                    ),
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+}
+
+/// Whether `dir` accepts a brand-new file with a unique name.
+///
+/// Distinguishes "the lock name is busy" (Windows delete-pending) from "this
+/// directory is not writable at all", which must not be retried.
+fn dir_accepts_files(dir: &Path) -> bool {
+    let probe = dir.join(format!(
+        "{}.{}.probe",
+        ASYNC_TASKS_LOCK_FILE,
+        std::process::id()
+    ));
+    match fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
+        Ok(_) => {
+            let _ = fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+impl Drop for AsyncTasksGuard {
+    fn drop(&mut self) {
+        // Only remove the lock we still own.  If this holder stalled long enough
+        // to be reclaimed as stale, another process owns the file by now and
+        // deleting it would let a third writer in alongside that one.
+        let ours = fs::read_to_string(&self.path)
+            .map(|content| content.trim() == std::process::id().to_string())
+            .unwrap_or(false);
+        if ours {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// The directory a read-modify-write cycle actually operates in.
+///
+/// The store has two possible homes: the configured state dir and the fallback
+/// dir used when the configured one is not writable. The lock has to live in the
+/// same directory as the file it guards, and the read has to look at both, or a
+/// relocated store reads as empty and gets overwritten with just the new entry.
+struct AsyncTasksStore {
+    dir: PathBuf,
+    _guard: AsyncTasksGuard,
+}
+
+impl AsyncTasksStore {
+    fn acquire(state_dir: Option<&Path>) -> std::io::Result<Self> {
+        let primary_dir = async_tasks_path(state_dir)
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(resolve_default_state_dir);
+        if let Some(guard) = AsyncTasksGuard::acquire_in(&primary_dir)? {
+            return Ok(Self {
+                dir: primary_dir,
+                _guard: guard,
+            });
+        }
+        if !is_implicit_default_dir(state_dir) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!(
+                    "Cannot write the tracked-task store in {}",
+                    primary_dir.display()
+                ),
+            ));
+        }
+        Self::relocated(&primary_dir, &fallback_state_dir())
+    }
+
+    /// Open the store in `fallback_dir`, which is what `primary_dir`'s refusal
+    /// means when the configured dir is only the implicit default.
+    ///
+    /// Split out from [`Self::acquire`] so the mechanics of a relocation — the
+    /// lock, the read and the write all happening in the directory that can
+    /// actually hold them — are testable without an unwritable home directory.
+    fn relocated(primary_dir: &Path, fallback_dir: &Path) -> std::io::Result<Self> {
+        let guard = AsyncTasksGuard::acquire_in(fallback_dir)?.ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!(
+                    "Cannot write the tracked-task store in {} or {}",
+                    primary_dir.display(),
+                    fallback_dir.display()
+                ),
+            )
+        })?;
+        Ok(Self {
+            dir: fallback_dir.to_path_buf(),
+            _guard: guard,
+        })
+    }
+
+    /// The file this cycle writes: always inside the locked directory.
+    fn file(&self) -> PathBuf {
+        self.dir.join(ASYNC_TASKS_FILE)
+    }
+
+    /// Read the union of both copies, with this cycle's directory preferred.
+    ///
+    /// A read failure is an error (not an empty list): writing the result back
+    /// would erase every tracked task.
+    fn read(&self, state_dir: Option<&Path>) -> std::io::Result<AsyncTaskFile> {
+        let local = match read_async_tasks_at(&self.file()) {
+            Ok(file) => Some(file),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        let canonical = async_tasks_path(state_dir);
+        let other = if canonical == self.file() {
+            None
+        } else {
+            match read_async_tasks_at(&canonical) {
+                Ok(file) => Some(file),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => {
+                    // The other copy exists but cannot be read.  With nothing of
+                    // our own, writing would replace it with an empty list.
+                    if local.is_none() {
+                        return Err(e);
+                    }
+                    None
+                }
+            }
+        };
+        Ok(match (local, other) {
+            (Some(local), Some(other)) => merge_task_files(&local, &other),
+            (Some(file), None) | (None, Some(file)) => {
+                let mut file = file;
+                file.apply_tombstones();
+                file
+            }
+            (None, None) => AsyncTaskFile::default(),
+        })
+    }
+
+    /// Write the whole union to this cycle's directory, then keep the other copy
+    /// in sync.
+    ///
+    /// The second write is best effort: when this cycle relocated because the
+    /// configured dir is not writable, that write is expected to fail.  When it
+    /// succeeds it is what lets a deletion stick instead of being resurrected by
+    /// a later merge of a stale copy; the tombstones written alongside are the
+    /// second line of defence for when it cannot.
+    fn write(&self, file: &AsyncTaskFile, state_dir: Option<&Path>) -> std::io::Result<()> {
+        write_task_file(file, &self.file())?;
+        let canonical = async_tasks_path(state_dir);
+        if canonical != self.file() {
+            let _ = write_task_file(file, &canonical);
+        }
+        Ok(())
+    }
+}
+
+/// Mutate the tracked-task store under the cross-process lock.
+///
+/// Every read-modify-write caller must go through this: reading the file,
+/// changing it and writing it back outside the lock is what let one CLI process
+/// overwrite another's freshly appended tasks.
+pub fn update_async_tasks<F>(state_dir: Option<&Path>, mutate: F) -> std::io::Result<()>
+where
+    F: FnOnce(&mut AsyncTaskList),
+{
+    let store = AsyncTasksStore::acquire(state_dir)?;
+    let mut file = store.read(state_dir)?;
+    let before: Vec<String> = file.tasks.iter().map(|t| t.task_id.clone()).collect();
+    let mut list = AsyncTaskList {
+        tasks: std::mem::take(&mut file.tasks),
+    };
+    mutate(&mut list);
+    file.tasks = list.tasks;
+    // Remember what the caller removed, so the other copy of the store cannot
+    // bring it back when the two copies are merged.
+    let live: HashSet<String> = file.tasks.iter().map(|t| t.task_id.clone()).collect();
+    let gone: Vec<String> = before.into_iter().filter(|id| !live.contains(id)).collect();
+    for id in gone {
+        file.record_tombstone(&id);
+    }
+    file.prune_tombstones();
+    store.write(&file, state_dir)
+}
+
+/// Rank a lifecycle label so a stale snapshot cannot move a task backwards.
+fn async_status_rank(status: &str) -> u8 {
+    if status.is_empty() {
+        0
+    } else if is_terminal_async_status(status) {
+        3
+    } else if status == "processing" {
+        2
+    } else {
+        1
+    }
+}
+
+/// Persist status refreshes from `snapshot` without replacing the file.
+///
+/// `snapshot` was read before a long round of per-task status queries, so it
+/// predates anything another process appended while those queries ran.  The
+/// file on disk therefore stays authoritative for membership; only the fields
+/// these refresh loops observe are copied across, keyed by task id, and a status
+/// never moves backwards (a slow poll must not downgrade `completed` back to
+/// `processing`).
+///
+/// `prune` decides which entries the caller wants removed (expired history,
+/// tasks the backend no longer knows, an explicit `--clear`); it is evaluated
+/// against the on-disk entries, so an entry appended after the snapshot is
+/// never dropped by a predicate that has not seen it.
+///
+/// Returns the number of entries removed.
+pub fn persist_async_task_refresh_with<F>(
+    snapshot: &AsyncTaskList,
+    prune: F,
+    state_dir: Option<&Path>,
+) -> std::io::Result<usize>
+where
+    F: Fn(&AsyncTaskEntry) -> bool,
+{
+    let store = AsyncTasksStore::acquire(state_dir)?;
+    let mut file = store.read(state_dir)?;
+    let before_ids: Vec<String> = file.tasks.iter().map(|t| t.task_id.clone()).collect();
+    let refreshed: HashMap<&str, &AsyncTaskEntry> = snapshot
+        .tasks
+        .iter()
+        .map(|t| (t.task_id.as_str(), t))
+        .collect();
+
+    for entry in file.tasks.iter_mut() {
+        let Some(fresh) = refreshed.get(entry.task_id.as_str()) else {
+            continue;
+        };
+        if async_status_rank(&fresh.last_status) >= async_status_rank(&entry.last_status) {
+            entry.last_status = fresh.last_status.clone();
+        }
+        // Keep the first completion timestamp, like the refresh loops do.
+        if entry.completed_at.is_none() {
+            entry.completed_at = fresh.completed_at.clone();
+        }
+        if fresh.started_at.is_some() {
+            entry.started_at = fresh.started_at.clone();
+        }
+        if fresh.duration_ms.is_some() {
+            entry.duration_ms = fresh.duration_ms;
+        }
+        if fresh.batch_id.is_some() {
+            entry.batch_id = fresh.batch_id.clone();
+        }
+    }
+
+    let before = file.tasks.len();
+    file.tasks.retain(|t| !prune(t));
+    let removed = before - file.tasks.len();
+    if removed > 0 {
+        // A pruned entry must stay pruned after the two copies are merged.
+        let live: HashSet<String> = file.tasks.iter().map(|t| t.task_id.clone()).collect();
+        let gone: Vec<String> = before_ids.into_iter().filter(|id| !live.contains(id)).collect();
+        for id in gone {
+            file.record_tombstone(&id);
+        }
+    }
+    file.prune_tombstones();
+    store.write(&file, state_dir)?;
+    Ok(removed)
+}
+
+/// Persist status refreshes only (no pruning); see [`persist_async_task_refresh_with`].
+pub fn persist_async_task_refresh(
+    snapshot: &AsyncTaskList,
+    state_dir: Option<&Path>,
+) -> std::io::Result<()> {
+    persist_async_task_refresh_with(snapshot, |_| false, state_dir).map(|_| ())
 }
 
 /// Add a task to the tracked list and persist.
@@ -2193,40 +2739,39 @@ pub fn track_async_task_in_batch(
     batch_id: Option<&str>,
     state_dir: Option<&std::path::Path>,
 ) -> std::io::Result<()> {
-    let mut list = read_async_tasks(state_dir);
-    list.tasks.push(AsyncTaskEntry {
-        task_id: task_id.to_string(),
-        command: command.to_string(),
-        description: description.to_string(),
-        submitted_at: chrono::Utc::now().to_rfc3339(),
-        last_status: String::new(),
-        completed_at: None,
-        batch_id: batch_id.map(|s| s.to_string()),
-        started_at: None,
-        duration_ms: None,
-                ..Default::default()
-    });
-    write_async_tasks(&list, state_dir)
+    update_async_tasks(state_dir, |list| {
+        list.tasks.push(AsyncTaskEntry {
+            task_id: task_id.to_string(),
+            command: command.to_string(),
+            description: description.to_string(),
+            submitted_at: chrono::Utc::now().to_rfc3339(),
+            last_status: String::new(),
+            completed_at: None,
+            batch_id: batch_id.map(|s| s.to_string()),
+            started_at: None,
+            duration_ms: None,
+            ..Default::default()
+        });
+    })
 }
 
 /// Remove completed/failed/cancelled tasks from the tracked list.
 #[allow(dead_code)]
 pub fn prune_async_tasks(state_dir: Option<&std::path::Path>) -> std::io::Result<usize> {
-    let mut list = read_async_tasks(state_dir);
-    let before = list.tasks.len();
-    list.tasks.retain(|entry| {
-        let s = entry.last_status.as_str();
-        if s.is_empty() {
-            return true; // keep — not yet polled
-        }
-        // Standard lifecycle labels from friendly_agent_status / friendly_crawl_status,
-        // including the shared envelope's `cancelled` terminal state.
-        !is_terminal_async_status(s)
-    });
-    let removed = before - list.tasks.len();
-    if removed > 0 {
-        write_async_tasks(&list, state_dir)?;
-    }
+    let mut removed = 0;
+    update_async_tasks(state_dir, |list| {
+        let before = list.tasks.len();
+        list.tasks.retain(|entry| {
+            let s = entry.last_status.as_str();
+            if s.is_empty() {
+                return true; // keep — not yet polled
+            }
+            // Standard lifecycle labels from friendly_agent_status / friendly_crawl_status,
+            // including the shared envelope's `cancelled` terminal state.
+            !is_terminal_async_status(s)
+        });
+        removed = before - list.tasks.len();
+    })?;
     Ok(removed)
 }
 
@@ -2247,17 +2792,16 @@ pub fn update_async_task_status(
     status: &str,
     state_dir: Option<&std::path::Path>,
 ) -> std::io::Result<()> {
-    let mut list = read_async_tasks(state_dir);
-    if let Some(entry) = list.tasks.iter_mut().find(|t| t.task_id == task_id) {
-        entry.last_status = status.to_string();
-        // Set completed_at when transitioning to a terminal state, but only
-        // if it hasn't been set yet (keep the first completion timestamp).
-        if is_terminal_async_status(status) && entry.completed_at.is_none() {
-            entry.completed_at = Some(chrono::Utc::now().to_rfc3339());
+    update_async_tasks(state_dir, |list| {
+        if let Some(entry) = list.tasks.iter_mut().find(|t| t.task_id == task_id) {
+            entry.last_status = status.to_string();
+            // Set completed_at when transitioning to a terminal state, but only
+            // if it hasn't been set yet (keep the first completion timestamp).
+            if is_terminal_async_status(status) && entry.completed_at.is_none() {
+                entry.completed_at = Some(chrono::Utc::now().to_rfc3339());
+            }
         }
-        write_async_tasks(&list, state_dir)?;
-    }
-    Ok(())
+    })
 }
 
 /// Format a list of tracked async tasks for CLI display.
@@ -4163,6 +4707,358 @@ mod tests {
         unparsable.submitted_at = String::new();
         unparsable.completed_at = Some("2026-07-22T00:01:00Z".to_string());
         assert_eq!(task_elapsed_ms(&unparsable), None);
+    }
+
+    // -----------------------------------------------------------------------
+    // Tracked-task store: concurrent writers (issue #679)
+    // -----------------------------------------------------------------------
+
+    /// A `swarm list` poll reads the file, spends seconds refreshing each task
+    /// and writes its snapshot back.  When that write ignored the lock it
+    /// replaced tasks `swarm submit` appended in the meantime — a 160-seed batch
+    /// tracked 157, all of them "completed", with no error anywhere.
+    #[test]
+    fn a_slow_status_refresh_cannot_drop_concurrently_appended_tasks() {
+        let tmp = test_temp_dir();
+        let dir = tmp.path();
+
+        track_async_task_in_batch("first", "swarm-submit", "https://a.com", Some("b"), Some(dir))
+            .unwrap();
+        // The poll's snapshot: one task, refreshed to completed.
+        let mut snapshot = read_async_tasks(Some(dir));
+        snapshot.tasks[0].last_status = "completed".to_string();
+        snapshot.tasks[0].completed_at = Some("2026-12-23T01:00:00Z".to_string());
+
+        // The submit loop appends while the poll is still querying.
+        track_async_task_in_batch("second", "swarm-submit", "https://b.com", Some("b"), Some(dir))
+            .unwrap();
+
+        persist_async_task_refresh(&snapshot, Some(dir)).unwrap();
+
+        let list = read_async_tasks(Some(dir));
+        let ids: Vec<&str> = list.tasks.iter().map(|t| t.task_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["first", "second"],
+            "a task appended during the refresh must survive the snapshot write"
+        );
+        assert_eq!(list.tasks[0].last_status, "completed");
+    }
+
+    /// Two writers never overwrite each other's tasks, whatever the
+    /// interleaving of their read-modify-write cycles.
+    #[test]
+    fn concurrent_trackers_keep_every_task() {
+        let tmp = test_temp_dir();
+        let dir = tmp.path().to_path_buf();
+        let handles: Vec<_> = (0..8)
+            .map(|i| {
+                let dir = dir.clone();
+                std::thread::spawn(move || {
+                    for j in 0..10 {
+                        let id = format!("{}-{}", i, j);
+                        track_async_task_in_batch(
+                            &id,
+                            "swarm-submit",
+                            "https://x.com",
+                            None,
+                            Some(&dir),
+                        )
+                        .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert_eq!(read_async_tasks(Some(&dir)).tasks.len(), 80);
+    }
+
+    /// A poll that finished late must not move a completed task backwards.
+    #[test]
+    fn a_stale_refresh_cannot_downgrade_a_terminal_status() {
+        let tmp = test_temp_dir();
+        let dir = tmp.path();
+        track_async_task_in_batch("t", "swarm-submit", "https://a.com", None, Some(dir)).unwrap();
+        update_async_task_status("t", "completed", Some(dir)).unwrap();
+
+        let mut stale = read_async_tasks(Some(dir));
+        stale.tasks[0].last_status = "processing".to_string();
+        persist_async_task_refresh(&stale, Some(dir)).unwrap();
+
+        assert_eq!(read_async_tasks(Some(dir)).tasks[0].last_status, "completed");
+    }
+
+    /// Pruning is evaluated against the on-disk entries, so an entry appended
+    /// after the snapshot is neither resurrected nor dropped unseen.
+    #[test]
+    fn refreshing_with_a_prune_predicate_removes_only_matching_entries() {
+        let tmp = test_temp_dir();
+        let dir = tmp.path();
+        track_async_task_in_batch("keep", "swarm-submit", "https://a.com", None, Some(dir)).unwrap();
+        let snapshot = read_async_tasks(Some(dir));
+        track_async_task_in_batch("late", "swarm-submit", "https://b.com", None, Some(dir)).unwrap();
+
+        let removed =
+            persist_async_task_refresh_with(&snapshot, |t| t.task_id == "keep", Some(dir)).unwrap();
+        assert_eq!(removed, 1);
+        let ids: Vec<String> = read_async_tasks(Some(dir))
+            .tasks
+            .iter()
+            .map(|t| t.task_id.clone())
+            .collect();
+        assert_eq!(ids, vec!["late".to_string()]);
+    }
+
+    /// A state directory that cannot hold a file must fail at once, not wait out
+    /// the lock timeout: the old code treated the permission error as lock
+    /// contention, so every tracked task stalled for ten seconds.
+    #[test]
+    fn an_unwritable_store_dir_fails_fast_instead_of_waiting_for_the_lock() {
+        let tmp = test_temp_dir();
+        // A regular file where the state directory should be: creating the lock
+        // inside it can never succeed.
+        let not_a_dir = tmp.path().join("state");
+        fs::write(&not_a_dir, "not a directory").unwrap();
+
+        let started = std::time::Instant::now();
+        let result = update_async_tasks(Some(&not_a_dir), |_| {});
+        let elapsed = started.elapsed();
+
+        assert!(result.is_err(), "an unwritable store dir must report an error");
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "must not wait for the {ASYNC_TASKS_LOCK_TIMEOUT:?} lock timeout, waited {elapsed:?}"
+        );
+    }
+
+    /// A relocated store keeps the lock, the read and the write in the same
+    /// directory: a task recorded while the configured dir refuses files lands
+    /// in the fallback dir, and the task an earlier relocated write left there
+    /// survives instead of being replaced by a one-entry file.
+    #[test]
+    fn a_relocated_store_locks_reads_and_writes_in_one_directory() {
+        let tmp = test_temp_dir();
+        // A regular file where the configured state dir should be: it can never
+        // hold the lock file — the same refusal a read-only home directory gives.
+        let primary = tmp.path().join("state");
+        fs::write(&primary, "not a directory").unwrap();
+        let fallback = tmp.path().join("relocated");
+        fs::create_dir_all(&fallback).unwrap();
+        write_task_file(
+            &AsyncTaskFile {
+                tasks: vec![make_listed_task("earlier", "2026-12-23T01:00:00Z", "completed")],
+                tombstones: Vec::new(),
+            },
+            &fallback.join(ASYNC_TASKS_FILE),
+        )
+        .unwrap();
+
+        let started = std::time::Instant::now();
+        let store = AsyncTasksStore::relocated(&primary, &fallback).unwrap();
+        assert_eq!(
+            store.dir, fallback,
+            "the store must operate in the writable directory"
+        );
+
+        let mut file = store.read(Some(&primary)).unwrap();
+        file.tasks.push(make_listed_task(
+            "later",
+            "2026-12-23T01:00:01Z",
+            "queued",
+        ));
+        store.write(&file, Some(&primary)).unwrap();
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "the relocation must not wait for the {ASYNC_TASKS_LOCK_TIMEOUT:?} lock timeout"
+        );
+        drop(store);
+
+        let ids: Vec<String> = read_async_tasks_at(&fallback.join(ASYNC_TASKS_FILE))
+            .unwrap()
+            .tasks
+            .iter()
+            .map(|t| t.task_id.clone())
+            .collect();
+        assert_eq!(
+            ids,
+            vec!["earlier".to_string(), "later".to_string()],
+            "the relocated file must keep the task it already held"
+        );
+        assert!(
+            !fallback.join(ASYNC_TASKS_LOCK_FILE).exists(),
+            "the lock must live in, and be released from, the writable directory"
+        );
+    }
+
+    /// The two homes of the store are read as one: an entry that only exists in
+    /// one copy must survive, or a store relocated while the default dir was
+    /// read-only would look empty.
+    #[test]
+    fn merging_two_copies_keeps_every_task_in_chronological_order() {
+        let primary = AsyncTaskList {
+            tasks: vec![
+                make_listed_task("b", "2026-12-23T01:00:01Z", "processing"),
+                make_listed_task("a", "2026-12-23T01:00:00Z", "completed"),
+            ],
+        };
+        let relocated = AsyncTaskList {
+            tasks: vec![make_listed_task("c", "2026-12-23T01:00:02Z", "queued")],
+        };
+
+        let merged = merge_async_tasks(&primary, &relocated);
+        let ids: Vec<&str> = merged.tasks.iter().map(|t| t.task_id.as_str()).collect();
+        assert_eq!(ids, vec!["a", "b", "c"], "union, ordered by submission time");
+    }
+
+    /// The further-along lifecycle label wins even when it lives in the copy the
+    /// caller did not prefer, and the terminal copy donates its timestamp.
+    #[test]
+    fn merging_two_copies_never_downgrades_a_task() {
+        let mut completed = make_listed_task("t", "2026-12-23T01:00:00Z", "completed");
+        completed.completed_at = Some("2026-12-23T01:00:09Z".to_string());
+        let stale = AsyncTaskList {
+            tasks: vec![make_listed_task("t", "2026-12-23T01:00:00Z", "processing")],
+        };
+        let fresh = AsyncTaskList {
+            tasks: vec![completed],
+        };
+
+        let merged = merge_async_tasks(&stale, &fresh);
+        assert_eq!(merged.tasks.len(), 1);
+        assert_eq!(merged.tasks[0].last_status, "completed");
+        assert_eq!(
+            merged.tasks[0].completed_at.as_deref(),
+            Some("2026-12-23T01:00:09Z")
+        );
+    }
+
+    /// On a tie the copy in the directory being written wins.
+    #[test]
+    fn merging_two_copies_prefers_the_written_copy_on_a_tie() {
+        let mut preferred = make_listed_task("t", "2026-12-23T01:00:00Z", "processing");
+        preferred.description = "preferred".to_string();
+        let mut other = make_listed_task("t", "2026-12-23T01:00:00Z", "processing");
+        other.description = "other".to_string();
+
+        let merged = merge_async_tasks(
+            &AsyncTaskList {
+                tasks: vec![preferred],
+            },
+            &AsyncTaskList { tasks: vec![other] },
+        );
+        assert_eq!(merged.tasks[0].description, "preferred");
+    }
+
+    /// A deletion must beat a copy written before it: otherwise the union of the
+    /// two copies puts the task straight back.
+    #[test]
+    fn a_tombstone_removes_the_task_from_the_copy_that_still_has_it() {
+        let mut after_deletion = AsyncTaskFile {
+            tasks: vec![make_listed_task("kept", "2026-12-23T01:00:00Z", "completed")],
+            tombstones: Vec::new(),
+        };
+        after_deletion.record_tombstone("gone");
+        let stale = AsyncTaskFile {
+            tasks: vec![
+                make_listed_task("kept", "2026-12-23T01:00:00Z", "completed"),
+                make_listed_task("gone", "2026-12-23T01:00:01Z", "completed"),
+            ],
+            tombstones: Vec::new(),
+        };
+
+        let merged = merge_task_files(&after_deletion, &stale);
+        let ids: Vec<&str> = merged.tasks.iter().map(|t| t.task_id.as_str()).collect();
+        assert_eq!(ids, vec!["kept"], "the tombstoned task must stay deleted");
+        assert_eq!(
+            merged.tombstones.len(),
+            1,
+            "the tombstone must be carried over"
+        );
+    }
+
+    /// Deleting through the public API must leave the tombstone in the file, so a
+    /// copy of the store written before the deletion cannot undo it.
+    #[test]
+    fn a_deletion_leaves_a_tombstone_on_disk() {
+        let tmp = test_temp_dir();
+        let dir = tmp.path();
+        track_async_task_in_batch("gone", "swarm-submit", "https://a.com", None, Some(dir))
+            .unwrap();
+        track_async_task_in_batch("kept", "swarm-submit", "https://b.com", None, Some(dir))
+            .unwrap();
+
+        update_async_tasks(Some(dir), |list| list.tasks.retain(|t| t.task_id != "gone")).unwrap();
+
+        let file = read_async_tasks_at(&async_tasks_path(Some(dir))).unwrap();
+        let ids: Vec<&str> = file.tasks.iter().map(|t| t.task_id.as_str()).collect();
+        assert_eq!(ids, vec!["kept"]);
+        assert_eq!(file.tombstones.len(), 1);
+        assert_eq!(file.tombstones[0].task_id, "gone");
+
+        let stale = AsyncTaskFile {
+            tasks: vec![
+                make_listed_task("gone", "2026-12-23T01:00:01Z", "completed"),
+                make_listed_task("kept", "2026-12-23T01:00:00Z", "completed"),
+            ],
+            tombstones: Vec::new(),
+        };
+        let merged = merge_task_files(&file, &stale);
+        assert!(
+            merged.tasks.iter().all(|t| t.task_id != "gone"),
+            "a stale copy must not resurrect the deleted task"
+        );
+    }
+
+    /// Store files written by an older CLI have no `tombstones` key.
+    #[test]
+    fn a_store_file_without_tombstones_still_parses() {
+        let tmp = test_temp_dir();
+        let path = tmp.path().join(ASYNC_TASKS_FILE);
+        let legacy = serde_json::json!({
+            "tasks": vec![make_listed_task("a", "2026-12-23T01:00:00Z", "completed")],
+        });
+        fs::write(&path, serde_json::to_string(&legacy).unwrap()).unwrap();
+
+        let file = read_async_tasks_at(&path).unwrap();
+        assert_eq!(file.tasks.len(), 1);
+        assert!(file.tombstones.is_empty());
+    }
+
+    /// Tombstones expire so the store stays bounded.
+    #[test]
+    fn tombstones_older_than_the_ttl_are_dropped() {
+        let now = chrono::Utc::now();
+        let mut file = AsyncTaskFile {
+            tasks: Vec::new(),
+            tombstones: vec![
+                TaskTombstone {
+                    task_id: "old".to_string(),
+                    deleted_at: (now - chrono::Duration::days(31)).to_rfc3339(),
+                },
+                TaskTombstone {
+                    task_id: "new".to_string(),
+                    deleted_at: (now - chrono::Duration::days(1)).to_rfc3339(),
+                },
+            ],
+        };
+
+        file.prune_tombstones();
+        let ids: Vec<&str> = file.tombstones.iter().map(|t| t.task_id.as_str()).collect();
+        assert_eq!(ids, vec!["new"]);
+    }
+
+    /// The lock must never outlive the update it guards.
+    #[test]
+    fn the_tracking_lock_is_released_after_each_update() {
+        let tmp = test_temp_dir();
+        let dir = tmp.path();
+        track_async_task_in_batch("a", "swarm-submit", "https://a.com", None, Some(dir)).unwrap();
+        assert!(
+            !dir.join(ASYNC_TASKS_LOCK_FILE).exists(),
+            "the lock file must be gone once the update finished"
+        );
     }
 
     /// `swarm list` / `crawl list` must show time-to-result without `--json`.

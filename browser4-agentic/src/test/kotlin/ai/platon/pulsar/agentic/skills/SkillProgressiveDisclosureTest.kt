@@ -57,7 +57,7 @@ class SkillProgressiveDisclosureTest {
         val activation = result as SkillRegistry.SkillActivation
         assertTrue(activation.id == "browser4-cli")
         assertNotNull(activation.skillMd)
-        assertTrue(activation.skillMd.contains("# Browser Automation with browser4-cli"))
+        assertTrue(activation.skillMd.contains("# Browser4 — Agentic Browser Automation"))
         assertTrue(activation.skillMd.contains("---"))
     }
 }

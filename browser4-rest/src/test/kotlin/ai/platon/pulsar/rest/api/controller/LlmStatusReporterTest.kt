@@ -25,7 +25,7 @@ class LlmStatusReporterTest {
 
     private val touchedProperties = listOf(
         "DEEPSEEK_API_KEY", "OPENAI_API_KEY", "OPENAI_MODEL_NAME", "OPENAI_BASE_URL", "llm.provider",
-        "llm.provider.config.path",
+        "llm.provider.config.path", "llm.provider.multi-key-policy",
         "browser4.test.llm.responseDir", "browser4.test.llm.responseFile",
     )
 
@@ -148,8 +148,15 @@ class LlmStatusReporterTest {
 
         assertEquals("DEEPSEEK_API_KEY", report["selectedKey"])
         assertEquals("auto-detection", report["selectedBy"])
+        assertEquals("deepseek", report["selectedProvider"])
+        assertEquals("DEEPSEEK_API_KEY", report["selectedApiKey"])
+        assertEquals(emptyList<String>(), report["ignoredApiKeys"])
+        assertEquals("priority", report["multiKeyPolicy"])
         assertEquals(false, report["multipleProviders"])
         assertTrue((report["warning"] as String?) == null, "a single provider is not a warning")
+        @Suppress("UNCHECKED_CAST")
+        val keySources = report["keySources"] as Map<String, Any?>
+        assertEquals(LlmStatusReporter.SOURCE_SYSTEM_PROPERTY, keySources["DEEPSEEK_API_KEY"])
     }
 
     @Test
@@ -205,11 +212,13 @@ class LlmStatusReporterTest {
 
         assertEquals(true, report["multipleProviders"])
         assertEquals("DEEPSEEK_API_KEY", report["selectedKey"])
+        assertEquals("deepseek", report["selectedProvider"])
+        assertEquals(listOf("OPENAI_API_KEY"), report["ignoredApiKeys"])
         val warning = report["warning"] as String?
         assertNotNull(warning)
-        assertTrue(warning!!.contains("DEEPSEEK_API_KEY"), "warning must name the winning key: $warning")
+        assertTrue(warning!!.contains("DEEPSEEK_API_KEY"), "warning must name the active key: $warning")
         assertTrue(warning.contains("OPENAI_API_KEY"), "warning must name the ignored key: $warning")
-        assertTrue(warning.contains("llm.provider"), "warning must name the escape hatch: $warning")
+        assertTrue(warning.contains("llm.provider"), "warning must name the explicit selection: $warning")
     }
 
     @Test

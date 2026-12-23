@@ -16,11 +16,11 @@ import ai.platon.browser4.common.B4Constants.BROWSER_CHANNEL
 import ai.platon.browser4.common.B4Constants.BROWSER_CONTEXT_DIR
 import ai.platon.browser4.common.B4Constants.BROWSER_LAUNCH_POLICY
 import ai.platon.browser4.common.B4Constants.BROWSER_LAUNCH_POLICY_ATTACHED
+import ai.platon.browser4.common.B4Constants.BROWSER_PROFILE_MODE
 import ai.platon.browser4.common.B4Constants.BROWSER_PROFILE_PATH
 import ai.platon.pulsar.common.browser.BrowserProfileMode
 import ai.platon.pulsar.common.browser.BrowserType
 import ai.platon.pulsar.common.browser.fingerprint.Fingerprint
-import ai.platon.pulsar.common.config.CapabilityTypes.BROWSER_CONTEXT_MODE
 import ai.platon.pulsar.common.config.CapabilityTypes.BROWSER_DISPLAY_MODE
 import ai.platon.pulsar.common.config.ImmutableConfig
 import ai.platon.pulsar.common.config.VolatileConfig
@@ -356,7 +356,7 @@ abstract class AbstractPulsarSession(
 
             val contextDir = sessionConfig[BROWSER_CONTEXT_DIR]?.toString()?.takeIf { it.isNotBlank() }
             val profilePath = sessionConfig[BROWSER_PROFILE_PATH]?.toString()?.takeIf { it.isNotBlank() }
-            val mode = BrowserProfileMode.fromString(sessionConfig[BROWSER_CONTEXT_MODE])
+            val mode = BrowserProfileMode.fromString(sessionConfig[BROWSER_PROFILE_MODE])
             // An attached session (CDP attach / extension relay) must NEVER launch a
             // browser of its own: the browser belongs to the user, and a silently
             // launched Chrome would appear as a second, unrelated browser next to the
