@@ -23,12 +23,14 @@ import ai.platon.pulsar.protocol.browser.resolver.BrowserBinaryResolver
 import ai.platon.pulsar.protocol.browser.resolver.BrowserBinaryResolverRegistry
 import org.slf4j.LoggerFactory
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -480,6 +482,7 @@ class DefaultBrowserFactory(
         val consoleLog = browserId.userDataDir.resolve(ENGINE_CONSOLE_LOG_FILE_NAME)
         val process: Process = try {
             Files.createDirectories(browserId.userDataDir)
+            rotateEngineConsoleLog(consoleLog)
             ProcessBuilder(command)
                 .directory(browserId.userDataDir.toFile())
                 .redirectErrorStream(true)
@@ -581,12 +584,50 @@ class DefaultBrowserFactory(
         } else {
             "exited with code ${runCatching { process.exitValue() }.getOrDefault(-1)}"
         }
-        val tail = runCatching { Files.readAllLines(consoleLog).takeLast(ENGINE_CONSOLE_TAIL_LINES) }
-            .getOrDefault(emptyList())
+        val tail = readConsoleLogTail(consoleLog)
             .map { it.trim() }
             .filter { it.isNotEmpty() }
+            .takeLast(ENGINE_CONSOLE_TAIL_LINES)
         val console = tail.joinToString(" | ").ifBlank { "(no console output)" }
         return " [$status; console: $consoleLog]: $console"
+    }
+
+    /**
+     * Keep the engine console log bounded: it is appended to on every launch, so a long-lived
+     * profile would otherwise grow without limit.
+     *
+     * The previous generation is kept as `<name>.1` rather than truncated: the log exists to
+     * explain a failed launch, and the failure that matters may be the one before this start.
+     */
+    internal fun rotateEngineConsoleLog(consoleLog: Path) {
+        val size = runCatching { Files.size(consoleLog) }.getOrDefault(0L)
+        if (size <= ENGINE_CONSOLE_LOG_MAX_BYTES) return
+        val previous = consoleLog.resolveSibling("$ENGINE_CONSOLE_LOG_FILE_NAME.1")
+        runCatching { Files.deleteIfExists(previous) }
+        runCatching { Files.move(consoleLog, previous, StandardCopyOption.REPLACE_EXISTING) }
+    }
+
+    /**
+     * Last [ENGINE_CONSOLE_TAIL_BYTES] of [consoleLog] as lines.
+     *
+     * Only the tail is read: the file is grown by a child process whose lifetime is not
+     * bounded, and the failure message needs its last few lines, not all of them.
+     */
+    private fun readConsoleLogTail(consoleLog: Path): List<String> {
+        if (!Files.exists(consoleLog)) return emptyList()
+        return runCatching {
+            RandomAccessFile(consoleLog.toFile(), "r").use { file ->
+                val length = file.length()
+                val start = (length - ENGINE_CONSOLE_TAIL_BYTES).coerceAtLeast(0L)
+                file.seek(start)
+                val buffer = ByteArray((length - start).toInt())
+                file.readFully(buffer)
+                val lines = String(buffer, Charsets.UTF_8).split('\n')
+                // A window that starts mid-file may start mid-line (and mid-character);
+                // drop that partial first line.
+                if (start > 0) lines.drop(1) else lines
+            }
+        }.getOrDefault(emptyList())
     }
 
     private fun isPortOpen(host: String, port: Int): Boolean {
@@ -654,6 +695,12 @@ private const val ENGINE_CONSOLE_LOG_FILE_NAME = "browser4-engine-console.log"
 
 /** 启动失败时引用引擎控制台的最后多少行：够看清原因，又不至于把日志淹掉。 */
 private const val ENGINE_CONSOLE_TAIL_LINES = 8
+
+/** 引擎控制台日志超过这个大小就在下次启动前轮转，避免长跑 profile 无限增长。 */
+private const val ENGINE_CONSOLE_LOG_MAX_BYTES = 5L * 1024 * 1024
+
+/** 读取引擎控制台尾部时最多读多少字节：失败说明只需要最后几行。 */
+private const val ENGINE_CONSOLE_TAIL_BYTES = 64L * 1024
 
 /** Last modification time of `<userDataDir>/DevToolsActivePort`, or null when it does not exist. */
 internal fun devToolsActivePortModifiedTime(userDataDir: Path): Long? =

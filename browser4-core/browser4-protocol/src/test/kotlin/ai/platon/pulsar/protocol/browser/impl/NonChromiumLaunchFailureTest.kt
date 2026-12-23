@@ -83,6 +83,51 @@ class NonChromiumLaunchFailureTest {
         assertTrue(detail.contains("(no console output)"), "an empty console must be stated explicitly: $detail")
     }
 
+    @Test
+    @DisplayName("quotes the tail of a large console log without reading all of it")
+    fun reportsTheTailOfALargeConsoleLog() {
+        val dir = tempDir()
+        val consoleLog = dir.resolve("browser4-engine-console.log")
+        // Much larger than the read window: only the end can be quoted.
+        val filler = "old noise line\n".repeat(100_000)
+        Files.writeString(consoleLog, "BEGIN-OF-LOG\n" + filler + "profile is already locked\n")
+        val process = startQuickExitingProcess()
+        assertTrue(process.waitFor(10, java.util.concurrent.TimeUnit.SECONDS))
+
+        val detail = factory.engineStartFailureDetail(process, consoleLog)
+
+        assertTrue(detail.contains("already locked"), "the real cause lives at the end: ${detail.take(200)}")
+        assertFalse(detail.contains("BEGIN-OF-LOG"), "the head of the log must not be read or quoted")
+    }
+
+    @Test
+    @DisplayName("rotates the console log once it grows past the cap, keeping one generation")
+    fun rotatesAConsoleLogThatGrewPastTheCap() {
+        val dir = tempDir()
+        val consoleLog = dir.resolve("browser4-engine-console.log")
+        Files.write(consoleLog, ByteArray(6 * 1024 * 1024) { 'x'.code.toByte() })
+
+        factory.rotateEngineConsoleLog(consoleLog)
+
+        val previous = dir.resolve("browser4-engine-console.log.1")
+        assertTrue(Files.exists(previous), "the previous generation must be kept for diagnosis")
+        assertTrue(Files.size(previous) >= 6L * 1024 * 1024, "the rotated file must hold the whole log")
+        assertFalse(Files.exists(consoleLog), "the next launch appends to a fresh log")
+    }
+
+    @Test
+    @DisplayName("leaves a console log below the cap alone")
+    fun keepsASmallConsoleLogInPlace() {
+        val dir = tempDir()
+        val consoleLog = dir.resolve("browser4-engine-console.log")
+        Files.writeString(consoleLog, "profile is already locked\n")
+
+        factory.rotateEngineConsoleLog(consoleLog)
+
+        assertFalse(Files.exists(dir.resolve("browser4-engine-console.log.1")))
+        assertTrue(Files.readString(consoleLog).contains("already locked"))
+    }
+
     // ---- helpers ------------------------------------------------------------------------
 
     private fun tempDir(): Path = Files.createTempDirectory("non-chromium-launch").also { dirs.add(it) }
