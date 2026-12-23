@@ -6,6 +6,7 @@ import ai.platon.pulsar.chrome.Transport
 import ai.platon.pulsar.chrome.invoke
 import ai.platon.pulsar.chrome.util.ChromeIOException
 import ai.platon.pulsar.chrome.util.ChromeServiceException
+import ai.platon.pulsar.protocol.browser.CdpLivenessProbe
 import java.net.URI
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -180,8 +181,7 @@ class SingleSocketChromeServiceTest {
 
     @Test
     @DisplayName("a lost connection fails loudly instead of being silently rebuilt under the drivers")
-    fun lostConnectionIsNotRebuilt() {
-        var connections = 0
+    fun lostConnectionIsNotRebuilt() {        var connections = 0
         val transport = FakeCdpTransport(::providerResponder)
         val service = SingleSocketChromeService(
             host = "provider.example.com",
@@ -208,6 +208,38 @@ class SingleSocketChromeServiceTest {
             assertEquals(1, connections, "the lost connection must not be replaced silently")
         } finally {
             service.close()
+        }
+    }
+
+    @Test
+    @DisplayName("probe tells a busy engine from a gone one: silence is UNRESPONSIVE, a closed socket is CLOSED")
+    fun probeDistinguishesBusyFromGone() {
+        // Browser4base #29：布尔 canConnect 把 2 s 超时和断线都报成 false。socket 状态在这里是已知的，
+        // 因此超时只能是 UNRESPONSIVE（引擎忙），只有 socket 真没了才是 CLOSED（可以回收）。
+        val silent = FakeCdpTransport { emptyList() }
+        val service = service(silent)
+        try {
+            assertEquals(
+                CdpLivenessProbe.Result.UNRESPONSIVE,
+                service.probe(150),
+                "a socket that never answers is slow, not dead",
+            )
+
+            silent.close()
+            assertEquals(
+                CdpLivenessProbe.Result.CLOSED,
+                service.probe(150),
+                "a closed socket is the only verdict that allows reaping the engine",
+            )
+        } finally {
+            service.close()
+        }
+
+        val answering = service(FakeCdpTransport(::providerResponder))
+        try {
+            assertEquals(CdpLivenessProbe.Result.ALIVE, answering.probe(2_000))
+        } finally {
+            answering.close()
         }
     }
 

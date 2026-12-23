@@ -1,6 +1,7 @@
 package ai.platon.pulsar.protocol.browser.impl
 
 import ai.platon.pulsar.api.Browser
+import ai.platon.pulsar.protocol.browser.CdpLivenessProbe
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -196,7 +197,63 @@ class NonChromiumBrowserTest {
         browser.close()
     }
 
+    @Test
+    @DisplayName("a probe that times out keeps the engine: a busy engine is not a dead one")
+    fun unresponsiveProbeKeepsTheEngine() {
+        // Browser4base #29：`isConnected` 把 2 s 超时和断线都报成 false，按它回收就是在杀一个
+        // 只是忙的引擎。三元探活给出 UNRESPONSIVE 时，引擎必须留着。
+        val process = startEngineLikeProcess()
+        val browser = NonChromiumBrowser(
+            liveDelegate(connected = false),
+            process,
+            "moli",
+            null,
+            FixedProbe { CdpLivenessProbe.Result.UNRESPONSIVE },
+        )
+
+        // 跨过两次以上的探测点（间隔 2 s），仍然不能被回收
+        Thread.sleep(4_600)
+
+        assertTrue(
+            browser.isBrowserProcessAlive(),
+            "an unresponsive-but-open engine must not be reaped | closed=${browser.isClosed}"
+        )
+        assertFalse(browser.isClosed)
+        browser.close()
+    }
+
+    @Test
+    @DisplayName("a probe that reports a closed socket reaps the engine")
+    fun closedProbeReapsTheEngine() {
+        // 反方向的保证：socket 真的没了就必须回收，否则引擎继续占着它独占的 profile 锁。
+        val process = startEngineLikeProcess()
+        val browser = NonChromiumBrowser(
+            liveDelegate(connected = true),
+            process,
+            "moli",
+            null,
+            FixedProbe { CdpLivenessProbe.Result.CLOSED },
+        )
+        assertTrue(browser.isBrowserProcessAlive())
+
+        val deadline = System.currentTimeMillis() + 10_000
+        while (System.currentTimeMillis() < deadline && browser.isBrowserProcessAlive()) {
+            Thread.sleep(50)
+        }
+
+        assertFalse(browser.isBrowserProcessAlive(), "a closed CDP socket must reap the engine")
+        assertTrue(browser.isClosed)
+    }
+
     // ---- helpers ------------------------------------------------------------------------
+
+    /**
+     * A tri-state probe with a fixed answer, standing in for the single-socket transport's own
+     * probe so the watcher's "slow is not dead" decision can be driven directly.
+     */
+    private class FixedProbe(private val result: () -> CdpLivenessProbe.Result) : CdpLivenessProbe {
+        override fun probe(timeoutMillis: Long): CdpLivenessProbe.Result = result()
+    }
 
     /** A delegate that looks like a live browser: active, not closed, CDP session as requested. */
     private fun liveDelegate(connected: Boolean = true): Browser = mock<Browser>().also {

@@ -1,6 +1,8 @@
 package ai.platon.pulsar.protocol.browser.impl
 
 import ai.platon.pulsar.api.Browser
+import ai.platon.pulsar.chrome.PulsarBrowser
+import ai.platon.pulsar.protocol.browser.CdpLivenessProbe
 import org.slf4j.LoggerFactory
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -24,12 +26,15 @@ import java.util.concurrent.atomic.AtomicBoolean
  * @property process the engine child process this browser started
  * @property engineId resolver id, used in logs and teardown diagnostics (`moli`, `lightpanda`, …)
  * @property shutdownHook the JVM shutdown hook registered as a backstop, removed on close
+ * @property livenessProbe the delegate transport's tri-state CDP probe when it has one (see
+ *   [cdpLivenessProbeOf]); without one the watcher falls back to `isConnected`
  */
 class NonChromiumBrowser(
     private val delegate: Browser,
     private val process: Process,
     val engineId: String,
     private val shutdownHook: Thread? = null,
+    private val livenessProbe: CdpLivenessProbe? = cdpLivenessProbeOf(delegate),
 ) : Browser by delegate {
 
     private val logger = LoggerFactory.getLogger(NonChromiumBrowser::class.java)
@@ -117,12 +122,19 @@ class NonChromiumBrowser(
                 // `Active,Disconnected`（moli 就是如此）。不回收它，引擎就会一直占着它独占的
                 // profile 锁，替换会话的那次启动永远起不来。
                 //
-                // 但 `isConnected` 是一次真实的 CDP 往返（`Browser.getVersion`，2s 超时），不能当
-                // 心跳：每 2s 探一次、连续两次失败才回收，既不压垮引擎，也不会在忙时误杀。
+                // 判定必须区分"忙"和"死"：`isConnected` 是一次真实的 CDP 往返（`Browser.getVersion`，
+                // 2s 超时），超时和断线都返回 false。能用三元探测（[CdpLivenessProbe]）时只有
+                // CLOSED 才计入失败；UNRESPONSIVE 是慢，不是死，绝不为它回收引擎。
+                // 探测不到三元结果时退回原布尔判定：每 2s 探一次、连续两次失败才回收。
                 val now = System.currentTimeMillis()
                 if (now >= nextProbeAt) {
                     nextProbeAt = now + DELEGATE_CONNECT_PROBE_INTERVAL_MILLIS
-                    if (isDelegateConnected()) {
+                    val lost = if (livenessProbe != null) {
+                        probeLostSession()
+                    } else {
+                        !isDelegateConnected()
+                    }
+                    if (!lost) {
                         failedProbes = 0
                     } else if (++failedProbes >= DELEGATE_DISCONNECTED_PROBES) {
                         logger.info(
@@ -147,6 +159,29 @@ class NonChromiumBrowser(
     private fun isDelegateConnected(): Boolean = runCatching {
         delegate.isActive && delegate.isConnected
     }.getOrDefault(false)
+
+    /**
+     * Whether a tri-state probe says the CDP session is gone.
+     *
+     * Only [CdpLivenessProbe.Result.CLOSED] counts. [CdpLivenessProbe.Result.UNRESPONSIVE] is a
+     * busy engine that missed the deadline — reaping it would lose every in-flight page — and a
+     * probe that cannot answer falls back to the boolean check rather than guessing.
+     */
+    private fun probeLostSession(): Boolean {
+        val probe = livenessProbe ?: return !isDelegateConnected()
+        return when (runCatching { probe.probe(CDP_PROBE_TIMEOUT_MILLIS) }.getOrNull()) {
+            CdpLivenessProbe.Result.ALIVE -> false
+            CdpLivenessProbe.Result.UNRESPONSIVE -> {
+                logger.debug(
+                    "'{}' did not answer a {}ms CDP probe, keeping pid={} - a slow engine is not a dead one",
+                    engineId, CDP_PROBE_TIMEOUT_MILLIS, pid
+                )
+                false
+            }
+            CdpLivenessProbe.Result.CLOSED -> true
+            null -> !isDelegateConnected()
+        }
+    }
 
     /**
      * Whether the delegate is gone.
@@ -234,7 +269,7 @@ class NonChromiumBrowser(
         /**
          * 连续多少次"进程活着但 CDP 会话不在"的探测才回收引擎。
          *
-         * `isConnected` 本身是一次 CDP 往返，误杀一个正常引擎的代价比多等一次探测大得多。
+         * 探活本身是一次 CDP 往返，误杀一个正常引擎的代价比多等一次探测大得多。
          */
         const val DELEGATE_DISCONNECTED_PROBES = 2
 
@@ -243,5 +278,20 @@ class NonChromiumBrowser(
          * 每 2 s 一次既够发现死会话，也不会给引擎加负载。
          */
         const val DELEGATE_CONNECT_PROBE_INTERVAL_MILLIS = 2_000L
+
+        /** 三元探活（[CdpLivenessProbe]）单次等待应答的上限。 */
+        const val CDP_PROBE_TIMEOUT_MILLIS = 2_000L
     }
 }
+
+/**
+ * The tri-state CDP probe the delegate's transport can answer, when there is one.
+ *
+ * `Browser.isConnected` is a 2 s CDP round trip that reports a timeout exactly like a lost socket
+ * (Browser4base #29), so reaping on it kills an engine that was merely busy. A transport this
+ * repository owns (the single-socket service) can answer [CdpLivenessProbe] instead and keep the
+ * two apart; anything else returns `null` and keeps the boolean behaviour, so a standard Chromium
+ * engine is unaffected.
+ */
+internal fun cdpLivenessProbeOf(browser: Browser): CdpLivenessProbe? =
+    (browser as? PulsarBrowser)?.chrome as? CdpLivenessProbe
