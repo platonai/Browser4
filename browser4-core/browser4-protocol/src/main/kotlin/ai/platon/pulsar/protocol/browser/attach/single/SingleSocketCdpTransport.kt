@@ -186,6 +186,9 @@ internal class JdkWebSocketTransport(
         override fun onClose(webSocket: WebSocket, statusCode: Int, reason: String): CompletionStage<*>? {
             if (socket === webSocket) {
                 socket = null
+                // 一条丢掉的 CDP 连接会让整个会话被判死（非 Chromium 引擎尤其致命：进程还活着、
+                // 还占着 profile 锁），而关闭原因只有这里知道。按 INFO 记录一次，不是噪声。
+                logger.info("CDP WebSocket closed | {} | status={} reason={}", uri, statusCode, reason)
             }
             return null
         }
@@ -193,8 +196,10 @@ internal class JdkWebSocketTransport(
         override fun onError(webSocket: WebSocket, error: Throwable) {
             if (socket === webSocket) {
                 socket = null
+                logger.info("CDP WebSocket failed | {} | {}", uri, error.message)
+            } else {
+                logger.debug("CDP WebSocket error on a stale socket | {} | {}", uri, error.message)
             }
-            logger.debug("CDP WebSocket error | {} | {}", uri, error.message)
         }
     }
 }

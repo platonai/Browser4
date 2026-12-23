@@ -9,6 +9,8 @@ import org.slf4j.LoggerFactory
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.function.Consumer
@@ -341,6 +343,11 @@ internal class SingleSocketSessionChannel(
     private val consumers = CopyOnWriteArrayList<Consumer<String>>()
     private val closed = AtomicBoolean(false)
 
+    /** 本通道的帧投递线程（见 [deliver]）：守护线程，通道关闭即结束。 */
+    private val delivery: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "cdp-deliver-${sessionId ?: "browser"}").apply { isDaemon = true }
+    }
+
     override val isOpen: Boolean get() = !closed.get() && mux.isOpen
 
     /** True once this channel was detached locally or by the browser. */
@@ -378,20 +385,48 @@ internal class SingleSocketSessionChannel(
         // pending requests, which closes their futures instead of leaving them to time out.
         mux.detach(this)
         closed.set(true)
+        // 排空而不是丢弃：`detach` 会把在飞请求以错误帧的形式投递过来（见
+        // closingChannelFailsPendingRequests），把它们留在等待状态就等于让调用方等到超时。
+        delivery.shutdown()
     }
 
     /** Mark the channel closed without calling back into the mux (the mux already detaches it). */
     fun markDetached() {
         closed.set(true)
+        delivery.shutdown()
     }
 
-    /** Deliver one frame to every consumer registered on this channel. */
+    /**
+     * 把一帧交给本通道自己的投递线程，而不是在 WebSocket 读线程上直接调用消费者。
+     *
+     * 消费者里有 devtools 的响应分发器：它用 `CompletableDeferred.complete` 唤醒等待中的协程，
+     * 而协程会在**当前线程**恢复（`resumeUnconfined`）。一旦该协程接着调用被同步保护的方法
+     * （`PulsarBrowser.healthy()` → `Browser.getVersion`），它就会在 WebSocket 读线程上等一个
+     * 只有这个读线程才能送来的响应——自死锁。现场证据（线程转储）：
+     *
+     * ```
+     * "HttpClient-2-Worker-2" ... BLOCKED
+     *   at PulsarBrowser.healthy
+     *   at PulsarSessionManager.recoverLostDriverLink
+     *   at MCPToolController.executeAgentToolText      <- batch 步骤
+     *   at EventDispatcher.accept                      <- 协程在读线程上恢复
+     *   at SingleSocketSessionChannel.deliver
+     *   at WebSocketImpl$ReceiveTask.run
+     * ```
+     *
+     * 独立投递线程只让"慢消费者"堵住自己这条通道，读线程继续解析和路由其它通道的帧；顺序仍由
+     * 单线程保证（响应与事件的相对顺序不变）。
+     */
     fun deliver(text: String) {
         if (closed.get()) {
             return
         }
-        for (consumer in consumers) {
-            runCatching { consumer.accept(text) }
+        runCatching {
+            delivery.execute {
+                for (consumer in consumers) {
+                    runCatching { consumer.accept(text) }
+                }
+            }
         }
     }
 

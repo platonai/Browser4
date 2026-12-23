@@ -107,10 +107,31 @@ class NonChromiumBrowser(
      * keeps at most one short-lived watcher per running engine.
      */
     private fun watchDelegate() {
+        var nextProbeAt = System.currentTimeMillis() + DELEGATE_CONNECT_PROBE_INTERVAL_MILLIS
+        var failedProbes = 0
         try {
             while (!closed.get()) {
                 if (!process.isAlive) return
                 if (isDelegateClosed()) break
+                // 会话丢了 CDP 连接就等价于不可用，即使引擎进程还活着、还把自己报成
+                // `Active,Disconnected`（moli 就是如此）。不回收它，引擎就会一直占着它独占的
+                // profile 锁，替换会话的那次启动永远起不来。
+                //
+                // 但 `isConnected` 是一次真实的 CDP 往返（`Browser.getVersion`，2s 超时），不能当
+                // 心跳：每 2s 探一次、连续两次失败才回收，既不压垮引擎，也不会在忙时误杀。
+                val now = System.currentTimeMillis()
+                if (now >= nextProbeAt) {
+                    nextProbeAt = now + DELEGATE_CONNECT_PROBE_INTERVAL_MILLIS
+                    if (isDelegateConnected()) {
+                        failedProbes = 0
+                    } else if (++failedProbes >= DELEGATE_DISCONNECTED_PROBES) {
+                        logger.info(
+                            "'{}' lost its CDP session ({} consecutive probes) while pid={} kept running - reaping the engine",
+                            engineId, failedProbes, pid
+                        )
+                        break
+                    }
+                }
                 Thread.sleep(DELEGATE_WATCH_INTERVAL_MILLIS)
             }
         } catch (_: InterruptedException) {
@@ -121,6 +142,11 @@ class NonChromiumBrowser(
         logger.info("'{}' CDP session closed outside the wrapper - reaping pid={}", engineId, pid)
         close()
     }
+
+    /** Both halves of `Active,Connected`: the delegate is alive and its CDP session is up. */
+    private fun isDelegateConnected(): Boolean = runCatching {
+        delegate.isActive && delegate.isConnected
+    }.getOrDefault(false)
 
     /**
      * Whether the delegate is gone.
@@ -204,5 +230,18 @@ class NonChromiumBrowser(
          * Short enough that a `close` command reports a dead engine, long enough to be free.
          */
         const val DELEGATE_WATCH_INTERVAL_MILLIS = 250L
+
+        /**
+         * 连续多少次"进程活着但 CDP 会话不在"的探测才回收引擎。
+         *
+         * `isConnected` 本身是一次 CDP 往返，误杀一个正常引擎的代价比多等一次探测大得多。
+         */
+        const val DELEGATE_DISCONNECTED_PROBES = 2
+
+        /**
+         * 会话可用性探测的间隔：`isConnected` 是真实的 `Browser.getVersion`（2 s 超时），
+         * 每 2 s 一次既够发现死会话，也不会给引擎加负载。
+         */
+        const val DELEGATE_CONNECT_PROBE_INTERVAL_MILLIS = 2_000L
     }
 }

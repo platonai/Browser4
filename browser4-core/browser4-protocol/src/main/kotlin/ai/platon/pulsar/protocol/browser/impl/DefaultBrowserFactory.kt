@@ -473,12 +473,17 @@ class DefaultBrowserFactory(
 
         logger.info("Launching non-Chromium browser '{}': {}", resolver.id, command.joinToString(" "))
 
-        // 3. 拉起进程
+        // 3. 拉起进程。引擎自己的控制台是它解释启动失败的唯一地方（"profile is already
+        //    locked"、参数不被支持、启动即崩溃……），因此把它落到文件里而不是丢掉：丢掉之后
+        //    每次失败都只剩一句误导性的 "did not become ready within 15s"，真正的原因（例如
+        //    上一个引擎进程仍占着 profile 锁）永远看不到。
+        val consoleLog = browserId.userDataDir.resolve(ENGINE_CONSOLE_LOG_FILE_NAME)
         val process: Process = try {
             Files.createDirectories(browserId.userDataDir)
             ProcessBuilder(command)
                 .directory(browserId.userDataDir.toFile())
                 .redirectErrorStream(true)
+                .redirectOutput(ProcessBuilder.Redirect.appendTo(consoleLog.toFile()))
                 .start()
         } catch (e: IOException) {
             throw BrowserLaunchException(
@@ -486,12 +491,19 @@ class DefaultBrowserFactory(
             )
         }
 
-        // 4. 等待 CDP 端口就绪（最多 15s）
-        val ready = waitForPort(host, port, timeoutMs = 15_000)
+        // 4. 等待 CDP 端口就绪（最多 15s）。子进程中途退出时立即失败——一个已经死掉的引擎
+        //    不会再打开端口，把 15s 等满只是把真实原因往后推，还会让上层的重试成倍放大成本。
+        val ready = waitForPort(host, port, process, timeoutMs = 15_000)
         if (!ready) {
+            val detail = engineStartFailureDetail(process, consoleLog)
+            if (!process.isAlive) {
+                throw BrowserLaunchException(
+                    "'${resolver.id}' exited before opening CDP $host:$port$detail"
+                )
+            }
             process.destroyForcibly()
             throw BrowserLaunchException(
-                "'${resolver.id}' did not become ready on $host:$port within 15s. " +
+                "'${resolver.id}' did not become ready on $host:$port within 15s$detail. " +
                     "Command: ${command.joinToString(" ")}"
             )
         }
@@ -530,14 +542,51 @@ class DefaultBrowserFactory(
         return port
     }
 
-    /** 轮询等待 CDP 端口开始监听。 */
-    private fun waitForPort(host: String, port: Int, timeoutMs: Long): Boolean {
+    /**
+     * 轮询等待 CDP 端口开始监听，[process] 一退出就返回 false。
+     *
+     * 启动期死亡的引擎不会再监听端口：继续等满超时既延迟了报错，也让上层的每次重试都白等
+     * 一个完整超时（实测一个 batch 步骤因此膨胀到 91 s）。
+     */
+    internal fun waitForPort(host: String, port: Int, process: Process, timeoutMs: Long): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             if (isPortOpen(host, port)) return true
+            if (hasFailedStart(process)) return false
             Thread.sleep(150)
         }
         return false
+    }
+
+    /**
+     * 启动期已经失败的引擎：进程退出且退出码非 0。
+     *
+     * 退出码为 0 的"委派式启动"（包装脚本拉起真正的引擎后自己退出）不算失败——端口可能还在
+     * 后面，继续等；只有非 0 退出才意味着它再也不会打开端口。
+     */
+    private fun hasFailedStart(process: Process): Boolean {
+        if (process.isAlive) return false
+        return runCatching { process.exitValue() }.getOrDefault(-1) != 0
+    }
+
+    /**
+     * 引擎启动失败的具体原因：退出状态 + 它自己写下的最后几行控制台输出。
+     *
+     * 没有这段信息时，"profile 已被占用 / 参数不支持 / 启动即崩溃" 三种完全不同的故障在日志
+     * 里长得一模一样（都只是 15 s 超时），排查只能靠猜。
+     */
+    internal fun engineStartFailureDetail(process: Process, consoleLog: Path): String {
+        val status = if (process.isAlive) {
+            "still running"
+        } else {
+            "exited with code ${runCatching { process.exitValue() }.getOrDefault(-1)}"
+        }
+        val tail = runCatching { Files.readAllLines(consoleLog).takeLast(ENGINE_CONSOLE_TAIL_LINES) }
+            .getOrDefault(emptyList())
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        val console = tail.joinToString(" | ").ifBlank { "(no console output)" }
+        return " [$status; console: $consoleLog]: $console"
     }
 
     private fun isPortOpen(host: String, port: Int): Boolean {
@@ -594,6 +643,17 @@ private const val DEVTOOLS_ENDPOINT_POLL_INTERVAL_MILLIS = 100L
  * the browser is alive in another process and normally publishes within a second or two.
  */
 private const val CHILD_EXITED_STARTUP_GRACE_MILLIS = 8_000L
+
+/**
+ * 非 Chromium 引擎的控制台日志，写在它自己的 profile 目录内。
+ *
+ * 引擎是解释启动失败的唯一权威（profile 锁冲突、参数不支持、启动即崩溃），这段输出必须可回读，
+ * 否则启动失败只能报成一句没有信息的超时。
+ */
+private const val ENGINE_CONSOLE_LOG_FILE_NAME = "browser4-engine-console.log"
+
+/** 启动失败时引用引擎控制台的最后多少行：够看清原因，又不至于把日志淹掉。 */
+private const val ENGINE_CONSOLE_TAIL_LINES = 8
 
 /** Last modification time of `<userDataDir>/DevToolsActivePort`, or null when it does not exist. */
 internal fun devToolsActivePortModifiedTime(userDataDir: Path): Long? =

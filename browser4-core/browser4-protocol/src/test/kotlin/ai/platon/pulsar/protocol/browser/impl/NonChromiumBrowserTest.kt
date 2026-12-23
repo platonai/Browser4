@@ -156,12 +156,52 @@ class NonChromiumBrowserTest {
         browser.close()
     }
 
+    @Test
+    @DisplayName("an engine that loses its CDP session is reaped although the process and isActive survive")
+    fun lostCdpSessionReapsTheEngine() {
+        // 现场：moli 的浏览器级 socket 断掉后进程照旧活着、照旧把自己报成 Active（readableState
+        // = "Active,Disconnected"），并且一直占着它独占的 profile 锁 —— 于是替换会话的那次启动
+        // 永远起不来，每个步骤都以 15 s 超时收场。
+        val process = startEngineLikeProcess()
+        val delegate = liveDelegate(connected = false)
+        val browser = NonChromiumBrowser(delegate, process, "moli")
+        assertTrue(browser.isBrowserProcessAlive())
+
+        val deadline = System.currentTimeMillis() + 10_000
+        while (System.currentTimeMillis() < deadline && browser.isBrowserProcessAlive()) {
+            Thread.sleep(50)
+        }
+
+        assertFalse(browser.isBrowserProcessAlive(), "a session-less engine must be reaped to release its profile lock")
+        assertTrue(browser.isClosed)
+    }
+
+    @Test
+    @DisplayName("a short disconnect does not kill the engine")
+    fun shortDisconnectKeepsTheEngine() {
+        // 一次失败的探测不足以判定引擎死了：探活是真实的 `Browser.getVersion`（2 s 超时），
+        // 忙时偶发超时很常见，误杀一个正常引擎的代价远大于多等一次探测。
+        val process = startEngineLikeProcess()
+        val delegate = liveDelegate(connected = false)
+        val browser = NonChromiumBrowser(delegate, process, "moli")
+
+        // 探测间隔 2 s，这里只覆盖第一次失败的探测
+        Thread.sleep(2_600)
+
+        assertTrue(
+            browser.isBrowserProcessAlive(),
+            "one failed probe must not reap a working engine | closed=${browser.isClosed} pid=${process.pid()}"
+        )
+        assertFalse(browser.isClosed)
+        browser.close()
+    }
+
     // ---- helpers ------------------------------------------------------------------------
 
-    /** A delegate that looks like a live browser: active, connected, not closed. */
-    private fun liveDelegate(): Browser = mock<Browser>().also {
+    /** A delegate that looks like a live browser: active, not closed, CDP session as requested. */
+    private fun liveDelegate(connected: Boolean = true): Browser = mock<Browser>().also {
         whenever(it.isActive).thenReturn(true)
-        whenever(it.isConnected).thenReturn(true)
+        whenever(it.isConnected).thenReturn(connected)
         whenever(it.isClosed).thenReturn(false)
     }
 
