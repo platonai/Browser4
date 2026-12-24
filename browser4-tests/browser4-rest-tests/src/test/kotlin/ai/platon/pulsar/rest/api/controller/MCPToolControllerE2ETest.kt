@@ -1456,8 +1456,9 @@ class MCPToolControllerE2ETest : RestAPITestBase() {
     private class FixtureServer private constructor(
         private val server: HttpServer,
         private val executor: java.util.concurrent.ExecutorService,
+        host: String,
     ) : AutoCloseable {
-        val baseUrl: String = "http://127.0.0.1:${server.address.port}"
+        val baseUrl: String = "http://$host:${server.address.port}"
 
         fun interactiveUrl(): String = "$baseUrl/interactive"
         fun otherUrl(): String = "$baseUrl/other"
@@ -1483,7 +1484,15 @@ class MCPToolControllerE2ETest : RestAPITestBase() {
 
             fun start(): FixtureServer {
                 val executor = Executors.newCachedThreadPool()
-                val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+                // A non-Chromium engine running inside WSL cannot reach Windows' 127.0.0.1.
+                // The comparison harness pins the host to the Windows address WSL can reach
+                // (its default gateway) and the port to a fixed value, so both Chrome and the
+                // WSL engine reach the same fixture URL. Absent the properties this stays
+                // loopback + ephemeral, exactly as before.
+                val port = System.getProperty("browser4.test.fixture.port")?.toIntOrNull() ?: 0
+                val host = System.getProperty("browser4.test.fixture.host")?.takeIf { it.isNotBlank() }
+                    ?: "127.0.0.1"
+                val server = HttpServer.create(InetSocketAddress(host, port), 0)
                 val interactiveHtml = loadFixture(INTERACTIVE_FIXTURE_RESOURCE)
                 val otherHtml = loadFixture(OTHER_FIXTURE_RESOURCE)
                 val formHtml = loadFixture(FORM_FIXTURE_RESOURCE)
@@ -1512,7 +1521,7 @@ class MCPToolControllerE2ETest : RestAPITestBase() {
                     exchange.responseBody.use { it.write(bytes) }
                 }
                 server.start()
-                return FixtureServer(server, executor)
+                return FixtureServer(server, executor, host)
             }
 
             private fun loadFixture(resourcePath: String): String {
