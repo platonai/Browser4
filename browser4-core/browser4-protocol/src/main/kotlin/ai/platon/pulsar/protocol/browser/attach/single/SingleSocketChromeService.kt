@@ -70,9 +70,28 @@ internal class SingleSocketChromeService(
     private val stateLock = ReentrantReadWriteLock()
 
     /** Serializes operations on the same target without serializing different tabs. */
-    private val tabLocks = ConcurrentHashMap<String, ReentrantLock>()
+    private val tabLocks = HashMap<String, TabLockEntry>()
 
-    private fun tabLock(tabId: String): ReentrantLock = tabLocks.computeIfAbsent(tabId) { ReentrantLock() }
+    private class TabLockEntry {
+        val lock = ReentrantLock()
+        var users = 0
+    }
+
+    /** Runs [block] under the target's lock and drops the entry once no thread references it. */
+    private fun <T> withTabLock(tabId: String, block: () -> T): T {
+        val entry = synchronized(tabLocks) {
+            tabLocks.getOrPut(tabId) { TabLockEntry() }.also { it.users++ }
+        }
+        try {
+            return entry.lock.withLock(block)
+        } finally {
+            synchronized(tabLocks) {
+                if (--entry.users == 0) {
+                    tabLocks.remove(tabId, entry)
+                }
+            }
+        }
+    }
 
     /** One lock for [mux] and [control]: they must always describe the same socket. */
     private val connectionLock = Any()
@@ -172,7 +191,7 @@ internal class SingleSocketChromeService(
             if (closed.get()) {
                 return
             }
-            tabLock(tab.id).withLock {
+            withTabLock(tab.id) {
                 val sessionId = sessionIdsByTab.remove(tab.id)
                 if (sessionId != null) {
                     runCatching { browserCommand("Target.detachFromTarget", mapOf("sessionId" to sessionId)) }
@@ -192,11 +211,11 @@ internal class SingleSocketChromeService(
             if (closed.get()) {
                 throw ChromeIOException("Chrome service is closed | $browserWebSocketUrl")
             }
-            return tabLock(tab.id).withLock {
+            return withTabLock(tab.id) {
                 val existing = remoteDevTools[tab.id]
                 if (existing != null) {
                     if (existing.isOpen) {
-                        return@withLock existing
+                        return@withTabLock existing
                     }
                     // A closed client leaves its flattened session attached on the browser side.
                     remoteDevTools.remove(tab.id, existing)

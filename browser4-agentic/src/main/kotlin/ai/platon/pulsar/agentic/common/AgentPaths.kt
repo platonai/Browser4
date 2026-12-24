@@ -247,6 +247,17 @@ object AgentPaths {
         var fresh = false
         Files.walkFileTree(dir, object : SimpleFileVisitor<Path>() {
             override fun preVisitDirectory(d: Path, attrs: BasicFileAttributes): FileVisitResult {
+                // `Files.isSymbolicLink` misses a Windows junction, so walkFileTree treats it as a
+                // plain directory and would judge freshness by the checkout it points at. Judge the
+                // link entry itself and never descend into its target.
+                if (isLinkEntry(d)) {
+                    return if (attrs.lastModifiedTime().toMillis() >= cutoffMillis) {
+                        fresh = true
+                        FileVisitResult.TERMINATE
+                    } else {
+                        FileVisitResult.SKIP_SUBTREE
+                    }
+                }
                 if (attrs.lastModifiedTime().toMillis() >= cutoffMillis) {
                     fresh = true
                     return FileVisitResult.TERMINATE
@@ -297,6 +308,17 @@ object AgentPaths {
     /** Junction-safe delete: a link is removed as an entry, never followed. */
     private fun deleteEntryTree(root: Path): Boolean = runCatching {
         Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
+            override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                // A Windows junction is not reported by `Files.isSymbolicLink` and walkFileTree
+                // would descend into the checkout it points at and delete its files (see
+                // WorkspaceTaskLifecycle.cleanupScratch). Unlink the entry and skip its subtree.
+                if (isLinkEntry(dir)) {
+                    Files.deleteIfExists(dir)
+                    return FileVisitResult.SKIP_SUBTREE
+                }
+                return FileVisitResult.CONTINUE
+            }
+
             override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
                 Files.deleteIfExists(file)
                 return FileVisitResult.CONTINUE
@@ -312,6 +334,22 @@ object AgentPaths {
     }.getOrElse { e ->
         logger.debug("could not remove expired task workspace {}: {}", root, e.message)
         false
+    }
+
+    /**
+     * Whether [p] is a symlink or a Windows junction (a name surrogate).
+     *
+     * Resolving the parent first gives an expectation that is only violated by the entry itself
+     * being a link; a dangling link counts as a link so it can be removed.
+     */
+    private fun isLinkEntry(p: Path): Boolean {
+        if (Files.isSymbolicLink(p)) return true
+        return runCatching {
+            val parent = p.parent ?: return@runCatching false
+            p.toRealPath() != parent.toRealPath().resolve(p.fileName)
+        }.getOrElse {
+            Files.exists(p, LinkOption.NOFOLLOW_LINKS) && !Files.exists(p)
+        }
     }
 
     private fun deleteDirectoryIfEmpty(dir: Path) {

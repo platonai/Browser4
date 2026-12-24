@@ -98,6 +98,67 @@ class RuntimeScriptContractTest {
     }
 
     @Test
+    @DisplayName("accepts the guarded stealth payload")
+    fun acceptsGuardedStealthPayload() {
+        val payload = "if (navigator.webdriver === true) { var x = _utilsFns; }"
+
+        assertTrue(RuntimeScriptContract.validateStealth(payload).isEmpty())
+    }
+
+    @Test
+    @DisplayName("rejects an unguarded stealth payload")
+    fun rejectsUnguardedStealthPayload() {
+        val problems = RuntimeScriptContract.validateStealth("var x = _utilsFns;")
+
+        assertTrue(problems.any { it.contains(RuntimeScriptContract.STEALTH_RESOURCE) }, "$problems")
+        assertTrue(problems.any { it.contains("webdriver guard") }, "$problems")
+    }
+
+    @Test
+    @DisplayName("rejects a missing stealth payload")
+    fun rejectsMissingStealthPayload() {
+        val problems = RuntimeScriptContract.validateStealth("")
+
+        assertTrue(problems.any { it.contains(RuntimeScriptContract.STEALTH_RESOURCE) }, "$problems")
+    }
+
+    @Test
+    @DisplayName("the packaged stealth payload is the guarded vendored copy")
+    fun packagedStealthPayloadIsGuarded() {
+        val stealth = ResourceLoader.readAllLinesNoFilter(RuntimeScriptContract.STEALTH_RESOURCE)
+            .joinToString("\n")
+
+        assertTrue(
+            RuntimeScriptContract.validateStealth(stealth).isEmpty(),
+            "packaged ${RuntimeScriptContract.STEALTH_RESOURCE} failed the contract: ${RuntimeScriptContract.validateStealth(stealth)}"
+        )
+    }
+
+    @Test
+    @DisplayName("rejects a missing text-node feature patch")
+    fun rejectsMissingTextNodeFeaturePatch() {
+        val problems = RuntimeScriptContract.validateTextNodeFeaturePatchContent("")
+
+        assertTrue(
+            problems.any { it.contains(Browser4RuntimePatch.TEXT_NODE_FEATURE_RESOURCE) },
+            "$problems"
+        )
+    }
+
+    @Test
+    @DisplayName("the packaged text-node feature patch passes the contract")
+    fun packagedTextNodeFeaturePatchPasses() {
+        val patch = ResourceLoader.readAllLinesNoFilter(Browser4RuntimePatch.TEXT_NODE_FEATURE_RESOURCE)
+            .joinToString("\n")
+
+        assertTrue(
+            RuntimeScriptContract.validateTextNodeFeaturePatchContent(patch).isEmpty(),
+            "packaged ${Browser4RuntimePatch.TEXT_NODE_FEATURE_RESOURCE} failed the contract: " +
+                RuntimeScriptContract.validateTextNodeFeaturePatchContent(patch)
+        )
+    }
+
+    @Test
     @DisplayName("the packaged scripts form one document-coordinate generation")
     fun packagedScriptsAgree() {
         RuntimeScriptContract.verify()

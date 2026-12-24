@@ -1,11 +1,14 @@
 package ai.platon.pulsar.chrome
 
+import ai.platon.cdt.kt.protocol.types.runtime.Evaluate
 import ai.platon.pulsar.api.BrowserProtocol
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
+import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoInteractions
@@ -47,5 +50,52 @@ class StealthAwareBrowserProtocolTest {
         // non-blank string is a valid stand-in for a real CDP registration id.
         assertNotEquals("", id)
         verifyNoInteractions(delegate)
+    }
+
+    @Test
+    @DisplayName("patches the isolated-world runtime injection with the text-node feature patch")
+    fun patchesRuntimeInjection() = runBlocking {
+        val delegate = mock<BrowserProtocol>()
+        wheneverBlocking { delegate.evaluate(any(), anyOrNull(), anyOrNull(), anyOrNull()) }
+            .thenReturn(mock<Evaluate>())
+        val wrapper = StealthAwareBrowserProtocol(
+            delegate,
+            baselinePageWorldScriptsEnabled = false,
+            runtimePatch = "/* PATCH */"
+        )
+        val runtimeExpression = """
+            // Browser4 Runtime v1.0.0
+            (function() {
+                'use strict';
+                return __browser4_runtime__;
+            })();
+        """.trimIndent()
+
+        wrapper.evaluate(runtimeExpression, contextId = 7, returnByValue = true, awaitPromise = true)
+
+        val expected = runtimeExpression.replace(
+            Browser4RuntimePatch.RUNTIME_END_MARKER,
+            "\n/* PATCH */\n${Browser4RuntimePatch.RUNTIME_END_MARKER}"
+        )
+        verify(delegate).evaluate(expected, contextId = 7, returnByValue = true, awaitPromise = true)
+        Unit
+    }
+
+    @Test
+    @DisplayName("leaves ordinary evaluations untouched")
+    fun leavesOrdinaryEvaluationsUntouched() = runBlocking {
+        val delegate = mock<BrowserProtocol>()
+        wheneverBlocking { delegate.evaluate(any(), anyOrNull(), anyOrNull(), anyOrNull()) }
+            .thenReturn(mock<Evaluate>())
+        val wrapper = StealthAwareBrowserProtocol(
+            delegate,
+            baselinePageWorldScriptsEnabled = false,
+            runtimePatch = "/* PATCH */"
+        )
+
+        wrapper.evaluate("document.title", contextId = 3, returnByValue = true, awaitPromise = false)
+
+        verify(delegate).evaluate("document.title", contextId = 3, returnByValue = true, awaitPromise = false)
+        Unit
     }
 }

@@ -28,7 +28,7 @@ browser4-core/
     GhostCursorInteractionHumanizer (id `ghostcursor`, priority 0)
     GhostCursorTrajectory + GhostCursorMath + GhostCursorIdlePlanner
     META-INF/services/...                                  # ServiceLoader registration
-  browser4-browser/             # driver: API (compile) + both behaviors (runtime) + js/stealth.js
+  browser4-browser/             # driver: API (compile) + both behaviors (runtime)
   browser4-protocol/            # launch funnel: calls the stealth provider
 ```
 
@@ -36,20 +36,21 @@ browser4-core/
 dependency, so no production class references it by name — replacing it is a classpath change,
 not a code change.
 
-The baseline page-world payload `js/stealth.js` deliberately stays in `browser4-browser`: the
-base `DualWorldScriptLoader` resolves it from the classpath and shadows the base jar's copy, so
-the module providing it must be a *direct* dependency of every product module (which the driver
-is, while the default behavior module is transitive). It is still the page-world layer of the
-default stealth policy; an edition adds its own layer with `documentStartScripts` (registered
-after the baseline, so it wins), or shadows the resource itself when it is a direct dependency.
+The page-world stealth payload lives in `browser4-behavior-default` as
+`src/main/resources/js/browser4-stealth.js` and is delivered by
+`DefaultBrowserStealthProvider.documentStartScripts()`. It is **not** a classpath shadow of the
+base library's `js/stealth.js`: the base resource stays untouched on the classpath and its
+registration is always suppressed by `baselinePageWorldScriptsEnabled = false`. A professional
+or custom edition replaces the provider and contributes its own page-world layer through
+`documentStartScripts` — no classpath shadowing is involved anywhere.
 
 ## Where the seams are
 
 | Hook | Called from | What a provider can do |
 |---|---|---|
 | `applyLaunchOptions(context)` | `DefaultBrowserFactory.launch()` — the single funnel every session, pooled and legacy launch goes through | mutate `ChromeOptions` before Chrome starts: user agent, `--disable-extensions`, fingerprint flags, proxy consistency, arbitrary launch arguments. The context carries the resolved `browser.channel`, so a provider can leave a fingerprint browser alone |
-| `baselinePageWorldScriptsEnabled(context)` | `Browser4WebDriver` constructor, before the tab's first document | allow or suppress the base library's `js/stealth.js` registration. The driver turns the answer into a `BrowserProtocol` decorator, which is the mechanism `browser.stealth.enabled=false` uses |
-| `documentStartScripts(context)` | `Browser4WebDriver.ensureStealthApplied()`, before the first navigation | return scripts registered with `Page.addScriptToEvaluateOnNewDocument`; they run before any page script and *after* the base library's page-world payload, so they can override it |
+| `baselinePageWorldScriptsEnabled(context)` | `Browser4WebDriver` constructor, before the tab's first document | allow or suppress the base library's `js/stealth.js` registration. The driver turns the answer into a `BrowserProtocol` decorator. The default edition returns `false` because it owns the page-world payload through `documentStartScripts` |
+| `documentStartScripts(context)` | `Browser4WebDriver.ensureStealthApplied()`, before the first navigation | return scripts registered with `Page.addScriptToEvaluateOnNewDocument`; they run before any page script. The default edition returns its guarded `js/browser4-stealth.js` payload when stealth applies |
 | `onDriverReady(driver)` | same hook, once per driver with the tab attached | CDP emulation a page script cannot provide: `Emulation.setUserAgentOverride`, `setLocaleOverride`, `setTimezoneOverride`, `setDeviceMetricsOverride`, permission/WebRTC policy, … |
 | `pointerMove`, `clickPoint`, `pressHoldMillis`, `multiClickGapMillis`, `keyPressDelayMillis`, `typeCharDelayMillis`, `dragPlan` | the click/type/press/drag overrides in `Browser4WebDriver` | pacing and pointer geometry. The driver still decides *which* CDP call to use and keeps the trusted-input verification, dialog handling, frame checks and DOM fallbacks |
 | `idleMove(request)` | `Browser4WebDriver.wanderOnce()`, from the driver-scoped idle coroutine that starts on the first input when `browser.behavior.humanization.idle.enabled=true` | where the pointer drifts after an idle period, and how long it rests there. Returning `null` (the SPI default) means "this provider has no idle behaviour", and the driver stops the coroutine instead of polling forever |
@@ -104,10 +105,10 @@ configured and the effective id. `BrowserBehavior.installedStealthProviders()` /
    ```
 
    (one FQCN per line; both SPI types are independent, so an edition may replace only one).
-4. For the page-world layer, return scripts from `documentStartScripts()` — they are registered
-   after the baseline `js/stealth.js` payload, so they can override it. (Shadowing the classpath
-   resource with a `js/stealth.js` of your own only works from a module that is a direct
-   dependency of the product, because the base loader takes the first classpath occurrence.)
+4. For the page-world layer, return scripts from `documentStartScripts()` — the driver registers
+   them directly on the tab protocol with `Page.addScriptToEvaluateOnNewDocument`. No classpath
+   shadowing is needed (or supported by the bundle audit, which rejects duplicate `js/*.js`
+   providers).
 5. In the product build, **exclude `browser4-behavior-default`** so only one policy module is on
    the classpath. The registry warns when it sees an edition provider next to the community one.
 
@@ -160,12 +161,12 @@ The default module is the historical behavior, moved — not retuned:
   user agent are left alone. The master switch `browser.stealth.enabled=false` and a
   fingerprint-browser channel (`browser.channel=ego-lite` / `open --channel ego-lite`) suppress
   the user-agent rewrite; the extension policy still applies.
-- **Page world:** the conditional payload in `browser4-browser`'s `js/stealth.js` — the vendored
-  puppeteer-extra-plugin-stealth bundle runs only when `navigator.webdriver === true` (a
-  CDP-driven browser), never on a launch that reports `false`. The baseline registration is
-  suppressed by `browser.stealth.enabled=false` and by a fingerprint-browser channel
-  (`baselinePageWorldScriptsEnabled`), and the default provider adds no document-start scripts
-  of its own.
+- **Page world:** the conditional payload in `browser4-behavior-default`'s
+  `js/browser4-stealth.js` — the vendored puppeteer-extra-plugin-stealth bundle runs only when
+  `navigator.webdriver === true` (a CDP-driven browser), never on a launch that reports `false`.
+  The provider returns it from `documentStartScripts()` unless `browser.stealth.enabled=false`
+  or the session runs on a fingerprint-browser channel; the base library's `js/stealth.js`
+  baseline is always suppressed (`baselinePageWorldScriptsEnabled = false`).
 - **Pointer:** ~20 px per step, 3–30 steps, 8–16 ms per step; click points nudged up to ±2 px,
   clamped inside the element box.
 - **Pacing:** `click` bucket for button hold and multi-click gaps, `press` bucket for key presses,
@@ -183,14 +184,14 @@ The defaults are pinned by unit tests in each module:
 mvn test -pl browser4-core/browser4-behavior-api
 mvn test -pl browser4-core/browser4-behavior-default
 mvn test -pl browser4-plugins/browser4-behavior-ghostcursor
-mvn test -pl browser4-core/browser4-browser -Dtest='Browser4WebDriverTest,PageWorldStealthPayloadTest'
+mvn test -pl browser4-core/browser4-browser -Dtest='Browser4WebDriverTest'
 # real browser (Chrome required): trusted pointer trail, press hold, idle drift
 mvn test -pl browser4-core/browser4-browser -Dtest=GhostCursorPointerE2ETest -D"surefire.excludedGroups="
 ```
 
-`PageWorldStealthPayloadTest` (in `browser4-browser`) pins the baseline payload: it reads
-`/js/stealth.js` back from the classpath and fails if the guard, the vendored bundle or the
-provenance disappears.
+`PageWorldStealthPayloadTest` (in `browser4-behavior-default`) pins the provider payload: it
+reads `/js/browser4-stealth.js` back from the classpath and fails if the guard, the vendored
+bundle or the provenance disappears.
 
 ## The `ghostcursor` provider
 

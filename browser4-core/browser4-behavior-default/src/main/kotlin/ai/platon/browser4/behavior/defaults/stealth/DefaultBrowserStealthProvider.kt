@@ -2,6 +2,7 @@ package ai.platon.browser4.behavior.defaults.stealth
 
 import ai.platon.browser4.behavior.BrowserBehaviorEdition
 import ai.platon.browser4.behavior.stealth.BrowserStealthProvider
+import ai.platon.browser4.behavior.stealth.DocumentStartScript
 import ai.platon.browser4.behavior.stealth.StealthLaunchContext
 import ai.platon.browser4.behavior.stealth.StealthLaunchReport
 import ai.platon.browser4.behavior.stealth.StealthSessionContext
@@ -25,19 +26,17 @@ import java.nio.file.Path
  * 2. **[Browser4Extensions]** — the environment-purity switch: with
  *    `browser.extensions.inherit=false` the launch gets `--disable-extensions`, so the user's
  *    own extensions do not travel into the session profile.
- * 3. **Baseline page-world payload gate** — [baselinePageWorldScriptsEnabled] suppresses the
- *    base library's `js/stealth.js` registration when `browser.stealth.enabled=false` or the
- *    session runs on a fingerprint-browser channel ([B4Constants.stealthAppliesTo]).
+ * 3. **Page-world stealth payload** — [documentStartScripts] returns the guarded payload
+ *    (`js/browser4-stealth.js`, this module's own resource) when `browser.stealth.enabled=true`
+ *    and the session runs on an ordinary channel; [baselinePageWorldScriptsEnabled] always
+ *    returns `false` so the base library's unguarded `js/stealth.js` is never registered.
  *
  * Driver-level layers stay where they are: the base library passes
- * `--disable-blink-features=AutomationControlled`, `Browser4WebDriver` enables focus
- * emulation, and the baseline page-world payload is the classpath resource `js/stealth.js`.
- * That resource intentionally lives in `browser4-browser`, not here: the base
- * `DualWorldScriptLoader` resolves it from the classpath, and only a *direct* dependency of
- * every product module (which `browser4-browser` is, while this module is transitive) is
- * guaranteed to be resolved before the base jar shadows. [documentStartScripts] is therefore
- * empty for the default edition; a professional or custom edition adds its page-world layer
- * through that hook (its scripts run after the baseline, so they can override it).
+ * `--disable-blink-features=AutomationControlled` and `Browser4WebDriver` enables focus
+ * emulation. The payload is delivered through the provider SPI rather than by shadowing the
+ * base library's classpath resource, so no classpath ordering is involved. A professional or
+ * custom edition replaces this provider and contributes its own page-world layer through
+ * [documentStartScripts].
  *
  * Registered through `META-INF/services/ai.platon.browser4.behavior.stealth.BrowserStealthProvider`,
  * so `browser4-browser` discovers it without a compile-time dependency on this module.
@@ -90,11 +89,27 @@ class DefaultBrowserStealthProvider(
     }
 
     /**
-     * The baseline payload is Browser4's own anti-detection layer, so the master switch and a
-     * fingerprint-browser channel both turn it off; `documentStartScripts` is not consulted
-     * for this decision (an edition's own scripts stay the edition's call).
+     * The default edition owns the page-world layer itself through
+     * [documentStartScripts], so the base library's unguarded `js/stealth.js` must never be
+     * registered — regardless of the master switch or channel.
      */
-    override fun baselinePageWorldScriptsEnabled(context: StealthSessionContext): Boolean {
+    override fun baselinePageWorldScriptsEnabled(context: StealthSessionContext): Boolean = false
+
+    /**
+     * The guarded page-world stealth payload, delivered when stealth applies to the session.
+     *
+     * `browser.stealth.enabled=false` and a fingerprint-browser channel
+     * ([B4Constants.stealthAppliesTo]) both turn the payload off — those browsers own their
+     * fingerprint and anti-detection behaviour, so Browser4 must not stack its patches on top.
+     */
+    override fun documentStartScripts(context: StealthSessionContext): List<DocumentStartScript> {
+        if (!stealthPayloadEnabled(context)) {
+            return emptyList()
+        }
+        return listOf(DocumentStartScript(PAYLOAD_SCRIPT_NAME, stealthPayload))
+    }
+
+    private fun stealthPayloadEnabled(context: StealthSessionContext): Boolean {
         val config = context.settings.config
         val enabled = config.getBoolean(B4Constants.STEALTH_ENABLED, B4Constants.STEALTH_ENABLED_DEFAULT)
         if (!enabled) {
@@ -107,5 +122,17 @@ class DefaultBrowserStealthProvider(
     companion object {
         /** Provider id used by configuration and diagnostics. */
         const val ID: String = "default"
+
+        /** Classpath resource holding the guarded page-world payload (this module). */
+        const val STEALTH_PAYLOAD_RESOURCE: String = "/js/browser4-stealth.js"
+
+        /** Script name reported in diagnostics. */
+        const val PAYLOAD_SCRIPT_NAME: String = "browser4-stealth"
+
+        private val stealthPayload: String by lazy {
+            DefaultBrowserStealthProvider::class.java.getResourceAsStream(STEALTH_PAYLOAD_RESOURCE)
+                ?.use { it.readBytes().toString(Charsets.UTF_8) }
+                ?: error("Missing stealth payload resource $STEALTH_PAYLOAD_RESOURCE")
+        }
     }
 }

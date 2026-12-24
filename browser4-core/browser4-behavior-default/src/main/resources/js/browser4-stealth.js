@@ -1,24 +1,18 @@
 /*!
  * ===========================================================================
- * Browser4 page-world stealth payload - CONDITIONAL (shadow resource).
+ * Browser4 page-world stealth payload - CONDITIONAL.
  * ===========================================================================
  *
- * This file shadows the `js/stealth.js` that the base library (pulsar-browser)
- * ships in its jar. It is the page-world layer of the default browser-stealth
- * policy (`browser4-behavior-default`, see `DefaultBrowserStealthProvider`);
- * it stays in the driver module on purpose: the base
- * `DualWorldScriptLoader` resolves the resource from the classpath, and this
- * module is a *direct* dependency of every product module, while the default
- * behavior module is transitive — only a direct dependency is guaranteed to be
- * resolved before the base jar. A professional or custom edition replaces the
- * driver-level policy and adds its own layer through
- * `BrowserStealthProvider.documentStartScripts` (registered after this payload,
- * so it can override it).
- * `ai.platon.pulsar.api.scripting.DualWorldScriptLoader`
- * concatenates every PAGE_WORLD_RESOURCE from the classpath and registers the
- * result with `Page.addScriptToEvaluateOnNewDocument` for each document; an
- * application-classpath resource is resolved before the dependency jar, so this
- * guarded copy is what the page world receives.
+ * This file is the page-world layer of the default browser-stealth policy
+ * (`browser4-behavior-default`, see `DefaultBrowserStealthProvider`). It does
+ * NOT shadow the base library's `js/stealth.js`: the provider loads this
+ * resource itself and returns it from `BrowserStealthProvider.documentStartScripts`,
+ * and the driver registers the provider scripts directly with
+ * `Page.addScriptToEvaluateOnNewDocument`. The base library's unguarded
+ * `js/stealth.js` stays on the classpath but is never registered for the
+ * default edition (`baselinePageWorldScriptsEnabled` returns `false`), so no
+ * classpath shadowing is involved. A professional or custom edition replaces
+ * this provider and contributes its own layer through the same hook.
  *
  * Why it is conditional
  * ---------------------
@@ -76,9 +70,10 @@
  * guard line unchanged; `PageWorldStealthPayloadTest` fails if the guard, the
  * payload or the provenance is lost.
  *
- * Contract: the loader joins resources with ";\n" and executes the result at
- * document start, so this file must stay a plain script (no ESM syntax, no
- * require/import, no top-level await).
+ * Contract: the provider returns this resource verbatim from
+ * BrowserStealthProvider.documentStartScripts and the driver registers it with
+ * Page.addScriptToEvaluateOnNewDocument, so this file must stay a plain script
+ * (no ESM syntax, no require/import, no top-level await).
  */
 
 if (navigator.webdriver === true) {
@@ -141,11 +136,11 @@ if (navigator.webdriver === true) {
  * user-agent-override (page.setUserAgent / Network.setUserAgentOverride) and
  * sourceurl (wraps CDP Runtime.evaluate / Runtime.callFunctionOn on the client).
  *
- * Contract: the classpath resource js/stealth.js is loaded by
- * ai.platon.pulsar.api.scripting.DualWorldScriptLoader (PAGE_WORLD_RESOURCES) and
- * registered with Page.addScriptToEvaluateOnNewDocument. It must stay a plain
- * script: a sequence of top-level statements, terminated by semicolons, with no ESM
- * syntax, no require/import and no top-level await.
+ * Contract: the classpath resource js/browser4-stealth.js is loaded by
+ * DefaultBrowserStealthProvider and registered with
+ * Page.addScriptToEvaluateOnNewDocument through documentStartScripts. It must stay a
+ * plain script: a sequence of top-level statements, terminated by semicolons, with no
+ * ESM syntax, no require/import and no top-level await.
  *
  * See issue #11 section 3.
  *

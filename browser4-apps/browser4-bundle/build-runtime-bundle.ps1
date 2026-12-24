@@ -698,6 +698,103 @@ function Get-JdepsClassPath([string]$libDirectory) {
     return "$normalizedPath/*"
 }
 
+function Get-ZipEntrySha256([System.IO.Compression.ZipArchiveEntry]$Entry) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = $Entry.Open()
+        try {
+            return ([System.BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '').ToLowerInvariant()
+        } finally {
+            $stream.Dispose()
+        }
+    } finally {
+        $sha.Dispose()
+    }
+}
+
+<#
+.SYNOPSIS
+    Audit `js/*.js` resources across the bundled `lib/*.jar` files.
+
+.DESCRIPTION
+    Injected scripts are no longer classpath-shadowed: `browser4-browser` ships
+    no vendored `js/` copies, and the page-world stealth payload is delivered by
+    `BrowserStealthProvider.documentStartScripts` (`js/browser4-stealth.js` in
+    `browser4-behavior-default`). A same-named `js/*.js` resource in two `lib/`
+    JARs would make the effective copy depend on the JVM's unspecified `lib/*`
+    wildcard order, so any duplicate fails the build.
+
+    Returns one entry per resource:
+
+        { resource, provider, sha256 }
+
+    `provider` is `lib/<jar>`. Every resource named in `RequiredResources` must
+    be present.
+#>
+function Get-JsResourceReport(
+    [string]$LibDirectory,
+    [string[]]$RequiredResources = @(
+        'js/dom_rect.js',
+        'js/node_ops.js',
+        'js/__pulsar_utils__.js',
+        'js/browser4-stealth.js',
+        'js/browser4-text-node-feature.js'
+    )
+) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+    $jars = @(Get-ChildItem -Path $LibDirectory -File -Filter '*.jar' -ErrorAction SilentlyContinue |
+        Sort-Object Name)
+
+    $providers = [ordered]@{}
+    foreach ($jar in $jars) {
+        $label = "lib/$($jar.Name)"
+        $archive = $null
+        try {
+            $archive = [System.IO.Compression.ZipFile]::OpenRead($jar.FullName)
+            foreach ($entry in $archive.Entries) {
+                if ($entry.FullName -notmatch '^js/.*\.js$') { continue }
+                if (-not $providers.Contains($entry.FullName)) {
+                    $providers[$entry.FullName] = New-Object System.Collections.ArrayList
+                }
+                [void]$providers[$entry.FullName].Add([pscustomobject]@{
+                    Jar = $label
+                    Sha256 = Get-ZipEntrySha256 $entry
+                })
+            }
+        } catch {
+            Write-Warning "Could not inspect JAR ${label}: $($_.Exception.Message)"
+        } finally {
+            if ($archive) { $archive.Dispose() }
+        }
+    }
+
+    $report = @()
+    foreach ($resource in $providers.Keys) {
+        $entries = @($providers[$resource])
+        if ($entries.Count -gt 1) {
+            throw ("JS resource $resource is provided by multiple JARs: " +
+                "$(($entries | ForEach-Object { $_.Jar }) -join ', '). " +
+                "Injected scripts must not rely on classpath shadowing; remove the duplicate copy.")
+        }
+        $winner = $entries[0]
+        $report += [pscustomobject]@{
+            resource = $resource
+            provider = $winner.Jar
+            sha256 = $winner.Sha256
+        }
+    }
+
+    $provided = @($report | ForEach-Object { $_.resource })
+    foreach ($required in $RequiredResources) {
+        if ($provided -notcontains $required) {
+            throw "The runtime bundle is missing required JS resource $required"
+        }
+    }
+
+    return @($report | Sort-Object resource)
+}
+
 function Get-BundleMetadataJson(
     [string]$assetName,
     [string[]]$modules,
@@ -706,7 +803,8 @@ function Get-BundleMetadataJson(
     [string]$pluginVersion = '',
     [string[]]$pluginWarnings = @(),
     [string[]]$availablePlugins = @(),
-    [string[]]$preservedPlugins = @()
+    [string[]]$preservedPlugins = @(),
+    [object[]]$jsResources = @()
 ) {
     $metadata = [ordered]@{
         assetName = $assetName
@@ -715,6 +813,10 @@ function Get-BundleMetadataJson(
         libDirectoryName = 'lib'
         pluginsDirectoryName = 'plugins'
         modules = $modules
+        # Every `js/*.js` resource provider in the bundle and its SHA-256.
+        # Audited at build time: duplicate providers fail the build, so this
+        # metadata records the single effective copy of each injected script.
+        jsResources = @($jsResources)
         # Bundled plugin JARs and any reason the plugin could not be bundled.
         # Recorded here because the CLI prints a successful build's stdout only
         # on failure - the manifest is what makes a plugin-less bundle auditable
@@ -1766,6 +1868,20 @@ if ($removedCount -gt 0) {
 }
 
 # --------------------------------------------------------------------------
+# Audit `js/*.js` resources across `lib/*.jar`.
+#
+# Injected scripts are no longer classpath-shadowed, so the same resource must
+# not appear in two JARs (the JVM does not guarantee an order for the `lib/*`
+# wildcard). Any duplicate fails the build instead of silently injecting
+# another generation; the audit result is recorded in runtime-bundle.json.
+# --------------------------------------------------------------------------
+$jsResources = @(Get-JsResourceReport -LibDirectory $libDirectory)
+Write-Host "Audited $($jsResources.Count) injected JS resources" -ForegroundColor Green
+foreach ($resourceEntry in $jsResources) {
+    Write-Host "  JS resource $($resourceEntry.resource) <- $($resourceEntry.provider)" -ForegroundColor DarkGray
+}
+
+# --------------------------------------------------------------------------
 # Verify the first-party JARs in lib/ were built by THIS checkout.
 #
 # `dependency:copy-dependencies` resolves Browser4 modules from the shared Maven
@@ -2264,7 +2380,8 @@ Set-Content -LiteralPath (Join-Path $bundleDirectory 'runtime-bundle.json') `
     -Value (Get-BundleMetadataJson -assetName $AssetName -modules $modules -mainClass $MainClass `
         -plugins $bundledPluginNames.ToArray() -pluginVersion $bundledPluginVersion `
         -pluginWarnings $pluginBundleWarnings.ToArray() `
-        -availablePlugins $availablePlugins.ToArray() -preservedPlugins $preservedPluginNames.ToArray()) `
+        -availablePlugins $availablePlugins.ToArray() -preservedPlugins $preservedPluginNames.ToArray() `
+        -jsResources $jsResources) `
     -Encoding UTF8
 
 # --------------------------------------------------------------------------

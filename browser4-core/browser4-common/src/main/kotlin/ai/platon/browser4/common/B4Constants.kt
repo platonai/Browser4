@@ -82,8 +82,9 @@ object B4Constants {
      * Whether Browser4 injects its own anti-detection layer into driven pages
      * (`true`, the default) or leaves every page untouched (`false`).
      *
-     * Browser4 ships a page-world stealth payload (the guarded `js/stealth.js`
-     * registered through `Page.addScriptToEvaluateOnNewDocument`) and, on
+     * Browser4 ships a page-world stealth payload (the guarded `js/browser4-stealth.js`
+     * delivered by the default stealth provider and registered through
+     * `Page.addScriptToEvaluateOnNewDocument`) and, on
      * headless launches, a reduced user agent. Both are automation-facing
      * patches. When a session is attached to a fingerprint browser that
      * already manages its own evasion (ego-lite, AdsPower, Multilogin, ...),
@@ -112,8 +113,8 @@ object B4Constants {
      * True when [channel] names a **fingerprint browser** Browser4 drives without
      * injecting its own stealth layer. ego lite is such a browser: it ships its own
      * fingerprint (user agent, canvas/WebGL noise, …) and owns its anti-detection
-     * behaviour, so Browser4 neither registers the page-world `js/stealth.js`
-     * payload nor rewrites its user agent for a session on this channel.
+     * behaviour, so Browser4 neither registers the page-world stealth payload
+     * nor rewrites its user agent for a session on this channel.
      *
      * Accepts the same spellings the CLI accepts: `ego-lite`, `egolite`,
      * `ego lite`, `ego`, case-insensitive.

@@ -6,6 +6,7 @@ import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.attribute.BasicFileAttributeView
 import java.nio.file.attribute.FileTime
 import java.time.Duration
 import java.time.Instant
@@ -184,6 +185,49 @@ class AgentPathsTest {
         assertFalse(Files.exists(agentRoot.resolve("2026")), "empty year/month/day/agent dirs are removed")
         assertTrue(Files.isDirectory(agentRoot))
         assertEquals(0, AgentPaths.pruneTaskWorkspaces(tempDir.resolve("missing"), Instant.now()))
+    }
+
+    @Test
+    @DisplayName("pruneTaskWorkspaces unlinks a directory link instead of deleting the checkout it points at")
+    fun pruneTaskWorkspacesDoesNotFollowDirectoryLinks() {
+        val now = Instant.now()
+        val old = FileTime.from(now.minus(Duration.ofDays(20)))
+        val oldDate = now.minus(Duration.ofDays(20)).atZone(ZoneId.systemDefault()).toLocalDate()
+        val agentRoot = tempDir.resolve("agent")
+        val workspace = agentRoot.resolve("${oldDate.year}")
+            .resolve(oldDate.monthValue.toString().padStart(2, '0'))
+            .resolve(oldDate.dayOfMonth.toString().padStart(2, '0'))
+            .resolve("agent-1")
+            .resolve("workspace.task-link")
+        Files.createDirectories(workspace)
+        Files.writeString(workspace.resolve("out.txt"), "old")
+        val checkout = tempDir.resolve("checkout")
+        Files.createDirectories(checkout)
+        Files.writeString(checkout.resolve("keep.txt"), "keep")
+        val link = workspace.resolve("linked-checkout")
+        createDirLink(link, checkout)
+        listOf(workspace, workspace.resolve("out.txt"), checkout, checkout.resolve("keep.txt"))
+            .forEach { Files.setLastModifiedTime(it, old) }
+        // The link entry itself (not its target) decides freshness.
+        Files.getFileAttributeView(link, BasicFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS)
+            .setTimes(old, null, null)
+
+        val removed = AgentPaths.pruneTaskWorkspaces(agentRoot, now.minus(Duration.ofDays(14)))
+
+        assertEquals(1, removed, "the expired workspace must be removed")
+        assertFalse(Files.exists(workspace, LinkOption.NOFOLLOW_LINKS), "the workspace tree must be gone")
+        assertEquals("keep", Files.readString(checkout.resolve("keep.txt")), "the link target must not be deleted")
+    }
+
+    /** A Windows junction (no privilege needed) when on Windows, else a symlink. */
+    private fun createDirLink(link: Path, target: Path) {
+        var created = false
+        if (System.getProperty("os.name").lowercase().contains("win")) {
+            created = ProcessBuilder("cmd", "/c", "mklink", "/J", link.toString(), target.toString())
+                .redirectErrorStream(true).start().waitFor() == 0
+        }
+        if (!created) created = runCatching { Files.createSymbolicLink(link, target) }.isSuccess
+        assertTrue(created && Files.exists(link, LinkOption.NOFOLLOW_LINKS), "test setup could not create a link at $link")
     }
 
     /** Set every entry (deepest first) under [root] to [time]. */

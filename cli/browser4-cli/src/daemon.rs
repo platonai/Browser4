@@ -7969,6 +7969,10 @@ fn collect_jvm_opts_and_program_args() -> (Vec<String>, Vec<String>) {
 /// a classpath.  CDS and the AOT cache both require a stable, ordered JAR
 /// list; the previous `lib/*` directory wildcard does not guarantee one.
 ///
+/// Injected `js/` scripts are no longer classpath-shadowed (the bundle audit
+/// rejects duplicate providers), so the sorted order does not decide which
+/// copy of a script wins.
+///
 /// On Windows each entry is stripped of the verbatim `\\?\` prefix inherited
 /// from the canonicalized runtime data dir and normalized to forward slashes,
 /// so the classpath is valid both as a plain command-line argument and inside

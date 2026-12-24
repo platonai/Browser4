@@ -115,6 +115,9 @@ internal class JdkWebSocketTransport(
             sendLock.withLock {
                 target.sendText(message, true).get(sendTimeoutMillis, TimeUnit.MILLISECONDS)
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // Waiting for the send lock is a cancellation point; cancellation is not an I/O failure.
+            throw e
         } catch (e: Exception) {
             throw ChromeIOException(
                 "Failed to send a CDP message | $uri | ${e.message ?: e.javaClass.simpleName}",

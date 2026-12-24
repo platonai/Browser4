@@ -564,7 +564,7 @@ location and the effective property that won the priority chain.
 * **`browser.stealth.enabled`** *(default: `true`)*
   Master switch for Browser4's anti-detection stealth injection.
   Set to `false` to disable **all** Browser4 stealth in one place: the page-world
-  `js/stealth.js` payload is no longer registered on new documents, and the headless
+  `js/browser4-stealth.js` payload is no longer registered on new documents, and the headless
   `HeadlessChrome` user-agent reduction is skipped (the browser keeps its native UA).
   Human-like input behaviour (trusted CDP clicks, mouse-move segmentation, typing
   jitter) is **not** affected — only the stealth/fingerprint evasions are.

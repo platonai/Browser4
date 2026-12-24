@@ -330,9 +330,6 @@ class ChannelAwareBrowserFetcher(
         return normalizedPoolShape { key -> resolvedValue(page.conf, key) }
     }
 
-    private fun sessionConfOf(page: WebPage): ImmutableConfig? =
-        (page.conf as? VolatileConfig)?.fallbackConfig
-
     /**
      * The value of [key] with the layering the task config actually expresses, **without**
      * letting a JVM-wide system property shadow the session layer: task's own volatile layer,

@@ -25,11 +25,11 @@ import ai.platon.pulsar.common.config.CapabilityTypes.BROWSER_DISPLAY_MODE
  *    arguments, a fingerprint seed, a proxy-consistency policy, and so on.
  * 2. **Document-start scripts** — [documentStartScripts] is injected by the driver with
  *    `Page.addScriptToEvaluateOnNewDocument` before the first navigation of the session, so
- *    the scripts run before any page script. Registrations are additive and run *after* the
- *    base library's page-world payload (`js/stealth.js`), which means a provider can override
- *    a value the baseline sets. The community implementation returns an empty list: its
- *    page-world layer is the baseline payload shipped by the driver module as the classpath
- *    resource `js/stealth.js`.
+ *    the scripts run before any page script. Registrations are additive and run *after* any
+ *    baseline page-world payload a custom provider opts into via
+ *    [baselinePageWorldScriptsEnabled]. The community default edition returns its guarded
+ *    page-world payload (`js/browser4-stealth.js`) here and always suppresses the base
+ *    library's unguarded `js/stealth.js` baseline.
  * 3. **Attach-time hardening** — [onDriverReady] runs once per driver, before the first
  *    navigation, with the driver already connected to its tab. This is the hook for CDP-level
  *    emulation a page script cannot provide (`Emulation.setUserAgentOverride`,
@@ -122,8 +122,10 @@ interface BrowserStealthProvider {
      * before any page script. Scripts run after the base library's page-world payload, which
      * lets a provider override baseline values.
      *
-     * The default implementation returns an empty list; it is not the mechanism that ships
-     * the baseline `js/stealth.js` payload (the base library loads that from the classpath).
+     * The default implementation returns an empty list. The community default edition
+     * (`browser4-behavior-default`) returns its guarded page-world payload
+     * (`js/browser4-stealth.js`) from this hook and suppresses the base library's unguarded
+     * `js/stealth.js` baseline via [baselinePageWorldScriptsEnabled] returning `false`.
      *
      * @return scripts in execution order; an empty list (the default) means "nothing to add".
      */
@@ -145,7 +147,11 @@ interface BrowserStealthProvider {
      *
      * Called once per driver, before the tab's first navigation.
      *
-     * @return `true` (the default) to keep the baseline payload; `false` to suppress it.
+     * The community default edition returns `false` unconditionally: it owns the page-world
+     * payload through [documentStartScripts] instead of relying on the base classpath
+     * resource.
+     *
+     * @return `true` (the SPI default) to keep the baseline payload; `false` to suppress it.
      */
     fun baselinePageWorldScriptsEnabled(context: StealthSessionContext): Boolean = true
 

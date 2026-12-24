@@ -320,9 +320,9 @@ object BrowserBehavior {
         }
         if (loaded.stealth.size > 1) {
             // Only the "edition overrides a still-installed community module" layout is worth a
-            // warning: the default module also ships the baseline page-world payload, whose
-            // classpath shadowing depends on module order, so shipping both can silently keep
-            // the community payload. Several providers of the *same* edition are a deliberate
+            // warning: the default module also ships the guarded page-world payload, so shipping
+            // both can leave the community provider active (or competing) for a deployment that
+            // meant to replace it. Several providers of the *same* edition are a deliberate
             // priority setup and are reported by the info line above.
             val community = loaded.stealth.filter {
                 it.edition == BrowserBehaviorEdition.DEFAULT && it.id != stealth?.id
@@ -332,7 +332,7 @@ object BrowserBehavior {
                     "BrowserStealthProvider [{}] (edition {}) is active, but the community default " +
                         "implementation is still on the classpath: {}. Exclude browser4-behavior-default " +
                         "so exactly one stealth module ships — otherwise the default module's " +
-                        "js/stealth.js payload can win the classpath lookup.",
+                        "page-world stealth payload can still be selected.",
                     stealth.id,
                     stealth.edition,
                     community.joinToString(", ") { it.id },

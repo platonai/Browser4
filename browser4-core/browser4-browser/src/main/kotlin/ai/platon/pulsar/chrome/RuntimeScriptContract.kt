@@ -1,5 +1,6 @@
 package ai.platon.pulsar.chrome
 
+import ai.platon.pulsar.api.model.BrowserSettings
 import ai.platon.pulsar.common.ResourceLoader
 import ai.platon.pulsar.common.getLogger
 
@@ -36,6 +37,17 @@ object RuntimeScriptContract {
     internal const val NODE_OPS_RESOURCE = "js/node_ops.js"
     internal const val UTILS_RESOURCE = "js/__pulsar_utils__.js"
 
+    /**
+     * Guarded page-world stealth payload shipped by `browser4-behavior-default`.
+     * Optional on the classpath: a custom edition that replaces the default
+     * provider may not include that module, in which case the provider owns its
+     * own payload and this resource is absent.
+     */
+    internal const val STEALTH_RESOURCE = "js/browser4-stealth.js"
+
+    /** Present only in the guarded page-world stealth payload. */
+    internal const val STEALTH_GUARD = "if (navigator.webdriver === true) {"
+
     /** Present only in the document-coordinate generation. */
     internal const val DOCUMENT_MARKER = "getDocumentRect"
 
@@ -54,10 +66,20 @@ object RuntimeScriptContract {
     /**
      * Verify the effective classpath resources once per JVM.
      *
+     * When [settings] is provided, the effective isolated-world script
+     * (`DualWorldScriptLoader.getIsolatedWorldJs`, after classpath resolution,
+     * line filtering and external preload merging) is validated too, so the
+     * contract covers what the base driver injects rather than only the raw
+     * resource bodies. The effective page-world script is not checked here:
+     * default editions suppress the base page-world baseline, and the guarded
+     * payload is validated by [validateProviderStealthPayload].
+     *
      * @throws IllegalStateException when the three scripts disagree or predate the
-     *   document-coordinate model — the message names the mismatched file and the fix.
+     *   document-coordinate model, or when the stealth payload/effective scripts
+     *   fail their contract — the message names the mismatched file and the fix.
      */
-    fun verify() {
+    @JvmOverloads
+    fun verify(settings: BrowserSettings? = null) {
         if (verified) {
             return
         }
@@ -65,23 +87,167 @@ object RuntimeScriptContract {
             if (verified) {
                 return
             }
-            val problems = validate(
+            logResolvedSources()
+            val problems = mutableListOf<String>()
+            problems += validate(
                 read(DOM_RECT_RESOURCE),
                 read(NODE_OPS_RESOURCE),
                 read(UTILS_RESOURCE)
             )
+            problems += validateProviderStealthPayload()
+            problems += validateTextNodeFeaturePatch()
+            if (settings != null) {
+                problems += validateEffectiveScripts(settings)
+            }
             if (problems.isNotEmpty()) {
                 throw IllegalStateException(
                     "The injected runtime scripts disagree on the `vi` coordinate model:\n" +
                         problems.joinToString("\n") { "  - $it" } + "\n" +
                         "Fix: align the runtime with the source tree — rebuild the bundle " +
                         "(`browser4-cli doctor --rebuild` or a CLI run with `--force-rebuild-bundle`) " +
-                        "and make sure `browser4-base.version` matches the vendored `js/dom_rect.js`."
+                        "and make sure `browser4-base.version` provides the document-coordinate `js/dom_rect.js`."
                 )
             }
             verified = true
             logger.info("Runtime scripts agree on the document coordinate model")
         }
+    }
+
+    /**
+     * Log the source URL of every injected script once per JVM, so the
+     * effective classpath winner (override JAR vs. `lib/` JAR) is visible in
+     * the backend log instead of being inferred from JAR ordering.
+     */
+    private fun logResolvedSources() {
+        listOf(DOM_RECT_RESOURCE, NODE_OPS_RESOURCE, UTILS_RESOURCE).forEach { resource ->
+            val url = runCatching { ResourceLoader.getURLOrNull(resource) }.getOrNull()
+            if (url == null) {
+                logger.warn("Injected script {} is not on the runtime classpath", resource)
+            } else {
+                logger.info("Injected script {} <- {}", resource, url)
+            }
+        }
+        val stealthUrl = runCatching { ResourceLoader.getURLOrNull(STEALTH_RESOURCE) }.getOrNull()
+        if (stealthUrl != null) {
+            logger.info("Injected script {} <- {}", STEALTH_RESOURCE, stealthUrl)
+        }
+        val patchUrl = runCatching {
+            ResourceLoader.getURLOrNull(Browser4RuntimePatch.TEXT_NODE_FEATURE_RESOURCE)
+        }.getOrNull()
+        if (patchUrl != null) {
+            logger.info("Injected script {} <- {}", Browser4RuntimePatch.TEXT_NODE_FEATURE_RESOURCE, patchUrl)
+        }
+    }
+
+    /**
+     * Validate Browser4's text-node feature patch shipped until the base library
+     * carries the `tvN` fix. The patch is inserted into the isolated-world runtime
+     * by [Browser4RuntimePatch], so a missing or truncated resource would leave the
+     * pinned base runtime silently dropping every text-node box.
+     */
+    private fun validateTextNodeFeaturePatch(): List<String> {
+        val patch = runCatching {
+            ResourceLoader.readAllLinesNoFilter(Browser4RuntimePatch.TEXT_NODE_FEATURE_RESOURCE)
+                .joinToString("\n")
+        }.getOrNull().orEmpty()
+        return validateTextNodeFeaturePatchContent(patch)
+    }
+
+    internal fun validateTextNodeFeaturePatchContent(patch: String): List<String> {
+        if (patch.isBlank()) {
+            return listOf(
+                "${Browser4RuntimePatch.TEXT_NODE_FEATURE_RESOURCE} is missing from the runtime classpath"
+            )
+        }
+        val problems = mutableListOf<String>()
+        if (!patch.contains("grantTextNodeRect") || !patch.contains("storeTextNodeRect")) {
+            problems += "${Browser4RuntimePatch.TEXT_NODE_FEATURE_RESOURCE} is missing the tvN " +
+                "calculator patch (`grantTextNodeRect`/`storeTextNodeRect`)"
+        }
+        if (!patch.contains("getTextNodeDocumentRect")) {
+            problems += "${Browser4RuntimePatch.TEXT_NODE_FEATURE_RESOURCE} is missing the Range " +
+                "measurement helper (`getTextNodeDocumentRect`)"
+        }
+        if (!patch.contains("TEXT_NODE_RECT_MAX_PER_ELEMENT")) {
+            problems += "${Browser4RuntimePatch.TEXT_NODE_FEATURE_RESOURCE} is missing the tvN " +
+                "budget configuration defaults"
+        }
+        if (!patch.contains("sanitizeTextNodeRect") || !patch.contains("Number.isFinite")) {
+            problems += "${Browser4RuntimePatch.TEXT_NODE_FEATURE_RESOURCE} is missing the tvN " +
+                "outlier filtering (non-finite / non-positive / out-of-document boxes)"
+        }
+        return problems
+    }
+
+    /**
+     * Validate the guarded stealth payload when the default behavior module is
+     * present. A custom edition may ship its own provider/payload instead, in
+     * which case the resource is absent and this check is skipped.
+     */
+    private fun validateProviderStealthPayload(): List<String> {
+        val url = runCatching { ResourceLoader.getURLOrNull(STEALTH_RESOURCE) }.getOrNull()
+        if (url == null) {
+            return emptyList()
+        }
+        // The resource exists, so a blank body is a contract failure: the provider would
+        // register an empty document-start script and page-level stealth would silently vanish.
+        val payload = runCatching {
+            ResourceLoader.readAllLinesNoFilter(STEALTH_RESOURCE).joinToString("\n")
+        }.getOrNull().orEmpty()
+        return validateStealth(payload)
+    }
+
+    /**
+     * Validate the page-world stealth payload: it must be the guarded,
+     * vendored bundle (not the unguarded base copy and not an empty file).
+     */
+    internal fun validateStealth(stealth: String): List<String> {
+        if (stealth.isBlank()) {
+            return listOf("$STEALTH_RESOURCE is missing from the runtime classpath")
+        }
+        val problems = mutableListOf<String>()
+        if (!stealth.contains(STEALTH_GUARD)) {
+            problems += "$STEALTH_RESOURCE is missing its webdriver guard " +
+                "(`$STEALTH_GUARD`) — the unguarded base copy may be shadowing the vendored payload"
+        }
+        if (!stealth.contains("_utilsFns")) {
+            problems += "$STEALTH_RESOURCE does not contain the vendored stealth bundle " +
+                "(`_utilsFns` marker missing)"
+        }
+        return problems
+    }
+
+    /**
+     * Validate the effective isolated-world script produced by the dual-world loader.
+     *
+     * Catches two failures the raw-resource checks cannot see: the loader's
+     * `DEFAULT_LINE_FILTER` dropping required lines, and external preload
+     * scripts (`browser/js/preload/...`) changing the injected output.
+     */
+    internal fun validateEffectiveScripts(settings: BrowserSettings): List<String> {
+        val problems = mutableListOf<String>()
+
+        val isolated = runCatching { settings.dualWorldScriptLoader.getIsolatedWorldJs(false) }
+            .onFailure {
+                problems += "Could not load the effective isolated-world script: ${it.message}"
+            }
+            .getOrNull()
+        if (isolated != null) {
+            if (isolated.isBlank()) {
+                problems += "The effective isolated-world script is empty"
+            } else {
+                if (!isolated.contains(DOCUMENT_MARKER)) {
+                    problems += "The effective isolated-world script is missing $DOCUMENT_MARKER " +
+                        "(stale or filtered runtime scripts)"
+                }
+                if (!isolated.contains(LAYOUT_FRESHNESS_MARKER)) {
+                    problems += "The effective isolated-world script is missing $LAYOUT_FRESHNESS_MARKER " +
+                        "(stale or filtered runtime scripts)"
+                }
+            }
+        }
+
+        return problems
     }
 
     /**

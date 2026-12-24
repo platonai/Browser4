@@ -117,9 +117,9 @@ Conclusions:
    `iframe.contentWindow` evasion, and a stock browser on the same host scores green on the same
    page. The bundle cannot be trimmed evasion by evasion — every evasion's plausible deniability
    is the same global `toString` Proxy, so keeping any of them keeps the signal. Fixed by making
-   the payload **conditional** in the shadow resource
-   (`browser4-core/browser4-browser/src/main/resources/js/stealth.js`, pinned by
-   `PageWorldStealthPayloadTest`): the vendored bundle now runs only behind
+   the payload **conditional** in the default provider's payload resource
+   (`browser4-core/browser4-behavior-default/src/main/resources/js/browser4-stealth.js`, pinned
+   by `PageWorldStealthPayloadTest`): the vendored bundle now runs only behind
    `if (navigator.webdriver === true) { … }`. That flag is exactly the admission of a CDP-driven
    browser — `attach --cdp`, a browser started with a remote-debugging port, Puppeteer/Playwright
    — and it is `false` for a real browser reached through the extension *and* for every Browser4

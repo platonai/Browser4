@@ -528,6 +528,13 @@ Assert-Equal -Label 'BMJ: standard asset name' `
     -Actual $metaSpecial.assetName `
     -Expected 'browser4-bundle-runtime-windows-x64.zip'
 
+# jsResources is carried into runtime-bundle.json
+$metaJsResources = Get-BundleMetadataJson -assetName 'js-resources.zip' -modules @('java.base') -mainClass 'com.example.Main' `
+    -jsResources @([pscustomobject]@{ resource = 'js/dom_rect.js'; provider = 'lib/pulsar-browser-1.0.jar'; sha256 = 'abc' }) | ConvertFrom-Json
+Assert-Equal -Label 'BMJ: jsResources count' -Actual $metaJsResources.jsResources.Count -Expected 1
+Assert-Equal -Label 'BMJ: jsResources[0].resource' -Actual $metaJsResources.jsResources[0].resource -Expected 'js/dom_rect.js'
+Assert-Equal -Label 'BMJ: jsResources[0].provider' -Actual $metaJsResources.jsResources[0].provider -Expected 'lib/pulsar-browser-1.0.jar'
+
 Write-Host ''
 
 # ═══════════════════════════════════════════════════════════════════
@@ -955,6 +962,21 @@ Assert-Match -Label 'JCP: uses wildcard classpath (*)' `
     -InputString $jcpResult -Pattern 'lib/\*'
 Assert-Match -Label 'JCP: uses forward slashes' `
     -InputString $jcpResult -Pattern '/'
+
+# A JAR in a nested directory must not be treated as a top-level library
+$jdepsOverridesDir = Join-Path $jdepsLibDir 'overrides'
+New-Item -ItemType Directory -Path $jdepsOverridesDir -Force | Out-Null
+[System.IO.File]::WriteAllBytes((Join-Path $jdepsOverridesDir 'override.jar'), $zipBytes)
+Assert-Match -Label 'JCP: overrides subdirectory does not change the wildcard target' `
+    -InputString (Get-JdepsClassPath -libDirectory $jdepsLibDir) -Pattern '/lib/\*$'
+
+$jdepsNestedOnlyDir = New-TempDir 'jdeps-nested-only'
+$jdepsNestedLibDir = Join-Path $jdepsNestedOnlyDir 'lib'
+$jdepsNestedDir = Join-Path $jdepsNestedLibDir 'overrides'
+New-Item -ItemType Directory -Path $jdepsNestedDir -Force | Out-Null
+[System.IO.File]::WriteAllBytes((Join-Path $jdepsNestedDir 'override.jar'), $zipBytes)
+Assert-Null -Label 'JCP: only nested JARs → null' `
+    -Value (Get-JdepsClassPath -libDirectory $jdepsNestedLibDir)
 
 # Empty directory
 $jdepsEmptyDir = New-TempDir 'jdeps-empty'
@@ -1492,6 +1514,70 @@ Write-Host ''
 #
 # Contract: keep the script ASCII-only (any ANSI code page then decodes it
 # byte-for-byte) or save it as UTF-8 *with* BOM (5.1 honours the BOM).
+# ═══════════════════════════════════════════════════════════════════
+# TESTS: JS resource audit
+# ═══════════════════════════════════════════════════════════════════
+Write-Host "━━━ JS resource audit ━━━" -ForegroundColor Cyan
+
+function New-TestJar([string]$JarPath, [hashtable]$Entries) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    if (Test-Path -LiteralPath $JarPath) { Remove-Item -LiteralPath $JarPath -Force }
+    $zip = [System.IO.Compression.ZipFile]::Open($JarPath, 'Create')
+    try {
+        foreach ($name in $Entries.Keys) {
+            $entry = $zip.CreateEntry($name)
+            $writer = New-Object System.IO.StreamWriter($entry.Open())
+            try { $writer.Write([string]$Entries[$name]) } finally { $writer.Dispose() }
+        }
+    } finally {
+        $zip.Dispose()
+    }
+}
+
+$jsAuditTestDir = New-TempDir 'js-audit'
+$jsAuditLib = Join-Path $jsAuditTestDir 'lib'
+New-Item -ItemType Directory -Path $jsAuditLib -Force | Out-Null
+
+New-TestJar -JarPath (Join-Path $jsAuditLib 'pulsar-browser-1.0.jar') -Entries @{
+    'js/dom_rect.js' = 'function getDocumentRect(n) {}'
+    'js/node_ops.js' = 'NodeOps'
+    'js/__pulsar_utils__.js' = 'var _computeDone = true;'
+}
+New-TestJar -JarPath (Join-Path $jsAuditLib 'browser4-behavior-default-1.0.jar') -Entries @{
+    'js/browser4-stealth.js' = 'if (navigator.webdriver === true) { /* bundle */ }'
+}
+New-TestJar -JarPath (Join-Path $jsAuditLib 'browser4-browser-1.0.jar') -Entries @{
+    'js/browser4-text-node-feature.js' = 'function grantTextNodeRect() {}'
+}
+
+$jsReport = @(Get-JsResourceReport -LibDirectory $jsAuditLib)
+$domRectReport = $jsReport | Where-Object { $_.resource -eq 'js/dom_rect.js' } | Select-Object -First 1
+Assert-NotNull -Label 'JSA: report has dom_rect' -Value $domRectReport
+Assert-Equal -Label 'JSA: dom_rect resolves from base jar' `
+    -Actual $domRectReport.provider -Expected 'lib/pulsar-browser-1.0.jar'
+Assert-True -Label 'JSA: report records sha256' `
+    -Condition ($domRectReport.sha256.Length -eq 64)
+Assert-Equal -Label 'JSA: report count' -Actual $jsReport.Count -Expected 5
+
+# A same-named resource in two lib JARs (classpath shadowing) must fail the audit.
+New-TestJar -JarPath (Join-Path $jsAuditLib 'browser4-browser-9.9.9.jar') -Entries @{
+    'js/dom_rect.js' = 'duplicate copy'
+}
+Assert-Throw -Label 'JSA: duplicate js resource fails' -ScriptBlock {
+    Get-JsResourceReport -LibDirectory $jsAuditLib
+}
+Remove-Item -LiteralPath (Join-Path $jsAuditLib 'browser4-browser-9.9.9.jar') -Force
+
+# Required resources must be present (missing stealth payload here).
+New-TestJar -JarPath (Join-Path $jsAuditLib 'browser4-behavior-default-1.0.jar') -Entries @{
+    'js/other.js' = 'other'
+}
+Assert-Throw -Label 'JSA: missing required stealth payload fails' -ScriptBlock {
+    Get-JsResourceReport -LibDirectory $jsAuditLib
+}
+
+Write-Host ''
+
 # ═══════════════════════════════════════════════════════════════════
 Write-Host 'Testing the Windows PowerShell 5.1 encoding contract...' -ForegroundColor Cyan
 

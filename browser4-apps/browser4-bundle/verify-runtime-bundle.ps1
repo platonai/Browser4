@@ -417,6 +417,83 @@ function Validate-StartScripts([string]$StartShPath, [string]$StartBatPath, [str
     return $allPassed
 }
 
+function Get-ZipEntrySha256([System.IO.Compression.ZipArchiveEntry]$Entry) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = $Entry.Open()
+        try {
+            return ([System.BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '').ToLowerInvariant()
+        } finally {
+            $stream.Dispose()
+        }
+    } finally {
+        $sha.Dispose()
+    }
+}
+
+function Validate-JsResources([string]$BundleRoot, $Metadata) {
+    Write-Host "`n=== JS Resource Validation ===" -ForegroundColor Cyan
+    $allPassed = $true
+
+    $expected = @($Metadata.jsResources)
+    if ($expected.Count -eq 0) {
+        if (-not (Write-VerificationStatus 'jsResources metadata present' $false 'runtime-bundle.json has no jsResources')) { $allPassed = $false }
+        return $allPassed
+    }
+
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $libDir = Join-Path $BundleRoot 'lib'
+    $jars = @(Get-ChildItem -Path $libDir -File -Filter '*.jar' -ErrorAction SilentlyContinue | Sort-Object Name)
+
+    $providers = @{}
+    foreach ($jar in $jars) {
+        $label = "lib/$($jar.Name)"
+        $archive = $null
+        try {
+            $archive = [System.IO.Compression.ZipFile]::OpenRead($jar.FullName)
+            foreach ($entry in $archive.Entries) {
+                if ($entry.FullName -notmatch '^js/.*\.js$') { continue }
+                if (-not $providers.ContainsKey($entry.FullName)) {
+                    $providers[$entry.FullName] = New-Object System.Collections.ArrayList
+                }
+                [void]$providers[$entry.FullName].Add([pscustomobject]@{
+                    Provider = $label
+                    Sha256 = Get-ZipEntrySha256 $entry
+                })
+            }
+        } catch {
+            # Unreadable JARs are ignored here; structure validation reports them elsewhere.
+        } finally {
+            if ($archive) { $archive.Dispose() }
+        }
+    }
+
+    # No injected script may be classpath-shadowed: every resource must have exactly one provider.
+    foreach ($resource in ($providers.Keys | Sort-Object)) {
+        $entries = @($providers[$resource])
+        $unique = $entries.Count -eq 1
+        $detail = if ($unique) { "$resource <- $($entries[0].Provider)" } else { "$resource is provided by $(($entries | ForEach-Object { $_.Provider }) -join ', ')" }
+        if (-not (Write-VerificationStatus "JS resource uniqueness $resource" $unique $detail)) { $allPassed = $false }
+    }
+
+    foreach ($item in $expected) {
+        $entries = if ($providers.ContainsKey($item.resource)) { @($providers[$item.resource]) } else { @() }
+        $ok = $entries.Count -eq 1 -and $entries[0].Provider -eq $item.provider -and $entries[0].Sha256 -eq $item.sha256
+        $detail = if ($ok) {
+            "$($item.resource) <- $($entries[0].Provider)"
+        } elseif ($entries.Count -eq 0) {
+            "$($item.resource) not found on the classpath"
+        } elseif ($entries.Count -gt 1) {
+            "$($item.resource) is provided by multiple JARs: $(($entries | ForEach-Object { $_.Provider }) -join ', ')"
+        } else {
+            "$($item.resource) resolved to $($entries[0].Provider) ($($entries[0].Sha256)), metadata expected $($item.provider) ($($item.sha256))"
+        }
+        if (-not (Write-VerificationStatus "JS resource $($item.resource)" $ok $detail)) { $allPassed = $false }
+    }
+
+    return $allPassed
+}
+
 function Test-BundledJavaRuntime([string]$JavaPath) {
     Write-Host "`n=== Bundled JRE Validation ===" -ForegroundColor Cyan
     Write-Host "  Running: $JavaPath -version" -ForegroundColor DarkGray
@@ -585,6 +662,15 @@ try {
         throw "Bundle metadata validation failed."
     }
     $mainClass = $metadata.mainClass
+
+    # ----------------------------------------------------------------------
+    # Phase 3b: JS resource validation
+    # ----------------------------------------------------------------------
+    Write-Host "`n--- Phase 3b: JS Resource Validation ---" -ForegroundColor Cyan
+    $jsResourcesOk = Validate-JsResources -BundleRoot $bundleRoot -Metadata $metadata
+    if (-not $jsResourcesOk) {
+        throw "JS resource validation failed: the bundled injected scripts do not match runtime-bundle.json."
+    }
 
     # ----------------------------------------------------------------------
     # Phase 4: Main class validation

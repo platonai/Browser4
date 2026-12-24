@@ -18,6 +18,7 @@ import ai.platon.cdt.kt.protocol.types.log.LogEntry
 import ai.platon.cdt.kt.protocol.types.log.LogEntryLevel
 import ai.platon.cdt.kt.protocol.types.log.LogEntrySource
 import ai.platon.cdt.kt.protocol.types.page.CaptureScreenshotFormat
+import ai.platon.cdt.kt.protocol.types.runtime.Evaluate
 import ai.platon.pulsar.api.BrowserProtocol
 import ai.platon.pulsar.api.model.BrowserSettings
 import ai.platon.pulsar.api.model.BrowserTab
@@ -123,11 +124,13 @@ import java.util.concurrent.atomic.AtomicLong
  * when Browser4's stealth layer does not apply to the session.
  *
  * The decision is made by the active stealth provider
- * ([BrowserStealthProvider.baselinePageWorldScriptsEnabled]): the default edition turns the
- * layer off when [B4Constants.STEALTH_ENABLED] is off **or** the session runs on a
+ * ([BrowserStealthProvider.baselinePageWorldScriptsEnabled]): the default edition always
+ * returns `false` because it delivers its own guarded page-world payload through
+ * [BrowserStealthProvider.documentStartScripts] (registered directly on the raw tab protocol,
+ * bypassing this wrapper). The wrapper still lets a custom edition opt back into the base
+ * library's `js/stealth.js` baseline, and suppresses it when the session runs on a
  * fingerprint-browser channel ([B4Constants.BROWSER_CHANNEL_EGO_LITE] or
- * [B4Constants.BROWSER_CHANNEL_CLOAK_BROWSER]) — those browsers own their fingerprint and
- * their own anti-detection behaviour, so Browser4 must not stack its patches on top.
+ * [B4Constants.BROWSER_CHANNEL_CLOAK_BROWSER]).
  *
  * The only production call site of
  * [BrowserProtocol.addScriptToEvaluateOnNewDocument] in the base library is the
@@ -143,12 +146,33 @@ import java.util.concurrent.atomic.AtomicLong
 internal class StealthAwareBrowserProtocol(
     private val delegate: BrowserProtocol,
     private val baselinePageWorldScriptsEnabled: Boolean,
+    private val runtimePatch: String = Browser4RuntimePatch.script(),
 ) : BrowserProtocol by delegate {
     override suspend fun addScriptToEvaluateOnNewDocument(script: String): String {
         if (!baselinePageWorldScriptsEnabled) {
             return STEALTH_DISABLED_SCRIPT_ID
         }
         return delegate.addScriptToEvaluateOnNewDocument(script)
+    }
+
+    /**
+     * The base driver injects the isolated-world runtime through
+     * `IsolatedWorldManager.injectRuntime` → `BrowserProtocol.evaluate`. Append
+     * Browser4's text-node feature patch inside that runtime IIFE until the base
+     * library ships the fix; every other expression is delegated unchanged.
+     */
+    override suspend fun evaluate(
+        expression: String,
+        contextId: Int?,
+        returnByValue: Boolean?,
+        awaitPromise: Boolean?,
+    ): Evaluate {
+        return delegate.evaluate(
+            Browser4RuntimePatch.apply(expression, runtimePatch),
+            contextId = contextId,
+            returnByValue = returnByValue,
+            awaitPromise = awaitPromise,
+        )
     }
 
     private companion object {
@@ -171,7 +195,10 @@ open class Browser4WebDriver(
         // class only turns the answer into a protocol wrapper. Resolved here because the base
         // driver registers the payload during construction.
         BrowserBehavior.stealth(browser.settings.config)
-            .baselinePageWorldScriptsEnabled(StealthSessionContext(browser.settings))
+            .baselinePageWorldScriptsEnabled(StealthSessionContext(browser.settings)),
+        // Confuse the patch with the same confuser as the injected runtime so its
+        // identifiers keep matching even when a non-identity name mangler is used.
+        browser.settings.confuser.confuse(Browser4RuntimePatch.script())
     ),
     browser
 ) {
@@ -189,7 +216,7 @@ open class Browser4WebDriver(
         // half-wired or stale bundle otherwise reports perfectly valid-looking
         // coordinates in the wrong space, which is the silent failure this
         // project has already paid for; fail at driver creation instead.
-        RuntimeScriptContract.verify()
+        RuntimeScriptContract.verify(settings)
 
         // Claim the CDP event-listener slots before the base library's
         // NetworkManager registers them on first navigation: its event
@@ -2974,12 +3001,14 @@ internal enum class DragDropPosition(val key: String) {
     /**
      * Apply the selected [BrowserStealthProvider]'s driver-level layer, once per driver.
      *
-     * The document-start scripts are registered through `Page.addScriptToEvaluateOnNewDocument`
-     * so they reach every document of this target before any page script, and
-     * [BrowserStealthProvider.onDriverReady] runs with the tab already attached — the two hooks
-     * that make a pro edition's CDP emulation (locale, timezone, UA metadata, device metrics)
-     * effective before the first page load. The baseline `js/stealth.js` payload is gated
-     * separately, in the constructor; this method only adds the provider's own layer.
+     * The document-start scripts are registered directly on the tab's raw CDP protocol through
+     * `Page.addScriptToEvaluateOnNewDocument` so they reach every document of this target
+     * before any page script, and [BrowserStealthProvider.onDriverReady] runs with the tab
+     * already attached — the two hooks that make a pro edition's CDP emulation (locale,
+     * timezone, UA metadata, device metrics) effective before the first page load. The default
+     * edition ships its guarded page-world stealth payload through this hook as well; the base
+     * library's own `js/stealth.js` baseline stays suppressed by
+     * [StealthAwareBrowserProtocol].
      *
      * Called from the same two entry points as [ensureFocusEmulation] ([navigate] and
      * [evaluate]), because every driver binding path — a new driver, a pooled tab, an attached
@@ -3009,7 +3038,12 @@ internal enum class DragDropPosition(val key: String) {
             }
             .getOrDefault(emptyList())
         for (script in scripts) {
-            runCatching { addInitScript(script.content) }
+            // Register directly on the tab's raw CDP protocol: the wrapped
+            // `browserProtocol` gates the *baseline* page-world registration, and
+            // the base driver's `addInitScript` only caches the script without
+            // flushing it to the page. This call is what actually reaches every
+            // new document of the target before any page script runs.
+            runCatching { tabProtocol.addScriptToEvaluateOnNewDocument(script.content) }
                 .onFailure {
                     logger.warn(
                         "Stealth script [{}] of provider [{}] could not be registered: {}",

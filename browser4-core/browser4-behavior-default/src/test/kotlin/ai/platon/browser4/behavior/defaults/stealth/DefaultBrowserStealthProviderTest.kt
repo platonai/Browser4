@@ -120,15 +120,34 @@ class DefaultBrowserStealthProviderTest {
     }
 
     @Test
-    @DisplayName("the default edition contributes no extra document-start scripts")
-    fun defaultEditionAddsNoDocumentStartScripts(@TempDir dir: Path) {
+    @DisplayName("the default edition ships its guarded stealth payload as a document-start script")
+    fun defaultEditionShipsGuardedPayload(@TempDir dir: Path) {
         val scripts = provider(fakeChromeInstall(dir))
             .documentStartScripts(StealthSessionContext(settingsWith()))
 
+        assertEquals(1, scripts.size)
+        assertEquals(DefaultBrowserStealthProvider.PAYLOAD_SCRIPT_NAME, scripts[0].name)
         assertTrue(
-            scripts.isEmpty(),
-            "the baseline page-world payload is the js/stealth.js resource, not a provider script: $scripts"
+            scripts[0].content.contains("if (navigator.webdriver === true) {"),
+            "the payload must keep its webdriver guard"
         )
+    }
+
+    @Test
+    @DisplayName("browser.stealth.enabled=false and fingerprint channels suppress the payload")
+    fun payloadSuppressedBySwitchAndFingerprintChannel(@TempDir dir: Path) {
+        val binary = fakeChromeInstall(dir)
+        val disabled = provider(binary)
+            .documentStartScripts(StealthSessionContext(settingsWith { set(B4Constants.STEALTH_ENABLED, "false") }))
+        val fingerprint = provider(binary)
+            .documentStartScripts(
+                StealthSessionContext(
+                    settingsWith { set(B4Constants.BROWSER_CHANNEL, B4Constants.BROWSER_CHANNEL_EGO_LITE) }
+                )
+            )
+
+        assertTrue(disabled.isEmpty(), "browser.stealth.enabled=false must suppress the payload")
+        assertTrue(fingerprint.isEmpty(), "a fingerprint-browser channel owns its own anti-detection layer")
     }
 
     @Test
@@ -160,23 +179,16 @@ class DefaultBrowserStealthProviderTest {
     }
 
     @Test
-    @DisplayName("the baseline page-world payload is enabled by default and for an ordinary channel")
-    fun baselinePayloadIsEnabledByDefault() {
+    @DisplayName("the base library baseline is always suppressed: the provider owns the page-world payload")
+    fun baselinePayloadIsAlwaysSuppressed() {
         val provider = DefaultBrowserStealthProvider()
 
-        assertTrue(provider.baselinePageWorldScriptsEnabled(StealthSessionContext(settingsWith())))
-        assertTrue(
+        assertFalse(provider.baselinePageWorldScriptsEnabled(StealthSessionContext(settingsWith())))
+        assertFalse(
             provider.baselinePageWorldScriptsEnabled(
                 StealthSessionContext(settingsWith { set(B4Constants.BROWSER_CHANNEL, "chrome") })
             )
         )
-    }
-
-    @Test
-    @DisplayName("the baseline page-world payload is suppressed by the master switch and by a fingerprint channel")
-    fun baselinePayloadIsSuppressedForFingerprintSessions() {
-        val provider = DefaultBrowserStealthProvider()
-
         assertFalse(
             provider.baselinePageWorldScriptsEnabled(
                 StealthSessionContext(settingsWith { set(B4Constants.STEALTH_ENABLED, "false") })
