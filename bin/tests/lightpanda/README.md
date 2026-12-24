@@ -54,7 +54,7 @@ L0 原始报告：`target/comparison/lp-l0-2/comparison.md`；吞吐：`target/t
 | 1 | **（修前）interaction 阶段 13/18 失败，且比 Chrome 慢 22×–74×**（~182 s/~204 s FAIL、360 s 读超时）。两层根因：(a) `LightpandaCdpConnection.sendBlocking` 在**单条共享 root WebSocket** 上并发 `sendText(...).get(...)` 无互斥 → JDK `IllegalStateException: Send pending` → `RobustRPC` 重试楔死；(b) 帧消费者在读取线程（或单投递线程）上同步执行，而 Spring `suspend` 控制器用 `Dispatchers.Unconfined`，被响应帧恢复的协程继续同步进入 `PulsarSessionManager.checkHealthyBlocking` / `recoverLostDriverLink` 的 `runBlocking { driver.healthy() }`，阻塞了唯一能投递其等待响应的线程 → 死锁（~90 s 一步，最终 360 s 超时）。**已修**：`sendBlocking` 用 `ReentrantLock` 串行发送并等待上一笔超时中的 send；事件帧走单线程 `lightpanda-cdp-events` 保序；**响应帧走弹性线程池 `lightpanda-cdp-response`**（`runBlocking` 卡住一个投递线程时，下一笔响应仍由其他线程投递）。单测见 `LightpandaCdpConnectionTest`（并发 send、超时后不楔死、投递线程、阻塞响应不饿死下一响应） | 修前 13/18 FAIL、3076 s；传输修复后 14/18、109.2 s；#11/#14 compat 修复后 **16/18 PASS**（`target/comparison/lp-interaction-fix/comparison.md`，Chrome 基线同轮 18/18；剩余 2 个失败见 #12–#13） | 18/18 PASS，158.8 s | **产品侧路径差异**（单 socket 传输 + 帧投递线程；与 moli #11 同类） | **已修**（`browser4-browser-lightpanda` 单测 27：24 通过 / 0 失败 / 3 live skip；`MCPToolControllerE2ETest` lightpanda 16/18，deadlock/超时归零） |
 | 2 | 进程与内存模型：lightpanda 单进程进程内渲染，无 `--type=renderer` 子进程 | 160 页 / 32 并发峰值 RSS **310 MiB / 4 进程**（browser/UI 档即整引擎，renderer 档 0）；ABBA 两轮 309 / 311 MiB，稳定 | **16 995 MiB（≈17.0 GiB）/ 247 进程**；renderer 档 ≈14.9 GiB / 227 进程，browser/UI 档 ≈861 MiB / 4 进程 | **引擎架构差异，非缺陷**：页面渲染内存差约 **55×**，browser 主进程基线接近（lightpanda 单进程 ≈310 MiB vs chrome 4 个主进程 ≈861 MiB，≈215 MiB/进程），差距来自「每标签页一渲染进程」 | 稳定（ABBA 两轮一致） |
 | 3 | 产品路径吞吐（crawl/swarm，**不触发 #1**）：160 页单波、32 在飞，两臂同形状 `4 contexts x 8 tabs` | **160/160，0 failed**；ABBA 均值 **81.7 页/分**（cf 82.6 / lf 80.8），任务跨度 112–115 s | **160/160，0 failed**；ABBA 均值 **89.1 页/分**（cf 90.4 / lf 87.8），任务跨度 102–105 s | 共同瓶颈（MockSite/后端同机）+ 轻量产品等待主导，引擎差异被淹没（A 档，见测试方法） | 稳定；lightpanda 慢 9%，在观测噪声内 |
-| 4 | L0 core 阶段 **50/50 全过**，且 44/50 用例 lightpanda 更快 | ratio（candidate/baseline）多数 0.56–0.98；最慢的 `test1a_extractSingleProductDetails` 117 s（ratio 18.95）也 PASS，疑似单轮冷启动/重试离群 | 50/50 PASS，380.6 s 墙钟 | lightpanda 在非交互抓取路径上不慢于 Chrome；#1 的楔死不出现 | 已测（L0 单轮，未做 fair 多轮中位数，见下） |
+| 4 | L0 core 阶段 **50/50 全过**，且 44/50 用例 lightpanda 更快 | ratio（candidate/baseline）多数 0.56–0.98；最慢的 `test1a_extractSingleProductDetails` 117 s（ratio 18.95）也 PASS，疑似单轮冷启动/重试离群 | 50/50 PASS，380.6 s 墙钟 | lightpanda 在非交互抓取路径上不慢于 Chrome；#1 的楔死不出现 | 已测（L0 单轮 + fair 3 轮中位数，见「fair 计时对比」；compat 改动后 smoke 5/5、core 50/50、boundary 2/2 复验通过） |
 | 5 | 并发标签页容量（裸 CDP 探针，C 档上界）：N=1/2/4/8 单进程加载 MockSite 商品页 | 全部 `with content`，empty=0；p50 0.03–0.07 s、max 0.03–0.07 s；8 标签页时 RSS **25.3 MiB** | （未在同一探针里测 Chrome；参照 moli 结论 Chrome 多进程量级远高） | **引擎架构差异**：单进程多标签，内存增长极缓 | 已测（`target/probe/lightpanda-tabs/mocksite/tabs.md`） |
 | 6 | `Accessibility.getFullAXTree` 可用 | 返回 301 个节点（此 nightly 版本有 a11y，与「lightpanda 无 a11y」的旧报告不同） | 正常 | **引擎差异（正向）**：该版本已实现 | 已确认（探针直接调用） |
 | 7 | `Console.enable` 报 `not available on this transport` | 日志告警，但不影响用例 | 正常 | 引擎差异（传输层未实现 console 域） | 已观察，非阻塞 |
@@ -67,23 +67,28 @@ L0 原始报告：`target/comparison/lp-l0-2/comparison.md`；吞吐：`target/t
 | 14 | 上传失败：`upload failed: ... DOM.setFileInputFiles requires absolute paths readable by the browser process ... Original error: FileNotFound` | 修前 `testFormControlsAndExports` FAIL（3.6 s）；lightpanda 跑在 WSL，测试传的是 Windows 绝对路径（`C:\Users\...\Temp\upload.txt`），WSL 内对应路径是 `/mnt/c/Users/.../upload.txt`；修后该用例 PASS（3.8 s，`upload` outcome=OK 32–53 ms，`uploadName=upload.txt`、`uploadCount=1`） | PASS | **环境/部署差异** | 已修：新增 `WslPaths`（`compat.patch.lightpanda`），出站统一出口 `LightpandaCdpConnection.sendBlocking` 在发送前把 `DOM.setFileInputFiles` 的 `params.files` 中 Windows 盘符绝对路径（`C:\...`、`c:/...`、`\\?\D:\...`）改写为 `/mnt/<drive>/...`；其它命令、POSIX/相对/盘符相对/UNC 路径与数组中的非字符串元素原样通过。单测 `WslPathsTest` + `LightpandaCdpConnectionTest#fileInputPathsAreRewrittenForWsl`、`#controlCommandsAreRewritten`；lightpanda 插件单测 27（24 跑 0 失败 / 3 live skip） |
 | 15 | 测试夹具服务器（`MCPToolControllerE2ETest.FixtureServer`）在 WSL lightpanda 下不可达：绑定 Windows `127.0.0.1` 的随机端口，WSL 内 `127.0.0.1` 不是 Windows。修完 #1 死锁后 interaction 仍有 13 个「找不到元素」假失败即由此造成 | 绑定 `127.0.0.1:0` 时 lightpanda 访问 `http://127.0.0.1:<随机端口>/interactive` 得到空白页，`#type-target`/`#state-log` 全部找不到；改为指向 Windows 网关 IP 后同一测试立刻 14/18 通过 | Chrome 在 Windows 本机，无此问题 | **环境/测试夹具差异**（非引擎缺陷） | 已控制：`FixtureServer` 新增可选属性 `-Dbrowser4.test.fixture.host` / `-Dbrowser4.test.fixture.port`（不传时保持 `127.0.0.1` + 临时端口，默认行为不变）；脚本用 `Get-WslHostGateway` 取网关 IP、端口固定 `18081`，Chrome 与 lightpanda 访问同一 URL（该地址同时可从 Windows 与 WSL 访问，不需中继）。注意：不能用 `0.0.0.0` 绑定固定端口，会与 WSL localhost 转发在 Windows 上占用的 `127.0.0.1:18081` 冲突（`Address already in use`） |
 
-### 关于 fair 计时对比
+### fair 计时对比（已测，2026-12-24）
 
-`run-fair-comparison.ps1` 的 `fair` stage 包含 `MCPToolControllerE2ETest`。#1 传输死锁、#11 快照、#14 上传均已修，
-interaction 在 lightpanda 上 **16/18**（`target/comparison/lp-interaction-fix/comparison.md`），只剩 #12/#13
-两个引擎能力缺口失败；fair stage 仍会因这 2 个用例让 lightpanda 臂非零退出。加上全量 fair 多轮（warmup + 3 轮
-× 2 通道）约需 1 小时且本机负载会引入波动，**本轮仍未跑 fair 多轮中位数**。
+命令：`pwsh bin/tests/lightpanda/run-fair-comparison.ps1 -Rounds 3 -Warmup 1 -ModuleOnly`
+（先 `install -DskipTests -DrunRestTests=true` 一次；`-ModuleOnly` 跳过每轮 `-am` 重建）。
+结果：`target/comparison/fair-lp/fair-metrics.md`（warmup 1 丢弃，3 轮交替测量）。
 
-脚本已加 `-ModuleOnly` 开关（跳过每轮 `-am` 反应堆重建；先 install 一次依赖链即可），补跑命令：
+- **正确性**：Chrome 3 轮均 63/63 PASS；lightpanda 每轮 61/63，2 个失败固定为 #12 iframe、#13 对话框
+  （issue #681），lightpanda 臂 exit=1 按预期记录。
+- **计时（63 用例中位数求和）**：Chrome 349.49 s vs lightpanda 354.96 s，ratio **1.016**；lightpanda 更快
+  （<0.90）**17** 个、Chrome 更快（>1.10）**8** 个、持平（0.90–1.10）**38** 个。剔除 iframe 用例
+  （lightpanda 24.48 s vs Chrome 5.19 s，4.72×，等帧加载超时）后 lightpanda 合计 ≈335.7 s，ratio ≈**0.96**
+  （整体约快 4%）。
+- **RSS（3 轮测量期，2 s 采样）**：Chrome total 峰值 **845.6 MiB** / 均值 766 MiB / 10 进程（renderer 峰值
+  327 MiB / 5 进程；browser/UI 191.3 MiB / 1 进程）；lightpanda total=进程内引擎 峰值 **441.7 MiB** / 均值
+  288.7 MiB / 12 进程（公平单会话场景下峰值约为 Chrome 的 1/1.9、均值 1/2.65；A 档 32 并发吞吐场景为
+  310 MiB vs 17 GiB，见 #3）。
+- 汇总修复：原脚本用 `Measure-Object <property>` 聚合 `OrderedDictionary` 形式的每轮内存记录，导致 total 行
+  空白；已改为先投影成值数组再聚合（`run-fair-comparison.ps1`），并把已生成的 `fair-metrics.json/md` 按
+  `comparison-meta.json` 的每轮数值修正。
 
-```powershell
-.\mvnw.cmd -pl browser4-tests/browser4-rest-tests -am install -DskipTests -DrunRestTests=true
-pwsh bin/tests/lightpanda/run-fair-comparison.ps1 -Rounds 3 -Warmup 1 -ModuleOnly
-```
-
-在此之前，计时结论以 L0 单轮 `target/comparison/lp-l0-2/comparison.md` 的 Timing 表与本次 interaction
-对比表为准：core 50/50 通过（多数用例 ratio 0.56–0.98×）；interaction 除 iframe 用例（等加载超时 5.1×）外，
-ratio 0.69–1.10×。
+作为对照，L0 单轮 `target/comparison/lp-l0-2/comparison.md`：core 50/50 通过（多数用例 ratio 0.56–0.98×）；
+interaction 除 iframe 用例（等加载超时 5.1×）外 ratio 0.69–1.10×。
 
 ## 测试方法（分层）
 

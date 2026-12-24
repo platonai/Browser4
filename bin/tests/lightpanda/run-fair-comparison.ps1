@@ -619,7 +619,12 @@ function Stop-MemorySampler($Sampler) {
                 $null
             } else {
                 # Renderer/browser rows are null when the engine has no such process (lightpanda renders
-                # in-process), so each series is filtered before it is aggregated.
+                # in-process), so each series is filtered before it is aggregated. The per-run records
+                # are OrderedDictionary entries; Measure-Object -Property does not bind their keys, so
+                # project each series to plain values first.
+                $peaks = @($measured | ForEach-Object { $_.memoryPeakMiB })
+                $avgs = @($measured | ForEach-Object { $_.memoryAvgMiB } | Where-Object { $null -ne $_ })
+                $procs = @($measured | ForEach-Object { $_.memoryPeakProcs } | Where-Object { $null -ne $_ })
                 $rendererPeaks = @($measured | ForEach-Object { $_.memoryRendererPeakMiB } | Where-Object { $null -ne $_ })
                 $rendererAvgs = @($measured | ForEach-Object { $_.memoryRendererAvgMiB } | Where-Object { $null -ne $_ })
                 $rendererProcs = @($measured | ForEach-Object { $_.memoryRendererProcs } | Where-Object { $null -ne $_ })
@@ -627,9 +632,9 @@ function Stop-MemorySampler($Sampler) {
                 $browserProcs = @($measured | ForEach-Object { $_.memoryBrowserProcs } | Where-Object { $null -ne $_ })
                 [ordered]@{
                     measuredRuns      = $measured.Count
-                    peakMiB           = ($measured | Measure-Object memoryPeakMiB -Maximum).Maximum
-                    avgMiB            = [math]::Round(($measured | Measure-Object memoryAvgMiB -Average).Average, 1)
-                    peakProcs         = ($measured | Measure-Object memoryPeakProcs -Maximum).Maximum
+                    peakMiB           = ($peaks | Measure-Object -Maximum).Maximum
+                    avgMiB            = if ($avgs.Count -gt 0) { [math]::Round(($avgs | Measure-Object -Average).Average, 1) } else { $null }
+                    peakProcs         = ($procs | Measure-Object -Maximum).Maximum
                     rendererPeakMiB   = if ($rendererPeaks.Count -gt 0) { ($rendererPeaks | Measure-Object -Maximum).Maximum } else { $null }
                     rendererAvgMiB    = if ($rendererAvgs.Count -gt 0) { [math]::Round(($rendererAvgs | Measure-Object -Average).Average, 1) } else { $null }
                     rendererPeakProcs = if ($rendererProcs.Count -gt 0) { ($rendererProcs | Measure-Object -Maximum).Maximum } else { $null }
