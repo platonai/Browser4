@@ -1,17 +1,19 @@
 ---
 title: "lightpanda — verified capability notes"
-description: "Required reading before using lightpanda with Browser4. E2E-verified limits (HTTP status always 200, no accessibility tree/refs), attach setup, tab model, and the CSS-selector workflow."
+description: "Required reading before using lightpanda with Browser4. E2E-verified limits (HTTP status always 200, no iframes or answerable dialogs), attach setup, tab model, and the CSS-selector workflow."
 tier: procedure
 ---
 
 # lightpanda — verified capability notes
 
-**Status: E2E verified in Browser4** — 2026-12-10. The run covered interaction,
-tabs, crawl, X-SQL and failure paths. Full evidence:
-`docs-dev/copilot/20261210-lightpanda-e2e-test-report.md`.
+**Status: E2E verified in Browser4** — 2026-12-10, refreshed 2026-12-24 on
+`1.1.0-nightly.13032+a60b8407e`. The run covered interaction, tabs, crawl, X-SQL and
+failure paths. Full evidence:
+`docs-dev/copilot/20261210-lightpanda-e2e-test-report.md` and
+`bin/tests/lightpanda/README.md`.
 
-lightpanda is a Rust headless browser, **not Chromium**. It speaks CDP, but two
-domains are missing; both limits below are **measured**, not inferred.
+lightpanda is a Rust headless browser, **not Chromium**. It speaks CDP, but several
+domains are missing or partial; every limit below is **measured**, not inferred.
 
 ## Quick Start
 
@@ -35,10 +37,11 @@ fixed in the E2E round.
 ## When to Use
 
 Use lightpanda when a task is CSS-selector and content based: navigation, `eval`,
-form filling, tabs, crawl and X-SQL extraction are all verified working (see the
-E2E report at `docs-dev/copilot/20261210-lightpanda-e2e-test-report.md` for the
-measured matrix). Do not use it when the task depends on HTTP status codes or
-ARIA refs — both limits below are measured, not assumed.
+form filling, upload, snapshot, tabs, crawl and X-SQL extraction are all verified
+working (see the E2E report at `docs-dev/copilot/20261210-lightpanda-e2e-test-report.md`
+and `bin/tests/lightpanda/README.md` for the measured matrix). Do not use it when the
+task depends on HTTP status codes, iframes or JS dialogs — those limits are measured,
+not assumed.
 
 ## How It Works
 
@@ -62,11 +65,22 @@ browser4-cli eval "() => document.title"
 This is a limitation of the engine/base library, not of the CLI; the fix belongs
 upstream (see the E2E report).
 
-### No accessibility tree → `snapshot` fails, refs unavailable (verified)
+### `snapshot` depends on the build; compat fills two gaps (verified 2026-12-24)
 
-lightpanda answers the accessibility query with only the viewport header and no
-`- role …` nodes. Browser4 now fails explicitly instead of returning an empty
-snapshot:
+On `1.1.0-nightly.13032+a60b8407e` the AX tree is available
+(`Accessibility.getFullAXTree` returns the page's nodes) and `browser_snapshot`
+returns a non-empty snapshot. Two engine gaps are worked around in
+`ai.platon.pulsar.browser.compat.patch.lightpanda`:
+
+- `DOMSnapshot.captureSnapshot` is not implemented (`-32601`). The base snapshot
+  collector is resilient to that and falls back to the DOM + AX trees.
+- `DOM.getDocument(depth)` returns a 3-node stub (document, html, body) for every
+  positive depth; only `depth = -1` returns the full tree. The compat layer rewrites
+  a multi-level depth request to `-1`, otherwise the DOM tree is empty and the
+  snapshot fails.
+
+Older lightpanda builds answer the accessibility query with only the viewport
+header and no `- role …` nodes; there `snapshot` fails explicitly:
 
 ```text
 ariaSnapshot: the browser returned no accessibility tree. This browser does not
@@ -74,12 +88,29 @@ expose ARIA nodes, so refs (`@eN`) are unavailable; use CSS selectors with
 `htmlsnapshot` or `eval` instead.
 ```
 
-- `snapshot` / refs (`@e5`) do not work; `click @e5`, `fill @e5` cannot work.
-- Use CSS selectors everywhere: `click '#submit'`, `fill '#email' "a@b.com"`,
+- On such a build use CSS selectors everywhere: `click '#submit'`, `fill '#email' "a@b.com"`,
   `wait '#result'`, `htmlsnapshot get all text '.price'`,
   `eval "() => document.querySelector('.x').click()"`.
 - Discover selectors with `htmlsnapshot inspect` / `summary`, or
   `htmlsnapshot get all attr 'a[href]' href --absolute`.
+- Run `snapshot --stdout` once on a new build before relying on `@eN` refs.
+
+### No iframes and no answerable dialogs (verified)
+
+- Iframes are unsupported: an injected `<iframe>` has `contentDocument == null`,
+  `Page.getFrameTree` has no `childFrames`, and `frame_switch` never sees the frame
+  load. Frame-scoped tools cannot work.
+- `window.prompt` / `confirm` return immediately (`prompt` returns `null`), although
+  lightpanda still emits `Page.javascriptDialogOpening` with
+  `hasBrowserHandler: false`. `Page.handleJavaScriptDialog` then answers
+  `-32000 No dialog is showing`, so `browser_handle_dialog` fails.
+
+### Uploads from Windows hosts need WSL paths
+
+On Windows lightpanda runs inside WSL. `upload` passes host paths to
+`DOM.setFileInputFiles`; the compat layer rewrites Windows absolute paths
+(`C:\…`, `D:/…`, `\\?\D:\…`) to `/mnt/<drive>/…` (WSL's default automount root) so
+the engine can read them. POSIX, relative and UNC paths are left untouched.
 
 ## Patterns
 
@@ -97,9 +128,10 @@ browser4-cli htmlsnapshot get all text "#result"  # verify content, not statusCo
 
 ### Verified working
 
-Navigation, `eval`/JS, form filling by CSS selector, tabs, crawl (with a quality
-gate), X-SQL extraction. See the E2E report for the measured matrix and for the
-remaining engine limits.
+Navigation, `eval`/JS, form filling by CSS selector, upload, `snapshot` (on builds
+with AX nodes), tabs, crawl (with a quality gate), X-SQL extraction. See the E2E
+report and `bin/tests/lightpanda/README.md` for the measured matrix and for the
+remaining engine limits (iframe, dialogs, HTTP status).
 
 ## Flags
 
@@ -116,10 +148,15 @@ remaining engine limits.
 - **`statusCode` is `200` on a 404, DNS failure or timeout** — never gate on it;
   assert on content (`--requireNotBlank`, `wait '#result'`,
   `htmlsnapshot get all text`).
-- **`snapshot` fails with "the browser returned no accessibility tree"** — this
-  is expected on lightpanda. Switch to CSS selectors; refs (`@eN`) are
-  unavailable, so `click @e5` / `fill @e5` recover as
+- **`snapshot` fails with "the browser returned no accessibility tree"** — only on
+  lightpanda builds that expose no AX nodes. Switch to CSS selectors; refs (`@eN`)
+  are unavailable there, so `click @e5` / `fill @e5` recover as
   `click '#submit'` / `fill '#email' "a@b.com"`.
+- **`frame_switch` / iframe tools never see the frame load** — lightpanda has no
+  child frames; keep the flow in the main document.
+- **`browser_handle_dialog` fails with `No dialog is showing`** — lightpanda emits
+  the opening event but cannot answer a dialog; avoid flows that depend on
+  `alert`/`confirm`/`prompt` results.
 - **No server-wide target list** — only tabs created by this CDP connection are
   visible; re-attach with `--create-tab` instead of expecting another client's
   tabs to appear.
