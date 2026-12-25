@@ -287,6 +287,8 @@ open class Browser4WebDriver(
         val width: Double = 0.0,
         val height: Double = 0.0,
         val hit: Boolean = false,
+        val inShadow: Boolean = false,
+        val connected: Boolean = true,
     )
 
     companion object {
@@ -436,6 +438,17 @@ open class Browser4WebDriver(
         exists: Any?,
     ): String? = Browser4WebDriverParsers.pointerTargetError(action, selector, exists)
 
+    internal fun selectorNotFoundMessage(action: String, selector: String): String =
+        Browser4WebDriverParsers.selectorNotFoundMessage(action, selector)
+
+    internal fun isPlainCssSelector(selector: String): Boolean =
+        Browser4WebDriverParsers.isPlainCssSelector(selector)
+
+    internal fun generateLocatorJs(): String = Browser4WebDriverScripts.generateLocatorJs()
+
+    internal fun generatedLocatorOrThrow(value: Any?): String =
+        Browser4WebDriverParsers.generatedLocatorOrThrow(value)
+
     fun typeExecJs(text: String): String = Browser4WebDriverScripts.typeExecJs(text)
 
     fun typeReadBackJs(): String = Browser4WebDriverScripts.typeReadBackJs()
@@ -497,7 +510,10 @@ open class Browser4WebDriver(
         targetY: Double,
         delays: List<Long>,
         dropPosition: String = "center",
-    ): String = Browser4WebDriverScripts.buildDragSequenceScript(targetCssPath, sourceX, sourceY, targetX, targetY, delays, dropPosition)
+        targetToken: String = "",
+    ): String = Browser4WebDriverScripts.buildDragSequenceScript(
+        targetCssPath, sourceX, sourceY, targetX, targetY, delays, dropPosition, targetToken
+    )
 
     internal fun dragScriptErrorMessage(
         result: Any?,
@@ -1079,6 +1095,7 @@ internal enum class DragDropPosition(val key: String) {
      */
     @Throws(WebDriverException::class)
     suspend fun click(selector: String, count: Int = 1, button: String? = null) {
+        lastClickFallbackWarning = null
         if (button == null || button == "left") {
             // Route through the two-argument override (see `click(selector, count)` below) rather
             // than straight to `super`: that override is where a left click is dispatched as
@@ -1123,6 +1140,9 @@ internal enum class DragDropPosition(val key: String) {
      * unverified coordinates could land on an unrelated overlay.
      */
     private suspend fun clickNonLeftOnDomPath(selector: String, count: Int, button: String) {
+        lastClickFallbackWarning =
+            "Warning: $button-click on [$selector] used the synthetic DOM fallback instead of trusted mouse input."
+        logger.warn(lastClickFallbackWarning)
         rpc.invokeOnElement(selector, "click", scrollIntoView = true) {
             // Right-click and other non-left buttons do not require the element to be
             // focusable (e.g. <div> elements without tabindex), so focus is best-effort.
@@ -1643,17 +1663,102 @@ internal enum class DragDropPosition(val key: String) {
      */
     @Throws(WebDriverException::class)
     private suspend fun failIfPointerTargetMissing(action: String, selector: String) {
-        val probe = runCatching { evaluateValue(selector, "function(){ return this != null; }") }
+        val probe = runCatching {
+            evaluateValue(selector, "function(){ return this == null ? null : (this.isConnected === false ? 'detached' : 'ok'); }")
+        }
         if (probe.isFailure) {
+            val error = probe.exceptionOrNull()
+            invalidSelectorMessage(error)?.let {
+                throw WebDriverException(it, error, this@Browser4WebDriver)
+            }
             logger.debug(
                 "Cannot probe [{}] for {} ({}); using the upstream DOM path",
-                selector, action, probe.exceptionOrNull()?.message
+                selector, action, error?.message
             )
             return
         }
 
         val message = pointerTargetError(action, selector, probe.getOrNull()) ?: return
         throw WebDriverException(message, driver = this@Browser4WebDriver)
+    }
+
+    /**
+     * Return the "Invalid CSS selector" message when [error] (or any cause)
+     * carries one.  The base DOM handler throws this for selectors Chromium
+     * rejects; it must be surfaced as a syntax error instead of being
+     * swallowed into a "no element found" fallback.
+     */
+    private fun invalidSelectorMessage(error: Throwable?): String? {
+        var current = error
+        while (current != null) {
+            val message = current.message.orEmpty()
+            if (message.contains("Invalid CSS selector", ignoreCase = true)) {
+                return message
+            }
+            current = current.cause
+        }
+        return null
+    }
+
+    /**
+     * Reject a CSS selector that matches more than one element before an
+     * interaction dispatches on the first match silently.  Refs (`eN`) and
+     * XPath are left to the base resolver; plain CSS is counted through the
+     * same CDP DOM path the interaction uses (so frame scope is respected).
+     */
+    @Throws(WebDriverException::class)
+    private suspend fun requireUnambiguousSelector(action: String, selector: String) {
+        if (!Browser4WebDriverParsers.isPlainCssSelector(selector)) {
+            return
+        }
+        val nodes = try {
+            rpc.invokeOnPage(action) { page.dom.queryLocatorAll(selector) }
+        } catch (e: WebDriverException) {
+            throw e
+        }
+        val count = nodes?.size ?: 0
+        if (count > 1) {
+            throw WebDriverException(
+                "$action: selector [$selector] is ambiguous — it matches $count elements. " +
+                    "Use a more specific selector (stable id, data-testid, or a scoped CSS path) " +
+                    "or pass a snapshot ref; the $action was NOT dispatched to avoid acting on the wrong element.",
+                driver = this@Browser4WebDriver
+            )
+        }
+    }
+
+    /**
+     * Refuse the synthetic DOM fallback when the resolved element is not
+     * hittable at the pointer position (occluded by an overlay or
+     * `pointer-events: none`): dispatching the DOM fallback there would report
+     * success while a real user click would land on the overlay.  Frame and
+     * shadow-root elements are exempt because trusted hit-testing cannot see
+     * into them and the DOM fallback addresses the node directly.
+     */
+    @Throws(WebDriverException::class)
+    private suspend fun failIfPointerBlocked(action: String, selector: String, hovered: DragCenter) {
+        if (hovered.inFrame || hovered.inShadow) {
+            return
+        }
+        val hit = runCatching { evaluate(hitTestJs(hovered))?.toString() }.getOrNull()
+        when (Browser4WebDriverParsers.parseHitTestOutcome(hit)) {
+            Browser4WebDriverParsers.HitTestOutcome.HIT -> return
+            Browser4WebDriverParsers.HitTestOutcome.INVALID_SELECTOR -> throw WebDriverException(
+                "$action: the resolved element path could not be re-tested for [$selector]: $hit",
+                driver = this@Browser4WebDriver
+            )
+            Browser4WebDriverParsers.HitTestOutcome.NO_ELEMENT -> throw WebDriverException(
+                "$action: element [$selector] moved or was removed before the click could be dispatched. " +
+                    "Re-run the command or refresh the snapshot.",
+                driver = this@Browser4WebDriver
+            )
+            else -> throw WebDriverException(
+                "$action: element [$selector] is not clickable at (${hovered.x}, ${hovered.y}): the point is " +
+                    "covered by another element or the target has pointer-events: none. The click was NOT " +
+                    "dispatched to avoid clicking the wrong element; dismiss the overlay or use a different locator.",
+                driver = this@Browser4WebDriver
+            )
+        }
     }
 
     /**
@@ -1736,17 +1841,49 @@ internal enum class DragDropPosition(val key: String) {
      * unresolvable target is reported instead of silently no-oping (see
      * [failIfPointerTargetMissing]).
      */
+    @Volatile
+    private var lastClickFallbackWarning: String? = null
+
+    /**
+     * Consume the warning left by the most recent click when it had to use the synthetic
+     * DOM fallback instead of trusted mouse input.  Tool wrappers surface this text to the
+     * caller so a degraded dispatch is never silent (checklist D4).
+     */
+    fun consumeClickFallbackWarning(): String? {
+        val warning = lastClickFallbackWarning
+        lastClickFallbackWarning = null
+        return warning
+    }
+
     @Throws(WebDriverException::class)
     override suspend fun click(selector: String, count: Int) {
+        lastClickFallbackWarning = null
+        requireUnambiguousSelector("click", selector)
         val hovered = movePointerToClickTarget(selector)
         withDialogWatch("click") {
             if (!clickTrusted(selector, count, trustedClickPoint(hovered))) {
                 if (hovered == null) {
                     failIfPointerTargetMissing("click", selector)
+                } else {
+                    failIfPointerBlocked("click", selector, hovered)
                 }
+                recordClickFallbackWarning(selector, hovered)
                 super.click(selector, count)
             }
         }
+    }
+
+    private fun recordClickFallbackWarning(selector: String, hovered: DragCenter?) {
+        val reason = when {
+            hovered == null -> "the target could not be sampled for trusted hit-testing"
+            hovered.inFrame -> "element is inside an iframe (trusted hit-test cannot cross the frame boundary)"
+            hovered.inShadow -> "element is inside a shadow root (trusted hit-test cannot cross the shadow boundary)"
+            trustedClickSupported == false -> "this browser session did not honor trusted CDP mouse input"
+            else -> "trusted hit-test could not confirm the element at the pointer position"
+        }
+        lastClickFallbackWarning =
+            "Warning: click on [$selector] used the synthetic DOM fallback instead of trusted mouse input ($reason)."
+        logger.warn(lastClickFallbackWarning)
     }
 
     /**
@@ -1757,7 +1894,14 @@ internal enum class DragDropPosition(val key: String) {
      */
     @Throws(WebDriverException::class)
     override suspend fun click(selector: String, modifier: String) {
-        movePointerToClickTarget(selector)
+        lastClickFallbackWarning = null
+        requireUnambiguousSelector("click", selector)
+        val hovered = movePointerToClickTarget(selector)
+        if (hovered == null) {
+            failIfPointerTargetMissing("click", selector)
+        } else {
+            failIfPointerBlocked("click", selector, hovered)
+        }
         withDialogWatch("click") { super.click(selector, modifier) }
     }
 
@@ -1794,8 +1938,14 @@ internal enum class DragDropPosition(val key: String) {
      * coordinates. A probe that cannot run or cannot resolve the element is reported as a miss,
      * which falls back to the DOM path (the click then lands on the element itself).
      */
-    private suspend fun hitAt(point: DragCenter): Boolean =
-        runCatching { evaluate(hitTestJs(point))?.toString() }.getOrNull() == "hit"
+    private suspend fun hitAt(point: DragCenter): Boolean {
+        val raw = runCatching { evaluate(hitTestJs(point))?.toString() }.getOrNull()
+        val outcome = Browser4WebDriverParsers.parseHitTestOutcome(raw)
+        if (outcome == Browser4WebDriverParsers.HitTestOutcome.INVALID_SELECTOR) {
+            logger.warn("hit-test could not parse the generated CSS path '{}': {}", point.cssPath, raw)
+        }
+        return outcome == Browser4WebDriverParsers.HitTestOutcome.HIT
+    }
 
     /**
      * Dispatch [count] clicks (a double-click for `count == 2`) on [selector] as trusted CDP input
@@ -1939,11 +2089,14 @@ internal enum class DragDropPosition(val key: String) {
      */
     @Throws(WebDriverException::class)
     override suspend fun dblclick(selector: String, modifier: String) {
+        requireUnambiguousSelector("dblclick", selector)
         val hovered = movePointerToClickTarget(selector)
         withDialogWatch("dblclick") {
             if (!(modifier.isBlank() && clickTrusted(selector, 2, trustedClickPoint(hovered)))) {
                 if (hovered == null) {
                     failIfPointerTargetMissing("dblclick", selector)
+                } else {
+                    failIfPointerBlocked("dblclick", selector, hovered)
                 }
                 super.dblclick(selector, modifier)
             }
@@ -1964,6 +2117,7 @@ internal enum class DragDropPosition(val key: String) {
      */
     @Throws(WebDriverException::class)
     override suspend fun hover(selector: String) {
+        requireUnambiguousSelector("hover", selector)
         failIfPointerTargetMissing("hover", selector)
         super.hover(selector)
     }
@@ -1979,6 +2133,7 @@ internal enum class DragDropPosition(val key: String) {
      */
     @Throws(WebDriverException::class)
     override suspend fun check(selector: String) {
+        requireUnambiguousSelector("check", selector)
         failIfPointerTargetMissing("check", selector)
         super.check(selector)
     }
@@ -1986,6 +2141,7 @@ internal enum class DragDropPosition(val key: String) {
     /** Clear the checkbox matched by [selector]; see [check] for the fail-loud contract. */
     @Throws(WebDriverException::class)
     override suspend fun uncheck(selector: String) {
+        requireUnambiguousSelector("uncheck", selector)
         failIfPointerTargetMissing("uncheck", selector)
         super.uncheck(selector)
     }
@@ -2001,6 +2157,7 @@ internal enum class DragDropPosition(val key: String) {
      */
     @Throws(WebDriverException::class)
     override suspend fun focus(selector: String) {
+        requireUnambiguousSelector("focus", selector)
         failIfPointerTargetMissing("focus", selector)
         super.focus(selector)
     }
@@ -2175,6 +2332,7 @@ internal enum class DragDropPosition(val key: String) {
         require(text.isNotEmpty()) { "typeAuto requires non-empty text" }
         val mode = method.lowercase()
         require(mode in TYPE_METHODS) { "type method must be one of ${TYPE_METHODS.joinToString("|")} (got '$method')" }
+        requireUnambiguousSelector("type", selector)
 
         // Probe the target once: kind / disabled / readOnly / current text.
         val probeResult = evaluateValue(selector, inputTargetProbeJs())
@@ -2245,6 +2403,7 @@ internal enum class DragDropPosition(val key: String) {
      */
     @Throws(WebDriverException::class)
     suspend fun pressSafe(key: String, selector: String) {
+        requireUnambiguousSelector("press", selector)
         press(key, selector)
     }
 
@@ -2289,6 +2448,7 @@ internal enum class DragDropPosition(val key: String) {
      */
     @Throws(WebDriverException::class)
     suspend fun fillSafe(selector: String, text: String, verify: Boolean = false) {
+        requireUnambiguousSelector("fill", selector)
         inputTargetError("fill", selector, evaluateValue(selector, inputTargetProbeJs()))
             ?.let { throw IllegalArgumentException(it) }
         val result = evaluateValue(selector, fillValueJs(text)) as? Map<*, *>
@@ -3953,6 +4113,8 @@ internal enum class DragDropPosition(val key: String) {
         position: String,
     ): String {
         noteInteraction()
+        requireUnambiguousSelector("drag", sourceSelector)
+        requireUnambiguousSelector("drag", targetSelector)
         // Phase 1 — resolve (retryable pieces are covered by their own RPC
         // layers; deterministic failures like a missing element must surface
         // directly instead of being wrapped by the outer retry machinery).
@@ -3980,11 +4142,32 @@ internal enum class DragDropPosition(val key: String) {
 
         if (source.inFrame || target.inFrame) {
             throw WebDriverException(
-                "Drag into/from elements inside frames is not supported: '$sourceSelector' -> '$targetSelector'",
+                "Drag into/from elements inside frames is not supported: '$sourceSelector' -> '$targetSelector'. Run `frame <label>` first.",
+                driver = this@Browser4WebDriver
+            )
+        }
+        if (source.inShadow || target.inShadow) {
+            throw WebDriverException(
+                "Drag into/from elements inside shadow roots is not supported: '$sourceSelector' -> '$targetSelector'. Use snapshot refs inside the shadow scope instead.",
                 driver = this@Browser4WebDriver
             )
         }
 
+        // Stamp the sampled target with a per-drag marker. At dispatch time the
+        // script re-resolves the sampled CSS path and requires the marker to be
+        // present: if a sibling was inserted or the list re-rendered mid-drag,
+        // the path now points at a different node and the drag fails loudly
+        // instead of dropping on the wrong element. This runs BEFORE the CDP
+        // node id is resolved below, because an intervening evaluation can
+        // refresh the document and invalidate previously returned node ids.
+        val targetToken = "b4d-${System.nanoTime()}-${Random.nextInt(1_000_000)}"
+        val targetMarked = evaluateValue(
+            targetSelector,
+            "function(){ this.__b4DragTargetToken = '$targetToken'; return true; }"
+        )
+        if (targetMarked != true) {
+            throw WebDriverException("Target element was not found: $targetSelector", driver = this@Browser4WebDriver)
+        }
         val sourceNode = rpc.invokeOnPage("drag") { page.dom.queryLocator(sourceSelector) }
             ?: throw WebDriverException("Source element was not found: $sourceSelector", driver = this@Browser4WebDriver)
 
@@ -4015,6 +4198,7 @@ internal enum class DragDropPosition(val key: String) {
             targetY = dragPlan.targetY,
             delays = dragPlan.delays,
             dropPosition = position,
+            targetToken = targetToken,
         )
 
         // Phase 2 — execute the sequence.  The source element is bound as
@@ -4023,6 +4207,7 @@ internal enum class DragDropPosition(val key: String) {
         // Page-side failures (occlusion, missing target) are deterministic:
         // they must propagate immediately with their real message.  Only
         // transient CDP failures are retried, manually, inside this block.
+        try {
         withNodeObjectId(browserProtocol, sourceNode) { sourceObjectId ->
             var lastCdpFailure: ChromeDriverException? = null
             // DOM-position fingerprint of the source before any dispatch.
@@ -4086,6 +4271,11 @@ internal enum class DragDropPosition(val key: String) {
                 lastCdpFailure?.let { throw it }
             }
         }
+        } finally {
+            runCatching {
+                evaluateValue(targetSelector, "function(){ delete this.__b4DragTargetToken; return true; }")
+            }
+        }
 
         // Report where the source ended up so callers can verify the placement
         // (deterministic intent) instead of trusting the drop silently.
@@ -4137,7 +4327,15 @@ internal enum class DragDropPosition(val key: String) {
      */
     private suspend fun resolveDragCenter(selector: String): DragCenter? {
         val value = evaluateValue(selector, dragCenterJs())
-        return parseDragCenter(value)
+        val center = parseDragCenter(value) ?: return null
+        if (!center.connected) {
+            throw WebDriverException(
+                "Element [$selector] is no longer connected to the document (removed or stale ref). " +
+                    "Re-run `snapshot` to refresh refs.",
+                driver = this@Browser4WebDriver
+            )
+        }
+        return center
     }
 
     /**
@@ -4165,6 +4363,25 @@ internal enum class DragDropPosition(val key: String) {
             delay(150)
         }
         return last
+    }
+
+    /**
+     * Generate a unique, stable CSS selector for the element matched by
+     * [selector].  Overrides the base implementation with an anchor-first
+     * algorithm (stable id / data-testid / aria-label / name / semantic class
+     * / short path / `:nth-of-type`) that drops dynamic ids and utility/state
+     * classes and validates `querySelectorAll(locator).length === 1` before
+     * returning.  Elements in a shadow root or iframe are rejected with a
+     * scope hint because a main-document CSS selector cannot reach them.
+     */
+    @Throws(WebDriverException::class)
+    override suspend fun generateLocator(selector: String): String? {
+        val raw = evaluateValue(selector, Browser4WebDriverScripts.generateLocatorJs())
+            ?: throw WebDriverException(
+                Browser4WebDriverParsers.selectorNotFoundMessage("generate-locator", selector),
+                driver = this@Browser4WebDriver
+            )
+        return Browser4WebDriverParsers.generatedLocatorOrThrow(raw)
     }
 
     // ---------------------------------------------------------------------------
@@ -4316,7 +4533,8 @@ internal enum class DragDropPosition(val key: String) {
      */
     @Throws(WebDriverException::class)
     override suspend fun selectOption(selector: String, values: List<String>): List<String> {
-        val exists = evaluateValue(selector, "function(){ return this != null; }")
+        requireUnambiguousSelector("select-option", selector)
+        val exists = evaluateValue(selector, "function(){ return this == null ? null : (this.isConnected === false ? 'detached' : true); }")
         selectOptionTargetError(selector, exists)?.let { throw IllegalArgumentException(it) }
         return super.selectOption(selector, values)
     }

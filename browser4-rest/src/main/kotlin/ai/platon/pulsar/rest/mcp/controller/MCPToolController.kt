@@ -3315,6 +3315,13 @@ internal fun inspectDocument(
         sug.put("matchCount", stats.count)
         sug.put("coverage", "%.0f%%".format(stats.count * 100.0 / matches.size))
         sug.put("quality", qualityTier(score))
+        val stability = ai.platon.pulsar.agent.tool.assessSelectorStability(candidate.selector)
+        sug.put("stability", stability.tier)
+        if (stability.issues.isNotEmpty()) {
+            val arr = pulsarObjectMapper().createArrayNode()
+            stability.issues.forEach { arr.add(it) }
+            sug.set<ArrayNode>("stabilityIssues", arr)
+        }
         suggestions.add(sug)
     }
 
@@ -3336,6 +3343,14 @@ internal fun inspectDocument(
         obj.put("category", category)
         if (text.isNotBlank()) obj.put("textPreview", text)
         if (note.isNotBlank()) obj.put("note", note)
+        obj.put("matchCount", runCatching { document.select(sel).size }.getOrDefault(1))
+        val stability = ai.platon.pulsar.agent.tool.assessSelectorStability(sel)
+        obj.put("stability", stability.tier)
+        if (stability.issues.isNotEmpty()) {
+            val arr = pulsarObjectMapper().createArrayNode()
+            stability.issues.forEach { arr.add(it) }
+            obj.set<ArrayNode>("stabilityIssues", arr)
+        }
         singletonSuggestions.add(obj)
     }
 

@@ -1241,6 +1241,21 @@ pub(crate) const SCENARIOS: &[ScenarioDef] = &[
         exclusion_reason: None,
         estimated_duration_ms: None,
     },
+    // ── Selector accuracy scenario (dedicated selector fixture) ──
+    ScenarioDef {
+        name: "test_e2e_selector_accuracy",
+        short_name: "test_selector_accuracy",
+        requires_browser4: true,
+        restart_browser4: false,
+        test_count: 1,
+        test_fn: browser::test_selector_accuracy,
+        group: Some("browser"),
+        level: ScenarioLevel::Extended,
+        exclude_by_default: false,
+        exclusion_reason: None,
+        estimated_duration_ms: Some(45_000),
+    },
+
     // ── Drag hardening scenarios (dedicated drag fixture) ────────
     ScenarioDef {
         name: "test_e2e_drag_hardening",

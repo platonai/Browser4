@@ -5,6 +5,7 @@ import ai.platon.browser4.behavior.humanization.PointerMovePlan
 import ai.platon.pulsar.api.BrowserProtocol
 import ai.platon.pulsar.api.model.BrowserSettings
 import ai.platon.pulsar.api.model.BrowserTab
+import ai.platon.pulsar.api.model.WebDriverException
 import ai.platon.pulsar.chrome.protocol.DialogEvent
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -250,10 +251,11 @@ class Browser4WebDriverTest {
     @Test
     @DisplayName("selectOptionTargetError reports an unresolved locator for null")
     fun selectOptionTargetErrorReportsUnresolvedLocator() {
-        assertEquals(
-            "Option target could not be resolved (not found or locator failure): #missing",
-            Browser4WebDriver.selectOptionTargetError("#missing", null)
-        )
+        val error = Browser4WebDriver.selectOptionTargetError("#missing", null)
+        assertNotNull(error)
+        assertTrue(error!!.contains("no element matches selector [#missing]"), error)
+        assertTrue(error.contains("iframe"), "CSS miss must mention frame scope: $error")
+        assertTrue(error.contains("shadow root"), "CSS miss must mention shadow-root scope: $error")
     }
 
     @Test
@@ -283,8 +285,8 @@ class Browser4WebDriverTest {
         val error = Browser4WebDriver.inputTargetError("fill", "#definitely-not-here-xyz", null)
 
         assertNotNull(error)
-        assertTrue(error!!.startsWith("fill: no element found for selector [#definitely-not-here-xyz]"), error)
-        assertTrue(error.contains("snapshot"), "the message must point at the stale-ref remedy: $error")
+        assertTrue(error!!.startsWith("fill: no element matches selector [#definitely-not-here-xyz]"), error)
+        assertTrue(error.contains("wait <selector>"), "the message must mention async rendering: $error")
     }
 
     @Test
@@ -293,7 +295,49 @@ class Browser4WebDriverTest {
         val error = Browser4WebDriver.inputTargetError("type", "#missing", mapOf("found" to false))
 
         assertNotNull(error)
-        assertTrue(error!!.startsWith("type: no element found for selector [#missing]"), error)
+        assertTrue(error!!.startsWith("type: no element matches selector [#missing]"), error)
+    }
+
+    @Test
+    @DisplayName("inputTargetError reports a detached node as a stale ref")
+    fun inputTargetErrorReportsDetachedRef() {
+        val probe = mapOf("found" to true, "kind" to "input", "connected" to false)
+        val error = Browser4WebDriver.inputTargetError("fill", "e17", probe)
+
+        assertNotNull(error)
+        assertTrue(error!!.contains("detached"), error)
+        assertTrue(error.contains("re-run `snapshot`"), error)
+    }
+
+    @Test
+    @DisplayName("ref not-found messages differ from CSS not-found messages")
+    fun selectorNotFoundMessageDistinguishesRefsFromCss() {
+        val ref = Browser4WebDriver.selectorNotFoundMessage("click", "e17")
+        val css = Browser4WebDriver.selectorNotFoundMessage("click", "#missing")
+        assertTrue(ref.contains("ref [e17]") && ref.contains("snapshot"), ref)
+        assertTrue(css.contains("no element matches selector [#missing]"), css)
+        assertFalse(css.contains("re-run `snapshot` to get fresh refs"), "CSS miss must not blame stale refs: $css")
+    }
+
+    @Test
+    @DisplayName("pointerTargetError handles ok, detached and missing probes")
+    fun pointerTargetErrorHandlesProbeStates() {
+        assertNull(Browser4WebDriver.pointerTargetError("click", "#go", "ok"))
+        assertNull(Browser4WebDriver.pointerTargetError("click", "#go", true))
+        assertTrue(Browser4WebDriver.pointerTargetError("click", "e9", "detached")!!.contains("detached"))
+        assertTrue(Browser4WebDriver.pointerTargetError("click", "#missing", false)!!.contains("no element matches"))
+    }
+
+    @Test
+    @DisplayName("isPlainCssSelector excludes refs, XPath and typed locators")
+    fun isPlainCssSelectorClassification() {
+        assertTrue(Browser4WebDriver.isPlainCssSelector("li:nth-child(2)"))
+        assertTrue(Browser4WebDriver.isPlainCssSelector(".x\\:y"))
+        assertTrue(Browser4WebDriver.isPlainCssSelector("[id=\"a:b[1]/c 2\"]"))
+        assertFalse(Browser4WebDriver.isPlainCssSelector("e123"))
+        assertFalse(Browser4WebDriver.isPlainCssSelector("backend:15"))
+        assertFalse(Browser4WebDriver.isPlainCssSelector("//div[@id='x']"))
+        assertFalse(Browser4WebDriver.isPlainCssSelector("xpath://div"))
     }
 
     @Test
@@ -872,7 +916,12 @@ class Browser4WebDriverTest {
         assertTrue(js.contains("getBoundingClientRect"), "expected rect resolution: $js")
         assertTrue(js.contains("CSS.escape"), "expected id escaping: $js")
         assertTrue(js.contains("nth-of-type"), "expected sibling disambiguation: $js")
-        assertTrue(js.contains("inFrame: this.ownerDocument !== document"), "expected frame detection: $js")
+        assertTrue(
+            js.contains("inFrame: inFrame") && js.contains("frameElement"),
+            "expected frame detection (including nested frame execution context): $js"
+        )
+        assertTrue(js.contains("inShadow:") && js.contains("ShadowRoot"), "expected shadow detection: $js")
+        assertTrue(js.contains("connected: this.isConnected"), "expected connectivity flag: $js")
         assertTrue(js.contains("cssPath: path.join(' > ')"), "expected css path output: $js")
         assertTrue(js.contains("vw: window.innerWidth"), "expected viewport width output: $js")
         assertTrue(js.contains("vh: window.innerHeight"), "expected viewport height output: $js")
@@ -1161,9 +1210,21 @@ class Browser4WebDriverTest {
         assertFalse(script.contains("a.contains(b)"), "ancestor hits must not count as related: $script")
         assertTrue(script.contains("occluded or moved"), "expected occlusion error message: $script")
         assertTrue(
-            script.contains("'Target element was not found at drag time'"),
+            script.contains("no longer connected to the document at drag time"),
             "expected not-found-at-drag-time guard: $script"
         )
+        assertTrue(
+            script.contains("no longer resolves to the same node"),
+            "expected CSS-path drift guard: $script"
+        )
+        val marked = Browser4WebDriver.buildDragSequenceScript(
+            targetCssPath = "#drag-list > li:nth-of-type(2)",
+            sourceX = 10.0, sourceY = 10.0, targetX = 20.0, targetY = 20.0,
+            delays = listOf(120L, 140L, 160L, 180L),
+            targetToken = "b4d-test-token"
+        )
+        assertTrue(marked.contains("\"b4d-test-token\""), "expected marker token embedded: $marked")
+        assertTrue(marked.contains("__b4DragTargetToken"), "expected marker guard: $marked")
     }
 
     @Test
@@ -1497,5 +1558,80 @@ class Browser4WebDriverTest {
     fun settleBudgetAcceptsZeroAndRejectsNegatives() {
         assertEquals(0L, Browser4WebDriver.resolveSettleBudget("0", null))
         assertEquals(1_000L, Browser4WebDriver.resolveSettleBudget("-5", null))
+    }
+
+    // -------------------------------------------------------------------------
+    // Selector accuracy — locator generation, hit-test classification, ref state
+    // -------------------------------------------------------------------------
+
+    @Test
+    @DisplayName("generateLocatorJs prefers stable anchors, filters dynamic classes and validates uniqueness")
+    fun generateLocatorJsContainsStableAnchorPolicy() {
+        val js = Browser4WebDriver.generateLocatorJs()
+        assertTrue(js.contains("CSS.escape"), "generated ids/classes must be CSS-escaped")
+        assertTrue(js.contains("data-testid"), "data-testid must be an anchor")
+        assertTrue(js.contains("aria-label"), "aria-label must be an anchor")
+        assertTrue(js.contains("getAttribute('name')"), "name must be an anchor")
+        assertTrue(js.contains("querySelectorAll(candidate).length"), "result must be validated as unique")
+        assertTrue(js.contains("isDynamicId"), "dynamic ids must be filtered")
+        assertTrue(js.contains("isStableClass"), "dynamic/utility classes must be filtered")
+        assertTrue(js.contains("(css|sc|jsx|emotion|styled|svelte)-"), "CSS-in-JS prefixes must be filtered")
+        assertTrue(js.contains(":nth-of-type('"), "positional fallback must still know nth-of-type")
+        assertTrue(js.contains("shadow root"), "shadow-root elements must be rejected with a hint")
+        assertTrue(js.contains("inside an iframe"), "iframe elements must be rejected with a hint")
+        assertTrue(js.contains("unique"), "non-unique results must fail")
+    }
+
+    @Test
+    @DisplayName("generatedLocatorOrThrow returns the locator or surfaces the page-side reason")
+    fun generatedLocatorParsing() {
+        assertEquals(
+            "#cards > div.card:nth-of-type(2) > button.buy",
+            Browser4WebDriver.generatedLocatorOrThrow(
+                """{"ok":true,"locator":"#cards > div.card:nth-of-type(2) > button.buy"}"""
+            )
+        )
+        val shadow = assertThrows(WebDriverException::class.java) {
+            Browser4WebDriver.generatedLocatorOrThrow(
+                """{"ok":false,"code":"shadow-dom","message":"Element is inside a shadow root."}"""
+            )
+        }
+        assertTrue(shadow.message.orEmpty().contains("shadow root"), shadow.message)
+        val missing = assertThrows(WebDriverException::class.java) {
+            Browser4WebDriver.generatedLocatorOrThrow(null)
+        }
+        assertTrue(missing.message.orEmpty().contains("could not be resolved"), missing.message)
+    }
+
+    @Test
+    @DisplayName("parseHitTestOutcome distinguishes hit, miss, missing and invalid selector")
+    fun hitTestOutcomeClassification() {
+        assertEquals(Browser4WebDriverParsers.HitTestOutcome.HIT, Browser4WebDriverParsers.parseHitTestOutcome("hit"))
+        assertEquals(Browser4WebDriverParsers.HitTestOutcome.MISS, Browser4WebDriverParsers.parseHitTestOutcome("miss"))
+        assertEquals(
+            Browser4WebDriverParsers.HitTestOutcome.NO_ELEMENT,
+            Browser4WebDriverParsers.parseHitTestOutcome("no-element")
+        )
+        assertEquals(
+            Browser4WebDriverParsers.HitTestOutcome.INVALID_SELECTOR,
+            Browser4WebDriverParsers.parseHitTestOutcome("invalid-selector: SyntaxError")
+        )
+        assertEquals(Browser4WebDriverParsers.HitTestOutcome.MISS, Browser4WebDriverParsers.parseHitTestOutcome(null))
+    }
+
+    @Test
+    @DisplayName("parseDragCenter reads connectivity and shadow flags")
+    fun parseDragCenterReadsConnectivityAndShadow() {
+        val disconnected = Browser4WebDriver.parseDragCenter(
+            """{"x":1,"y":2,"cssPath":"button#go","connected":false}"""
+        )
+        assertEquals(false, disconnected?.connected)
+        val shadow = Browser4WebDriver.parseDragCenter(
+            """{"x":1,"y":2,"cssPath":"button#go","inShadow":true,"connected":true}"""
+        )
+        assertEquals(true, shadow?.inShadow)
+        val defaults = Browser4WebDriver.parseDragCenter("""{"x":1,"y":2,"cssPath":"button#go"}""")
+        assertEquals(true, defaults?.connected)
+        assertEquals(false, defaults?.inShadow)
     }
 }

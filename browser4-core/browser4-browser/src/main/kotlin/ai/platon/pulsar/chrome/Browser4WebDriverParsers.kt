@@ -1,5 +1,6 @@
 package ai.platon.pulsar.chrome
 
+import ai.platon.pulsar.api.model.WebDriverException
 import ai.platon.pulsar.common.serialize.json.pulsarObjectMapper
 import com.fasterxml.jackson.core.type.TypeReference
 import com.fasterxml.jackson.databind.JsonNode
@@ -30,7 +31,8 @@ internal object Browser4WebDriverParsers {
  */
 internal fun selectOptionTargetError(selector: String, exists: Any?): String? = when (exists) {
     true -> null
-    null -> "Option target could not be resolved (not found or locator failure): $selector"
+    "detached" -> elementDetachedMessage("select-option", selector)
+    null -> selectorNotFoundMessage("select-option", selector)
     else -> "Option target not found: $selector"
 }
 
@@ -52,8 +54,10 @@ internal fun selectOptionTargetError(selector: String, exists: Any?): String? = 
 internal fun inputTargetError(action: String, selector: String, probe: Any?): String? {
     val map = probe as? Map<*, *>
     if (map == null || map["found"] != true) {
-        return "$action: no element found for selector [$selector]. " +
-            "The selector may be stale — re-run `snapshot` to refresh refs."
+        return selectorNotFoundMessage(action, selector)
+    }
+    if (map["connected"] == false) {
+        return elementDetachedMessage(action, selector)
     }
     val disabled = map["disabled"] == true
     val readOnly = map["readOnly"] == true
@@ -63,6 +67,50 @@ internal fun inputTargetError(action: String, selector: String, probe: Any?): St
     }
     return null
 }
+
+private val ELEMENT_REF_REGEX = Regex("^(?:e\\d+|backend:\\d+)$")
+private val NON_CSS_PREFIXES = listOf("xpath:", "hash:", "backend:", "node:", "fbn:", "index:")
+
+/** True for snapshot refs (`eN`) and their explicit CDP form (`backend:N`). */
+internal fun isElementRefSelector(selector: String): Boolean =
+    ELEMENT_REF_REGEX.matches(selector.trim())
+
+/**
+ * True when [selector] denotes a plain CSS selector rather than an `eN` ref,
+ * XPath or another typed locator prefix.  Used to gate checks (uniqueness /
+ * connectivity) that only make sense for CSS query semantics.
+ */
+internal fun isPlainCssSelector(selector: String): Boolean {
+    val s = selector.trim()
+    if (s.isEmpty()) { return false }
+    if (isElementRefSelector(s)) { return false }
+    if (s.startsWith("//")) { return false }
+    if (NON_CSS_PREFIXES.any { s.startsWith(it, ignoreCase = true) }) { return false }
+    return true
+}
+
+/**
+ * Message for a locator that resolves to nothing.  Ref locators get the stale
+ * ref guidance; CSS/XPath locators get syntax + async-render + frame/shadow
+ * guidance so the caller can tell *why* the element is missing.
+ */
+internal fun selectorNotFoundMessage(action: String, selector: String): String =
+    if (isElementRefSelector(selector)) {
+        "$action: element not found for ref [$selector]. The ref is stale or the node was removed — " +
+            "re-run `snapshot` to get fresh refs."
+    } else {
+        "$action: no element matches selector [$selector]. Check the selector syntax and whether the element " +
+            "has rendered (use `wait <selector>` for async content). If the element is inside an iframe, run " +
+            "`frame <label>` first; CSS selectors cannot reach into a shadow root — use its snapshot ref (`eN`)."
+    }
+
+/** Message for a node that still exists in CDP but has been removed from the DOM. */
+internal fun elementDetachedMessage(action: String, selector: String): String =
+    if (isElementRefSelector(selector)) {
+        "$action: element [$selector] is detached from the document — the ref is stale, re-run `snapshot` to get fresh refs."
+    } else {
+        "$action: element [$selector] is detached from the document (removed or re-rendered). Re-locate it after the page settles."
+    }
 
 /**
  * Interpret the [Browser4WebDriverScripts.fillValueJs] result after a fill.
@@ -129,13 +177,11 @@ internal fun fillVerificationError(
  * @param exists the raw probe result (`true` when the selector resolved to an element)
  * @return null when the target exists, otherwise the user-facing error message
  */
-internal fun pointerTargetError(action: String, selector: String, exists: Any?): String? =
-    if (exists == true) {
-        null
-    } else {
-        "$action: no element found for selector [$selector]. " +
-            "The selector may be stale — re-run `snapshot` to refresh refs."
-    }
+internal fun pointerTargetError(action: String, selector: String, exists: Any?): String? = when (exists) {
+    true, "ok" -> null
+    "detached" -> elementDetachedMessage(action, selector)
+    else -> selectorNotFoundMessage(action, selector)
+}
 
 /**
  * Normalize a cookie Browser4WebDriver.from a storage-state JSON payload for
@@ -257,7 +303,41 @@ internal fun parseDragCenter(value: Any?): Browser4WebDriver.DragCenter? {
         width = node.get("w")?.takeIf { it.isNumber }?.asDouble() ?: 0.0,
         height = node.get("h")?.takeIf { it.isNumber }?.asDouble() ?: 0.0,
         hit = node.get("hit")?.asBoolean() ?: false,
+        inShadow = node.get("inShadow")?.asBoolean() ?: false,
+        connected = node.get("connected")?.asBoolean() ?: true,
     )
+}
+
+/** Classification of the [Browser4WebDriverScripts.hitTestJs] result. */
+internal enum class HitTestOutcome { HIT, MISS, NO_ELEMENT, INVALID_SELECTOR }
+
+internal fun parseHitTestOutcome(raw: Any?): HitTestOutcome {
+    val text = raw?.toString() ?: return HitTestOutcome.MISS
+    return when {
+        text == "hit" -> HitTestOutcome.HIT
+        text == "no-element" -> HitTestOutcome.NO_ELEMENT
+        text.startsWith("invalid-selector") -> HitTestOutcome.INVALID_SELECTOR
+        else -> HitTestOutcome.MISS
+    }
+}
+
+/**
+ * Interpret the JSON produced by [Browser4WebDriverScripts.generateLocatorJs].
+ * Returns the validated unique locator, or throws [WebDriverException] with
+ * the page-side reason (shadow root / iframe / not unique / no element).
+ */
+internal fun generatedLocatorOrThrow(value: Any?): String {
+    val json = value as? String
+        ?: throw WebDriverException("generate-locator: the element could not be resolved.")
+    val node = runCatching { pulsarObjectMapper().readTree(json) }.getOrNull()
+        ?: throw WebDriverException("generate-locator: unexpected result from the page.")
+    if (node.get("ok")?.asBoolean() == true) {
+        return node.get("locator")?.asText()?.takeIf { it.isNotBlank() }
+            ?: throw WebDriverException("generate-locator: the page returned an empty locator.")
+    }
+    val message = node.get("message")?.asText()?.takeIf { it.isNotBlank() }
+        ?: "generate-locator: failed to build a unique CSS selector."
+    throw WebDriverException(message)
 }
 
 /**

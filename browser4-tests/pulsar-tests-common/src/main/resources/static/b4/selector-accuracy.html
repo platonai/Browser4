@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Selector Accuracy Fixture</title>
+  <style>
+    .overlay-wrap { position: relative; width: 160px; height: 40px; }
+    .overlay-wrap button { width: 160px; height: 40px; }
+    .overlay-wrap .overlay { position: absolute; inset: 0; background: rgba(0,0,0,.4); z-index: 2; }
+    .pe-none { pointer-events: none; }
+    #drag-list { list-style: none; padding: 0; }
+    #drag-list li { padding: 8px; margin: 4px 0; background: #eee; }
+  </style>
+</head>
+<body>
+  <h1>Selector accuracy fixture</h1>
+
+  <!-- Repeated cards: each buy button has the same tag + class -->
+  <div id="cards">
+    <div class="card"><span class="name">Card 1</span><button class="buy">Buy 1</button></div>
+    <div class="card"><span class="name">Card 2</span><button class="buy">Buy 2</button></div>
+    <div class="card"><span class="name">Card 3</span><button class="buy">Buy 3</button></div>
+    <div class="card"><span class="name">Card 4</span><button class="buy">Buy 4</button></div>
+    <div class="card"><span class="name">Card 5</span><button class="buy">Buy 5</button></div>
+  </div>
+
+  <!-- Ambiguous same-tag/same-class buttons -->
+  <div id="amb">
+    <button class="dup">Dup A</button>
+    <button class="dup">Dup B</button>
+  </div>
+
+  <!-- Stable anchors vs dynamic classes / dynamic ids -->
+  <button data-testid="submit-order" class="css-1q2w3e-container flex px-4 active">Submit dynamic label</button>
+  <div id=":r1:" class="css-abcde flex px-4 active">React dynamic id</div>
+  <div id="ember1234" class="_root__x7f2a flex">Ember dynamic id</div>
+  <button data-testid="tailwind-btn" class="disabled:opacity-50 px-4">Tailwind escaped class</button>
+
+  <!-- Special characters requiring CSS escaping -->
+  <div id="123numeric">Numeric id</div>
+  <div id="a:b[1]/c 2">Weird id</div>
+  <div id="a b">Space id</div>
+  <div class="x:y" id="colon-class">Colon class</div>
+  <div class="price" id="price-plain">$19.99</div>
+
+  <!-- Duplicate inputs for ambiguity checks -->
+  <input class="dup-input" value="first">
+  <input class="dup-input" value="second">
+
+  <!-- Async element for wait/timing checks -->
+  <div id="async-container"></div>
+
+  <!-- Pseudo-class selectors -->
+  <ul id="letters">
+    <li>Alpha</li>
+    <li>Beta</li>
+    <li>Gamma</li>
+  </ul>
+
+  <!-- Clickability hazards -->
+  <div class="overlay-wrap">
+    <button id="occluded-btn">Occluded</button>
+    <div class="overlay"></div>
+  </div>
+  <button id="pe-none-btn" class="pe-none">Pointer events none</button>
+  <button id="normal-btn" onclick="this.dataset.clicked='1'">Normal</button>
+
+  <!-- Drag source + list target (sibling insertion test) -->
+  <div id="drag-source" draggable="true">Drag me</div>
+  <ul id="drag-list">
+    <li id="d1">D1</li>
+    <li id="d2" class="DragTarget">D2</li>
+    <li id="d3">D3</li>
+  </ul>
+
+  <!-- Frame boundary -->
+  <iframe id="frame-scope" src="selector-frame.html" title="selector frame"></iframe>
+
+  <!-- Shadow boundary -->
+  <div id="shadow-host"></div>
+
+  <script>
+    const host = document.getElementById('shadow-host');
+    const root = host.attachShadow({ mode: 'open' });
+    const btn = document.createElement('button');
+    btn.id = 'shadow-btn';
+    btn.textContent = 'Shadow button';
+    btn.addEventListener('click', () => { window.__shadowClicked = true; });
+    root.appendChild(btn);
+
+    // Drag reorder + optional sibling insertion before dispatch
+    const list = document.getElementById('drag-list');
+    let dragging = null;
+    list.addEventListener('dragstart', (e) => { dragging = e.target; e.dataTransfer.effectAllowed = 'move'; });
+    list.addEventListener('dragover', (e) => e.preventDefault());
+    list.addEventListener('drop', (e) => {
+      e.preventDefault();
+      if (dragging && e.target.tagName === 'LI') {
+        list.insertBefore(dragging, e.target);
+      }
+    });
+
+    setTimeout(() => {
+      const late = document.createElement('button');
+      late.id = 'late-btn';
+      late.textContent = 'Late button';
+      document.getElementById('async-container').appendChild(late);
+    }, 800);
+  </script>
+</body>
+</html>

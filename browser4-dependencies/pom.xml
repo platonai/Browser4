@@ -631,7 +631,7 @@
              the `c.i.BasicDevTools.global.dropped_events` counter.  This repository consumes
              4.11.35 in the same step; 4.11.36's pulsar-bom carries no dependency changes
              beyond the version element. -->
-        <browser4-base.version>4.11.36</browser4-base.version>
+        <browser4-base.version>4.11.37-SNAPSHOT</browser4-base.version>
         <cdt-kotlin-client.version>4.8.0</cdt-kotlin-client.version>
 
         <!-- Agent memory system: SQLite FTS derived index (design: docs-dev/copilot/robust-browser-agent-memory-system-design.md) -->

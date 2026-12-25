@@ -1049,7 +1049,31 @@ class BrowserTabToolExecutor : AbstractToolExecutor() {
             if (isElementRef(selector)) {
                 throw TargetNotFoundException(elementNotFoundMessage(selector))
             }
+            // A CSS selector that misses in the active scope may exist in
+            // another frame; surface that diagnostic instead of a bare null.
+            crossFrameMatchHint(driver, selector)?.let { hint ->
+                throw TargetNotFoundException(elementNotFoundMessage(selector) + hint)
+            }
             return null
+        }
+
+        // A removed-but-not-collected node still resolves through its backend
+        // node id (CDP keeps detached nodes alive).  Treat a detached node as
+        // a stale ref instead of returning its old value.
+        if (isElementRef(selector)) {
+            val connected = try {
+                driver.evaluateValue(selector, "function(){ return this.isConnected !== false; }")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
+            if (connected == false) {
+                throw TargetNotFoundException(
+                    "Element not found for ref ${selector.trim()}. The ref is stale (the node is detached " +
+                        "from the document) — re-run `snapshot` to get fresh refs."
+                )
+            }
         }
 
         // The element exists.  A null/undefined value or a page-side read
@@ -1987,6 +2011,9 @@ class BrowserTabToolExecutor : AbstractToolExecutor() {
                     }
                 }
                 waitForPotentialNavigation(driver, urlBefore)
+                // Surface a degraded-dispatch warning (synthetic DOM fallback instead of
+                // trusted mouse input) in the tool result so it is never silent (D4).
+                (driver as? Browser4WebDriver)?.consumeClickFallbackWarning() ?: Unit
             }
 
             "dblclick" -> {

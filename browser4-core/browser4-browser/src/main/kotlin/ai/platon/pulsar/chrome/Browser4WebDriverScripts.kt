@@ -141,6 +141,206 @@ internal fun fillValueJs(text: String): String =
  * disabled/readOnly flags, and its CURRENT text (for the verify
  * read-back).
  */
+/**
+ * Build a unique, syntactically valid CSS selector for an element.
+ *
+ * Anchor priority follows Playwright/Stagehand guidance: stable `id` >
+ * `data-testid` > `aria-label` > `name` > semantic classes > short path >
+ * positional `:nth-of-type`.  Dynamic ids (React `:r1:`, Radix/MUI prefixes,
+ * UUIDs) and utility/state/hash classes (CSS-in-JS `css-1q2w3e-container`,
+ * CSS modules `_root__x7f2a`, Tailwind `flex px-4 active`) are ignored.
+ *
+ * The result is always validated with `querySelectorAll(selector).length === 1`
+ * against the element's own document.  A selector that would match multiple
+ * elements is never returned; an element inside a shadow root or iframe (which
+ * a main-document CSS selector cannot reach) is rejected with a hint to use
+ * its snapshot ref / `frame` scope.
+ *
+ * Returns JSON: `{ok:true, locator:"..."}` or `{ok:false, code, message}`.
+ */
+internal fun generateLocatorJs(): String =
+    """
+    element => {
+        function ok(locator) {
+            return JSON.stringify({ ok: true, locator: locator });
+        }
+        function fail(code, message) {
+            return JSON.stringify({ ok: false, code: code, message: message });
+        }
+        if (!element || element.nodeType !== 1) {
+            return fail('no-element', 'No element was resolved for the locator.');
+        }
+        var rootNode = element.getRootNode ? element.getRootNode() : null;
+        if (rootNode && typeof ShadowRoot !== 'undefined' && rootNode instanceof ShadowRoot) {
+            return fail('shadow-dom',
+                'Element is inside a shadow root. CSS selectors from the main document cannot cross a shadow boundary; use its snapshot ref (eN) instead.');
+        }
+        var ownView = element.ownerDocument && element.ownerDocument.defaultView;
+        if ((typeof window !== 'undefined' && window.top !== window) ||
+            (ownView && ownView.frameElement) || element.ownerDocument !== document) {
+            return fail('frame',
+                'Element is inside an iframe. Run `frame <label>` and generate the locator inside that frame, or use its snapshot ref (eN).');
+        }
+        var doc = element.ownerDocument || document;
+        function cssEscape(v) {
+            if (typeof CSS !== 'undefined' && CSS.escape) { return CSS.escape(v); }
+            return String(v).replace(/[^a-zA-Z0-9_-]/g, function (ch) { return '\\' + ch; });
+        }
+        function cssAttr(v) {
+            return '"' + String(v)
+                .replace(/\\/g, '\\\\')
+                .replace(/"/g, '\\"')
+                .replace(/\n/g, '\\a ')
+                .replace(/\r/g, '') + '"';
+        }
+        function isDynamicId(id) {
+            if (!id) { return true; }
+            return /^ember\d+${'$'}/.test(id) ||
+                /^:r[0-9a-z]+:${'$'}/i.test(id) ||
+                /^(radix|react|mui|headlessui|react-select|downshift|rc)-/i.test(id) ||
+                /^ext-gen\d+${'$'}/i.test(id) ||
+                /^yui_/.test(id) ||
+                /^j_idt/.test(id) ||
+                /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-/.test(id) ||
+                /^[0-9a-fA-F]{16,}${'$'}/.test(id);
+        }
+        function isStableClass(c) {
+            if (!c || c.length < 2) { return false; }
+            if (c.indexOf('_') !== -1) { return false; }
+            if (c.indexOf(':') !== -1) { return false; }
+            if (/^(css|sc|jsx|emotion|styled|svelte)-/i.test(c)) { return false; }
+            if (/^[a-z]+-[a-z0-9]{6,}${'$'}/.test(c)) { return false; }
+            if (/^[0-9a-f]{5,}${'$'}/i.test(c)) { return false; }
+            if (/^(active|open|selected|disabled|checked|focused|focus|hover|expanded|collapsed|visible|hidden|show|hide|loading|error|success|current|is-.*|has-.*)${'$'}/i.test(c)) { return false; }
+            if (/^(flex|grid|block|inline|inline-block|inline-flex|hidden|relative|absolute|fixed|sticky|static|container|contents|table|truncate|italic|underline|uppercase|lowercase|capitalize|rounded|border|shadow|ring|transition|transform|translate-|rotate-|scale-|opacity-|cursor-|select-|pointer-events-|overflow-|object-|z-|order-|col-|row-|gap-|space-|items-|justify-|content-|self-|place-|w-|h-|min-|max-|p[xytrbl]?-|m[xytrbl]?-|text-|font-|leading-|tracking-|bg-|from-|via-|to-|fill-|stroke-|divide-|placeholder-|group|peer|sr-only|not-sr-only).*/.test(c)) { return false; }
+            return true;
+        }
+        function stableClasses(el) {
+            if (!el.classList) { return []; }
+            return Array.prototype.filter.call(el.classList, isStableClass);
+        }
+        function count(candidate) {
+            try { return doc.querySelectorAll(candidate).length; } catch (e) { return -1; }
+        }
+        function unique(candidate) {
+            return count(candidate) === 1;
+        }
+        function attrAnchor(tag, attr, value) {
+            if (!value) { return null; }
+            var sel = '[' + attr + '=' + cssAttr(value) + ']';
+            if (unique(sel)) { return sel; }
+            var tagged = tag + sel;
+            if (unique(tagged)) { return tagged; }
+            return null;
+        }
+        var tag = element.tagName.toLowerCase();
+        if (element.id && !isDynamicId(element.id)) {
+            var idSel = '#' + cssEscape(element.id);
+            if (unique(idSel)) { return ok(idSel); }
+        }
+        var attrs = [
+            ['data-testid', element.getAttribute('data-testid')],
+            ['data-test-id', element.getAttribute('data-test-id')],
+            ['aria-label', element.getAttribute('aria-label')],
+            ['name', element.getAttribute('name')]
+        ];
+        for (var ai = 0; ai < attrs.length; ai++) {
+            var anchor = attrAnchor(tag, attrs[ai][0], attrs[ai][1]);
+            if (anchor) { return ok(anchor); }
+        }
+        var cls = stableClasses(element);
+        if (cls.length > 0) {
+            var allCls = tag + '.' + cls.map(cssEscape).join('.');
+            if (unique(allCls)) { return ok(allCls); }
+            if (cls.length > 1) {
+                var bareCombo = '.' + cls.map(cssEscape).join('.');
+                if (unique(bareCombo)) { return ok(bareCombo); }
+            }
+            for (var ci = 0; ci < cls.length; ci++) {
+                var one = '.' + cssEscape(cls[ci]);
+                if (unique(one)) { return ok(one); }
+                var taggedOne = tag + one;
+                if (unique(taggedOne)) { return ok(taggedOne); }
+            }
+        }
+        function segment(el) {
+            var s = el.tagName.toLowerCase();
+            if (el.id && !isDynamicId(el.id)) { s += '#' + cssEscape(el.id); }
+            var cs = stableClasses(el);
+            if (cs.length > 0) { s += '.' + cs.map(cssEscape).join('.'); }
+            if (el.parentElement) {
+                var sibs = Array.prototype.filter.call(el.parentElement.children, function (x) {
+                    return x.tagName === el.tagName;
+                });
+                if (sibs.length > 1) {
+                    s += ':nth-of-type(' + (sibs.indexOf(el) + 1) + ')';
+                }
+            }
+            return s;
+        }
+        function anchorFor(el) {
+            if (el.id && !isDynamicId(el.id)) {
+                var isel = '#' + cssEscape(el.id);
+                if (unique(isel)) { return isel; }
+            }
+            var tid = el.getAttribute ? (el.getAttribute('data-testid') || el.getAttribute('data-test-id')) : null;
+            if (tid) {
+                var attrName = el.getAttribute('data-testid') ? 'data-testid' : 'data-test-id';
+                var asel = '[' + attrName + '=' + cssAttr(tid) + ']';
+                if (unique(asel)) { return asel; }
+            }
+            return null;
+        }
+        var parts = [];
+        var cur = element;
+        while (cur && cur.nodeType === 1) {
+            if (cur !== element) {
+                var anc = anchorFor(cur);
+                if (anc) { parts.unshift(anc); break; }
+            }
+            parts.unshift(segment(cur));
+            if (cur.tagName.toLowerCase() === 'body') { break; }
+            cur = cur.parentElement;
+        }
+        var path = parts.join(' > ');
+        if (unique(path)) { return ok(path); }
+        var targetBase = tag + (cls.length > 0 ? '.' + cls.map(cssEscape).join('.') : '');
+        if (element.parentElement) {
+            var sibs0 = Array.prototype.filter.call(element.parentElement.children, function (x) {
+                return x.tagName === element.tagName;
+            });
+            var forced = targetBase + ':nth-of-type(' + (sibs0.indexOf(element) + 1) + ')';
+            var path2 = parts.slice(0, parts.length - 1).concat([forced]).join(' > ');
+            if (unique(path2)) { return ok(path2); }
+            if (unique(forced)) { return ok(forced); }
+        }
+        var pos = [];
+        var c = element;
+        while (c && c.nodeType === 1) {
+            var seg = c.tagName.toLowerCase();
+            var scs = stableClasses(c);
+            if (scs.length > 0) { seg += '.' + scs.map(cssEscape).join('.'); }
+            if (c.parentElement) {
+                var siblings = Array.prototype.filter.call(c.parentElement.children, function (x) {
+                    return x.tagName === c.tagName;
+                });
+                seg += ':nth-of-type(' + (siblings.indexOf(c) + 1) + ')';
+            }
+            pos.unshift(seg);
+            if (c !== element) {
+                var canchor = anchorFor(c);
+                if (canchor) { pos[0] = canchor; break; }
+            }
+            if (c.tagName.toLowerCase() === 'body') { break; }
+            c = c.parentElement;
+        }
+        var posPath = pos.join(' > ');
+        if (unique(posPath)) { return ok(posPath); }
+        return fail('not-unique',
+            'Could not build a unique CSS selector (every candidate matched zero or multiple elements). Use the snapshot ref (eN) or narrow the selector.');
+    }
+    """.trimIndent()
+
 internal fun inputTargetProbeJs(): String =
     """
     function() {
@@ -152,7 +352,7 @@ internal fun inputTargetProbeJs(): String =
             : (tag === 'INPUT' ? 'input' : 'other'));
         var text = (tag === 'INPUT' || tag === 'TEXTAREA') ? (el.value || '')
             : ((el.innerText !== undefined ? el.innerText : '') || '');
-        return { found: true, kind: kind, disabled: !!el.disabled, readOnly: !!el.readOnly, text: text };
+        return { found: true, kind: kind, disabled: !!el.disabled, readOnly: !!el.readOnly, connected: !!el.isConnected, text: text };
     }
     """.trimIndent()
 
@@ -445,11 +645,17 @@ internal fun dragCenterJs(): String =
             path.unshift(part);
             el = el.parentElement;
         }
+        var root = this.getRootNode ? this.getRootNode() : null;
+        var ownView = this.ownerDocument && this.ownerDocument.defaultView;
+        var inFrame = !!((typeof window !== 'undefined' && window.top !== window) ||
+            this.ownerDocument !== document || (ownView && ownView.frameElement));
         return JSON.stringify({
             x: r.left + r.width / 2,
             y: r.top + r.height / 2,
             cssPath: path.join(' > '),
-            inFrame: this.ownerDocument !== document,
+            inFrame: inFrame,
+            inShadow: !!(root && typeof ShadowRoot !== 'undefined' && root instanceof ShadowRoot),
+            connected: this.isConnected !== false,
             vw: window.innerWidth,
             vh: window.innerHeight,
             w: r.width,
@@ -475,7 +681,11 @@ internal fun dragCenterJs(): String =
 internal fun hitTestJs(point: Browser4WebDriver.DragCenter): String = """
     (function() {
         var el = null;
-        try { el = document.querySelector('${escapeJsString(point.cssPath)}'); } catch (e) { return 'no-element'; }
+        try {
+            el = document.querySelector('${escapeJsString(point.cssPath)}');
+        } catch (e) {
+            return 'invalid-selector: ' + ((e && e.message) ? e.message : 'invalid CSS selector');
+        }
         if (!el) { return 'no-element'; }
         var at = document.elementFromPoint(${point.x}, ${point.y});
         return (at && (at === el || el.contains(at))) ? 'hit' : 'miss';
@@ -522,6 +732,7 @@ internal fun buildDragSequenceScript(
     targetY: Double,
     delays: List<Long>,
     dropPosition: String = "center",
+    targetToken: String = "",
 ): String {
     val positioned = dropPosition == "top" || dropPosition == "bottom"
     require(if (positioned) delays.size == 6 else delays.size == 4) {
@@ -529,6 +740,7 @@ internal fun buildDragSequenceScript(
     }
     val targetJson = pulsarObjectMapper().writeValueAsString(targetCssPath)
     val positionJson = pulsarObjectMapper().writeValueAsString(dropPosition)
+    val targetTokenJson = pulsarObjectMapper().writeValueAsString(targetToken)
     // Positioned drops interpolate two sweep dragover events between
     // the source point and the final drop point.
     val sweepBlock = if (positioned) """
@@ -559,11 +771,21 @@ internal fun buildDragSequenceScript(
                     error: 'HTML5 drag-and-drop APIs are not available in the current page context'
                 });
             }
-            const target = document.querySelector($targetJson);
-            if (!target) {
+            var target = document.querySelector($targetJson);
+            if (!target || !target.isConnected) {
                 return JSON.stringify({
                     ok: false,
-                    error: 'Target element was not found at drag time'
+                    error: 'Target element is no longer connected to the document at drag time'
+                });
+            }
+            // Drift guard: the sampled target carries a per-drag marker, so if a
+            // sibling was inserted and the CSS path now resolves to a different
+            // node, fail loudly instead of dropping on the wrong element.
+            var expectedToken = $targetTokenJson;
+            if (expectedToken && target.__b4DragTargetToken !== expectedToken) {
+                return JSON.stringify({
+                    ok: false,
+                    error: 'Target element moved or was replaced between resolution and drag dispatch: the sampled CSS path no longer resolves to the same node'
                 });
             }
             var dropX = $targetX;
