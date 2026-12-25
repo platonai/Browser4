@@ -155,6 +155,41 @@ function Write-Banner([string] $Text) {
     Write-Host ('=' * 78)
 }
 
+function Get-ToolVersion([string] $Command, [string[]] $VersionArgs) {
+    $tool = Get-Command $Command -ErrorAction SilentlyContinue
+    if (-not $tool) { return $null }
+    try { return ((& $tool.Source @VersionArgs 2>&1 | Select-Object -First 1) -as [string]) } catch { return $null }
+}
+
+function Get-ChromeFileVersion {
+    if (-not ($IsWindows -or $env:OS -eq 'Windows_NT')) { return $null }
+    $candidates = @(
+        (Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'),
+        (Join-Path ${env:ProgramFiles(x86)} 'Google\Chrome\Application\chrome.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Google\Chrome\Application\chrome.exe')
+    )
+    foreach ($path in $candidates) {
+        if ($path -and (Test-Path $path)) { return (Get-Item $path).VersionInfo.ProductVersion }
+    }
+    return $null
+}
+
+function Get-Provenance {
+    # A throughput number is only reproducible if the commit, dirty state and engine versions
+    # travel with it; a stale runtime bundle once produced numbers the repository could no longer
+    # reproduce.
+    $dirty = $false
+    try { $dirty = @(git status --porcelain).Count -gt 0 } catch { }
+    return [ordered]@{
+        commit = (git rev-parse HEAD)
+        dirty = $dirty
+        chrome = Get-ChromeFileVersion
+        lightpanda = Get-ToolVersion -Command 'lightpanda' -VersionArgs @('version')
+        java = Get-ToolVersion -Command 'java' -VersionArgs @('-version')
+        os = [System.Runtime.InteropServices.RuntimeInformation]::OSDescription
+    }
+}
+
 function Resolve-Cli {
     if (-not [string]::IsNullOrWhiteSpace($CliPath)) {
         if (-not (Test-Path $CliPath)) { throw "CLI not found: $CliPath" }
@@ -1157,6 +1192,8 @@ try {
         waves = $Waves
         lightpandaTopology = $LightpandaTopology
         loadOptions = $LoadOptions
+        serverOpts = $effectiveServerOpts
+        provenance = Get-Provenance
         dataDir = $dataDir
         htmlFilesBefore = $htmlBefore
         chrome = $null
@@ -1211,6 +1248,9 @@ try {
     $md.Add('# Swarm throughput comparison')
     $md.Add('')
     $md.Add("site: ``$Site`` | pages: $Pages | concurrency: $Concurrency | waves: $Waves")
+    $prov = $report.provenance
+    $md.Add("commit: ``$($prov.commit)`` | dirty: $($prov.dirty) | chrome: $($prov.chrome) | lightpanda: $($prov.lightpanda) | java: $($prov.java)")
+    if (-not [string]::IsNullOrWhiteSpace($report.serverOpts)) { $md.Add("server opts: ``$($report.serverOpts)``") }
     $md.Add('')
     $md.Add('| Arm | Effective shape | In flight | Wall clock (s) | Pages | Pages/min | Peak RSS (MiB) | Avg RSS (MiB) | Peak procs |')
     $md.Add('|---|---|---|---|---|---|---|---|---|')

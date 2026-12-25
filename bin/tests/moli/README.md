@@ -163,6 +163,7 @@ A 档的算术依据：105 s 任务跨度 / 32 槽位 / 160 页 ≈ 每页每槽
 | 剔除 skipped 与空计时 | fair 脚本把 `<skipped>` 与缺失 `time` 的用例排除在 median/P90 外，防止 `time="0"` 拉低中位数；`Executed == 0` 视为 broken |
 | 多轮取中位数 | fair 用 `-Rounds 5 -Warmup 1`；throughput 单轮只作吞吐/内存参考，不作计时结论 |
 | 环境快照 | 运行前后记录 CPU、内存、电源计划、残留 Chrome、后端端口占用 |
+| 构建溯源 | fair 的 `comparison-meta.json` 记录 `extraMavenArgs`（区分 A/B 档诊断开关）；`throughput.json`/`throughput.md` 记录 commit、dirty 状态与 chrome/moli/java 版本 |
 
 #### 观测层：防止「测错了还以为测对了」
 
@@ -171,8 +172,9 @@ A 档的算术依据：105 s 任务跨度 / 32 槽位 / 160 页 ≈ 每页每槽
 | 真实在飞并发 | `submit --wait` 放到后台 job，主线程每 2 s 采样 `swarm list` 的 `processing` 数取峰值。实测四次全部 32/32，证明 `4 x 8` 是真并发而非回显标签 |
 | 完整性校验 | `unaccounted` 以**种子页数**为分母（不是 status 行自报的 total，那个值会滞后），非 0 直接抛错并附原始 `swarm list` |
 | 形状回显硬校验 | 读不到 `contexts=…, max-tabs=…` 直接抛错，不回退到「假设请求生效」 |
-| 内存口径隔离 | 只统计命令行含 `.browser4` 或本次输出目录的进程，排除用户自己的浏览器；分 total / renderer(`--type=renderer`) / browser-UI 三档；采样在 warmup 之后开始，另存 CSV 曲线 |
+| 内存口径隔离 | 只统计本次运行拥有的引擎进程（本脚本进程树的子孙，或命令行含 `.browser4` / 输出目录），排除用户自己的浏览器；分 total / renderer(`--type=renderer`) / browser-UI 三档；采样在 warmup 之后开始，另存 CSV 曲线；某轮 0 采样时输出告警，不再静默留空 |
 | 口径标注 | A 档（产品默认，含自动等待）／B 档（引擎成本，关等待）／C 档（裸 CDP 上限）严格分开，不合并成一张表 |
+| 汇总自检 | fair-metrics 的 RSS 聚合先把 OrderedDictionary 记录投影成值数组再 `Measure-Object`；`fair-metrics.md` 写明 `Extra Maven args` 诊断档；RSS 缺失的通道给出告警 |
 
 #### 仍未控制（须随结论一并声明）
 

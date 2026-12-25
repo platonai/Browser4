@@ -18,7 +18,7 @@ WSL 上传路径（#14）已在 compat 层修复。
 | `lightpanda-cdp.ps1` | 共享 CDP 工具库（端口、就绪等待、命令发送、WSL 中继启动、lightpanda 进程树 RSS），被 `run-swarm-throughput.ps1` / `probe-lightpanda-tabs.ps1` dot-source |
 | `wsl-relay.py` | WSL → Windows 宿主机的端口中继（Windows 上 lightpanda 跑在 WSL 内，`127.0.0.1` 不通宿主机，MockSite 在 Windows `127.0.0.1:18080`） |
 | `moli-cdp.ps1` | 从 `bin/tests/moli/` 原样复制，仅用于 chrome 臂的 `cdp-tabs` 诊断（dot-source 顺序：先 `lightpanda-cdp.ps1` 再 `moli-cdp.ps1`） |
-| `probe-lightpanda-tabs.ps1` | 单进程 N=1/2/4/8 标签页并发探针；以 `document.body.innerText` 非空判定成功，输出 `tabs.json`/`tabs.md` |
+| `probe-lightpanda-tabs.ps1` | 单进程 N=1/2/4/8 标签页并发探针；默认以 `document.body.innerText` 非空判定，传 `-ContentSelector` 时按内容选择器命中判定；输出 `tabs.json`/`tabs.md` |
 | `run-lightpanda-regression.ps1` | lightpanda 最小回归集（插件冒烟 + 3 个 REST 用例），强制 `-Dbrowser.channel=lightpanda` |
 | `run-channel-comparison.ps1` | 双通道逐阶段采集器：baseline(chrome) 先跑，失败即中止；candidate(lightpanda) 失败只记录 |
 | `channel-comparison-stages.psd1` | 上面的 stage 目录（smoke/core/interaction/boundary/fair/throughput） |
@@ -157,8 +157,9 @@ A 档的算术依据：102 s 任务跨度 / 32 槽位 / 160 页 ≈ 每页每槽
 |---|---|
 | 任务时间戳优先 | 用 `swarm list` 的 `Batch window (local): 起 -> 止` 计算任务跨度；CLI 墙钟含轮询量化 |
 | 剔除 skipped 与空计时 | fair 脚本把 `<skipped>` 与缺失 `time` 的用例排除在 median/P90 外；`Executed == 0` 视为 broken |
-| 多轮取中位数 | fair 用 `-Rounds N -Warmup 1`；throughput 单轮只作吞吐/内存参考，不作计时结论（本轮 lightpanda 未跑 fair，见上） |
+| 多轮取中位数 | fair 用 `-Rounds N -Warmup 1`；throughput 单轮只作吞吐/内存参考，不作计时结论（lightpanda fair 3 轮已测，见上） |
 | 环境快照 | 运行前后记录残留引擎、后端端口占用 |
+| 构建溯源 | fair 的 `comparison-meta.json` 记录 `extraMavenArgs`（区分 A/B 档诊断开关）；`throughput.json`/`throughput.md` 记录 commit、dirty 状态与 chrome/lightpanda/java 版本 |
 
 #### 观测层：防止「测错了还以为测对了」
 
@@ -167,8 +168,9 @@ A 档的算术依据：102 s 任务跨度 / 32 槽位 / 160 页 ≈ 每页每槽
 | 真实在飞并发 | `submit --wait` 放到后台 job，主线程每 2 s 采样 `swarm list` 的 `processing` 数取峰值。实测全部 32/32（lf 轮 lightpanda 瞬态 33），证明 `4 x 8` 是真并发 |
 | 完整性校验 | `unaccounted` 以**种子页数**为分母，非 0 直接抛错并附原始 `swarm list`；本轮两臂四轮全部 0 |
 | 形状回显硬校验 | 读不到 `contexts=…, max-tabs=…` 直接抛错，不回退到「假设请求生效」 |
-| 内存口径隔离 | 只统计命令行含 `.browser4` 或本次输出目录的进程（chrome），或 WSL 内 `ps` 中 `lightpanda serve` 行（lightpanda），排除用户自己的浏览器；分 total / renderer(`--type=renderer`) / browser-UI 三档；采样在 warmup 之后开始，另存 CSV 曲线 |
+| 内存口径隔离 | 只统计本次运行拥有的引擎进程（本脚本进程树的子孙，或命令行含 `.browser4` / 输出目录；lightpanda 取 WSL 内 `ps` 的 `lightpanda serve` 行），排除用户自己的浏览器；分 total / renderer(`--type=renderer`) / browser-UI 三档；采样在 warmup 之后开始，另存 CSV 曲线；某轮或某通道 0 采样时输出告警 |
 | 口径标注 | A 档（产品默认，含自动等待）／B 档（引擎成本，关等待）／C 档（裸 CDP 上限）严格分开，不合并成一张表 |
+| 汇总自检 | fair-metrics 的 RSS 聚合先把 OrderedDictionary 记录投影成值数组再 `Measure-Object`；`fair-metrics.md` 写明 `Extra Maven args` 诊断档；RSS 缺失的通道给出告警 |
 
 #### 仍未控制（须随结论一并声明）
 

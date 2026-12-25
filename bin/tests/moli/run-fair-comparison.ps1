@@ -221,29 +221,47 @@ try {
     if (-not $catalogue.ContainsKey($Stage)) {
         throw "Unknown stage '$Stage'. Known stages: $($catalogue.Keys -join ', ')"
     }
-function Start-MemorySampler([string] $EngineName, [string] $OutDir, [string] $Label) {
-    # Engine RSS is sampled only for processes this run owns (command line under .browser4 or the
-    # run's output dir), so a browser the user has open — or one left over from another session —
-    # cannot inflate an arm. The sample loop runs in a job because the measured Maven fork blocks.
+function Start-MemorySampler([string] $EngineName, [string] $OutDir, [string] $Label, [int] $RootPid = 0) {
+    # Engine RSS is sampled only for processes this run owns: either descendants of this script
+    # (the Maven fork it launches) or processes whose command line points at .browser4 / the run
+    # output dir. The process-tree rule is essential for the fair stage: IntegrationTestBase uses
+    # TEMPORARY profiles under %TEMP%\b4-*, which carry neither marker, so a command-line-only
+    # filter silently sampled 0 Chrome processes and left the RSS comparison one-sided.
+    # The sample loop runs in a job because the measured Maven fork blocks.
     $samplePath = Join-Path $OutDir "$Label-memory.csv"
     $stopPath = Join-Path $OutDir "$Label-memory.stop"
     Remove-Item -Force $stopPath, $samplePath -ErrorAction SilentlyContinue
     $job = Start-Job -ScriptBlock {
-        param($engine, $outDir, $samplePath, $stopPath)
+        param($engine, $outDir, $samplePath, $stopPath, $rootPid)
         $rows = New-Object System.Collections.Generic.List[string]
         while (-not (Test-Path $stopPath)) {
             $totalProcs = 0; $totalMiB = 0.0
             $rendererProcs = 0; $rendererMiB = 0.0
             $browserProcs = 0; $browserMiB = 0.0
-            foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='$engine'" -ErrorAction SilentlyContinue)) {
+            $all = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
+            $byPid = @{}
+            foreach ($node in $all) { $byPid[[int]$node.ProcessId] = $node }
+            foreach ($p in @($all | Where-Object { $_.Name -ieq $engine })) {
                 $cmd = $p.CommandLine
-                if (-not $cmd) { continue }
-                if ($cmd -notlike '*.browser4*' -and $cmd -notlike "*$outDir*") { continue }
+                $owned = $false
+                if ($rootPid -gt 0) {
+                    $cursor = [int]$p.ParentProcessId
+                    for ($hop = 0; $hop -lt 32 -and $cursor -gt 0; $hop++) {
+                        if ($cursor -eq $rootPid) { $owned = $true; break }
+                        $parent = $byPid[$cursor]
+                        if ($null -eq $parent) { break }
+                        $cursor = [int]$parent.ParentProcessId
+                    }
+                }
+                if (-not $owned -and $cmd) {
+                    $owned = ($cmd -like '*.browser4*') -or ($cmd -like "*$outDir*")
+                }
+                if (-not $owned) { continue }
                 $mb = [double]$p.WorkingSetSize / 1MB
                 $totalProcs++; $totalMiB += $mb
-                if ($cmd -like '*--type=renderer*') {
+                if ($cmd -and $cmd -like '*--type=renderer*') {
                     $rendererProcs++; $rendererMiB += $mb
-                } elseif ($cmd -notlike '*--type=*') {
+                } elseif (-not $cmd -or $cmd -notlike '*--type=*') {
                     $browserProcs++; $browserMiB += $mb
                 }
             }
@@ -256,7 +274,7 @@ function Start-MemorySampler([string] $EngineName, [string] $OutDir, [string] $L
             Start-Sleep -Seconds 2
         }
         $rows | Set-Content -Path $samplePath -Encoding UTF8
-    } -ArgumentList $EngineName, $OutDir, $samplePath, $stopPath
+    } -ArgumentList $EngineName, $OutDir, $samplePath, $stopPath, $RootPid
     return [pscustomobject]@{ Job = $job; StopPath = $stopPath; SamplePath = $samplePath }
 }
 
@@ -401,11 +419,14 @@ function Stop-MemorySampler($Sampler) {
         $sampler = $null
         if ($phase -eq 'measure') {
             $engineName = if ($channel -eq 'chrome') { 'chrome.exe' } else { 'moli.EXE' }
-            $sampler = Start-MemorySampler -EngineName $engineName -OutDir $Out -Label ("fair-$channel-$Stage-$round")
+            $sampler = Start-MemorySampler -EngineName $engineName -OutDir $Out -Label ("fair-$channel-$Stage-$round") -RootPid $PID
         }
         & $mvnCmd @mvnArgs
         $exitCode = $LASTEXITCODE
         $memory = Stop-MemorySampler $sampler
+        if ($phase -eq 'measure' -and $null -ne $memory -and $memory.Samples -eq 0) {
+            Write-Warning "[$channel] $label produced no engine memory samples; RSS for this round is missing."
+        }
         $durationSeconds = [math]::Round(((Get-Date) - $runStarted).TotalSeconds, 1)
 
         if ($phase -eq 'measure') {
@@ -472,6 +493,7 @@ function Stop-MemorySampler($Sampler) {
             warmup = $Warmup
             order = 'alternating'
             stages = @($Stage)
+            extraMavenArgs = @($extraMvnArgs)
             environment = [ordered]@{ before = $before; after = $after }
             engine = [ordered]@{
                 moli = Get-ToolVersion -Command 'moli' -VersionArgs @('--version')
@@ -562,10 +584,16 @@ function Stop-MemorySampler($Sampler) {
                     $null -ne $_.memoryPeakMiB -and $_.memoryPeakMiB -gt 0
                 })
             $memoryByChannel[$channel] = if ($measured.Count -eq 0) {
+                Write-Warning "No engine RSS samples were captured for $channel; the memory comparison is incomplete."
                 $null
             } else {
                 # Renderer/browser rows are null when the engine has no such process (moli renders
-                # in-process), so each series is filtered before it is aggregated.
+                # in-process), so each series is filtered before it is aggregated. The per-run
+                # records are OrderedDictionary entries; Measure-Object -Property does not bind
+                # their keys, so project each series to plain values first.
+                $peaks = @($measured | ForEach-Object { $_.memoryPeakMiB })
+                $avgs = @($measured | ForEach-Object { $_.memoryAvgMiB } | Where-Object { $null -ne $_ })
+                $procs = @($measured | ForEach-Object { $_.memoryPeakProcs } | Where-Object { $null -ne $_ })
                 $rendererPeaks = @($measured | ForEach-Object { $_.memoryRendererPeakMiB } | Where-Object { $null -ne $_ })
                 $rendererAvgs = @($measured | ForEach-Object { $_.memoryRendererAvgMiB } | Where-Object { $null -ne $_ })
                 $rendererProcs = @($measured | ForEach-Object { $_.memoryRendererProcs } | Where-Object { $null -ne $_ })
@@ -573,9 +601,9 @@ function Stop-MemorySampler($Sampler) {
                 $browserProcs = @($measured | ForEach-Object { $_.memoryBrowserProcs } | Where-Object { $null -ne $_ })
                 [ordered]@{
                     measuredRuns      = $measured.Count
-                    peakMiB           = ($measured | Measure-Object memoryPeakMiB -Maximum).Maximum
-                    avgMiB            = [math]::Round(($measured | Measure-Object memoryAvgMiB -Average).Average, 1)
-                    peakProcs         = ($measured | Measure-Object memoryPeakProcs -Maximum).Maximum
+                    peakMiB           = ($peaks | Measure-Object -Maximum).Maximum
+                    avgMiB            = if ($avgs.Count -gt 0) { [math]::Round(($avgs | Measure-Object -Average).Average, 1) } else { $null }
+                    peakProcs         = ($procs | Measure-Object -Maximum).Maximum
                     rendererPeakMiB   = if ($rendererPeaks.Count -gt 0) { ($rendererPeaks | Measure-Object -Maximum).Maximum } else { $null }
                     rendererAvgMiB    = if ($rendererAvgs.Count -gt 0) { [math]::Round(($rendererAvgs | Measure-Object -Average).Average, 1) } else { $null }
                     rendererPeakProcs = if ($rendererProcs.Count -gt 0) { ($rendererProcs | Measure-Object -Maximum).Maximum } else { $null }
@@ -590,6 +618,7 @@ function Stop-MemorySampler($Sampler) {
             warmup = $Warmup
             rounds = $Rounds
             order = 'alternating'
+            extraMavenArgs = @($extraMvnArgs)
             metric = 'surefire testcase time (seconds), warmup and skipped cases excluded'
             memory = [ordered]@{
                 metric = 'summed working set of Browser4-owned engine processes (MiB), sampled every 2 s during each measured run'
@@ -606,6 +635,8 @@ function Stop-MemorySampler($Sampler) {
         $md.Add('# Fair comparison metrics')
         $md.Add('')
         $md.Add("Stage: ``$Stage`` | warmup: $Warmup (discarded) | measured rounds: $Rounds | order: alternating | skipped cases excluded")
+        $extraArgsText = if ($extraMvnArgs.Count -gt 0) { $extraMvnArgs -join ' ' } else { '(none)' }
+        $md.Add("Extra Maven args (diagnostic tier): ``$extraArgsText``")
         $md.Add('')
         $md.Add("| Cases | Chrome median sum (s) | moli median sum (s) | moli / Chrome | moli faster (<0.90) | Chrome faster (>1.10) | tie (0.90-1.10) |")
         $md.Add('|---|---|---|---|---|---|---|')
@@ -631,7 +662,7 @@ function Stop-MemorySampler($Sampler) {
         $md.Add('')
         $md.Add('moli renders every tab inside its single per-context process, so its renderer row is 0 by design and its browser/UI row is the whole engine; compare the chrome renderer row with the moli total row for page-rendering memory.')
         $md.Add('')
-        $md.Add('RSS covers only engine processes owned by this run (command line under `.browser4` or the run output directory), sampled every 2 s; unrelated browsers are excluded and warmup runs are not sampled.')
+        $md.Add('RSS covers only engine processes owned by this run (descendants of this script or a command line under `.browser4` / the run output directory), sampled every 2 s; unrelated browsers are excluded and warmup runs are not sampled.')
         $mdPath = Join-Path $Out 'fair-metrics.md'
         $md -join [Environment]::NewLine | Set-Content -Path $mdPath -Encoding UTF8
         Write-Host "Wrote $metricsPath"
