@@ -95,7 +95,7 @@
 [CmdletBinding()]
 param(
     [ValidateSet('chrome', 'lightpanda', 'both')] [string] $Arm = 'both',
-    [ValidateSet('mock', 'amazon')] [string] $Site = 'mock',
+    [ValidateSet('mock', 'amazon', 'custom')] [string] $Site = 'mock',
     [int] $Pages = 160,
     [int] $Concurrency = 32,
     [int] $Waves = 5,
@@ -509,16 +509,40 @@ function Get-BatchCounts(
     return [pscustomobject]@{ Total = $null; Completed = $null; Failed = $null; Pending = $null; Unaccounted = $null }
 }
 
-function Start-MemorySampler([string] $EngineName, [string] $OutDir, [string] $Label) {
+function Get-BackendPid {
+    # The E-tier attribution needs the backend JVM's CPU. Resolve the process listening on the
+    # backend port once per arm (default 18182; -Server may point elsewhere).
+    $port = 18182
+    if (-not [string]::IsNullOrWhiteSpace($Server)) {
+        try { $u = [Uri]$Server; if ($u.Port -gt 0) { $port = $u.Port } } catch { }
+    }
+    try {
+        $conn = Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction Stop | Select-Object -First 1
+        if ($conn) { return [int]$conn.OwningProcess }
+    } catch { }
+    return 0
+}
+
+function Start-MemorySampler([string] $EngineName, [string] $OutDir, [string] $Label, [string] $ProbeUrl = '', [int] $BackendPid = 0) {
     # Engine RSS is sampled only for processes this run owns (command line under .browser4 or the
     # run's output dir), so the user's own Chrome — or a browser left over from another session —
-    # cannot inflate the arm. Sampling runs in a job because a wave blocks on `swarm submit --wait`.
+    # cannot inflate the arm. Alongside RSS the same 2 s tick records whole-machine CPU, the
+    # backend JVM's CPU and the latency of one HTTP probe against MockSite (only when -ProbeUrl is
+    # set), which is what the E-tier bottleneck attribution needs. Sampling runs in a job because
+    # a wave blocks on `swarm submit --wait`.
     $samplePath = Join-Path $OutDir "$Label-memory.csv"
     $stopPath = Join-Path $OutDir "$Label-memory.stop"
     Remove-Item -Force $stopPath, $samplePath -ErrorAction SilentlyContinue
     $job = Start-Job -ScriptBlock {
-        param($engine, $outDir, $samplePath, $stopPath)
+        param($engine, $outDir, $samplePath, $stopPath, $probeUrl, $backendPid)
         $rows = New-Object System.Collections.Generic.List[string]
+        $http = $null
+        if ($probeUrl) {
+            try {
+                $http = New-Object System.Net.Http.HttpClient
+                $http.Timeout = [TimeSpan]::FromSeconds(5)
+            } catch { $http = $null }
+        }
         while (-not (Test-Path $stopPath)) {
             $totalProcs = 0; $totalMiB = 0.0
             $rendererProcs = 0; $rendererMiB = 0.0
@@ -561,16 +585,41 @@ function Start-MemorySampler([string] $EngineName, [string] $OutDir, [string] $L
                     }
                 }
             }
-            if ($totalProcs -gt 0) {
-                $rows.Add(("{0},{1},{2},{3},{4},{5},{6}" -f (Get-Date -Format 'HH:mm:ss'),
+            $cpuPct = ''
+            try {
+                $cpu = Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction Stop
+                if ($null -ne $cpu -and $null -ne $cpu.PercentProcessorTime) { $cpuPct = [int]$cpu.PercentProcessorTime }
+            } catch { }
+            $backendPct = ''
+            if ($backendPid -gt 0) {
+                try {
+                    $proc = Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Filter "IDProcess=$backendPid" -ErrorAction Stop
+                    if ($proc) { $backendPct = [int]$proc.PercentProcessorTime }
+                } catch { }
+            }
+            $probeMs = ''
+            if ($null -ne $http) {
+                try {
+                    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+                    $resp = $http.GetAsync($probeUrl).GetAwaiter().GetResult()
+                    $sw.Stop()
+                    $ok = $resp.IsSuccessStatusCode
+                    $resp.Dispose()
+                    if ($ok) { $probeMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 1) }
+                } catch { }
+            }
+            if ($totalProcs -gt 0 -or $cpuPct -ne '' -or $probeMs -ne '') {
+                $rows.Add(("{0},{1},{2},{3},{4},{5},{6},{7},{8},{9}" -f (Get-Date -Format 'HH:mm:ss'),
                         $totalProcs, [math]::Round($totalMiB, 1),
                         $rendererProcs, [math]::Round($rendererMiB, 1),
-                        $browserProcs, [math]::Round($browserMiB, 1)))
+                        $browserProcs, [math]::Round($browserMiB, 1),
+                        $cpuPct, $backendPct, $probeMs))
             }
             Start-Sleep -Seconds 2
         }
+        if ($null -ne $http) { $http.Dispose() }
         $rows | Set-Content -Path $samplePath -Encoding UTF8
-    } -ArgumentList $EngineName, $OutDir, $samplePath, $stopPath
+    } -ArgumentList $EngineName, $OutDir, $samplePath, $stopPath, $ProbeUrl, $BackendPid
     return [pscustomobject]@{ Job = $job; StopPath = $stopPath; SamplePath = $samplePath }
 }
 
@@ -588,19 +637,36 @@ function Get-MemoryStats([string] $SamplePath) {
         PeakMiB = $null; AvgMiB = $null; Procs = $null; Samples = 0
         RendererPeakMiB = $null; RendererAvgMiB = $null; RendererProcs = $null
         BrowserPeakMiB = $null; BrowserProcs = $null
+        CpuPeakPct = $null; CpuAvgPct = $null
+        BackendCpuPeakPct = $null; BackendCpuAvgPct = $null
+        MockAvgMs = $null; MockP50Ms = $null; MockP95Ms = $null; MockMaxMs = $null; MockSamples = 0
     }
     if (-not (Test-Path $SamplePath)) { return $empty }
-    # time,totalProcs,totalMiB,rendererProcs,rendererMiB,browserProcs,browserMiB
+    # time,totalProcs,totalMiB,rendererProcs,rendererMiB,browserProcs,browserMiB,cpuPct,backendCpuPct,mockMs
     $rows = @(Get-Content $SamplePath | Where-Object { $_ -match '^\d' } | ForEach-Object {
             $parts = $_ -split ','
+            $cpu = if ($parts.Count -gt 7 -and $parts[7] -ne '') { [double]$parts[7] } else { $null }
+            $bcpu = if ($parts.Count -gt 8 -and $parts[8] -ne '') { [double]$parts[8] } else { $null }
+            $mock = if ($parts.Count -gt 9 -and $parts[9] -ne '') { [double]$parts[9] } else { $null }
             [pscustomobject]@{
                 Procs = [int]$parts[1]; MiB = [double]$parts[2]
                 RendererProcs = [int]$parts[3]; RendererMiB = [double]$parts[4]
                 BrowserProcs = [int]$parts[5]; BrowserMiB = [double]$parts[6]
+                CpuPct = $cpu; BackendCpuPct = $bcpu; MockMs = $mock
             }
         })
     if ($rows.Count -eq 0) { return $empty }
     $rendererRows = @($rows | Where-Object { $_.RendererProcs -gt 0 })
+    $cpus = @($rows | ForEach-Object { $_.CpuPct } | Where-Object { $null -ne $_ })
+    $bcpus = @($rows | ForEach-Object { $_.BackendCpuPct } | Where-Object { $null -ne $_ })
+    $mocks = @($rows | ForEach-Object { $_.MockMs } | Where-Object { $null -ne $_ })
+    $sortedMocks = @($mocks | Sort-Object)
+    $mockAt = {
+        param([double] $q)
+        if ($sortedMocks.Count -eq 0) { return $null }
+        $idx = [math]::Min($sortedMocks.Count - 1, [int][math]::Floor(($sortedMocks.Count - 1) * $q))
+        return [math]::Round([double]$sortedMocks[$idx], 1)
+    }
     return [pscustomobject]@{
         PeakMiB         = [math]::Round(($rows | Measure-Object MiB -Maximum).Maximum, 1)
         AvgMiB          = [math]::Round(($rows | Measure-Object MiB -Average).Average, 1)
@@ -611,6 +677,15 @@ function Get-MemoryStats([string] $SamplePath) {
         RendererProcs   = ($rows | Measure-Object RendererProcs -Maximum).Maximum
         BrowserPeakMiB  = [math]::Round(($rows | Measure-Object BrowserMiB -Maximum).Maximum, 1)
         BrowserProcs    = ($rows | Measure-Object BrowserProcs -Maximum).Maximum
+        CpuPeakPct      = if ($cpus.Count -gt 0) { ($cpus | Measure-Object -Maximum).Maximum } else { $null }
+        CpuAvgPct       = if ($cpus.Count -gt 0) { [math]::Round(($cpus | Measure-Object -Average).Average, 1) } else { $null }
+        BackendCpuPeakPct = if ($bcpus.Count -gt 0) { ($bcpus | Measure-Object -Maximum).Maximum } else { $null }
+        BackendCpuAvgPct  = if ($bcpus.Count -gt 0) { [math]::Round(($bcpus | Measure-Object -Average).Average, 1) } else { $null }
+        MockAvgMs       = if ($mocks.Count -gt 0) { [math]::Round(($mocks | Measure-Object -Average).Average, 1) } else { $null }
+        MockP50Ms       = & $mockAt 0.50
+        MockP95Ms       = & $mockAt 0.95
+        MockMaxMs       = if ($mocks.Count -gt 0) { [math]::Round(($mocks | Measure-Object -Maximum).Maximum, 1) } else { $null }
+        MockSamples     = $mocks.Count
     }
 }
 
@@ -682,7 +757,8 @@ Refusing to report a throughput number for a topology that was never verified.
     }
     # Start after the discarded warm-up so the peak belongs to the measured waves only.
     $engineName = if ($Channel -eq 'chrome') { 'chrome.exe' } else { 'lightpanda' }
-    $memorySampler = Start-MemorySampler -EngineName $engineName -OutDir $OutDir -Label "$Channel-wave"
+    $probeUrl = if ($Site -eq 'mock') { "$($MockBase.TrimEnd('/'))/" } else { '' }
+    $memorySampler = Start-MemorySampler -EngineName $engineName -OutDir $OutDir -Label "$Channel-wave" -ProbeUrl $probeUrl -BackendPid (Get-BackendPid)
     foreach ($file in $WaveFiles) {
         $name = [System.IO.Path]::GetFileNameWithoutExtension($file)
         $batchId = "tf-$Channel-$name-" + (Get-Date -Format 'HHmmss')
@@ -813,6 +889,11 @@ is computed from the pages that actually registered.
         RendererPeakMiB = $memory.RendererPeakMiB; RendererAvgMiB = $memory.RendererAvgMiB
         RendererProcs = $memory.RendererProcs
         BrowserPeakMiB = $memory.BrowserPeakMiB; BrowserProcs = $memory.BrowserProcs
+        CpuPeakPct = $memory.CpuPeakPct; CpuAvgPct = $memory.CpuAvgPct
+        BackendCpuPeakPct = $memory.BackendCpuPeakPct; BackendCpuAvgPct = $memory.BackendCpuAvgPct
+        MockLatencyAvgMs = $memory.MockAvgMs; MockLatencyP50Ms = $memory.MockP50Ms
+        MockLatencyP95Ms = $memory.MockP95Ms; MockLatencyMaxMs = $memory.MockMaxMs
+        MockLatencySamples = $memory.MockSamples
     }
 }
 
@@ -1093,9 +1174,9 @@ try {
         if (-not (Get-Command lightpanda -ErrorAction SilentlyContinue)) {
             throw 'lightpanda binary not found on PATH. Install it first (bin/install-non-chromium-browsers.ps1 -Only Lightpanda).'
         }
-        if (-not $DryRun -and ($IsWindows -or $env:OS -eq 'Windows_NT')) {
+        if (-not $DryRun -and $Site -eq 'mock' -and ($IsWindows -or $env:OS -eq 'Windows_NT')) {
             # lightpanda runs inside WSL: without the relay its `localhost` never reaches the
-            # Windows MockSite on -MockBase.
+            # Windows MockSite on -MockBase. External sites (`-Site custom`) are reached directly.
             [void](Ensure-WslRelay -Port ([int]([Uri]$MockBase).Port))
         }
     }
@@ -1119,7 +1200,7 @@ try {
         if ($fetched.Count -ge $Pages) {
             $seedUrls = $fetched
         } else {
-            $prefix = if ($Site -eq 'mock') { "$MockBase/ec/dp/DRYRUN" } else { 'https://www.amazon.com/dp/DRYRUN' }
+            $prefix = if ($Site -eq 'mock') { "$MockBase/ec/dp/DRYRUN" } elseif ($Site -eq 'custom') { 'https://example.invalid/custom/DRYRUN' } else { 'https://www.amazon.com/dp/DRYRUN' }
             $placeholder = New-Object System.Collections.Generic.List[string]
             for ($n = 1; $n -le $Pages; $n++) { $placeholder.Add("$prefix$n") }
             $seedUrls = $placeholder.ToArray()
@@ -1181,12 +1262,15 @@ try {
     Write-Host "HTML files before: $(if ($null -eq $htmlBefore) { 'unknown (data dir missing)' } else { $htmlBefore })"
 
     if (-not $SkipWarmup) {
-        if ($Site -eq 'mock') { Invoke-WarmupMock } else { Invoke-WarmupAmazon }
+        if ($Site -eq 'mock') { Invoke-WarmupMock }
+        elseif ($Site -eq 'amazon') { Invoke-WarmupAmazon }
+        else { Write-Host 'custom site: no site-specific warmup (pass -SkipWarmup to silence)' }
     }
 
     $report = [ordered]@{
         startedAt = (Get-Date).ToString('o')
         site = $Site
+        seedSource = if ($Site -eq 'custom') { $Seeds } else { $null }
         pages = $Pages
         concurrency = $Concurrency
         waves = $Waves
@@ -1248,6 +1332,7 @@ try {
     $md.Add('# Swarm throughput comparison')
     $md.Add('')
     $md.Add("site: ``$Site`` | pages: $Pages | concurrency: $Concurrency | waves: $Waves")
+    if ($Site -eq 'custom') { $md.Add("seeds: ``$Seeds``") }
     $prov = $report.provenance
     $md.Add("commit: ``$($prov.commit)`` | dirty: $($prov.dirty) | chrome: $($prov.chrome) | lightpanda: $($prov.lightpanda) | java: $($prov.java)")
     if (-not [string]::IsNullOrWhiteSpace($report.serverOpts)) { $md.Add("server opts: ``$($report.serverOpts)``") }
@@ -1292,6 +1377,16 @@ try {
     }
     $md.Add('')
     $md.Add('lightpanda renders every tab inside its single per-context process, so it has no `--type=renderer` child: its renderer row stays 0 by design and its browser/UI row is the whole engine. Contrast the chrome *renderer* row with the lightpanda *total* row for page-rendering memory, and the totals for whole-engine cost.')
+    $md.Add('')
+    $md.Add('| Arm | CPU peak % | CPU avg % | Backend CPU peak % | Backend CPU avg % | MockSite p50 ms | MockSite p95 ms | MockSite max ms |')
+    $md.Add('|---|---|---|---|---|---|---|---|')
+    foreach ($sysArm in @('chrome', 'lightpanda')) {
+        $sysReport = $report[$sysArm]
+        if ($null -eq $sysReport -or ($null -eq $sysReport.CpuPeakPct -and $null -eq $sysReport.MockLatencyP50Ms)) { continue }
+        $md.Add("| $sysArm | $($sysReport.CpuPeakPct) | $($sysReport.CpuAvgPct) | $($sysReport.BackendCpuPeakPct) | $($sysReport.BackendCpuAvgPct) | $($sysReport.MockLatencyP50Ms) | $($sysReport.MockLatencyP95Ms) | $($sysReport.MockLatencyMaxMs) |")
+    }
+    $md.Add('')
+    $md.Add('CPU and probe latency share the 2 s sampler with RSS: CPU is Win32_PerfFormattedData_PerfOS_Processor(_Total).PercentProcessorTime; backend CPU is the backend JVM process on the server port (PercentProcessorTime); MockSite latency is one HTTP GET to `-MockBase` per tick (only for `-Site mock`). The probe adds one request per tick and is an E-tier attribution input, not a throughput metric.')
     foreach ($armName in @('chrome', 'lightpanda')) {
         # PowerShell variable names are case-insensitive, so this must NOT be `$arm`:
         # that would rebind the `[ValidateSet]`-typed `$Arm` parameter and abort the report.

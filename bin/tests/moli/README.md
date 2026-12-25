@@ -14,7 +14,7 @@
 | `channel-comparison-stages.psd1` | 上面的 stage 目录（smoke/core/interaction/swarm/boundary/fair/throughput） |
 | `summarize-channel-comparison.ps1` | 按 `classname#name` 对齐两通道的 Surefire 结果，输出 `comparison.json`/`comparison.md` |
 | `run-fair-comparison.ps1` | 公平计时对比：丢弃 warmup、两通道交替、只取 Surefire 用例耗时；skipped 不计入通过也不计入计时；每个被测 fork 采样引擎 RSS（total/renderer/browser 三档） |
-| `run-swarm-throughput.ps1` | 走产品路径（`swarm create`/`submit`）的吞吐对比；记录 requested 与 effective 形状、真实在飞峰值、任务跨度（任务时间戳）、三档 RSS |
+| `run-swarm-throughput.ps1` | 走产品路径（`swarm create`/`submit`）的吞吐对比；记录 requested 与 effective 形状、真实在飞峰值、任务跨度（任务时间戳）、三档 RSS、整机/后端 CPU 与 MockSite 延迟；`-Site mock\|amazon\|custom`，`custom` 用 `-Seeds` 指定真实站点 URL 文件 |
 
 ## 差异报告原则
 
@@ -128,7 +128,7 @@ A 档的算术依据：105 s 任务跨度 / 32 槽位 / 160 页 ≈ 每页每槽
 | 需求 | 现状 | 需要补的改动 |
 |---|---|---|
 | B 档后端 diag 开关 | 手工设 `BROWSER4_SERVER_OPTS` | 脚本参数化，重启后端并校验生效 |
-| 整机/后端 CPU、MockSite 延迟 | 未采集 | 在 2 s 采样 job 中增加 `% Processor Time` 与一次 HTTP 计时 |
+| 整机/后端 CPU、MockSite 延迟 | 已采集（2026-12-25，E 档用）：同一 2 s 采样 job 写 `cpuPct`/`backendCpuPct`/`mockMs` 列，汇总输出 CPU 峰值/均值与 MockSite p50/p95/max；后端 JVM 按监听端口 PID 定位 | 并发梯度仍按需手工/循环跑（E 档） |
 | 并发梯度 | 需手工改参数 | 循环 16/8/32，各出一行 |
 | 分阶段耗时 | 无 | 优先从日志时间戳推算，不足再做后端打点 |
 
@@ -173,6 +173,7 @@ A 档的算术依据：105 s 任务跨度 / 32 槽位 / 160 页 ≈ 每页每槽
 | 完整性校验 | `unaccounted` 以**种子页数**为分母（不是 status 行自报的 total，那个值会滞后），非 0 直接抛错并附原始 `swarm list` |
 | 形状回显硬校验 | 读不到 `contexts=…, max-tabs=…` 直接抛错，不回退到「假设请求生效」 |
 | 内存口径隔离 | 只统计本次运行拥有的引擎进程（本脚本进程树的子孙，或命令行含 `.browser4` / 输出目录），排除用户自己的浏览器；分 total / renderer(`--type=renderer`) / browser-UI 三档；采样在 warmup 之后开始，另存 CSV 曲线；某轮 0 采样时输出告警，不再静默留空 |
+| 系统采样 | 与 RSS 同一 2 s 采样 job 记录整机 CPU（`Win32_PerfFormattedData_PerfOS_Processor(_Total).PercentProcessorTime`）、后端 JVM CPU（按监听端口 PID 的 `PerfProc` 值）、MockSite 延迟（`-Site mock` 时每 tick 一次 HTTP GET，仅作 E 档归因，不是吞吐指标） |
 | 口径标注 | A 档（产品默认，含自动等待）／B 档（引擎成本，关等待）／C 档（裸 CDP 上限）严格分开，不合并成一张表 |
 | 汇总自检 | fair-metrics 的 RSS 聚合先把 OrderedDictionary 记录投影成值数组再 `Measure-Object`；`fair-metrics.md` 写明 `Extra Maven args` 诊断档；RSS 缺失的通道给出告警 |
 
@@ -209,6 +210,10 @@ pwsh bin/tests/moli/run-swarm-throughput.ps1 -Arm moli -Site mock -Pages 8 -Conc
 # 正式对比：ABBA 两组，单波 160 页，两臂同形状
 pwsh bin/tests/moli/run-swarm-throughput.ps1 -Arm both -Site mock -Pages 160 -Concurrency 160 -Waves 1 -ArmOrder chrome-first
 pwsh bin/tests/moli/run-swarm-throughput.ps1 -Arm both -Site mock -Pages 160 -Concurrency 160 -Waves 1 -ArmOrder moli-first
+
+# 真实外部站点小批（L5 产品链路）：-Seeds 必须是提前探测过的 URL 列表，每行一个；
+# 不做站点专用预热，不使用 MockSite 延迟探针，结果只作内容/稳定性统计，不用于吞吐排名
+pwsh bin/tests/moli/run-swarm-throughput.ps1 -Arm both -Site custom -Seeds target/seeds/real-sites.txt -Pages 4 -Concurrency 4 -Waves 1 -Out target/throughput/l5-custom-moli
 
 # 单页公平计时（丢弃 warmup、交替 5 轮、剔除 skipped、带三档 RSS）
 pwsh bin/tests/moli/run-fair-comparison.ps1 -Rounds 5 -Warmup 1

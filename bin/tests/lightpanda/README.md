@@ -24,7 +24,7 @@ WSL 上传路径（#14）已在 compat 层修复。
 | `channel-comparison-stages.psd1` | 上面的 stage 目录（smoke/core/interaction/boundary/fair/throughput） |
 | `summarize-channel-comparison.ps1` | 按 `classname#name` 对齐两通道的 Surefire 结果，输出 `comparison.json`/`comparison.md` |
 | `run-fair-comparison.ps1` | 公平计时对比：丢弃 warmup、两通道交替、只取 Surefire 用例耗时；skipped 不计入通过也不计入计时；每个被测 fork 采样引擎 RSS（total/renderer/browser 三档） |
-| `run-swarm-throughput.ps1` | 走产品路径（`swarm create`/`submit`）的吞吐对比；记录 requested 与 effective 形状、真实在飞峰值、任务跨度（任务时间戳）、三档 RSS |
+| `run-swarm-throughput.ps1` | 走产品路径（`swarm create`/`submit`）的吞吐对比；记录 requested 与 effective 形状、真实在飞峰值、任务跨度（任务时间戳）、三档 RSS、整机/后端 CPU 与 MockSite 延迟；`-Site mock\|amazon\|custom`，`custom` 用 `-Seeds` 指定真实站点 URL 文件（不启动 WSL relay、不做站点专用预热） |
 
 ## 差异报告原则
 
@@ -169,6 +169,7 @@ A 档的算术依据：102 s 任务跨度 / 32 槽位 / 160 页 ≈ 每页每槽
 | 完整性校验 | `unaccounted` 以**种子页数**为分母，非 0 直接抛错并附原始 `swarm list`；本轮两臂四轮全部 0 |
 | 形状回显硬校验 | 读不到 `contexts=…, max-tabs=…` 直接抛错，不回退到「假设请求生效」 |
 | 内存口径隔离 | 只统计本次运行拥有的引擎进程（本脚本进程树的子孙，或命令行含 `.browser4` / 输出目录；lightpanda 取 WSL 内 `ps` 的 `lightpanda serve` 行），排除用户自己的浏览器；分 total / renderer(`--type=renderer`) / browser-UI 三档；采样在 warmup 之后开始，另存 CSV 曲线；某轮或某通道 0 采样时输出告警 |
+| 系统采样 | 与 RSS 同一 2 s 采样 job 记录整机 CPU、后端 JVM CPU（按监听端口 PID）、MockSite 延迟（`-Site mock` 时每 tick 一次 HTTP GET，仅作 E 档归因，不是吞吐指标） |
 | 口径标注 | A 档（产品默认，含自动等待）／B 档（引擎成本，关等待）／C 档（裸 CDP 上限）严格分开，不合并成一张表 |
 | 汇总自检 | fair-metrics 的 RSS 聚合先把 OrderedDictionary 记录投影成值数组再 `Measure-Object`；`fair-metrics.md` 写明 `Extra Maven args` 诊断档；RSS 缺失的通道给出告警 |
 
@@ -250,6 +251,10 @@ pwsh bin/tests/lightpanda/run-channel-comparison.ps1 -Stage interaction -Out tar
 pwsh bin/tests/lightpanda/run-swarm-throughput.ps1 -Arm both -Site mock -Pages 16 -Concurrency 4 -Waves 4 -Out target/throughput/lp-small
 pwsh bin/tests/lightpanda/run-swarm-throughput.ps1 -Arm both -Site mock -Pages 160 -Concurrency 160 -Waves 1 -ArmOrder chrome-first   -Out target/throughput/lp-full-cf
 pwsh bin/tests/lightpanda/run-swarm-throughput.ps1 -Arm both -Site mock -Pages 160 -Concurrency 160 -Waves 1 -ArmOrder lightpanda-first -Out target/throughput/lp-full-lf
+
+# 真实外部站点小批（L5 产品链路）：-Seeds 为提前探测过的 URL 列表（每行一个）；WSL 直连公网，
+# 不启动 MockSite relay、不做站点专用预热；结果只作内容/稳定性统计，不用于吞吐排名
+pwsh bin/tests/lightpanda/run-swarm-throughput.ps1 -Arm both -Site custom -Seeds target/seeds/real-sites.txt -Pages 4 -Concurrency 4 -Waves 1 -Out target/throughput/l5-custom-lp
 
 # 4. 公平计时（fair stage 在 lightpanda 上仅剩 #12/#13 两个引擎缺口失败；-ModuleOnly 需先 install 依赖链一次）
 pwsh bin/tests/lightpanda/run-fair-comparison.ps1 -Rounds 3 -Warmup 1 -ModuleOnly
