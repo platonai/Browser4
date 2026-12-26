@@ -809,6 +809,31 @@ pub(super) fn test_list_backend_unreachable(ctx: &mut E2ECtx) {
     );
 }
 
+pub(super) fn test_discover_inventory_json(ctx: &mut E2ECtx) {
+    reset_cli_artifacts(ctx);
+    // Reuse an empty local scan so the test only probes our mock backend.
+    let cache = serde_json::json!({
+        "version": 3, "created_ms": mock_epoch_millis(), "process_lines": [], "browsers": []
+    });
+    fs::write(ctx.state_dir.join("discover-cache.json"), cache.to_string()).unwrap();
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let empty = MockBrowser4Server::start();
+    let silent_url = format!("http://{}", silent.local_addr().unwrap());
+    let mut child = ctx.clone();
+    child.step_timings.clear();
+    child.set_env("BROWSER4_CLI_DISCOVER_CACHE_TTL_SECS", "60");
+    child.set_env("BROWSER4_CLI_DISCOVER_SESSIONS_TIMEOUT_SECS", "1");
+    for (url, reachable) in [(silent_url, false), (empty.base_url(), true)] {
+        child.browser4_base_url = url;
+        let result = run_command(&mut child, &["discover", "--no-recommend", "--json"]);
+        ctx.step_timings.extend(child.take_step_timings());
+        let json: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
+        assert_eq!(json["status"], "ok");
+        assert_eq!(json["output"]["sessions"], serde_json::json!([]));
+        assert_eq!(json["output"]["backend_reachable"], reachable);
+    }
+}
+
 fn list_with_timeouts(ctx: &mut E2ECtx, budget: &str, http: &str) -> CliRunResult {
     // The harness reuses ctx after a panic. Keep the overrides local to this
     // command and return only its timing information to the shared context.

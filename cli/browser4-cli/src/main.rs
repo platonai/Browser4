@@ -31399,10 +31399,11 @@ async fn handle_discover(
     // the agent's channel-selection preflight. A backend that is slow (or wedged on
     // `list_sessions`) must not hold the first model request for the CLI's default 30 s HTTP
     // timeout — the section degrades to one skip line instead.
-    let managed_sessions: Vec<(String, String, String, String, String)> = match sessions_task
+    let probe = sessions_task
         .await
-        .map_err(|e| format!("managed sessions probe failed: {e}"))?
-    {
+        .map_err(|e| format!("managed sessions probe failed: {e}"))?;
+    let backend_reachable = probe.is_ok();
+    let managed_sessions: Vec<(String, String, String, String, String)> = match probe {
         Ok(result) => {
             let records = parse_backend_session_records(&result);
             cli_println!();
@@ -31511,6 +31512,7 @@ async fn handle_discover(
     // (`null` when this run scanned), so a caller can decide to `--refresh`.
     json_field("cdp_browsers", serde_json::Value::Array(cdp_json));
     json_field("browser_inventory", serde_json::Value::Array(inventory_json));
+    json_field("backend_reachable", json!(backend_reachable));
     json_field(
         "sessions",
         serde_json::Value::Array(

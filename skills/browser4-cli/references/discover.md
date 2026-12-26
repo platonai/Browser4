@@ -77,11 +77,13 @@ With the global `--json` flag the same data is machine-readable: `cdp_browsers` 
 `family`, `pages`, `profile`, `auth`, `attach_via`, `websocket_only`, `browser_ws_url`,
 `headless`, `has_target_host`, `target_hosts`, `sessions`, `page_urls`),
 `browser_inventory` (per family: `installed`, `running_processes`, `debug_ports`,
-`cdp_reachable`, `cdp_identity`, `page_targets`, `extension`), `sessions`, `recommendation`
+`cdp_reachable`, `cdp_identity`, `page_targets`, `extension`), `sessions`, `backend_reachable`,
+`recommendation`
 (`no_login` / `login`: `primary`, `alternatives`, `nothing_logged_in`, plus `avoid`; `for_hosts`,
 `targets` (per host: `ports`), `target_open_ports`, `covering_ports`, `daily_browser_running`),
 and `cache_age_secs` (`null` when this run scanned). `recommendation` is `null` with
-`--no-recommend`.
+`--no-recommend`. When `backend_reachable` is false, the managed-session probe was
+skipped or timed out. An empty `sessions` array then means the inventory is unknown.
 
 ## Columns: PROFILE, AUTH, SESSION
 
