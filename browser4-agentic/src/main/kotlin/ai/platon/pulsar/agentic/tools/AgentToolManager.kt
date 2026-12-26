@@ -1197,16 +1197,20 @@ class AgentToolManager constructor(
         // - the oldUrl overload's predicate is `oldUrl != currentUrl()`, which can never
         //   become true for a same-URL navigation (SPA route, fragment jump, same-URL
         //   goto) — it silently burns the whole timeout.
-        // Poll document.readyState until 'complete' instead, which covers both
-        // URL-changing and same-URL navigations. Best-effort: if the eval fails
-        // (e.g. the page context is wedged), fall back to a short settle delay.
-        var sawComplete = false
+        // Poll document.readyState until the document is at least parsed ("interactive")
+        // or loaded ("complete") instead, which covers both URL-changing and same-URL
+        // navigations. "interactive" counts as ready: the DOM is usable then, while
+        // "complete" also waits for every sub-resource, and one image on a slow or
+        // unreachable host keeps readyState at "loading" for tens of seconds.
+        // Best-effort: if the eval fails (e.g. the page context is wedged), fall back to
+        // a short settle delay.
+        var sawReadyState: String? = null
         try {
             val deadline = System.currentTimeMillis() + navigationPollTimeoutMillis
             while (System.currentTimeMillis() < deadline) {
                 val state = driver.evaluateValue("document.readyState") as? String
-                if (state == "complete") {
-                    sawComplete = true
+                if (state == "complete" || state == "interactive") {
+                    sawReadyState = state
                     break
                 }
                 delay(navigationPollIntervalMillis)
@@ -1215,8 +1219,13 @@ class AgentToolManager constructor(
             logger.debug("onDidNavigate: exception while polling readyState: ${e.message}")
         }
 
-        if (sawComplete) {
-            // The document became ready. The body must already exist — a short
+        if (sawReadyState != null) {
+            if (sawReadyState == "interactive") {
+                logger.debug(
+                    "onDidNavigate: document parsed while sub-resources are still loading, proceeding"
+                )
+            }
+            // The body exists once the document is parsed — a short
             // DOM-ready budget is enough. Do NOT call the no-timeout
             // waitForSelector("body") overload: its default timeout is 60s, and
             // stacking it on top of the exhausted poll doubles the dead time

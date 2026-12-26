@@ -1209,8 +1209,10 @@ class BrowserTabToolExecutor : AbstractToolExecutor() {
      *
      * Algorithm (inspired by [PageStateTracker.waitForDOMSettle]):
      * 1. Check if the URL already changed — if so the navigation is complete, wait for body + settle delay.
-     * 2. If the URL is unchanged, eval `document.readyState`. If "loading", the navigation is in flight —
-     *    poll readyState until 'complete' (bounded by [pollTimeoutMillis]).
+     * 2. If the URL is unchanged, eval `document.readyState`. While it is not `complete`, the navigation may be
+     *    in flight — poll until the document is at least parsed (`interactive`) or loaded (`complete`), bounded
+     *    by [pollTimeoutMillis]. `interactive` counts as ready because the DOM is usable then, while `complete`
+     *    waits for every sub-resource (one stalled image would otherwise burn the whole timeout).
      * 3. Otherwise no navigation occurred — return immediately (no unnecessary delay).
      *
      * TODO: add an option for each WebDriver action to control the behaviour of the action including waiting.
@@ -1242,21 +1244,28 @@ class BrowserTabToolExecutor : AbstractToolExecutor() {
                 return
             }
 
-            // URL unchanged — check if the document is currently loading
+            // URL unchanged — a same-URL navigation (reload, same-URL goto,
+            // fragment/SPA route) may be in flight, and the document may still be
+            // fetching sub-resources.
             val readyState = driver.evaluateValue("document.readyState") as? String
-            if (readyState == "loading") {
-                // Navigation is in flight. Do NOT use waitForNavigation(urlBefore, ...)
+            if (readyState == "loading" || readyState == "interactive") {
+                // Navigation may be in flight. Do NOT use waitForNavigation(urlBefore, ...)
                 // here: its predicate is `currentUrl() != urlBefore`, which can
                 // never become true for a same-URL navigation (reload, same-URL
                 // goto, fragment/SPA navigation that keeps the URL) — the wait
                 // would burn the whole timeout silently. Poll document.readyState
                 // instead, which covers both same-URL and URL-changing navigations.
-                var sawComplete = false
+                //
+                // Stop at "interactive" as well: the document is parsed and usable,
+                // while "complete" also waits for every sub-resource — a single image
+                // on a slow/unreachable host keeps readyState at "loading" and used to
+                // cost the whole poll timeout on every navigation.
+                var settledState: String? = null
                 val deadline = System.currentTimeMillis() + pollTimeoutMillis
                 while (System.currentTimeMillis() < deadline) {
                     val state = driver.evaluateValue("document.readyState") as? String
-                    if (state == "complete") {
-                        sawComplete = true
+                    if (state == "complete" || state == "interactive") {
+                        settledState = state
                         break
                     }
                     delay(200.milliseconds)
@@ -1264,13 +1273,12 @@ class BrowserTabToolExecutor : AbstractToolExecutor() {
 
                 // A URL change is expected only for link/form navigations; a
                 // same-URL navigation (e.g. refresh) legitimately keeps the URL.
-                if (sawComplete) {
-                    // The document became ready — the navigation completed. The
-                    // body should already exist; a short DOM-ready budget is
-                    // enough (same as the URL-changing branch above). Do NOT
-                    // use the full NAVIGATION_POLL_TIMEOUT_MS here: the poll
-                    // already consumed that budget, and stacking another wait
-                    // doubles the dead time when the body never appears.
+                if (settledState != null) {
+                    // The document is parsed — the body already exists. A short
+                    // DOM-ready budget is enough (same as the URL-changing branch
+                    // above). Do NOT use the full NAVIGATION_POLL_TIMEOUT_MS here:
+                    // the poll already consumed that budget, and stacking another
+                    // wait doubles the dead time when the body never appears.
                     driver.waitForSelector("body", NAVIGATION_DOM_READY_TIMEOUT_MS)
                     delay(NAVIGATION_DOM_SETTLE_DELAY_MS.milliseconds)
                 } else {

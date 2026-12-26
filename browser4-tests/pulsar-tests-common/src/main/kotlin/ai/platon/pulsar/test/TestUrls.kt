@@ -32,6 +32,14 @@ object TestUrls {
     val MOCK_REAL_ESTATE_URL get() = "$MOCK_HTML_SNAPSHOT_BASE/real-estate"
     val MOCK_FORM_PAGE_URL get() = "${MockServerPorts.baseUrl()}/assets/test-pages/form-page.html"
 
+    /**
+     * A parsed, usable page that references one sub-resource (`/__probe/slow-resource`) the
+     * server holds open, so `document.readyState` never reaches "complete" while the test
+     * runs. Fixture for the post-navigation readiness contract: navigate must return once the
+     * document is parsed instead of waiting for a pending sub-resource.
+     */
+    val MOCK_PENDING_SUBRESOURCE_URL get() = "${MockServerPorts.baseUrl()}/b4/navigation-readiness-fixture.html"
+
     // Crawl fixture site — static pages served at /generated/crawl/** (see
     // pulsar-tests-common/src/main/resources/static/generated/crawl/)
     val MOCK_CRAWL_BASE get() = "${MockServerPorts.baseUrl()}/generated/crawl"

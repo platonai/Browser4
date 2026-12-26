@@ -8,6 +8,11 @@ import java.nio.charset.StandardCharsets
 class HtmlRenderer(private val catalogService: CatalogService) {
     private val log = LoggerFactory.getLogger(javaClass)
 
+    private companion object {
+        /** Served from the classpath by `EcommerceController` under `/ec/static/`. */
+        const val DEFAULT_PRODUCT_IMAGE = "/ec/static/img/placeholder.png"
+    }
+
     private val homeTemplate = loadTemplate("/static/generated/mock-amazon/ec-home.html")
     private val categoryTemplate = loadTemplate("/static/generated/mock-amazon/ec-category.html")
     private val productTemplate = loadTemplate("/static/generated/mock-amazon/ec-product.html")
@@ -82,9 +87,18 @@ class HtmlRenderer(private val catalogService: CatalogService) {
         } else ""
     }
 
+    /**
+     * The product image URL, always served by this fixture server itself.
+     *
+     * The fallback used to be a remote image service (`picsum.photos`). An `<img>` is a
+     * sub-resource: `document.readyState` stays `loading` until its request settles, so
+     * every page whose image host was slow or unreachable added ~30 s to the navigation
+     * (`waitForNavigationSettled` / `onDidNavigate` poll readyState). Fixture pages must
+     * not depend on outbound network access, so the fallback is the local placeholder the
+     * catalog already references.
+     */
     private fun productImage(p: Product): String {
-        val img = p.image?.takeIf { it.isNotBlank() && !it.endsWith("placeholder.png") }
-            ?: "https://picsum.photos/seed/${p.id.hashCode()}/200/140"
+        val img = p.image?.takeIf { it.isNotBlank() } ?: DEFAULT_PRODUCT_IMAGE
         return esc(img)
     }
 

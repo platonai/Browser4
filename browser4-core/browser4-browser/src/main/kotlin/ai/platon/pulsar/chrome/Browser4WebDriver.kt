@@ -2480,11 +2480,20 @@ internal enum class DragDropPosition(val key: String) {
      * Algorithm:
      * 1. Check if the URL already changed — if so the navigation is complete,
      *    wait for `body` + a short settle delay.
-     * 2. If the URL is unchanged, eval `document.readyState`. If "loading", the
-     *    navigation is in flight — poll readyState until 'complete' (bounded by
-     *    [pollTimeoutMillis]).
+     * 2. If the URL is unchanged, eval `document.readyState`. While the document
+     *    is not `complete`, the navigation may be in flight — poll readyState
+     *    until the document is at least parsed (`interactive`) or fully loaded
+     *    (`complete`), bounded by [pollTimeoutMillis].
      * 3. Otherwise no navigation occurred — return immediately (no unnecessary
      *    delay).
+     *
+     * `interactive` counts as ready on purpose: the document is parsed and the
+     * DOM is usable, while `complete` additionally waits for every sub-resource.
+     * One image whose host is slow or unreachable keeps readyState at `loading`
+     * for as long as the browser lets it, which used to cost ~30 s
+     * ([pollTimeoutMillis]) on every navigation of such a page. The URL-changed
+     * branch above already stops at the body, and [waitForDomQuiet] still covers
+     * sub-resources that do arrive.
      *
      * Do NOT use [waitForNavigation] here: the no-arg overload's predicate is
      * `"" != currentUrl()`, true as soon as the page has any URL, so it returns
@@ -2514,21 +2523,28 @@ internal enum class DragDropPosition(val key: String) {
                 return
             }
 
-            // URL unchanged — check if the document is currently loading
+            // URL unchanged — a same-URL navigation (reload, same-URL goto,
+            // fragment/SPA navigation that keeps the URL) may be in flight, and
+            // the document may still be fetching sub-resources.
             val readyState = evaluateValue("document.readyState") as? String
-            if (readyState == "loading") {
-                // Navigation is in flight. Do NOT use waitForNavigation(urlBefore, ...)
+            if (readyState == "loading" || readyState == "interactive") {
+                // Navigation may be in flight. Do NOT use waitForNavigation(urlBefore, ...)
                 // here: its predicate is `currentUrl() != urlBefore`, which can
                 // never become true for a same-URL navigation (reload, same-URL
                 // goto, fragment/SPA navigation that keeps the URL) — the wait
                 // would burn the whole timeout silently. Poll document.readyState
                 // instead, which covers both same-URL and URL-changing navigations.
-                var sawComplete = false
+                //
+                // Stop at "interactive": the document is parsed and its DOM is
+                // usable, while "complete" waits for every sub-resource — one image
+                // on an unreachable host keeps the document "loading" for tens of
+                // seconds (see the KDoc above).
+                var settledState: String? = null
                 val deadline = System.currentTimeMillis() + pollTimeoutMillis
                 while (System.currentTimeMillis() < deadline) {
                     val state = evaluateValue("document.readyState") as? String
-                    if (state == "complete") {
-                        sawComplete = true
+                    if (state == "complete" || state == "interactive") {
+                        settledState = state
                         break
                     }
                     delay(200)
@@ -2536,13 +2552,21 @@ internal enum class DragDropPosition(val key: String) {
 
                 // A URL change is expected only for link/form navigations; a
                 // same-URL navigation (e.g. refresh) legitimately keeps the URL.
-                if (sawComplete) {
-                    // The document became ready — the navigation completed. The
-                    // body should already exist; a short DOM-ready budget is
-                    // enough (same as the URL-changing branch above). Do NOT
-                    // use the full pollTimeoutMillis here: the poll already
-                    // consumed that budget, and stacking another wait doubles
-                    // the dead time when the body never appears.
+                if (settledState != null) {
+                    if (settledState == "interactive") {
+                        // Parsed but still loading sub-resources — usable, so proceed.
+                        // debug, not warn: a stuck image is common on the real web and
+                        // this is no longer a failure of the navigation.
+                        logger.debug(
+                            "waitForNavigationSettled: document parsed while sub-resources are still " +
+                                "loading (url='{}'), proceeding",
+                            urlAfter
+                        )
+                    }
+                    // The body exists once the document is parsed; a short DOM-ready
+                    // budget is enough. Do NOT use the full pollTimeoutMillis here: the
+                    // poll already consumed that budget, and stacking another wait
+                    // doubles the dead time when the body never appears.
                     waitForSelector("body", NAVIGATION_DOM_READY_TIMEOUT_MS)
                     waitForDomQuiet()
                 } else {

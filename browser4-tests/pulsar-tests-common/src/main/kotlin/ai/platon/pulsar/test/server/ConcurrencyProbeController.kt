@@ -25,6 +25,8 @@ import java.util.concurrent.atomic.AtomicInteger
  *    worker for `delayMs` before answering, folded into the high-water mark;
  *  * `GET /__probe/stats` — `maxConcurrent` / `totalRequests` / `inFlight`, plus the
  *    per-id `flakyHits`;
+ *  * `GET /__probe/slow-resource?delayMs=1500` — a PNG held open for `delayMs`, i.e. a
+ *    sub-resource that keeps a page's `load` event pending;
  *  * `GET /__probe/flaky[/{id}]?failures=N&status=500` — a page whose first N requests
  *    fail to load, for the crawl's delivery retry;
  *  * `GET /__probe/flaky-hub[/{id}]?links=N&failures=N` — a portal whose links are
@@ -54,6 +56,14 @@ class ConcurrencyProbeController {
     private companion object {
         /** A hub that linked to more than this would take minutes to drain. */
         const val MAX_HUB_LINKS = 32
+
+        /** The fixture placeholder image, served by [slowResource]. */
+        val PLACEHOLDER_PNG: ByteArray by lazy {
+            ConcurrencyProbeController::class.java
+                .getResourceAsStream("/static/ec/static/img/placeholder.png")
+                ?.use { it.readBytes() }
+                ?: error("Fixture image not found: /static/ec/static/img/placeholder.png")
+        }
     }
 
     /**
@@ -85,6 +95,31 @@ class ConcurrencyProbeController {
         } finally {
             inFlight.decrementAndGet()
         }
+    }
+
+    /**
+     * A sub-resource (a PNG) that answers only after [delayMs].
+     *
+     * Exists for navigation-readiness tests: an `<img>` request that is still pending keeps
+     * `document.readyState` at `loading`, so the document's `load` event cannot fire — exactly
+     * the state a slow or unreachable image host puts a real page in. A page that references
+     * this resource can only be reported ready by a navigation that waits for the *parsed*
+     * document instead of `complete`.
+     *
+     * Declared without `produces` on purpose: an `<img>` request sends an image-only `Accept`
+     * header, so a `produces = ["text/html"]` mapping would be answered with 406 immediately and
+     * the resource would never be pending at all.
+     *
+     * @param delayMs how long the request is held open.
+     */
+    @GetMapping("/slow-resource")
+    fun slowResource(
+        @RequestParam(name = "delayMs", defaultValue = "0") delayMs: Long,
+    ): ResponseEntity<ByteArray> {
+        if (delayMs > 0) {
+            Thread.sleep(delayMs)
+        }
+        return ResponseEntity.ok().contentType(MediaType.IMAGE_PNG).body(PLACEHOLDER_PNG)
     }
 
     /** The high-water mark of concurrently served `/slow` requests. */
