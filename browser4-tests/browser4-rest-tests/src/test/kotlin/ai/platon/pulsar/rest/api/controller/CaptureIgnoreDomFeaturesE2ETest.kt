@@ -177,9 +177,11 @@ class CaptureIgnoreDomFeaturesE2ETest : RestAPITestBase() {
         val response = callTool(
             "open_session",
             mapOf(
-                "sessionId" to "capture-ignore-dom-features",
-                "profileMode" to "SEQUENTIAL",
-                "interactLevel" to "FASTEST",
+                "capabilities" to mapOf(
+                    "sessionId" to "capture-ignore-dom-features",
+                    "profileMode" to "SEQUENTIAL",
+                    "interactLevel" to "FASTEST",
+                )
             ),
         )
         assertNotError(response)
