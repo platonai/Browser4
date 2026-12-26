@@ -102,7 +102,8 @@ report the skew). See [CLI install & upgrade](../../docs/cli-install-upgrade.md#
 | `open [url]` | Open a browser session or refresh the saved one if it is no longer active. `--headed`/`--headless` pick the display mode, `--display-mode GUI\|HEADLESS\|SUPERVISED` is the same choice in the backend's own spelling (exclusive with the boolean pair), `--channel chrome\|brave\|ego-lite\|cloakbrowser` picks the managed browser (Chrome by default), `--max-open-tabs <n>` caps the session's tabs, `--profile-mode`/`--profile`/`--interact-level` tune the rest, `--fresh` starts over instead of reconnecting |
 | `close` | Close the browser. Reports what actually happened: the backend's tri-state (`browserTerminated` true/false/null) decides whether “terminated” is printed, and survivors are named |
 | `disconnect` | Alias of `close`, for an attached session: it detaches from the external browser (whose tabs this session was driving are closed) instead of pretending to terminate it |
-| `list` | List browser sessions with their status and next-open behavior. `--all` adds a Workspace column covering the sessions persisted by every other checkout; `--verbose` lifts the URL/Session-ID column caps |
+| `discover` | Scan local browsers while checking managed sessions. No automatic snapshot is taken |
+| `list` | List saved sessions with their status and next-open behavior. Backend verification and missing URL lookups share a 3-second budget by default. `--all` adds a Workspace column covering the sessions persisted by every other checkout; `--verbose` lifts the URL/Session-ID column caps |
 | `close all` | Close all browser sessions without stopping the Browser4 backend |
 | `kill all` | Forcefully stop the Browser4 backend and kill all browser processes |
 | `stop` | Gracefully stop the Browser4 server |

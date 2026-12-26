@@ -11,8 +11,9 @@ browser (with `PROFILE`, an `AUTH` tier, and the `SESSION`(s) already bound to i
 browser-family inventory (debug port + extension status), every managed session (health + last
 URL), and a **two-dimension recommendation**. Client-side sections work with no backend and
 return in seconds; the managed-sessions section is bounded to 3 s
-(`BROWSER4_CLI_DISCOVER_SESSIONS_TIMEOUT_SECS`, 1–30), and the command never starts or restarts a
-backend.
+(`BROWSER4_CLI_DISCOVER_SESSIONS_TIMEOUT_SECS`, 1–30). Discovery never starts or restarts a
+backend or takes an automatic snapshot. `list` uses the same setting for its entire backend
+check, including missing page URL lookups. A timeout leaves saved sessions visible.
 
 ## Overview
 

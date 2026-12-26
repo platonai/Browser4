@@ -809,6 +809,38 @@ pub(super) fn test_list_backend_unreachable(ctx: &mut E2ECtx) {
     );
 }
 
+pub(super) fn test_list_slow_backend(ctx: &mut E2ECtx) {
+    reset_cli_artifacts(ctx);
+
+    // Unlike a refused connection, a listening socket with no HTTP response
+    // exercises the timeout path. The ordinary tool timeout is deliberately
+    // much larger than the inventory budget.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    ctx.browser4_base_url = format!("http://{}", listener.local_addr().unwrap());
+    ctx.set_env("BROWSER4_CLI_DISCOVER_SESSIONS_TIMEOUT_SECS", "1");
+    ctx.set_env("BROWSER4_CLI_HTTP_TIMEOUT_SECS", "10");
+    let state = serde_json::json!({
+        "sessionId": "local-only",
+        "baseUrl": ctx.browser4_base_url,
+    });
+    fs::write(state_file_path(&ctx.state_dir, None), state.to_string()).unwrap();
+
+    let start = Instant::now();
+    let result = run_command(ctx, &["list", "--json"]);
+    let elapsed = start.elapsed();
+    ctx.unset_env("BROWSER4_CLI_DISCOVER_SESSIONS_TIMEOUT_SECS");
+    ctx.unset_env("BROWSER4_CLI_HTTP_TIMEOUT_SECS");
+
+    assert!(elapsed < Duration::from_secs(5), "list waited {elapsed:?}");
+    let json: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
+    assert_eq!(json["status"], "ok");
+    assert_eq!(json["output"]["backend_reachable"], false);
+    let row = &json["output"]["sessions"][0];
+    assert_eq!(row["session_id"], "local-only");
+    assert_eq!(row["status"], "unknown");
+    assert_eq!(row["next_open"], "refresh");
+}
+
 pub(super) fn test_list_no_sessions(ctx: &mut E2ECtx) {
     reset_cli_artifacts(ctx);
 

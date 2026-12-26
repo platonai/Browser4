@@ -476,7 +476,7 @@ const ENVIRONMENT_VARIABLES: &[EnvVarDef] = &[
     EnvVarDef {
         name: "BROWSER4_CLI_DISCOVER_SESSIONS_TIMEOUT_SECS",
         json_type: "int",
-        description: "Budget in seconds for `discover`'s managed-sessions probe, 1-30 (default: 3); the probe is a bounded convenience, not a hard dependency",
+        description: "Backend probe budget for `discover` and `list` in seconds, 1-30 (default: 3). Includes live URL lookups in `list`.",
     },
     EnvVarDef {
         name: "BROWSER4_CLI_FORCE_REMOTE_BUNDLE",
@@ -3161,7 +3161,7 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
     if cmd.name == "discover" {
         lines.push("Notes:".to_string());
         lines.push(wrap_text(
-            "The output has four sections. The first two (CDP browsers, browser-family inventory) are pure client-side probes — no backend is required and they return in under two seconds. The third section (managed sessions) hits the backend; it is bounded to 3 seconds by default (override with BROWSER4_CLI_DISCOVER_SESSIONS_TIMEOUT_SECS, 1-30) and prints a one-line skip message when the backend is down or too slow, and the command never starts or restarts a backend for it. The fourth section (two-dimension recommendation) picks paths by effective tier (resource creation × authorization) rather than by which browser is listed first, so it can tell you when attach --extension would be hijacking the user's daily browser for zero benefit.",
+            "The output has four sections. The first two (CDP browsers, browser-family inventory) run locally while the managed sessions probe is in flight. The third section (managed sessions) hits the backend; it is bounded to 3 seconds by default (override with BROWSER4_CLI_DISCOVER_SESSIONS_TIMEOUT_SECS, 1-30) and prints a one-line skip message when the backend is down or too slow, and the command never starts or restarts a backend for it. The fourth section (two-dimension recommendation) picks paths by effective tier (resource creation × authorization) rather than by which browser is listed first, so it can tell you when attach --extension would be hijacking the user's daily browser for zero benefit. Discovery does not take a post-command snapshot.",
             "  - ",
             4,
         ));
@@ -3211,7 +3211,13 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
     }
 
     if cmd.name == "list" {
-        lines.push("Notes:".to_string());        lines.push(
+        lines.push("Notes:".to_string());
+        lines.push(wrap_text(
+            "The CLI reads saved sessions while checking the backend. The check and any missing page URL lookups share a 3-second budget (BROWSER4_CLI_DISCOVER_SESSIONS_TIMEOUT_SECS, 1-30). If the check times out, local sessions are still listed with Unknown status.",
+            "  - ",
+            4,
+        ));
+        lines.push(
             "  - Status shows whether the backend currently reports the saved session as Active, Stale, or Unknown."
                 .to_string(),
         );

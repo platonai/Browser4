@@ -495,6 +495,7 @@ fn no_snapshot_commands() -> HashSet<&'static str> {
         "console",
         "delete-data",
         "kill-all",
+        "discover",
         "list",
         "relocate-data",
         "status",
@@ -7775,102 +7776,80 @@ fn namespace_cell(namespace: &StateNamespace) -> String {
     }
 }
 
-/// Collect the persisted sessions of one state namespace.
-///
-/// `backend_sessions` is the session list of the backend this invocation talks
-/// to: `Some` for the current namespace and `None` for every other workspace,
-/// whose sessions that backend can never verify.  `None` already means exactly
-/// that to the row helpers (Status `Unknown`, Next open `Refresh`, URL `-`), so
-/// foreign rows degrade honestly instead of claiming a status they cannot know.
-///
-/// Named sessions are sorted by name and the `(default)` session always comes
-/// last, so the table is stable across filesystems (`read_dir` order is not).
-fn collect_namespace_sessions(
-    state_dir: &Path,
-    backend_sessions: Option<&[BackendSessionRecord]>,
-) -> Vec<SessionRow> {
-    let mut rows: Vec<SessionRow> = Vec::new();
+/// Read each saved session once, independently of the backend. The unnamed
+/// session comes last and is distinguishable even from a file named "(default)".
+struct SavedSession {
+    name: Option<String>,
+    state: CliState,
+}
 
-    // ---- collect named sessions ----
-    let sessions_dir = state_dir.join("sessions");
-    if sessions_dir.exists() {
-        if let Ok(entries) = std::fs::read_dir(sessions_dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.extension().map_or(false, |ext| ext == "json") {
-                    let name = path.file_stem().unwrap().to_string_lossy();
-                    if let Ok(content) = std::fs::read_to_string(&path) {
-                        if let Ok(state) = serde_json::from_str::<CliState>(&content) {
-                            if let Some(ref sid) = state.session_id {
-                                let status = list_session_status(backend_sessions, sid);
-                                let next_open =
-                                    list_session_next_open_action(backend_sessions, sid);
-                                let backend_record = backend_sessions.and_then(|records| {
-                                    records.iter().find(|r| r.session_id == *sid)
-                                });
-                                let conn = connection_label_full(&state, backend_record);
-                                let display = session_display_label(&state, backend_record);
-                                let (created, last_access) =
-                                    list_session_timestamps(backend_sessions, sid, Some(&state));
-                                rows.push(SessionRow {
-                                    name: name.to_string(),
-                                    session_id: sid.clone(),
-                                    url: backend_record
-                                        .and_then(|r| r.url.clone())
-                                        .filter(|u| !u.is_empty())
-                                        .unwrap_or_else(|| "-".to_string()),
-                                    status: status.to_string(),
-                                    display: display.to_string(),
-                                    created,
-                                    last_access,
-                                    connection: conn,
-                                    next_open: next_open.to_string(),
-                                });
-                            }
-                        }
-                    }
-                }
+fn read_namespace_sessions(state_dir: &Path) -> Vec<SavedSession> {
+    let mut saved = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(state_dir.join("sessions")) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(content) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(state) = serde_json::from_str::<CliState>(&content) else {
+                continue;
+            };
+            if state.session_id.is_some() {
+                saved.push(SavedSession {
+                    name: path
+                        .file_stem()
+                        .map(|name| name.to_string_lossy().into_owned()),
+                    state,
+                });
             }
         }
     }
-    rows.sort_by(|a, b| a.name.cmp(&b.name));
-
-    // ---- collect default session ----
-    // A locally-saved default session the backend no longer knows about is
-    // shown as Stale/Refresh (same as an unknown NAMED session) rather than
-    // hidden — otherwise `list` and `status` disagree and the row that
-    // `close-all` counts is invisible.
-    let default_state = read_state(Some(state_dir), None);
-    if let Some(ref sid) = default_state.session_id {
-        let backend_knows_session =
-            backend_sessions.map_or(true, |records| records.iter().any(|r| r.session_id == *sid));
-        if backend_knows_session {
-            let status = list_session_status(backend_sessions, sid);
-            let next_open = list_session_next_open_action(backend_sessions, sid);
-            let backend_record =
-                backend_sessions.and_then(|records| records.iter().find(|r| r.session_id == *sid));
-            let conn = connection_label_full(&default_state, backend_record);
-            let display = session_display_label(&default_state, backend_record);
-            let url = backend_record
-                .and_then(|r| r.url.clone())
-                .filter(|u| !u.is_empty())
-                .unwrap_or_else(|| "-".to_string());
-            let (created, last_access) =
-                list_session_timestamps(backend_sessions, sid, Some(&default_state));
-            rows.push(SessionRow {
-                name: "(default)".to_string(),
-                session_id: sid.clone(),
-                url,
-                status: status.to_string(),
-                display: display.to_string(),
-                created,
-                last_access,
-                connection: conn,
-                next_open: next_open.to_string(),
-            });
-        }
+    saved.sort_by(|a, b| a.name.cmp(&b.name));
+    let state = read_state(Some(state_dir), None);
+    if state.session_id.is_some() {
+        saved.push(SavedSession { name: None, state });
     }
+    saved
+}
 
+/// Only the current namespace can be verified. Other workspaces and an
+/// unreachable backend both yield Unknown / Refresh / "-" for saved rows.
+fn collect_namespace_sessions(
+    saved: &[SavedSession],
+    backend_sessions: Option<&[BackendSessionRecord]>,
+) -> Vec<SessionRow> {
+    let mut rows = Vec::new();
+    for session in saved {
+        let state = &session.state;
+        let Some(sid) = &state.session_id else {
+            continue;
+        };
+        let record =
+            backend_sessions.and_then(|records| records.iter().find(|r| r.session_id == *sid));
+        // A reachable backend can disprove the default session's existence.
+        // Named sessions stay visible as Stale so the user can refresh them.
+        if session.name.is_none() && backend_sessions.is_some() && record.is_none() {
+            continue;
+        }
+        let (created, last_access) = list_session_timestamps(backend_sessions, sid, Some(state));
+        rows.push(SessionRow {
+            name: session.name.as_deref().unwrap_or("(default)").to_string(),
+            session_id: sid.clone(),
+            url: record
+                .and_then(|r| r.url.clone())
+                .filter(|url| !url.is_empty())
+                .unwrap_or_else(|| "-".to_string()),
+            status: list_session_status(backend_sessions, sid).to_string(),
+            display: session_display_label(state, record).to_string(),
+            created,
+            last_access,
+            connection: connection_label_full(state, record),
+            next_open: list_session_next_open_action(backend_sessions, sid).to_string(),
+        });
+    }
     rows
 }
 
@@ -8322,49 +8301,58 @@ async fn handle_list(
     verbose: bool,
     all: bool,
 ) -> Result<(), String> {
-    let (backend_sessions, backend_note): (Option<Vec<BackendSessionRecord>>, Option<String>) =
-        match call_tool(client, base_url, "list_sessions", json!({})).await {
-            Ok(result) => (Some(parse_backend_session_records(&result)), None),
-            Err(error) if is_backend_unreachable_error(&error) => (
-                None,
-                Some(format!(
-                    "Note: Browser4 backend is not started or unreachable at {}. Showing local persisted sessions only; the next `open` will refresh any saved session because its active state cannot be verified.",
-                    base_url
-                )),
-            ),
-            Err(error) => return Err(error),
-        };
+    // A single table combines local names and live status. Read the files
+    // while the probe runs, keeping the HTTP future on this thread so real
+    // MCP failures retain their thread-local metadata for --json.
+    let timeout_secs = discover_sessions_timeout_secs();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+    let local = tokio::task::spawn_blocking(move || {
+        let current = resolve_default_state_dir();
+        let global = resolve_global_state_dir();
+        collect_state_namespaces(&current, &global, all)
+            .into_iter()
+            .map(|ns| {
+                let saved = read_namespace_sessions(&ns.dir);
+                (ns, saved)
+            })
+            .collect::<Vec<_>>()
+    });
+    let (probe, namespaces) = tokio::join!(probe_managed_sessions(client, base_url, deadline), local);
+    let namespaces = namespaces.map_err(|e| format!("reading saved sessions failed: {e}"))?;
+    let (backend_sessions, backend_note) = match probe {
+        Ok(result) => (Some(parse_backend_session_records(&result)), None),
+        Err(error) if is_backend_unreachable_error(&error) => {
+            let reason = if error.to_ascii_lowercase().contains("timed out") {
+                format!(
+                    "Managed sessions unavailable (no answer within {timeout_secs}s at {base_url})"
+                )
+            } else {
+                format!("Browser4 backend is not started or unreachable at {base_url}")
+            };
+            (None, Some(format!(
+                "Note: {reason}. Showing local persisted sessions only; the next `open` will refresh any saved session because its active state cannot be verified."
+            )))
+        }
+        Err(error) => return Err(error),
+    };
 
     let mut json_sessions: Vec<serde_json::Value> = Vec::new();
     let backend_reachable = backend_sessions.is_some();
-
-    // ---- collect persisted sessions namespace by namespace ----
-    // Only the current namespace's sessions can be checked against the backend
-    // we talk to: every other workspace runs its own backend on its own port,
-    // so its rows are read from local state alone.
-    let current_dir = resolve_default_state_dir();
-    let global_dir = resolve_global_state_dir();
-    let namespaces = collect_state_namespaces(&current_dir, &global_dir, all);
     let scanned_namespaces = namespaces.len();
-    let mut grouped: Vec<(StateNamespace, Vec<SessionRow>)> = Vec::new();
+    let mut grouped = Vec::new();
     let mut url_unknown = false;
-    for namespace in namespaces {
+    for (namespace, saved) in namespaces {
         let records = if namespace.is_current {
             backend_sessions.as_deref()
         } else {
             None
         };
-        let mut rows = collect_namespace_sessions(&namespace.dir, records);
+        let mut rows = collect_namespace_sessions(&saved, records);
         if rows.is_empty() {
-            // Namespaces without persisted sessions are dropped so `--all`
-            // does not drown the table in empty workspaces.
             continue;
         }
-        // `list_sessions` does not always carry a page URL even for an Active
-        // session; the live tab still knows it, so ask before falling back to
-        // the "unreachable/stale" marker.
-        if namespace.is_current && backend_reachable {
-            url_unknown = resolve_live_session_urls(client, base_url, &mut rows).await || url_unknown;
+        if records.is_some() {
+            url_unknown = resolve_live_session_urls(client, base_url, &mut rows, deadline).await?;
         }
         grouped.push((namespace, rows));
     }
@@ -8544,38 +8532,56 @@ fn normalize_live_url(raw: &str) -> String {
     }
 }
 
-/// Fill in the live page URL for Active rows whose backend record had none.
-///
-/// Returns true when at least one Active row's URL stayed unknown, so the
-/// caller can print the marker legend.
+/// Use the time left after listing sessions for all missing URLs together.
+/// A slow tab must not hide another tab's answer or add a timeout per row.
 async fn resolve_live_session_urls(
     client: &Client,
     base_url: &str,
     rows: &mut [SessionRow],
-) -> bool {
-    let mut any_unknown = false;
-    for row in rows.iter_mut() {
-        if !row_needs_live_url(row) {
-            continue;
-        }
-        // `(default)` is the unnamed session — `with_session(None)` resolves it.
-        let session_name = if row.name == "(default)" {
-            None
-        } else {
-            Some(row.name.as_str())
-        };
-        let live_url = current_session_url(client, base_url, session_name)
-            .await
-            .map(|raw| normalize_live_url(&raw))
-            .unwrap_or_default();
-        if live_url.is_empty() {
+    deadline: tokio::time::Instant,
+) -> Result<bool, String> {
+    const MAX_IN_FLIGHT: usize = 8;
+    let mut pending = Vec::new();
+    for (index, row) in rows.iter_mut().enumerate() {
+        if row_needs_live_url(row) {
             row.url = SESSION_URL_UNKNOWN.to_string();
-            any_unknown = true;
-        } else {
-            row.url = live_url;
+            pending.push((index, row.session_id.clone()));
         }
     }
-    any_unknown
+    let mut pending = pending.into_iter();
+    let mut probes = tokio::task::JoinSet::new();
+    loop {
+        while probes.len() < MAX_IN_FLIGHT && tokio::time::Instant::now() < deadline {
+            let Some((index, session_id)) = pending.next() else {
+                break;
+            };
+            let client = client.clone();
+            let base_url = base_url.to_string();
+            probes.spawn(async move {
+                // Probe the ID we actually listed. with_session can reconnect
+                // an extension or invalidate the saved session on an error.
+                let url = call_tool(
+                    &client,
+                    &base_url,
+                    "current_url",
+                    json!({ "sessionId": session_id }),
+                )
+                .await
+                .map(|raw| normalize_live_url(&raw))
+                .unwrap_or_default();
+                (index, url)
+            });
+        }
+        let Ok(Some(result)) = tokio::time::timeout_at(deadline, probes.join_next()).await else {
+            // Dropping the JoinSet cancels any unfinished requests.
+            break;
+        };
+        let (index, url) = result.map_err(|e| format!("session URL probe failed: {e}"))?;
+        if !url.is_empty() {
+            rows[index].url = url;
+        }
+    }
+    Ok(rows.iter().any(|row| row.url == SESSION_URL_UNKNOWN))
 }
 
 /// Count locally-tracked sessions the same way `handle_list` does:
@@ -31066,7 +31072,7 @@ async fn handle_stop(base_url: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Default budget for the managed-sessions probe of `discover`, in seconds.
+/// Default budget for read-only managed-session probes, in seconds.
 const DISCOVER_SESSIONS_TIMEOUT_SECS: u64 = 3;
 
 /// Environment override for the managed-sessions probe budget, in seconds.
@@ -31079,7 +31085,7 @@ const DISCOVER_SESSIONS_TIMEOUT_ENV: &str = "BROWSER4_CLI_DISCOVER_SESSIONS_TIME
 /// Ceiling for the configurable budget: the CLI's own default request timeout.
 const DISCOVER_SESSIONS_TIMEOUT_MAX_SECS: u64 = 30;
 
-/// The budget `discover` actually uses for its managed-sessions probe.
+/// Both `discover` and `list` use the same configurable probe budget.
 fn discover_sessions_timeout_secs() -> u64 {
     discover_sessions_timeout_from(std::env::var(DISCOVER_SESSIONS_TIMEOUT_ENV).ok().as_deref())
 }
@@ -31089,6 +31095,21 @@ fn discover_sessions_timeout_from(raw: Option<&str>) -> u64 {
     raw.and_then(|value| value.trim().parse::<u64>().ok())
         .map(|secs| secs.clamp(1, DISCOVER_SESSIONS_TIMEOUT_MAX_SECS))
         .unwrap_or(DISCOVER_SESSIONS_TIMEOUT_SECS)
+}
+
+/// Bound only inventory probes. A server may send headers and then stall:
+/// reqwest reports a body timeout as a decode error, so prefer our deadline
+/// even if the HTTP timeout fires on the same tick.
+async fn probe_managed_sessions(
+    client: &Client,
+    base_url: &str,
+    deadline: tokio::time::Instant,
+) -> Result<String, String> {
+    tokio::select! {
+        biased;
+        _ = tokio::time::sleep_until(deadline) => Err("Managed sessions probe timed out".to_string()),
+        result = call_tool(client, base_url, "list_sessions", json!({})) => result,
+    }
 }
 
 /// The reason `discover` prints when its bounded managed-sessions probe could not answer.
@@ -31135,16 +31156,9 @@ async fn handle_discover(
     let sessions_task = {
         let client = client.clone();
         let base_url = base_url.to_string();
-        tokio::spawn(async move {
-            call_tool_with_timeout_override(
-                &client,
-                &base_url,
-                "list_sessions",
-                json!({}),
-                Some(sessions_timeout_secs),
-            )
-            .await
-        })
+        let deadline =
+            tokio::time::Instant::now() + std::time::Duration::from_secs(sessions_timeout_secs);
+        tokio::spawn(async move { probe_managed_sessions(&client, &base_url, deadline).await })
     };
 
     // Client-side probes use reqwest::blocking (CDP discovery), which creates
@@ -41658,6 +41672,12 @@ mod tests {
     }
 
     #[test]
+    fn no_snapshot_commands_include_discover() {
+        // A default session may exist even if the managed-session probe timed out.
+        assert!(no_snapshot_commands().contains("discover"));
+    }
+
+    #[test]
     fn no_snapshot_commands_include_list() {
         assert!(no_snapshot_commands().contains("list"));
     }
@@ -43660,6 +43680,38 @@ mod tests {
         // client-side sections are backend-free, and dev-mode auto-start can cost
         // minutes before the first model request.
         assert!(!should_ensure_server_running("discover"));
+    }
+
+    #[tokio::test]
+    async fn managed_sessions_probe_times_out_after_headers() {
+        use std::io::{Read, Write};
+        use std::time::Duration;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut buf = [0; 4096];
+            assert!(stream.read(&mut buf).unwrap() > 0);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[")
+                .unwrap();
+            // Keep the incomplete body open in the JoinHandle until the
+            // client returns. Closing the socket here would test EOF instead.
+            stream
+        });
+
+        let client = Client::builder().no_proxy().build().unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        let error = probe_managed_sessions(&client, &base_url, deadline)
+            .await
+            .unwrap_err();
+        assert!(is_backend_unreachable_error(&error), "{error}");
+        assert_eq!(discover_sessions_skip_reason(&error, 1), "no answer within 1s");
+        drop(server.join().unwrap());
     }
 
     #[test]
@@ -48461,7 +48513,7 @@ linkGroups:
         write_session_state_file(&state_dir.join("sessions").join("alpha.json"), "s-alpha");
         write_session_state_file(&state_dir.join("cli-state.json"), "s-default");
 
-        let rows = collect_namespace_sessions(state_dir, None);
+        let rows = collect_namespace_sessions(&read_namespace_sessions(state_dir), None);
         let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
 
         assert_eq!(names, vec!["alpha", "zulu", "(default)"]);
@@ -48484,14 +48536,15 @@ linkGroups:
             session_id: "someone-else".to_string(),
             ..Default::default()
         }];
-        assert!(collect_namespace_sessions(state_dir, Some(&records)).is_empty());
+        let saved = read_namespace_sessions(state_dir);
+        assert!(collect_namespace_sessions(&saved, Some(&records)).is_empty());
 
         let records = vec![BackendSessionRecord {
             session_id: "s-default".to_string(),
             status: Some("stopped".to_string()),
             ..Default::default()
         }];
-        let rows = collect_namespace_sessions(state_dir, Some(&records));
+        let rows = collect_namespace_sessions(&saved, Some(&records));
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].name, "(default)");
         assert_eq!(rows[0].status, "Stale");
@@ -48505,7 +48558,7 @@ linkGroups:
         std::fs::write(state_dir.join("sessions").join("empty.json"), "{}").unwrap();
         std::fs::write(state_dir.join("sessions").join("broken.json"), "not json").unwrap();
 
-        assert!(collect_namespace_sessions(state_dir, None).is_empty());
+        assert!(collect_namespace_sessions(&read_namespace_sessions(state_dir), None).is_empty());
     }
 
     // -----------------------------------------------------------------------
@@ -48552,6 +48605,49 @@ linkGroups:
         assert_eq!(normalize_live_url("-"), "");
         // about:blank is a real tab URL and must survive.
         assert_eq!(normalize_live_url("about:blank"), "about:blank");
+    }
+
+    #[tokio::test]
+    async fn list_live_urls_stop_at_the_shared_deadline() {
+        use std::time::Duration;
+
+        // The listener accepts TCP connections but never replies. A fresh
+        // timeout per URL (or even one new 3s budget) would exceed the guard.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let mut rows = [
+            session_row("slow", "-", "Active"),
+            session_row("another", "-", "Active"),
+            session_row("known", "https://example.org/", "Active"),
+            session_row("stale", "-", "Stale"),
+        ];
+        let client = make_client();
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(250);
+        let unknown = tokio::time::timeout(
+            Duration::from_secs(2),
+            resolve_live_session_urls(&client, &base_url, &mut rows, deadline),
+        )
+        .await
+        .expect("URL probes outlived the shared budget")
+        .unwrap();
+        assert!(unknown);
+        assert_eq!(rows[0].url, "?");
+        assert_eq!(rows[1].url, "?");
+        assert_eq!(rows[2].url, "https://example.org/");
+        assert_eq!(rows[3].url, "-");
+    }
+
+    #[tokio::test]
+    async fn list_live_urls_use_the_listed_id_without_reopening_state() {
+        let base_url =
+            spawn_status_mock_server("200 OK", r#"{"content":[{"text":"https://example.org/"}]}"#);
+        let mut rows = [session_row("no-such-local-file", "-", "Active")];
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        let unknown = resolve_live_session_urls(&make_client(), &base_url, &mut rows, deadline)
+            .await
+            .unwrap();
+        assert!(!unknown);
+        assert_eq!(rows[0].url, "https://example.org/");
     }
 
     #[test]
