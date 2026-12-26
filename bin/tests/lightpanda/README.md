@@ -18,7 +18,7 @@ WSL 上传路径（#14）已在 compat 层修复。
 | `lightpanda-cdp.ps1` | 共享 CDP 工具库（端口、就绪等待、命令发送、WSL 中继启动、lightpanda 进程树 RSS），被 `run-swarm-throughput.ps1` / `probe-lightpanda-tabs.ps1` dot-source |
 | `wsl-relay.py` | WSL → Windows 宿主机的端口中继（Windows 上 lightpanda 跑在 WSL 内，`127.0.0.1` 不通宿主机，MockSite 在 Windows `127.0.0.1:18080`） |
 | `moli-cdp.ps1` | 从 `bin/tests/moli/` 原样复制，仅用于 chrome 臂的 `cdp-tabs` 诊断（dot-source 顺序：先 `lightpanda-cdp.ps1` 再 `moli-cdp.ps1`） |
-| `probe-lightpanda-tabs.ps1` | 单进程 N=1/2/4/8 标签页并发探针；默认以 `document.body.innerText` 非空判定，传 `-ContentSelector` 时按内容选择器命中判定；输出 `tabs.json`/`tabs.md` |
+| `probe-lightpanda-tabs.ps1` | 单进程 N=1/2/4/8 标签页并发探针；默认以 `document.body.innerText` 非空判定，传 `-ContentSelector` 时按内容选择器命中判定；默认每标签页一条 root WebSocket，大 N（如 1248）加 `-SingleConnection` 改为单连接多 target；输出 `tabs.json`/`tabs.md`（含 `connectionMode`） |
 | `run-lightpanda-regression.ps1` | lightpanda 最小回归集（插件冒烟 + 3 个 REST 用例），强制 `-Dbrowser.channel=lightpanda` |
 | `run-channel-comparison.ps1` | 双通道逐阶段采集器：baseline(chrome) 先跑，失败即中止；candidate(lightpanda) 失败只记录 |
 | `channel-comparison-stages.psd1` | 上面的 stage 目录（smoke/core/interaction/boundary/fair/throughput） |
@@ -150,6 +150,7 @@ A 档的算术依据：102 s 任务跨度 / 32 槽位 / 160 页 ≈ 每页每槽
 | warmup 不计分 | 预热批次整批丢弃，只用于把进程/连接池拉起来 |
 | 交替顺序（ABBA） | `-ArmOrder chrome-first` / `lightpanda-first` 各跑一次，抵消 OS 文件缓存与 Defender 已扫描状态对后跑臂的偏袒。实测 chrome cf 90.4 → lf 87.8（-2.9%），lightpanda cf 82.6 → lf 80.8（-2.2%），方向一致且幅度小 |
 | 每轮独立 JVM | channel comparison 每个通道每轮都是新的 Maven fork，避免后端 JVM 的堆、线程池、驱动池跨臂继承 |
+| WSL 引擎回收 | Windows 上 `lightpanda` 是 WSL shim，杀 shim 进程不会停掉 Linux 侧的 `lightpanda serve`（已实测：杀 shim 后 WSL 内进程仍在）；compat 层在 `LightpandaChromeService.close()` 按本次分配的端口 `pkill` WSL 内引擎（`LightpandaWslProcess`，锚定 `^/…lightpanda serve …--port <port>` 避免误杀），修复跨轮进程/RSS 累积（见下一轮测试计划 §10.12） |
 
 #### 计时层：让「快慢」可复现
 
@@ -216,6 +217,12 @@ A 档的算术依据：102 s 任务跨度 / 32 槽位 / 160 页 ≈ 每页每槽
 | 2 | 2 | 0 | 0.07 | 0.07 | 0.07 | 23.8 |
 | 4 | 4 | 0 | 0.04 | 0.05 | 0.05 | 24.5 |
 | 8 | 8 | 0 | 0.05 | 0.06 | 0.06 | 25.3 |
+
+大 N 容量（MockSite `#productTitle`，`-TimeoutSeconds 120`，单连接多 target：`-SingleConnection`，2026-12-26，证据 `evidence/20261226/probe/lightpanda-tabs/mocksite-1248-20261226`）：
+
+| N | with content | empty | p50 (s) | p90 (s) | max (s) | RSS (MiB) |
+|---|---|---|---|---|---|---|
+| 1248 | 1248 | 0 | 11.14 | 11.49 | 11.57 | 27.8 |
 
 ### 产品路径吞吐（A 档，ABBA，160 页单波 / 32 在飞）
 

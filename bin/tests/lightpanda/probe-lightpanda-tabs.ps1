@@ -7,13 +7,15 @@
 .DESCRIPTION
     Mirrors bin/tests/moli/probe-moli-tabs.ps1 for lightpanda, with the protocol difference
     that matters: lightpanda exposes one browser-level WebSocket (`ws://host:port/`) and
-    scopes targets to the connection that created them. Browser4 drives one socket per tab,
-    so this probe opens one root connection per tab, creates the target on it, attaches with
-    `Target.attachToTarget(flatten = true)` and sends page commands with the returned
-    sessionId.
+    scopes targets to the connection that created them. By default this probe opens one root
+    connection per tab (matching how Browser4 drives tabs), creates the target on it, attaches
+    with `Target.attachToTarget(flatten = true)` and sends page commands with the returned
+    sessionId. `-SingleConnection` instead multiplexes all tabs over one root connection: the
+    per-tab connection setup is far too slow (and opens more root sockets than the product
+    ever does) for large N such as 1248, so use it for capacity batches at that scale.
 
     Starts a single `lightpanda serve` process, then for N = 1, 2, 4, 8:
-      - creates N targets, one per root connection,
+      - creates N targets (one root connection per tab, or all over one with -SingleConnection),
       - dispatches Page.navigate to all of them before polling (so the loads overlap),
       - polls Runtime.evaluate until the document has a non-empty body,
       - records how many targets produced content, the per-target wall clock,
@@ -27,6 +29,7 @@
 .EXAMPLE
     pwsh bin/tests/lightpanda/probe-lightpanda-tabs.ps1
     pwsh bin/tests/lightpanda/probe-lightpanda-tabs.ps1 -Url http://localhost:18080/ec/dp/B0E000001
+    pwsh bin/tests/lightpanda/probe-lightpanda-tabs.ps1 -Url http://localhost:18080/ec/dp/B0E000001 -Targets 1248 -SingleConnection -TimeoutSeconds 120
 #>
 [CmdletBinding()]
 param(
@@ -37,7 +40,9 @@ param(
     [int] $TimeoutSeconds = 45,
     [string] $Out = '',
     [string] $LightpandaPath = '',
-    [string] $ContentSelector = ''
+    [string] $ContentSelector = '',
+    # Multiplex every tab over one root WebSocket instead of one connection per tab.
+    [switch] $SingleConnection
 )
 
 $ErrorActionPreference = 'Stop'
@@ -74,16 +79,18 @@ function Get-PageInfo($Connection, [string] $SessionId, [string] $Selector) {
     return [pscustomobject]@{ title = ''; length = -1; url = ''; matches = -1 }
 }
 
-function Measure-TabBatch([int] $Port, [int] $Count, [string] $TargetUrl) {
+function Measure-TabBatch([int] $Port, [int] $Count, [string] $TargetUrl, [switch] $SingleConnection) {
     $stamp = 'B4_PROBE_{0}_{1}' -f $Count, (Get-Date -Format 'HHmmssfff')
     $pageUrl = $TargetUrl.Replace('__MARKER__', $stamp)
 
-    Write-Banner "N=$Count"
+    Write-Banner ("N={0}{1}" -f $Count, $(if ($SingleConnection) { ' (single root connection)' } else { '' }))
 
     $tabs = @()
+    $shared = if ($SingleConnection) { New-LightpandaConnection -Port $Port } else { $null }
     for ($i = 0; $i -lt $Count; $i++) {
+        $conn = $null
         try {
-            $conn = New-LightpandaConnection -Port $Port
+            $conn = if ($SingleConnection) { $shared } else { New-LightpandaConnection -Port $Port }
             $created = Invoke-LightpandaCdp -Connection $conn -Method 'Target.createTarget' -Params @{ url = 'about:blank' } -TimeoutMs 15000
             $targetId = $created.result.targetId
             $attached = Invoke-LightpandaCdp -Connection $conn -Method 'Target.attachToTarget' -Params @{ targetId = $targetId; flatten = $true } -TimeoutMs 15000
@@ -93,9 +100,13 @@ function Measure-TabBatch([int] $Port, [int] $Count, [string] $TargetUrl) {
                 SessionId  = [string]$attached.result.sessionId
             }
         } catch {
-            if ($conn) { Close-LightpandaConnection $conn }
+            if ($conn -and -not $SingleConnection) { Close-LightpandaConnection $conn }
             $tabs += [pscustomobject]@{ Connection = $null; TargetId = ''; SessionId = ''; Error = $_.Exception.Message }
         }
+    }
+    if ($SingleConnection) {
+        $createdCount = @($tabs | Where-Object { $null -ne $_.Connection }).Count
+        Write-Host "  created $createdCount/$Count targets over one root connection"
     }
 
     $startWatch = [System.Diagnostics.Stopwatch]::StartNew()
@@ -149,8 +160,9 @@ function Measure-TabBatch([int] $Port, [int] $Count, [string] $TargetUrl) {
         if ($tab.TargetId) {
             try { Invoke-LightpandaCdp -Connection $tab.Connection -Method 'Target.closeTarget' -Params @{ targetId = $tab.TargetId } -TimeoutMs 5000 | Out-Null } catch { }
         }
-        Close-LightpandaConnection $tab.Connection
+        if (-not $SingleConnection) { Close-LightpandaConnection $tab.Connection }
     }
+    if ($SingleConnection -and $shared) { Close-LightpandaConnection $shared }
 
     $seconds = @($results | Where-Object { $_.content } | ForEach-Object { $_.seconds } | Sort-Object)
     $p50 = if ($seconds.Count -gt 0) { $seconds[[int][math]::Floor($seconds.Count / 2)] } else { $null }
@@ -216,7 +228,7 @@ try {
 
     $summaries = @()
     foreach ($n in $targetList) {
-        $summaries += Measure-TabBatch -Port $port -Count $n -TargetUrl $Url
+        $summaries += Measure-TabBatch -Port $port -Count $n -TargetUrl $Url -SingleConnection:$SingleConnection
     }
 
     $report = [ordered]@{
@@ -227,6 +239,7 @@ try {
         pageUrl  = $urlSource
         timeout  = $TimeoutSeconds
         selector = $ContentSelector
+        connectionMode = if ($SingleConnection) { 'single-root-connection' } else { 'per-tab-root-connection' }
         batches  = $summaries
     }
     $jsonPath = Join-Path $Out 'tabs.json'
@@ -237,7 +250,7 @@ try {
     $md = New-Object System.Collections.Generic.List[string]
     $md.Add('# lightpanda concurrent tab probe')
     $md.Add('')
-    $md.Add("page: ``$urlSource`` | timeout: $TimeoutSeconds s | selector: ``$ContentSelector``")
+    $md.Add("page: ``$urlSource`` | timeout: $TimeoutSeconds s | selector: ``$ContentSelector`` | connection: ``$($report.connectionMode)``")
     $md.Add('')
     $md.Add('| N tabs | with content | empty | p50 (s) | p90 (s) | max (s) | RSS (MiB) |')
     $md.Add('|---|---|---|---|---|---|---|')

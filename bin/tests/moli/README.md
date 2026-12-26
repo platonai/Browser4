@@ -8,7 +8,7 @@
 | 脚本 | 用途 |
 |---|---|
 | `moli-cdp.ps1` | 共享 CDP 工具库（端口、就绪等待、命令发送、进程树 RSS），被 `run-swarm-throughput.ps1` dot-source |
-| `probe-moli-tabs.ps1` | 单进程 N=1/2/4/8 标签页并发探针；默认按 `document.body.innerText` 非空判定，传 `-ContentSelector` 时按内容选择器命中判定；输出 `tabs.json`/`tabs.md`。注意 `-Targets 1,2,4,8` 需用 `pwsh -Command "& '…probe-moli-tabs.ps1' -Targets 1,2,4,8 …"` 传数组：`pwsh -File` 会把列表折叠成单值 `1248` |
+| `probe-moli-tabs.ps1` | 单进程 N=1/2/4/8 标签页并发探针；默认按 `document.body.innerText` 非空判定，传 `-ContentSelector` 时按内容选择器命中判定；输出 `tabs.json`/`tabs.md`。`-Targets` 为 `[string[]]` 且支持逗号分隔，`pwsh -File … -Targets 1,2,4,8` 与 `-Command` 传数组均可 |
 | `run-moli-regression.ps1` | moli 最小回归集（插件冒烟 + 3 个 REST 用例），强制 `-Dbrowser.channel=moli` |
 | `run-channel-comparison.ps1` | 双通道逐阶段采集器：baseline(chrome) 先跑，失败即中止；candidate(moli) 失败只记录 |
 | `channel-comparison-stages.psd1` | 上面的 stage 目录（smoke/core/interaction/swarm/boundary/fair/throughput） |
