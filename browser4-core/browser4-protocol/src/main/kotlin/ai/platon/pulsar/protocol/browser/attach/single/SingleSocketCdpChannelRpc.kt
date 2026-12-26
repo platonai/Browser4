@@ -4,7 +4,6 @@ import ai.platon.pulsar.chrome.Transport
 import ai.platon.pulsar.chrome.util.ChromeIOException
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.slf4j.LoggerFactory
 import java.util.concurrent.CompletableFuture
@@ -60,7 +59,15 @@ internal class SingleSocketCdpChannelRpc(
         val payload = MAPPER.writeValueAsString(mapOf("id" to id, "method" to method, "params" to params))
 
         try {
-            runBlocking(Dispatchers.IO) { channel.send(payload) }
+            // Run the send on the caller's event loop, not on Dispatchers.IO: this method is
+            // invoked from coroutine workers that hold the browser-manager monitor, and during a
+            // swarm startup dozens of sibling workers block on that monitor. Dispatching the send
+            // to the same scheduler then starves/never resumes (observed as a hung moli swarm:
+            // every worker BLOCKED on DefaultBrowserManager, the creator parked in
+            // runBlocking(Dispatchers.IO)). JdkWebSocketTransport needs no dispatcher — the send
+            // path either locks the uncontended mutex inline or parks this thread on the blocking
+            // event loop, so no other worker is required to make progress.
+            runBlocking { channel.send(payload) }
             return future.get(timeoutMillis, TimeUnit.MILLISECONDS)
         } catch (e: TimeoutException) {
             throw ChromeIOException("Timed out waiting for $method | $url", e, isOpen)
