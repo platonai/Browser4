@@ -809,6 +809,18 @@ pub(super) fn test_list_backend_unreachable(ctx: &mut E2ECtx) {
     );
 }
 
+fn list_with_timeouts(ctx: &mut E2ECtx, budget: &str, http: &str) -> CliRunResult {
+    // The harness reuses ctx after a panic. Keep the overrides local to this
+    // command and return only its timing information to the shared context.
+    let mut child = ctx.clone();
+    child.step_timings.clear();
+    child.set_env("BROWSER4_CLI_DISCOVER_SESSIONS_TIMEOUT_SECS", budget);
+    child.set_env("BROWSER4_CLI_HTTP_TIMEOUT_SECS", http);
+    let result = run_command_allowing_failure(&mut child, &["list", "--json"]);
+    ctx.step_timings.extend(child.take_step_timings());
+    result
+}
+
 pub(super) fn test_list_slow_backend(ctx: &mut E2ECtx) {
     reset_cli_artifacts(ctx);
 
@@ -817,8 +829,6 @@ pub(super) fn test_list_slow_backend(ctx: &mut E2ECtx) {
     // much larger than the inventory budget.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     ctx.browser4_base_url = format!("http://{}", listener.local_addr().unwrap());
-    ctx.set_env("BROWSER4_CLI_DISCOVER_SESSIONS_TIMEOUT_SECS", "1");
-    ctx.set_env("BROWSER4_CLI_HTTP_TIMEOUT_SECS", "10");
     let state = serde_json::json!({
         "sessionId": "local-only",
         "baseUrl": ctx.browser4_base_url,
@@ -826,11 +836,10 @@ pub(super) fn test_list_slow_backend(ctx: &mut E2ECtx) {
     fs::write(state_file_path(&ctx.state_dir, None), state.to_string()).unwrap();
 
     let start = Instant::now();
-    let result = run_command(ctx, &["list", "--json"]);
+    let result = list_with_timeouts(ctx, "1", "10");
     let elapsed = start.elapsed();
-    ctx.unset_env("BROWSER4_CLI_DISCOVER_SESSIONS_TIMEOUT_SECS");
-    ctx.unset_env("BROWSER4_CLI_HTTP_TIMEOUT_SECS");
 
+    assert_eq!(result.exit_code, 0, "{}", result.stdout);
     assert!(elapsed < Duration::from_secs(5), "list waited {elapsed:?}");
     let json: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
     assert_eq!(json["status"], "ok");
@@ -856,11 +865,9 @@ pub(super) fn test_list_partial_responses(ctx: &mut E2ECtx) {
     // First stall the inventory body with a shorter HTTP timeout. Then let
     // inventory succeed but only answer one URL before the shared deadline.
     for (stall_inventory, budget, http) in [(true, "2", "1"), (false, "1", "10")] {
-        ctx.set_env("BROWSER4_CLI_DISCOVER_SESSIONS_TIMEOUT_SECS", budget);
-        ctx.set_env("BROWSER4_CLI_HTTP_TIMEOUT_SECS", http);
         let start = Instant::now();
         let result = thread::scope(|scope| {
-            let cli = scope.spawn(|| run_command_allowing_failure(ctx, &["list", "--json"]));
+            let cli = scope.spawn(|| list_with_timeouts(ctx, budget, http));
             let mut stalled = Vec::new();
             while !cli.is_finished() {
                 let (mut stream, _) = match listener.accept() {
@@ -902,21 +909,24 @@ pub(super) fn test_list_partial_responses(ctx: &mut E2ECtx) {
             cli.join().unwrap()
         });
         let elapsed = start.elapsed();
-        ctx.unset_env("BROWSER4_CLI_DISCOVER_SESSIONS_TIMEOUT_SECS");
-        ctx.unset_env("BROWSER4_CLI_HTTP_TIMEOUT_SECS");
         assert!(elapsed < Duration::from_secs(5), "list waited {elapsed:?}");
         assert_eq!(result.exit_code, 0, "{}", result.stdout);
         let json: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
         assert_eq!(json["output"]["backend_reachable"], !stall_inventory);
-        let rows = &json["output"]["sessions"];
         if stall_inventory {
             assert!(elapsed >= Duration::from_secs(2), "list returned after {elapsed:?}");
-            assert_eq!(rows[0]["status"], "unknown");
-        } else {
-            for (id, url) in [("a-slow", "?"), ("b-fast", "https://example.org/"), ("c-stale", "-")] {
-                let row = rows.as_array().unwrap().iter().find(|r| r["session_id"] == id).unwrap();
-                assert_eq!(row["url"], url, "wrong URL for {id}");
-            }
+        }
+        let rows = json["output"]["sessions"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        for (id, status, url) in [
+            ("a-slow", "active", "?"),
+            ("b-fast", "active", "https://example.org/"),
+            ("c-stale", "stale", "-"),
+        ] {
+            let row = rows.iter().find(|r| r["session_id"] == id).unwrap();
+            let (status, url) = if stall_inventory { ("unknown", "-") } else { (status, url) };
+            assert_eq!(row["status"], status, "wrong status for {id}");
+            assert_eq!(row["url"], url, "wrong URL for {id}");
         }
     }
 }
