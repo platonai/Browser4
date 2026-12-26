@@ -491,7 +491,7 @@ A、B、C 全部落地。
 | quotes.toscrape.com/js/（`div.quote`，客户端渲染） | moli | 1/1，1.60 s，59 MiB | 2/2，0.81 s，66 MiB | 4/4，0.79 s，76 MiB | 8/8，1.07 s（p90 1.08），97 MiB | 0 / 0 |
 | quotes.toscrape.com/js/（`div.quote`，客户端渲染） | lightpanda | 1/1，1.61 s，29 MiB | 2/2，2.10 s，30 MiB | 4/4，3.21 s，32 MiB | 8/8，6.56 s（p90 7.10），33 MiB | 0 / 0 |
 
-备注：① 功能结论：两引擎在 3 站 × 4 档全部 `content=N/N`、`empty=0`；`/js/` 客户端渲染页两引擎都能命中 `div.quote`。② `books.toscrape.com` 上 lightpanda 探针单页 17.8–22.8 s，而 WSL `curl` 到该站仅 1.3–1.5 s，属引擎侧（疑似等待子资源/空闲判定），非网络；仅记录不作为对比。③ moli 探针 `-Targets 1,2,4,8` 用 `pwsh -File probe-moli-tabs.ps1` 调用时会被折叠成单值 `1248`（PowerShell `-File` 对数组参数的已知行为），本轮首次调用意外得到 N=1248：`content 1248/1248, empty 0, p50 30.06 s, p90 50.13 s, max 55.1 s, RSS 2601.1 MiB`（单独可作为单进程容量观察，不入正式 1/2/4/8 结果；正式结果用 `pwsh -Command "& 'bin/tests/moli/probe-moli-tabs.ps1' -Targets 1,2,4,8 ..."` 重跑）。lightpanda 探针 `-Targets` 用 `[string[]]` 规避了该问题。
+备注：① 功能结论：两引擎在 3 站 × 4 档全部 `content=N/N`、`empty=0`；`/js/` 客户端渲染页两引擎都能命中 `div.quote`。② `books.toscrape.com` 上 lightpanda 探针单页 17.8–22.8 s，而 WSL `curl` 到该站仅 1.3–1.5 s，属引擎侧（疑似等待子资源/空闲判定），非网络；仅记录不作为对比。③ moli 探针 `-Targets 1,2,4,8` 本轮首次用 `pwsh -File probe-moli-tabs.ps1` 调用时因参数为 `[int[]]` 被折叠成单值 `1248`，意外得到 N=1248：`content 1248/1248, empty 0, p50 30.06 s, p90 50.13 s, max 55.1 s, RSS 2601.1 MiB`（单独作为单进程容量观察，不入正式 1/2/4/8 结果；正式结果用 `pwsh -Command "& 'bin/tests/moli/probe-moli-tabs.ps1' -Targets 1,2,4,8 ..."` 重跑）。已修复：moli 探针 `-Targets` 改为 `[string[]]` 并按逗号拆分（与 lightpanda 一致），`-File -Targets 1,2,4,8` 自测 `target/probe/moli-tabs/selftest-targets-20261226` 输出 N=1/2/4/8 四行、content 全命中；README 同步更新。
 
 **L5-b 产品链路小批**（`-Site custom -Seeds target/seeds/<site>-4.txt -Pages 4 -Concurrency 4 -Waves 1`，每站 ≤4 页、并发 4；两引擎各跑一次 `-Arm both`，站点间交替臂顺序；产物 `target/throughput/l5-<moli|lp>-<site>/`）。`throughput.json` 记录 `site=custom`、`seedSource=target/seeds/...`；lightpanda 侧未启动 WSL relay（直连公网）。
 
@@ -519,3 +519,120 @@ A、B、C 全部落地。
 | 提交 | **未提交**（用户未要求） | `git status` 未提交改动含协议修复 2 文件、navigate 修复、harness 采样器修复、文档 |
 
 口径提醒：所有吞吐数字均属 L3/B 档/4×8（或 §10.8 指定形状）/MockSite/当日 bundle（10:55 zip，commit `c79517a8b3` + dirty）/2026-12-26；P2 公平计时属 L1a（00:37 bundle）；L5 只作功能可达性；跨档不得换算或并列。§10.5 的两处协议修复在 10:24/10:55 bundle 中，P2 未在修复后重跑（见 §10.5 口径影响）。
+
+### 10.11 方法论文档 §16 准出检查单核对（2026-12-26）
+
+| 检查项（方法论 §16） | 状态 | 说明 |
+|---|---|---|
+| 每个结论标注层、形状、样本量、运行日期、证据路径 | ✅ | §10.1–10.9 逐段标注；吞吐轮次带 bundle zip 时间与运行目录 |
+| L0 每条用例四分类，无 `SILENT-NOOP` | ✅（沿用 P1） | P1 L0 记录在 §7 / 上一轮结论，本轮未重跑 L0 |
+| L1 预热丢弃、交替、≥5 轮、中位/P90、≥4/5 同侧，注明是否关等待 | ⚠ 部分 | P2 A/B 均 5+1、交替与中位已满足；lightpanda B 档逐轮比值 1.100/1.106/1.120/1.076/1.063 仅 3/5 >1.10，未达「≥4/5 同侧」，结论只写方向与持平带上沿 |
+| L2 阶段占比表，引擎份额 <50% 不下结论 | ❌ 未做 | D 档分阶段耗时为缺口（需产品打点，另立项） |
+| L3 请求/生效/实测 in-flight 三件套（含 profile mode）、首波单列、守恒、空页与池耗尽分开 | ✅/⚠ | 报告含请求/生效形状、实测 in-flight 峰值、completed/failed/unaccounted、`-requireNotBlank` 空页判失败；单波运行故无「首波单列」，profile mode 只在 `provenance`/脚本层记录，未写入吞吐 JSON 字段 |
+| L4 失败/空页/重试全零、RSS 平台期、进程归零 | ✅ | B 档轮内失败/空页全零、进程归零；lightpanda 公平计时跨轮平台化已由 §10.13 证实（5 轮峰值 RSS 131.8–131.9 MiB、峰值进程 3–4；修复前 6→16 进程 / 234→598 MiB） |
+| L5 内容选择器判据，反爬页面单独归类 | ✅ | §10.9 全站 `-ContentSelector`；本轮无 403/429，未触发反爬归类 |
+| 环境字段完整，残留进程与后端已清理 | ✅/⚠ | `provenance`（commit/dirty/chrome/引擎/java/os）、后端选项 `jcmd` 回读；运行结束浏览器进程 0；MockSite/后端为本轮测试主动保留 |
+| 基线数据写入 JSON 并归档；措辞符合 §12.3 | ✅/⚠ | 全部运行目录、`throughput.json`/`tabs.json`、线程转储已归档到 `C:/Users/pereg/.browser4/evidence/20261226/`；未进仓库 `baselines`（见 §9 遗留项） |
+
+补充：待办 #6 `placeholder.png` 已补为有效 68 字节 1×1 PNG；待办 #11 moli 探针 `-Targets` 已统一为 `[string[]]`（见 §10.9 备注 ③）；待办 #8 已补回归测试 `SingleSocketChromeServiceTest.controlCommandCompletesWhileSiblingWorkersBlockOnBrowserManagerMonitor`（§10.5 修复场景：Default worker 持监视器、兄弟 worker 全部阻塞时控制 RPC 仍须完成；单 socket 测试集 29 例通过）。
+
+### 10.12 lightpanda WSL 引擎进程回收修复（2026-12-26，待办 #5）
+
+**现象**（§10.7 备注）：lightpanda 公平计时跨轮累积——峰值进程 6→8→10→13→16，峰值 RSS 234.5→597.8 MiB，墙钟随轮变长；单波吞吐（4 上下文仍在用）未见。
+
+**根因（已实测）**：Windows 上没有原生 lightpanda，`lightpanda` 是 WSL shim（`C:\Users\pereg\bin\lightpanda.exe`）：
+- 启动 `lightpanda.exe serve --host 127.0.0.1 --port 19333` 后，WSL 内是 `/home/vincent/.local/bin/lightpanda serve --host 0.0.0.0 --port 19333`（WSL 侧 pid 47736，shim pid 49320）；
+- 对 shim `Stop-Process -Force` 后 2 s/8 s 复查，WSL 内 pid 47736 仍存活（监听端口保持打开）；
+- `NonChromiumBrowser.terminateProcess` 只能对 `Process`（shim）`destroy/destroyForcibly`，因此每次 `close()` 都漏掉一个 Linux 侧引擎进程，直到外部 `pkill`/WSL 清理；公平计时每轮打开若干浏览器 → 跨轮累积、RSS 同步上升。
+
+**修复（compat 层，符合 AGENTS「浏览器特定兼容代码只在 `compat.patch`」）**：
+- 新增 [LightpandaWslProcess.kt](file:///d:/workspace/Browser4/Browser4-4.17/browser4-plugins/browser4-browser-lightpanda/src/main/kotlin/ai/platon/pulsar/browser/compat/patch/lightpanda/LightpandaWslProcess.kt)：仅 Windows 生效，`wsl -e bash -lc "pkill -f '^/[^ ]*lightpanda serve .*--port <port>( |$)'"` 按本次分配的端口杀 WSL 内引擎；模式锚定 `^/…lightpanda serve`，不会匹配承载该模式的 `bash -lc` 自身（实测旧写法不带锚点会把 pkill 自己的 shell 一起杀掉，退出码 15），端口后加 `( |$)` 避免前缀误杀（19334 vs 193340）；pkill 退出码 0（命中）或 1（无匹配）都视为成功，超时 5 s。
+- [LightpandaChromeService.kt](file:///d:/workspace/Browser4/Browser4-4.17/browser4-plugins/browser4-browser-lightpanda/src/main/kotlin/ai/platon/pulsar/browser/compat/patch/lightpanda/LightpandaChromeService.kt) 的 `close()` 末尾调用 `LightpandaWslProcess.reap(cdpPort)`（`PulsarBrowser.close()/destroyForcibly()` 都会走到 `ChromeService.close()`，两条 teardown 路径都覆盖；重复调用幂等）。
+- 单测 [LightpandaWslProcessTest.kt](file:///d:/workspace/Browser4/Browser4-4.17/browser4-plugins/browser4-browser-lightpanda/src/test/kotlin/ai/platon/pulsar/browser/compat/patch/lightpanda/LightpandaWslProcessTest.kt) 5 例通过（模式匹配/端口前缀/不匹配自身、非 Windows 不执行、Windows 命令形状、异常吞掉不抛、非法端口忽略）。
+- 真实链路验证：起 `lightpanda.exe serve --port 9405`（WSL 内 pid 可见）→ 运行 `LightpandaLiveConnectTest#navigatesOverRootSocket -Dlightpanda.cdp.url=ws://127.0.0.1:9405/` → 用例 `service.close()` 后 WSL 内 `lightpanda serve` 进程 0、shim 亦退出。
+
+**bundle 重建与回归验证（2026-12-26 14:04）**：
+- 先停掉占用 `_work` 的旧 bundle 后端（pid 50460，监听 `::` 18182，bundle 脚本报 `Cannot reset working directory … locked`），再运行 `build-runtime-bundle.ps1`；zip `14:04:11`，`plugins/browser4-browser-lightpanda-4.17.10-SNAPSHOT.jar`（14:01:26）含 `LightpandaWslProcess.class`，本地 m2 同步更新。
+- `run-lightpanda-regression.ps1 -Only CommandXSqlTest` 通过（BUILD SUCCESS 1:50 min），运行结束后 WSL 内 `lightpanda serve` 进程 0（修复前该类测试会留下引擎进程）。
+- 首次复测（14:10 启动，14:37 中止）确认了 `close()` 路径生效，同时暴露出第二条泄漏路径：warmup 轮结束后 WSL 内残留 2 个引擎（pid 48268/48693，14:14:23/14:15:11 启动，RSS 40.5/35.4 MiB），但在 round 1–3 期间**不再增长**（14:30–14:37 始终这 2 个）。原因：`DefaultBrowserFactory.registerShutdownHook` 在 JVM 退出时只 `destroyForcibly()` WSL shim，不调用 `ChromeService.close()`；warmup 轮中 2 个已知失败用例（#12 iframe、#13 dialog）让测试 JVM 在没有关闭会话的情况下退出，hook 只杀了 shim。
+- 补 shutdown hook（compat 层）：[LightpandaChromeService.kt](file:///d:/workspace/Browser4/Browser4-4.17/browser4-plugins/browser4-browser-lightpanda/src/main/kotlin/ai/platon/pulsar/browser/compat/patch/lightpanda/LightpandaChromeService.kt) 构造时（仅 Windows）注册 JVM shutdown hook 调用 `LightpandaWslProcess.reap(cdpPort)`，正常 `close()` 时 `removeShutdownHook`；`LightpandaWslProcess` 增加 `isWindows()` 供两者共用。新增 `jshell` 实测：起 `lightpanda.exe serve --port 9406` → `new LightpandaChromeService("127.0.0.1", 9406, …)` 后**不调用 `close()`** 直接 `System.exit(0)` → WSL 进程与 shim 均消失。单测 6 例通过。
+- plugin `mvn install`（14:39）+ bundle 重建（zip `14:40:18`，plugin jar `14:39:50`）后，重新启动 P2 lightpanda A 档复测（`-Rounds 5 -Warmup 1 -ModuleOnly -Out target/comparison/p2-lightpanda-a3`，14:42 起）；结果写入 §10.13。
+- 环境事故（14:43，与代码无关）：该次启动在 chrome warmup 因基线 25 例 503 中止——`RestAPITestBase.setUp` 调 `/actuator/health` 得到 503，日志根因 `DiskSpaceHealthIndicator - Free disk space … below threshold (Available: 144–185 MB)`，D: 剩余 0.00 GB。清理 `%TEMP%\pulsar-pereg`（46.66 GB，最后使用 2026-12-19，旧的临时应用数据/Chrome 上下文）后 D: 剩余 47.26 GB，重新启动同一命令。
+- 环境事故（15:14–15:37，与代码无关）：该次运行 warmup 两臂完成后，round 1 chrome 基线 1 例报错（`StorageStateCookiePathE2ETest.rootPathCookieVisibleEverywhere` 在 `/mcp/call-tool` 读超时 1389 s，`Tests run: 63, Failures: 0, Errors: 1`）；日志在 15:14:26 起完全静默 23 分钟，Chrome 启动后 `did not publish a DevTools endpoint within PT1M`。查 Windows 事件日志：`Kernel-Power 507 系统正在退出新型待机状态 原因: Power Button` 时间 15:37:34，期间为整机空闲进入新型待机（modern standby），JVM 被挂起。处理：用 `%TEMP%\b4-keep-awake-fair.ps1` 包装运行（`SetThreadExecutionState(ES_CONTINUOUS|ES_SYSTEM_REQUIRED|ES_DISPLAY_REQUIRED)`，结束时清除），重新启动同一命令；结果见 §10.13。
+
+### 10.13 P2 lightpanda A 档复测（修复后 bundle，`target/comparison/p2-lightpanda-a3`，2026-12-26）
+
+- 命令：`pwsh bin/tests/lightpanda/run-fair-comparison.ps1 -Rounds 5 -Warmup 1 -ModuleOnly -Out target/comparison/p2-lightpanda-a3`，经 `%TEMP%\b4-keep-awake-fair.ps1` 包装（防待机）；15:40–16:39 完成；bundle zip `14:40:18`，`commit=d4e08cf2b6`、`dirty=true`，`extraMavenArgs` 为空（A 档）。
+- 功能与计时：baseline(Chrome) 5 轮全过（`baseline-fail=0`）；candidate(lightpanda) 每轮 2 例已知能力缺口失败（`testFrameSwitchTools` #12 iframe、`testMouseDialogAndTabCommands` #13 dialog）；63 例：`same-pass=61, candidate-fail=2, candidate-skip=0`。中位合计 Chrome 273.22 s、lightpanda 294.40 s，比值 **1.078**（lightpanda 更快 9 例、Chrome 更快 6 例、持平 48）；落在 0.90–1.10 持平带内。上一轮 `p2-lightpanda-a2` 为 1.098，方向一致（lightpanda 略慢、差异未过 1.10 阈值）。
+- 内存/进程（2 s 采样，5 轮实测；`memoryAttribution` 两臂均 ok，`measuredRuns=5`）：
+  - lightpanda 每轮峰值进程 3/4/4/4/3、峰值 RSS 131.8/131.9/131.8/131.9/131.8 MiB；汇总 `peakMiB=131.9, avgMiB=95.3, peakProcs=4`（`renderer` 行按设计为 0）。
+  - chrome 每轮峰值进程 36/36/36/36/38、峰值 RSS 2671.3/2674.7/2671.9/2663.3/2662.1 MiB；汇总 `peakMiB=2674.7, avgMiB=1932.6, peakProcs=38`（renderer peak 1263.5 MiB / browser/UI peak 542.8 MiB）。
+  - 对比修复前 `p2-lightpanda-a2`：lightpanda 峰值进程逐轮 6→8→10→13→16、峰值 RSS 234.5→597.8 MiB（并伴随墙钟 226.4→258.1 s 变长）；修复后 5 轮维持在 3–4 进程、131.8–131.9 MiB（波动 ±0.1 MiB，墙钟各轮 267–320 s 不再递增）。L4「RSS 平台期」达标。
+- 残留：运行结束后 WSL 内 `lightpanda serve` 0、`chrome.exe` 0。
+- 产物归档：`C:/Users/pereg/.browser4/evidence/20261226/comparison/p2-lightpanda-a3`（65 个文件，含 5 轮两臂 memory CSV、`fair-metrics.json/md`、`comparison-meta.json`、`comparison.md`）。
+- 口径：L1a / A 档 / MockSite / 63 例 / 5+1 轮 / 2026-12-26 / 修复后 bundle（`dirty=true`）；不得与 B 档、吞吐（L3）或 L5 数字并列。
+
+### 10.14 P2 lightpanda B 档复测（修复后 bundle，`target/comparison/p2-lightpanda-b3`，2026-12-26）
+
+- 命令：`pwsh bin/tests/lightpanda/run-fair-comparison.ps1 -Rounds 5 -Warmup 1 -ModuleOnly -ExtraMavenArgs '-Dbrowser4.diagnosis=true,-Dbrowser4.diag.skipRpaWait=true' -Out target/comparison/p2-lightpanda-b3`，同样经防待机包装；16:41–17:45 完成；bundle zip `14:40:18`，`commit=d4e08cf2b6`、`dirty=true`。`comparison-meta.json.extraMavenArgs = -Dbrowser4.diagnosis=true -Dbrowser4.diag.skipRpaWait=true`，`fair-metrics.md` 的 `Extra Maven args (diagnostic tier)` 非空（B 档核验通过）。
+- 功能与计时：63 例 `same-pass=61, candidate-fail=2, candidate-skip=0, baseline-fail=0`（失败仍为 #12/#13 两个已知能力缺口）；中位合计 Chrome 296.85 s、lightpanda 302.74 s，比值 **1.02**（lightpanda 更快 12 例、Chrome 更快 1 例、持平 50 例）→ 落在 0.90–1.10 持平带内。上一轮 `p2-lightpanda-b2` 为 1.097（lightpanda 略慢），去等待后差异进一步收窄为持平；B 档判定阈值仍以本档既有噪声带为准，不沿用 A 档数值。
+- 内存/进程（2 s 采样，5 轮；`memoryAttribution` 两臂均 ok，`measuredRuns=5`）：
+  - lightpanda 每轮峰值进程 4/4/4/3/3、峰值 RSS 131.8/131.9/131.9/131.8/131.8 MiB；汇总 `peakMiB=131.9, avgMiB=95.1, peakProcs=4`——A/B 两档平台一致（≈132 MiB）。
+  - chrome 每轮峰值进程 36/37/36/37/36、峰值 RSS 2662.5/2688.1/2637.9/2658.0/2630.4 MiB；汇总 `peakMiB=2688.1, avgMiB=1900.6, peakProcs=37`。
+- 残留：运行结束后 WSL 内 `lightpanda serve` 0、`chrome.exe` 0。
+- 产物归档：`C:/Users/pereg/.browser4/evidence/20261226/comparison/p2-lightpanda-b3`（65 个文件）。
+- 口径：L1a / B 档（去等待，诊断开关见 `extraMavenArgs`）/ MockSite / 63 例 / 5+1 轮 / 2026-12-26 / 修复后 bundle（`dirty=true`）；不得与 A 档、吞吐（L3）或 L5 数字并列。
+
+### 10.15 P2 moli A 档复测（修复后 bundle，`target/comparison/p2-moli-a3`，2026-12-26）
+
+- 命令：`pwsh bin/tests/moli/run-fair-comparison.ps1 -Rounds 5 -Warmup 1 -Out target/comparison/p2-moli-a3`，经 `%TEMP%\b4-keep-awake-fair-moli-a.ps1` 防待机包装；17:46–19:03 完成；bundle zip `14:40:18`，`commit=d4e08cf2b6`、`dirty=true`；`extraMavenArgs` 为空（A 档）。
+- 功能与计时：63 例全部 `same-pass=63, candidate-fail=0, baseline-fail=0, both-fail=0`；中位合计 Chrome 319.38 s、moli 280.21 s，比值 **0.877**（moli 更快 51 例、Chrome 更快 0 例、持平 12 例）→ `<0.90`，moli 更快，与上一轮 `p2-moli-a2`（0.88）一致。
+- 内存/进程（2 s 采样，5 轮；`memoryAttribution` 两臂均 ok，`measuredRuns=5`）：
+  - moli 每轮峰值进程 3/3/3/3/3、峰值 RSS 186.9/188.8/186.1/186.2/189.0 MiB；汇总 `peakMiB=189.0, avgMiB=137.3, peakProcs=3`。
+  - chrome 每轮峰值进程 36/36/36/36/36、峰值 RSS 2648.5/2647.9/2643.4/2645.5/2641.5 MiB；汇总 `peakMiB=2648.5, avgMiB=1854.2, peakProcs=36`（renderer peak 1262.1 MiB / browser peak 541.1 MiB）。
+- 残留：运行结束后 `chrome.exe` 0、`moli` 0、18182 无监听。该轮运行期间 `%TEMP%\pulsar-pereg` 增长到 7.93 GB（moli 侧临时应用数据），跑完后已清理；D: 空闲 21.42 GB → 清理后约 29 GB（下一轮 moli B 档前确认）。
+- 产物归档：`C:/Users/pereg/.browser4/evidence/20261226/comparison/p2-moli-a3`（65 个文件）。
+- 口径：L1a / A 档 / MockSite / 63 例 / 5+1 轮 / 2026-12-26 / 修复后 bundle（`dirty=true`）；不得与 B 档、吞吐（L3）或 L5 数字并列。
+
+### 10.16 P2 moli B 档复测（修复后 bundle，`target/comparison/p2-moli-b3`，2026-12-26）
+
+- 命令：`pwsh bin/tests/moli/run-fair-comparison.ps1 -Rounds 5 -Warmup 1 -ExtraMavenArgs '-Dbrowser4.diagnosis=true,-Dbrowser4.diag.skipRpaWait=true' -Out target/comparison/p2-moli-b3`，经 `%TEMP%\b4-keep-awake-fair-moli-b.ps1` 防待机包装；启动前确认 D: 空闲 29.46 GB；19:05–20:21 完成；bundle zip `14:40:18`，`commit=d4e08cf2b6`、`dirty=true`。`comparison-meta.json.extraMavenArgs = -Dbrowser4.diagnosis=true -Dbrowser4.diag.skipRpaWait=true`，`fair-metrics.md` 的 `Extra Maven args (diagnostic tier)` 非空（B 档核验通过）。
+- 功能与计时：63 例 `same-pass=62, candidate-fail=1, candidate-skip=0, baseline-fail=0, both-fail=0`；中位合计 Chrome 310.09 s、moli 272.17 s，比值 **0.878**（moli 更快 48 例、Chrome 更快 0 例、持平 15 例）→ `<0.90`，moli 更快，与 moli A 档（0.877，§10.15）一致；B 档判定阈值仍以本档既有噪声带为准。
+  - 唯一 `CANDIDATE-FAIL`：`MCPToolControllerE2ETest#testNavigationAndStorage`，仅 moli `round-02` 失败（23.628 s，断言 `Expected to be on the interactive fixture. Expected </interactive> but got </>`，`MCPToolControllerE2ETest.kt:179`），`attribution=pending`；moli 其余 4 轮该用例通过（6.076/5.998/5.867/5.802 s），Chrome 5 轮通过，该用例中位比 0.91。日志显示：`open_session`（19:44:00.816，session 3769b392）后单次 `browser_navigate`（19:44:00.824–19:44:04.360，未走 `Cannot find context` 重试路径）到 `http://127.0.0.1:5061/interactive` 返回 `outcome=OK`（3.535 s，其中前一个 moli pid 60620 在 19:44:00.918 被 reap，新 moli pid 71664 在 19:44:02.970 就绪），随后 `window.location.pathname` 在轮询约 20 s 内一直为 `/`（同源根路径，非 `/interactive`）。属修复后 bundle 上首次出现的 moli 偶发（1/5 轮；检索 20261226 已归档的 lightpanda A/B 与 moli A 产物未出现同一条断言失败）。后续诊断（2026-12-26 21:40）：用 `bin/tests/moli/moli-cdp.ps1` 直连新起的 `moli serve --layout` 页面，`location.href=about:blank` 时 moli 的 `location.pathname` 返回 `blank`（见 `%TEMP%\b4-moli-fresh-location.ps1`），因此日志中的 `/` 不是 `about:blank`，而是同源根路径的 http 文档（`http://127.0.0.1:5061/`，或被截断到 origin 的 URL），而非 `about:blank`。根因仍未确定（候选：新起 moli 首次 navigate 的 URL 应用/页面目标选择竞态），保留为待跟进项。
+- 内存/进程（2 s 采样，5 轮；`memoryAttribution` 两臂均 ok，`measuredRuns=5`）：
+  - moli 每轮峰值进程 3/3/3/3/3、峰值 RSS 192.5/217.8/189.0/188.8/185.9 MiB；汇总 `peakMiB=217.8, avgMiB=144.3, peakProcs=3`（217.8 MiB 出现在含上述失败用例的 round-02；其余 4 轮 185.9–192.5 MiB，与 A 档 186.1–189.0 MiB 同带）。
+  - chrome 每轮峰值进程 36/36/37/36/36、峰值 RSS 2652.5/2620.0/2615.6/2643.2/2652.3 MiB；汇总 `peakMiB=2652.5, avgMiB=1862.5, peakProcs=37`（renderer peak 1258.6 MiB / browser peak 539.2 MiB）。
+- 残留：运行结束后 `chrome.exe` 0、`moli` 0、18182 无监听。该轮运行期间 `%TEMP%\pulsar-pereg` 增长到 7.87 GB，跑完后已清理；D: 空闲 21.44 GB → 清理后 29.43 GB。
+- 产物归档：`C:/Users/pereg/.browser4/evidence/20261226/comparison/p2-moli-b3`（65 个文件）。
+- 口径：L1a / B 档（去等待，诊断开关见 `extraMavenArgs`）/ MockSite / 63 例 / 5+1 轮 / 2026-12-26 / 修复后 bundle（`dirty=true`）；不得与 A 档、吞吐（L3）或 L5 数字并列。
+
+### 10.17 待办收口：#7 moli `open_session` 扁平 `profileMode`、#13 截图/就绪语义审查（2026-12-26 20:44–20:56）
+
+- **#7 根因**：`CaptureIgnoreDomFeaturesE2ETest.openTemporarySession()` 把 `sessionId` / `profileMode` / `interactLevel` 直接放在 `open_session` 参数顶层，而 MCP `open_session` 只读取嵌套 `capabilities`（`MCPToolController.kt:handleOpenSession`；其他 E2E 测试均用 `capabilities = mapOf(...)`，见 `MCPToolControllerE2ETest.kt:1108`、`HtmlSnapshotScenariosE2ETest.kt:87`、`NavigationReadinessE2ETest.kt:81`）。结果该测试的 `profileMode=SEQUENTIAL` 被忽略，会话落到 `profileMode=DEFAULT` 的永久 profile（`C:\Users\pereg\.pulsar\browser\chrome\default\PULSAR_CHROME`）：Chrome 恰好能复用/容忍，moli 下通道池与 session driver 同时在同一个永久 profile 启动两个 `moli serve`，后者被永久 profile 的独占锁拒绝（20261225 boundary XML：16:00:07.019 `Created session ... profileMode=DEFAULT`；16:00:21.3 `driverOf` 处 `'moli' exited before opening CDP 127.0.0.1:45771 ... profile ... is already locked ... moli-profile.lock`）。因此这是**测试调用形状错误**，不是 moli 引擎能力缺口。
+- **#7 修复**：`CaptureIgnoreDomFeaturesE2ETest.kt` 改为把三个字段放进 `capabilities` 嵌套 map；`boundary` 阶段重跑 `pwsh bin/tests/moli/run-channel-comparison.ps1 -Stage boundary -Out target/comparison/fix7-moli-boundary`（20:44–20:54，bundle 14:40:18，`commit=d4e08cf2b6`、`dirty=true`）：
+  - Chrome baseline：`CaptureIgnoreDomFeaturesE2ETest` `tests=2 failures=0 errors=0`；
+  - moli candidate：同 `tests=2 failures=0 errors=0`（日志 `Created session ... profileMode=SEQUENTIAL, interactLevel=FASTEST`）；运行后残留 chrome/moli 0。
+  - moli boundary 的 `CANDIDATE-FAIL` 清零。moli 在 `DEFAULT` 永久 profile 上多组件同时启动的锁冲突仍属产品侧能力边界（moli README 差异 #10 口径不变），但不再是任何用例的失败原因。
+- **#13 审查结论**（静态审查；未发现自动化断言依赖整图加载）：
+  - E2E 中唯一的截图用例在 `MCPToolControllerE2ETest`，夹具 `mcp-tool-controller-interactive-fixture.html` 无 `<img>` / `background-image`，不受 `interactive` 就绪语义影响；
+  - `browser4-tests/real-world-scenarios/tasks/mock-site/advanced-mouse-interaction.md` 截图发生在多轮交互/等待之后，无整图依赖；
+  - `browser4-tests/real-world-scenarios/tasks/mock-site/comprehensive-ecommerce-workflow.md` 第 14 步改为先等图片加载完成（`wait --fn "Array.from(document.images).every(i => i.complete)"`）再截图；
+  - 文档补充同一语义：`skills/browser4-cli/SKILL.md` 陷阱表新增「Screenshot missing images right after `goto`」行；`skills/browser4-cli/references/quickstart.md` 就绪段补充 `goto` 在 `readyState interactive` + DOM 安静即返回、慢图/字体可能仍在加载及显式 `wait --fn` 示例；`docs/config.md` 的 `browser.navigation.settle.ms` 段补充同样说明。
+
+### 10.18 待办收口：#9 Chrome B 档偶发 `status 408 (empty page content)` 复核（2026-12-26 20:50–20:58）
+
+- **原始事件（仅 g1，无效轮）**：`target/throughput/p3-moli-b-g1-mf`（`commit=c79517a8b3`、`dirty=true`，10:55 bundle 之前的构建；B 档 `-ServerOpts '-Dmoli.block-private-networks=false -Dbrowser4.diagnosis=true -Dbrowser4.diag.skipRpaWait=true'`，`-LoadOptions '-scrollCount 0 -requireNotBlank'`，4 contexts × 8 tabs，160 页）：moli 臂 160/160 ok；chrome 臂 136/160 ok、24 failed（全部非空判据拦截，未混入成功计数），失败消息均为 `(status 417) — Page fetch failed with status 408 (empty page content: the fetch returned 0 bytes)`。按 `wave-01.txt` 种子序号（0-based）看，24 个失败落在三段连续区间 **13–30、79–88、150–157**，不按 worker/context 均匀分布，更像若干时间窗内的瞬时失败。g1 无后端日志留存，具体根因无法回溯。
+- **复核（当前修复后 bundle，14:40:18，`commit=d4e08cf2b6`、`dirty=true`）**：同一 B 档参数下 Chrome-only 连跑 2 轮（20:50–20:58）：
+  - `nine-chrome-b-1`：160/160 ok，failed 0，pending 0，unaccounted 0；wall 34.7 s，task span 29.0 s，in-flight peak 30，RSS peak 17 056.8 MiB / avg 12 509.9 / 251 进程口径 248 procs / 8 samples；
+  - `nine-chrome-b-2`：160/160 ok，failed 0，pending 0；wall 36.4 s，task span 29.0 s，RSS peak 17 143.6 MiB / avg 12 260.6 / 251 procs / 9 samples；
+  - 两轮 `chrome-wave-01-submit.txt` 中无 `status 408` / `empty page content` 行；运行结束 chrome 进程 0。
+- **结论与残余风险**：g1 的 24 个空页未在 10:55 bundle 的 8 个干净 Chrome B 档臂（g1b–g4、h1–h4，共 1 280 页）与当前 bundle 的 2 个复核臂（320 页）中复现；A 档（未开 `skipRpaWait`）历次吞吐运行 0 次出现。倾向解释：B 档诊断开关 `-Dbrowser4.diag.skipRpaWait=true` 跳过了同 tab 复用时的「等待上一页完成」，在高并发复用 tab 时导航/采集竞态导致偶发 0 字节快照（未证实）。`-requireNotBlank` 已把这类页记为 failed 而非成功，因此 B 档吞吐结论采用前必须确认 `Completed==Pages && Failed==0`；引用 B 档吞吐数字时建议至少 2 个 arm 且保留该检查。
+- 产物归档：`C:/Users/pereg/.browser4/evidence/20261226/throughput/nine-chrome-b-1`、`.../nine-chrome-b-2`（各 9 个文件）。
+
+### 10.19 待办收口：#14 N=1248 容量正式探针（2026-12-26 20:58–21:01，C 档）
+
+- 目的与口径：把 §10.9 的事故性 moli N=1248 观察（真站 `books.toscrape.com`，moli `withContent=1248`、p50 30.06 s、p90 50.13 s、max 55.1 s、RSS 2601.1 MiB）补成两引擎同参数正式探针；为避免向公网站点同时发 1248 个标签页请求，改用 MockSite 同页（`http://localhost:18080/ec/dp/B0E000001`，selector `#productTitle`，`-TimeoutSeconds 120`，其余同默认）；仅作 C 档容量观察，不与 A/B 档计时并列。
+- **moli（完成）**：`pwsh bin/tests/moli/probe-moli-tabs.ps1 -Url http://localhost:18080/ec/dp/B0E000001 -ContentSelector '#productTitle' -Targets 1248 -TimeoutSeconds 120 -Out target/probe/moli-tabs-1248-20261226`（20:58–20:59，moli 1.1.32，探针直连 CDP，不涉 bundle）→ **content 1248/1248，empty 0，p50 16.78 s，p90 29.89 s，max 33.04 s，RSS 3 180.8 MiB**；探针自行停止 moli，残留 moli 0。与 §10.9 真站事故观察（1248/1248、0 空页）方向一致：moli 单进程可承载 1248 个并发标签页且本地 MockSite 明显更快（p50 16.78 s vs 30.06 s）。
+- **lightpanda（完成，先改探针再测）**：第一次按默认「每标签页一条 root WebSocket」跑 N=1248：约 77 s 只建立 16 条连接（约 4.8 s/标签页），随后第 17 个连接迟迟不返回，投影 >1.5 h 且 1248 条 root WS 并非产品实际使用的单 socket 模型；已中止并清理（残留 lightpanda 0，无产物）。随后给 `bin/tests/lightpanda/probe-lightpanda-tabs.ps1` 增加 `-SingleConnection`：所有标签页复用一条 root 连接（按 `Target.attachToTarget(flatten=true)` 返回的 sessionId 路由），`tabs.json`/`tabs.md` 记录 `connectionMode`；N=4 冒烟 4/4 通过（p50 0.07 s）后用同一 URL / selector / timeout 跑 N=1248（21:36–21:37）→ **content 1248/1248，empty 0，p50 11.14 s，p90 11.49 s，max 11.57 s，RSS 27.8 MiB**，1248 个 target 的 title 均为 `Product: 4K OLED TV 55`、`bodyLength=2148`、`#productTitle` 命中 1；探针自行停止 lightpanda，残留 0。
+- 口径备注：两探针的 RSS 都在关闭 targets 之后读取（沿用既有探针实现），只能作数量级参考，不用于内存结论；连接模式与 moli 侧（单 CDP 端口、单进程多 target）不同，C 档容量对比只比「能否在 N=1248 下产出内容」与耗时量级，不比 RSS。
+- 产物归档：`C:/Users/pereg/.browser4/evidence/20261226/probe/moli-tabs/mocksite-1248-20261226`（`tabs.json` 258 488 B、`tabs.md`）；`C:/Users/pereg/.browser4/evidence/20261226/probe/lightpanda-tabs/mocksite-1248-20261226`（`tabs.json` 258 926 B、`tabs.md`，`connectionMode=single-root-connection`）。
