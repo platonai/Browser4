@@ -216,17 +216,24 @@ function Get-Median([double[]] $Values) {
 }
 
 try {
+    # Below this many RSS samples a measured round's memory series is treated as incomplete:
+    # the sampler ticks about every 2-3 s, so a full round yields ~100 samples.
+    $minMemorySamples = 20
     $mvnCmd = if ($IsWindows -or $env:OS -eq 'Windows_NT') { Join-Path $RepoRoot 'mvnw.cmd' } else { Join-Path $RepoRoot 'mvnw' }
     $catalogue = Import-PowerShellDataFile -Path (Join-Path $PSScriptRoot 'channel-comparison-stages.psd1')
     if (-not $catalogue.ContainsKey($Stage)) {
         throw "Unknown stage '$Stage'. Known stages: $($catalogue.Keys -join ', ')"
     }
 function Start-MemorySampler([string] $EngineName, [string] $OutDir, [string] $Label, [int] $RootPid = 0) {
-    # Engine RSS is sampled only for processes this run owns: either descendants of this script
-    # (the Maven fork it launches) or processes whose command line points at .browser4 / the run
-    # output dir. The process-tree rule is essential for the fair stage: IntegrationTestBase uses
-    # TEMPORARY profiles under %TEMP%\b4-*, which carry neither marker, so a command-line-only
-    # filter silently sampled 0 Chrome processes and left the RSS comparison one-sided.
+    # Engine RSS is sampled only for processes this run owns. Three rules, unioned:
+    #   1. descendants of this script (the Maven fork it launches);
+    #   2. command line pointing at .browser4 / the run output dir;
+    #   3. command line carrying an explicit --user-data-dir and created after this round
+    #      started. Rule 3 exists because Chrome's launched pid can exit within ~1 s of
+    #      spawning the real browser, whose ParentProcessId is then a dead pid — the tree
+    #      walk breaks at hop 1 and the TEMPORARY profile (%TEMP%\pulsar-pereg\...) carries
+    #      neither marker of rule 2 (see docs-dev/copilot/nonchromium-next-round-test-plan-2026-12-25.md §8.2).
+    #      An automation browser always gets a throwaway profile dir; a human's Chrome does not.
     # The sample loop runs in a job because the measured Maven fork blocks.
     $samplePath = Join-Path $OutDir "$Label-memory.csv"
     $stopPath = Join-Path $OutDir "$Label-memory.stop"
@@ -234,6 +241,7 @@ function Start-MemorySampler([string] $EngineName, [string] $OutDir, [string] $L
     $job = Start-Job -ScriptBlock {
         param($engine, $outDir, $samplePath, $stopPath, $rootPid)
         $rows = New-Object System.Collections.Generic.List[string]
+        $ownedSince = (Get-Date).AddSeconds(-10)
         while (-not (Test-Path $stopPath)) {
             $totalProcs = 0; $totalMiB = 0.0
             $rendererProcs = 0; $rendererMiB = 0.0
@@ -255,6 +263,10 @@ function Start-MemorySampler([string] $EngineName, [string] $OutDir, [string] $L
                 }
                 if (-not $owned -and $cmd) {
                     $owned = ($cmd -like '*.browser4*') -or ($cmd -like "*$outDir*")
+                }
+                if (-not $owned -and $cmd -and $cmd -like '*--user-data-dir=*') {
+                    try { $created = [datetime]$p.CreationDate } catch { $created = $null }
+                    if ($null -ne $created -and $created -ge $ownedSince) { $owned = $true }
                 }
                 if (-not $owned) { continue }
                 $mb = [double]$p.WorkingSetSize / 1MB
@@ -426,6 +438,8 @@ function Stop-MemorySampler($Sampler) {
         $memory = Stop-MemorySampler $sampler
         if ($phase -eq 'measure' -and $null -ne $memory -and $memory.Samples -eq 0) {
             Write-Warning "[$channel] $label produced no engine memory samples; RSS for this round is missing."
+        } elseif ($phase -eq 'measure' -and $null -ne $memory -and $memory.Samples -lt $minMemorySamples) {
+            Write-Warning "[$channel] $label captured only $($memory.Samples) engine memory sample(s) (< $minMemorySamples); RSS for this round is likely incomplete."
         }
         $durationSeconds = [math]::Round(((Get-Date) - $runStarted).TotalSeconds, 1)
 
@@ -481,6 +495,15 @@ function Stop-MemorySampler($Sampler) {
         # Snapshotted after the last Maven fork: memory, power plan and leftover automation
         # browsers are what a post-run audit needs, so they must not be read before the run.
         $after = Get-EnvironmentSnapshot
+        # Attribution verdict per channel: 'ok' only when every measured round produced at
+        # least $minMemorySamples samples; 'incomplete' otherwise (a silent one-sided RSS
+        # series must be visible in the artifact, not just on the console).
+        $memoryAttribution = @{}
+        foreach ($channel in $Channels) {
+            $measuredRuns = @($runs | Where-Object { $_.phase -eq 'measure' -and $_.channel -eq $channel })
+            $under = @($measuredRuns | Where-Object { [int]$_.memorySamples -lt $minMemorySamples }).Count
+            $memoryAttribution[$channel] = if ($measuredRuns.Count -eq 0 -or $under -gt 0) { 'incomplete' } else { 'ok' }
+        }
         $meta = [ordered]@{
             runId = Split-Path -Leaf $Out
             startedAt = $startedAt.ToString('o')
@@ -494,6 +517,7 @@ function Stop-MemorySampler($Sampler) {
             order = 'alternating'
             stages = @($Stage)
             extraMavenArgs = @($extraMvnArgs)
+            memoryAttribution = $memoryAttribution
             environment = [ordered]@{ before = $before; after = $after }
             engine = [ordered]@{
                 moli = Get-ToolVersion -Command 'moli' -VersionArgs @('--version')
@@ -622,6 +646,7 @@ function Stop-MemorySampler($Sampler) {
             metric = 'surefire testcase time (seconds), warmup and skipped cases excluded'
             memory = [ordered]@{
                 metric = 'summed working set of Browser4-owned engine processes (MiB), sampled every 2 s during each measured run'
+                attribution = $memoryAttribution
                 chrome = $memoryByChannel['chrome']
                 moli   = $memoryByChannel['moli']
             }
@@ -662,7 +687,7 @@ function Stop-MemorySampler($Sampler) {
         $md.Add('')
         $md.Add('moli renders every tab inside its single per-context process, so its renderer row is 0 by design and its browser/UI row is the whole engine; compare the chrome renderer row with the moli total row for page-rendering memory.')
         $md.Add('')
-        $md.Add('RSS covers only engine processes owned by this run (descendants of this script or a command line under `.browser4` / the run output directory), sampled every 2 s; unrelated browsers are excluded and warmup runs are not sampled.')
+        $md.Add("RSS covers only engine processes owned by this run, sampled every 2 s; unrelated browsers are excluded and warmup runs are not sampled. Ownership (union): descendants of this script; or a command line under ``.browser4`` / the run output directory; or an explicit ``--user-data-dir`` created after the round started. Rounds with fewer than $minMemorySamples samples mark the channel ``incomplete`` (attribution: $((($Channels | ForEach-Object { "$_=$($memoryAttribution[$_])" }) -join ', '))).")
         $mdPath = Join-Path $Out 'fair-metrics.md'
         $md -join [Environment]::NewLine | Set-Content -Path $mdPath -Encoding UTF8
         Write-Host "Wrote $metricsPath"

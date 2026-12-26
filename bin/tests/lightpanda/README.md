@@ -101,11 +101,11 @@ interaction 除 iframe 用例（等加载超时 5.1×）外 ratio 0.69–1.10×�
 | 待回答的问题 | 实验档位 | 状态 |
 |---|---|---|
 | Q1 用户按默认配置感知到的速度 | **A** 产品路径 + 默认等待 | 已测（吞吐 ABBA 两轮），结论仅限此问题 |
-| Q2 去掉产品等待后引擎本身快多少 | **B** 关等待，仍走产品路径 | 未做 |
+| Q2 去掉产品等待后引擎本身快多少 | **B** 关等待，仍走产品路径 | 已测（2026-12-26：公平计时 5+1 见 plan §10.4，L3 吞吐 4 轮 ABBA 见 §10.7） |
 | Q3 引擎的容量上限 | **C** 绕过产品链路，裸 CDP | 已测（`probe-lightpanda-tabs.ps1` N=1/2/4/8） |
 | Q4 每页耗时花在引擎还是流水线 | **D** 分阶段时间戳 | 未做 |
 | Q5 资源成本（内存/进程） | 随 A 档采集 | 已稳定，与等待无关，可直接定论 |
-| Q6 两臂是否撞上共同瓶颈 | **E** 并发梯度 + 整机 CPU | 未做 |
+| Q6 两臂是否撞上共同瓶颈 | **E** 并发梯度 + 整机 CPU | 已测（2026-12-26：并发 8/16/32 梯度 + 整机 CPU/MockSite，见 plan §10.8） |
 
 ### 档位定义
 
@@ -168,7 +168,7 @@ A 档的算术依据：102 s 任务跨度 / 32 槽位 / 160 页 ≈ 每页每槽
 | 真实在飞并发 | `submit --wait` 放到后台 job，主线程每 2 s 采样 `swarm list` 的 `processing` 数取峰值。实测全部 32/32（lf 轮 lightpanda 瞬态 33），证明 `4 x 8` 是真并发 |
 | 完整性校验 | `unaccounted` 以**种子页数**为分母，非 0 直接抛错并附原始 `swarm list`；本轮两臂四轮全部 0 |
 | 形状回显硬校验 | 读不到 `contexts=…, max-tabs=…` 直接抛错，不回退到「假设请求生效」 |
-| 内存口径隔离 | 只统计本次运行拥有的引擎进程（本脚本进程树的子孙，或命令行含 `.browser4` / 输出目录；lightpanda 取 WSL 内 `ps` 的 `lightpanda serve` 行），排除用户自己的浏览器；分 total / renderer(`--type=renderer`) / browser-UI 三档；采样在 warmup 之后开始，另存 CSV 曲线；某轮或某通道 0 采样时输出告警 |
+| 内存口径隔离 | 只统计本次运行拥有的引擎进程（Chrome/工具进程三规则取并集：本脚本进程树的子孙；命令行含 `.browser4` / 输出目录；命令行含 `--user-data-dir` 且创建时间晚于本轮开始——Chrome 的启动 pid 可能在拉起真实 browser 后 ~1 s 内退出导致进程树断链。lightpanda 取 WSL 内 `ps` 的 `lightpanda serve` 行），排除用户自己的浏览器；分 total / renderer(`--type=renderer`) / browser-UI 三档；采样在 warmup 之后开始，另存 CSV 曲线；某轮或某通道 0 采样时输出告警；某轮样本 < 20 告警并在 `comparison-meta.json` / `fair-metrics.json` 的 `memoryAttribution` 标 `incomplete` |
 | 系统采样 | 与 RSS 同一 2 s 采样 job 记录整机 CPU、后端 JVM CPU（按监听端口 PID）、MockSite 延迟（`-Site mock` 时每 tick 一次 HTTP GET，仅作 E 档归因，不是吞吐指标） |
 | 口径标注 | A 档（产品默认，含自动等待）／B 档（引擎成本，关等待）／C 档（裸 CDP 上限）严格分开，不合并成一张表 |
 | 汇总自检 | fair-metrics 的 RSS 聚合先把 OrderedDictionary 记录投影成值数组再 `Measure-Object`；`fair-metrics.md` 写明 `Extra Maven args` 诊断档；RSS 缺失的通道给出告警 |

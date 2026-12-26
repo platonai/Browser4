@@ -8,7 +8,7 @@
 | 脚本 | 用途 |
 |---|---|
 | `moli-cdp.ps1` | 共享 CDP 工具库（端口、就绪等待、命令发送、进程树 RSS），被 `run-swarm-throughput.ps1` dot-source |
-| `probe-moli-tabs.ps1` | 单进程 N=1/2/4/8 标签页并发探针；以 `document.body.innerText` 非空判定成功，输出 `tabs.json`/`tabs.md` |
+| `probe-moli-tabs.ps1` | 单进程 N=1/2/4/8 标签页并发探针；默认按 `document.body.innerText` 非空判定，传 `-ContentSelector` 时按内容选择器命中判定；输出 `tabs.json`/`tabs.md`。注意 `-Targets 1,2,4,8` 需用 `pwsh -Command "& '…probe-moli-tabs.ps1' -Targets 1,2,4,8 …"` 传数组：`pwsh -File` 会把列表折叠成单值 `1248` |
 | `run-moli-regression.ps1` | moli 最小回归集（插件冒烟 + 3 个 REST 用例），强制 `-Dbrowser.channel=moli` |
 | `run-channel-comparison.ps1` | 双通道逐阶段采集器：baseline(chrome) 先跑，失败即中止；candidate(moli) 失败只记录 |
 | `channel-comparison-stages.psd1` | 上面的 stage 目录（smoke/core/interaction/swarm/boundary/fair/throughput） |
@@ -96,11 +96,11 @@ bisect 验证**，归属仍为「待区分」。`MoliRuntimeInjectionTransport` 
 | 待回答的问题 | 实验档位 | 状态 |
 |---|---|---|
 | Q1 用户按默认配置感知到的速度 | **A** 产品路径 + 默认等待 | 已测，结论仅限此问题 |
-| Q2 去掉产品等待后引擎本身快多少 | **B** 关等待，仍走产品路径 | 未做 |
+| Q2 去掉产品等待后引擎本身快多少 | **B** 关等待，仍走产品路径 | 已测（2026-12-26：公平计时 5+1 见 plan §10.2，L3 吞吐 4 轮 ABBA 见 §10.6） |
 | Q3 引擎的容量上限 | **C** 绕过产品链路，裸 CDP | 部分（`probe-moli-tabs.ps1`） |
 | Q4 每页耗时花在引擎还是流水线 | **D** 分阶段时间戳 | 未做 |
 | Q5 资源成本（内存/进程） | 随 A 档采集 | 已稳定，与等待无关，可直接定论 |
-| Q6 两臂是否撞上共同瓶颈 | **E** 并发梯度 + 整机 CPU | 未做 |
+| Q6 两臂是否撞上共同瓶颈 | **E** 并发梯度 + 整机 CPU | 已测（2026-12-26：并发 8/16/32 梯度 + 整机 CPU/MockSite，见 plan §10.8） |
 
 ### 档位定义
 
@@ -172,7 +172,7 @@ A 档的算术依据：105 s 任务跨度 / 32 槽位 / 160 页 ≈ 每页每槽
 | 真实在飞并发 | `submit --wait` 放到后台 job，主线程每 2 s 采样 `swarm list` 的 `processing` 数取峰值。实测四次全部 32/32，证明 `4 x 8` 是真并发而非回显标签 |
 | 完整性校验 | `unaccounted` 以**种子页数**为分母（不是 status 行自报的 total，那个值会滞后），非 0 直接抛错并附原始 `swarm list` |
 | 形状回显硬校验 | 读不到 `contexts=…, max-tabs=…` 直接抛错，不回退到「假设请求生效」 |
-| 内存口径隔离 | 只统计本次运行拥有的引擎进程（本脚本进程树的子孙，或命令行含 `.browser4` / 输出目录），排除用户自己的浏览器；分 total / renderer(`--type=renderer`) / browser-UI 三档；采样在 warmup 之后开始，另存 CSV 曲线；某轮 0 采样时输出告警，不再静默留空 |
+| 内存口径隔离 | 只统计本次运行拥有的引擎进程（三规则取并集：本脚本进程树的子孙；命令行含 `.browser4` / 输出目录；命令行含 `--user-data-dir` 且创建时间晚于本轮开始——Chrome 的启动 pid 可能在拉起真实 browser 后 ~1 s 内退出导致进程树断链），排除用户自己的浏览器；分 total / renderer(`--type=renderer`) / browser-UI 三档；采样在 warmup 之后开始，另存 CSV 曲线；某轮 0 采样时输出告警，不再静默留空；某轮样本 < 20 告警并在 `comparison-meta.json` / `fair-metrics.json` 的 `memoryAttribution` 标 `incomplete` |
 | 系统采样 | 与 RSS 同一 2 s 采样 job 记录整机 CPU（`Win32_PerfFormattedData_PerfOS_Processor(_Total).PercentProcessorTime`）、后端 JVM CPU（按监听端口 PID 的 `PerfProc` 值）、MockSite 延迟（`-Site mock` 时每 tick 一次 HTTP GET，仅作 E 档归因，不是吞吐指标） |
 | 口径标注 | A 档（产品默认，含自动等待）／B 档（引擎成本，关等待）／C 档（裸 CDP 上限）严格分开，不合并成一张表 |
 | 汇总自检 | fair-metrics 的 RSS 聚合先把 OrderedDictionary 记录投影成值数组再 `Measure-Object`；`fair-metrics.md` 写明 `Extra Maven args` 诊断档；RSS 缺失的通道给出告警 |
