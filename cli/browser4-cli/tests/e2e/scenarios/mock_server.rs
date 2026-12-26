@@ -841,6 +841,86 @@ pub(super) fn test_list_slow_backend(ctx: &mut E2ECtx) {
     assert_eq!(row["next_open"], "refresh");
 }
 
+pub(super) fn test_list_partial_responses(ctx: &mut E2ECtx) {
+    reset_cli_artifacts(ctx);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    ctx.browser4_base_url = format!("http://{}", listener.local_addr().unwrap());
+    for id in ["a-slow", "b-fast", "c-stale"] {
+        let path = state_file_path(&ctx.state_dir, Some(id));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let state = serde_json::json!({"sessionId": id, "baseUrl": ctx.browser4_base_url});
+        fs::write(path, state.to_string()).unwrap();
+    }
+
+    // First stall the inventory body with a shorter HTTP timeout. Then let
+    // inventory succeed but only answer one URL before the shared deadline.
+    for (stall_inventory, budget, http) in [(true, "2", "1"), (false, "1", "10")] {
+        ctx.set_env("BROWSER4_CLI_DISCOVER_SESSIONS_TIMEOUT_SECS", budget);
+        ctx.set_env("BROWSER4_CLI_HTTP_TIMEOUT_SECS", http);
+        let start = Instant::now();
+        let result = thread::scope(|scope| {
+            let cli = scope.spawn(|| run_command_allowing_failure(ctx, &["list", "--json"]));
+            let mut stalled = Vec::new();
+            while !cli.is_finished() {
+                let (mut stream, _) = match listener.accept() {
+                    Ok(pair) => pair,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                    Err(e) => panic!("{e}"),
+                };
+                stream.set_nonblocking(false).unwrap();
+                let (_, _, body) = read_http_request(&mut stream).unwrap();
+                let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                let text = match request["tool"].as_str().unwrap() {
+                    "list_sessions" if stall_inventory => {
+                        stream
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[")
+                            .unwrap();
+                        stalled.push(stream);
+                        continue;
+                    }
+                    "list_sessions" => r#"[
+                        {"sessionId":"a-slow","status":"active"},
+                        {"sessionId":"b-fast","status":"active"}
+                    ]"#,
+                    "current_url" if request["arguments"]["sessionId"] == "a-slow" => {
+                        stalled.push(stream);
+                        continue;
+                    }
+                    "current_url" if request["arguments"]["sessionId"] == "b-fast" => {
+                        "https://example.org/"
+                    }
+                    _ => panic!("unexpected request: {request}"),
+                };
+                let reply = serde_json::json!({"content": [{"text": text}]});
+                write_http_response(&mut stream, "200 OK", "application/json", &reply.to_string());
+            }
+            assert_eq!(stalled.len(), 1);
+            cli.join().unwrap()
+        });
+        let elapsed = start.elapsed();
+        ctx.unset_env("BROWSER4_CLI_DISCOVER_SESSIONS_TIMEOUT_SECS");
+        ctx.unset_env("BROWSER4_CLI_HTTP_TIMEOUT_SECS");
+        assert!(elapsed < Duration::from_secs(5), "list waited {elapsed:?}");
+        assert_eq!(result.exit_code, 0, "{}", result.stdout);
+        let json: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
+        assert_eq!(json["output"]["backend_reachable"], !stall_inventory);
+        let rows = &json["output"]["sessions"];
+        if stall_inventory {
+            assert!(elapsed >= Duration::from_secs(2), "list returned after {elapsed:?}");
+            assert_eq!(rows[0]["status"], "unknown");
+        } else {
+            for (id, url) in [("a-slow", "?"), ("b-fast", "https://example.org/"), ("c-stale", "-")] {
+                let row = rows.as_array().unwrap().iter().find(|r| r["session_id"] == id).unwrap();
+                assert_eq!(row["url"], url, "wrong URL for {id}");
+            }
+        }
+    }
+}
+
 pub(super) fn test_list_no_sessions(ctx: &mut E2ECtx) {
     reset_cli_artifacts(ctx);
 

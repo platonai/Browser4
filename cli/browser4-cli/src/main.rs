@@ -31097,9 +31097,9 @@ fn discover_sessions_timeout_from(raw: Option<&str>) -> u64 {
         .unwrap_or(DISCOVER_SESSIONS_TIMEOUT_SECS)
 }
 
-/// Bound only inventory probes. A server may send headers and then stall:
-/// reqwest reports a body timeout as a decode error, so prefer our deadline
-/// even if the HTTP timeout fires on the same tick.
+/// Keep the HTTP timeout beyond every supported inventory budget. Otherwise a
+/// shorter tool timeout can interrupt the body after headers arrive, which
+/// reqwest reports as a decode error instead of our managed-session timeout.
 async fn probe_managed_sessions(
     client: &Client,
     base_url: &str,
@@ -31108,7 +31108,13 @@ async fn probe_managed_sessions(
     tokio::select! {
         biased;
         _ = tokio::time::sleep_until(deadline) => Err("Managed sessions probe timed out".to_string()),
-        result = call_tool(client, base_url, "list_sessions", json!({})) => result,
+        result = call_tool_with_timeout_override(
+            client,
+            base_url,
+            "list_sessions",
+            json!({}),
+            Some(DISCOVER_SESSIONS_TIMEOUT_MAX_SECS + 1),
+        ) => result,
     }
 }
 
