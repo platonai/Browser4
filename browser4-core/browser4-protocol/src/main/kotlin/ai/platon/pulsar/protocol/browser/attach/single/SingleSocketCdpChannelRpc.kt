@@ -59,14 +59,15 @@ internal class SingleSocketCdpChannelRpc(
         val payload = MAPPER.writeValueAsString(mapOf("id" to id, "method" to method, "params" to params))
 
         try {
-            // Run the send on the caller's event loop, not on Dispatchers.IO: this method is
-            // invoked from coroutine workers that hold the browser-manager monitor, and during a
-            // swarm startup dozens of sibling workers block on that monitor. Dispatching the send
-            // to the same scheduler then starves/never resumes (observed as a hung moli swarm:
-            // every worker BLOCKED on DefaultBrowserManager, the creator parked in
-            // runBlocking(Dispatchers.IO)). JdkWebSocketTransport needs no dispatcher — the send
-            // path either locks the uncontended mutex inline or parks this thread on the blocking
-            // event loop, so no other worker is required to make progress.
+            // Run the send on the caller's blocking event loop, not on Dispatchers.IO: this
+            // method is invoked from coroutine workers that hold the browser-manager monitor,
+            // and during a swarm startup dozens of sibling workers block on that monitor.
+            // Dispatching the send to the same scheduler then starves/never resumes (observed as
+            // a hung moli swarm: every worker BLOCKED on DefaultBrowserManager, the creator
+            // parked in runBlocking(Dispatchers.IO)). JdkWebSocketTransport needs no dispatcher
+            // and never suspends — it serializes on a plain monitor around a bounded blocking
+            // send — so the inline event loop runs the send to completion on this thread and no
+            // other worker is required to make progress.
             runBlocking { channel.send(payload) }
             return future.get(timeoutMillis, TimeUnit.MILLISECONDS)
         } catch (e: TimeoutException) {

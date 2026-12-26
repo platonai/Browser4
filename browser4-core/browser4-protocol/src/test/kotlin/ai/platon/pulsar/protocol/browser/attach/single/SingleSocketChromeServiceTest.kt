@@ -11,6 +11,10 @@ import java.net.URI
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ObjectNode
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -22,6 +26,7 @@ import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -446,6 +451,68 @@ class SingleSocketChromeServiceTest {
                 "T-A's target must still be closed after its slow detach",
             )
         } finally {
+            service.close()
+        }
+    }
+
+    @Test
+    @DisplayName("a control command from a Default worker completes while sibling workers block on the browser-manager monitor")
+    fun controlCommandCompletesWhileSiblingWorkersBlockOnBrowserManagerMonitor() {
+        val transport = FakeCdpTransport(::providerResponder)
+        val service = service(transport)
+        val monitor = Any()
+        val release = CountDownLatch(1)
+        val holderInside = CountDownLatch(1)
+        val go = CountDownLatch(1)
+        val done = CountDownLatch(1)
+        val siblingsStarted = AtomicInteger()
+        val siblingsWanted = maxOf(1, Runtime.getRuntime().availableProcessors() - 1)
+        val result = AtomicReference<Any?>()
+        val failure = AtomicReference<Throwable?>()
+        val scope = CoroutineScope(Dispatchers.Default)
+        try {
+            // A swarm creates its first moli context on a Default worker that holds the
+            // browser-manager monitor; every sibling worker piles up on that monitor.
+            scope.launch {
+                synchronized(monitor) {
+                    holderInside.countDown()
+                    go.await(5, TimeUnit.SECONDS)
+                    try {
+                        result.set(service.listTabs())
+                    } catch (t: Throwable) {
+                        failure.set(t)
+                    } finally {
+                        done.countDown()
+                    }
+                }
+            }
+            assertTrue(holderInside.await(5, TimeUnit.SECONDS), "holder must acquire the monitor first")
+            val siblings = (1..siblingsWanted).map {
+                scope.launch {
+                    siblingsStarted.incrementAndGet()
+                    synchronized(monitor) {
+                        release.await(10, TimeUnit.SECONDS)
+                    }
+                }
+            }
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (siblingsStarted.get() < siblingsWanted && System.nanoTime() < deadline) {
+                Thread.sleep(5)
+            }
+            assertEquals(siblingsWanted, siblingsStarted.get(), "all sibling Default workers must be dispatched")
+            go.countDown()
+            assertTrue(
+                done.await(5, TimeUnit.SECONDS),
+                "control command hung while sibling Default workers were blocked on the browser-manager monitor",
+            )
+            assertNull(failure.get(), "command failed: ${failure.get()}")
+            assertEquals(1, (result.get() as? Array<*>)?.size, "listTabs must return the page target")
+            release.countDown()
+            runBlocking { siblings.forEach { it.join() } }
+        } finally {
+            release.countDown()
+            go.countDown()
+            scope.cancel()
             service.close()
         }
     }
