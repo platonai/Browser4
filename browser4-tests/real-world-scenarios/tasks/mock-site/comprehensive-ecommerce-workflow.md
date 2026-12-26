@@ -15,7 +15,7 @@ Before running this scenario, ensure MockSite is running on localhost:18080 (`./
 11. Open a new tab and navigate to `http://localhost:18080/ec/b?node=1292115012` (the Electronics product listing page with 6 products).
 12. On the listing page, capture an HTML snapshot and run htmlsnapshot get all to extract all product titles and prices.
 13. Use eval with `--json` to run JavaScript that counts the total number of product links on the listing page.
-14. Take a screenshot of the product listing page with a descriptive filename.
+14. Wait until the product images have finished loading (`wait --fn "Array.from(document.images).every(i => i.complete)"`), then take a screenshot of the product listing page with a descriptive filename.
 15. Switch back to the product detail tab and reload the page. Take a snapshot to verify the content is still correct.
 16. Use snapshot grep on the detail page to find specific product attribute text.
 17. Save the complete browser state (cookies, localStorage) to a file to preserve the session.
