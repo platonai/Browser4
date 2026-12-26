@@ -11,8 +11,9 @@ browser (with `PROFILE`, an `AUTH` tier, and the `SESSION`(s) already bound to i
 browser-family inventory (debug port + extension status), every managed session (health + last
 URL), and a **two-dimension recommendation**. Client-side sections work with no backend and
 return in seconds; the managed-sessions section is bounded to 3 s
-(`BROWSER4_CLI_DISCOVER_SESSIONS_TIMEOUT_SECS`, 1–30), and the command never starts or restarts a
-backend.
+(`BROWSER4_CLI_DISCOVER_SESSIONS_TIMEOUT_SECS`, 1–30). Discovery never starts or restarts a
+backend or takes an automatic snapshot. `list` uses the same setting for its entire backend
+check, including missing page URL lookups. A timeout leaves saved sessions visible.
 
 ## Overview
 
@@ -76,11 +77,13 @@ With the global `--json` flag the same data is machine-readable: `cdp_browsers` 
 `family`, `pages`, `profile`, `auth`, `attach_via`, `websocket_only`, `browser_ws_url`,
 `headless`, `has_target_host`, `target_hosts`, `sessions`, `page_urls`),
 `browser_inventory` (per family: `installed`, `running_processes`, `debug_ports`,
-`cdp_reachable`, `cdp_identity`, `page_targets`, `extension`), `sessions`, `recommendation`
+`cdp_reachable`, `cdp_identity`, `page_targets`, `extension`), `sessions`, `backend_reachable`,
+`recommendation`
 (`no_login` / `login`: `primary`, `alternatives`, `nothing_logged_in`, plus `avoid`; `for_hosts`,
 `targets` (per host: `ports`), `target_open_ports`, `covering_ports`, `daily_browser_running`),
 and `cache_age_secs` (`null` when this run scanned). `recommendation` is `null` with
-`--no-recommend`.
+`--no-recommend`. When `backend_reachable` is false, the managed-session probe was
+skipped or timed out. An empty `sessions` array then means the inventory is unknown.
 
 ## Columns: PROFILE, AUTH, SESSION
 

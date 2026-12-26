@@ -809,6 +809,153 @@ pub(super) fn test_list_backend_unreachable(ctx: &mut E2ECtx) {
     );
 }
 
+pub(super) fn test_discover_inventory_json(ctx: &mut E2ECtx) {
+    reset_cli_artifacts(ctx);
+    // Reuse an empty local scan so the test only probes our mock backend.
+    let cache = serde_json::json!({
+        "version": 3, "created_ms": mock_epoch_millis(), "process_lines": [], "browsers": []
+    });
+    fs::write(ctx.state_dir.join("discover-cache.json"), cache.to_string()).unwrap();
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let empty = MockBrowser4Server::start();
+    let silent_url = format!("http://{}", silent.local_addr().unwrap());
+    let mut child = ctx.clone();
+    child.step_timings.clear();
+    child.set_env("BROWSER4_CLI_DISCOVER_CACHE_TTL_SECS", "60");
+    child.set_env("BROWSER4_CLI_DISCOVER_SESSIONS_TIMEOUT_SECS", "1");
+    for (url, reachable) in [(silent_url, false), (empty.base_url(), true)] {
+        child.browser4_base_url = url;
+        let result = run_command(&mut child, &["discover", "--no-recommend", "--json"]);
+        ctx.step_timings.extend(child.take_step_timings());
+        let json: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
+        assert_eq!(json["status"], "ok");
+        assert_eq!(json["output"]["sessions"], serde_json::json!([]));
+        assert_eq!(json["output"]["backend_reachable"], reachable);
+    }
+}
+
+fn list_with_timeouts(ctx: &mut E2ECtx, budget: &str, http: &str) -> CliRunResult {
+    // The harness reuses ctx after a panic. Keep the overrides local to this
+    // command and return only its timing information to the shared context.
+    let mut child = ctx.clone();
+    child.step_timings.clear();
+    child.set_env("BROWSER4_CLI_DISCOVER_SESSIONS_TIMEOUT_SECS", budget);
+    child.set_env("BROWSER4_CLI_HTTP_TIMEOUT_SECS", http);
+    let result = run_command_allowing_failure(&mut child, &["list", "--json"]);
+    ctx.step_timings.extend(child.take_step_timings());
+    result
+}
+
+pub(super) fn test_list_slow_backend(ctx: &mut E2ECtx) {
+    reset_cli_artifacts(ctx);
+
+    // Unlike a refused connection, a listening socket with no HTTP response
+    // exercises the timeout path. The ordinary tool timeout is deliberately
+    // much larger than the inventory budget.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    ctx.browser4_base_url = format!("http://{}", listener.local_addr().unwrap());
+    let state = serde_json::json!({
+        "sessionId": "local-only",
+        "baseUrl": ctx.browser4_base_url,
+    });
+    fs::write(state_file_path(&ctx.state_dir, None), state.to_string()).unwrap();
+
+    let start = Instant::now();
+    let result = list_with_timeouts(ctx, "1", "10");
+    let elapsed = start.elapsed();
+
+    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert!(elapsed < Duration::from_secs(5), "list waited {elapsed:?}");
+    let json: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
+    assert_eq!(json["status"], "ok");
+    assert_eq!(json["output"]["backend_reachable"], false);
+    let row = &json["output"]["sessions"][0];
+    assert_eq!(row["session_id"], "local-only");
+    assert_eq!(row["status"], "unknown");
+    assert_eq!(row["next_open"], "refresh");
+}
+
+pub(super) fn test_list_partial_responses(ctx: &mut E2ECtx) {
+    reset_cli_artifacts(ctx);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    ctx.browser4_base_url = format!("http://{}", listener.local_addr().unwrap());
+    for id in ["a-slow", "b-fast", "c-stale"] {
+        let path = state_file_path(&ctx.state_dir, Some(id));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let state = serde_json::json!({"sessionId": id, "baseUrl": ctx.browser4_base_url});
+        fs::write(path, state.to_string()).unwrap();
+    }
+
+    // First stall the inventory body with a shorter HTTP timeout. Then let
+    // inventory succeed but only answer one URL before the shared deadline.
+    for (stall_inventory, budget, http) in [(true, "2", "1"), (false, "1", "10")] {
+        let start = Instant::now();
+        let result = thread::scope(|scope| {
+            let cli = scope.spawn(|| list_with_timeouts(ctx, budget, http));
+            let mut stalled = Vec::new();
+            while !cli.is_finished() {
+                let (mut stream, _) = match listener.accept() {
+                    Ok(pair) => pair,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                    Err(e) => panic!("{e}"),
+                };
+                stream.set_nonblocking(false).unwrap();
+                let (_, _, body) = read_http_request(&mut stream).unwrap();
+                let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                let text = match request["tool"].as_str().unwrap() {
+                    "list_sessions" if stall_inventory => {
+                        stream
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[")
+                            .unwrap();
+                        stalled.push(stream);
+                        continue;
+                    }
+                    "list_sessions" => r#"[
+                        {"sessionId":"a-slow","status":"active"},
+                        {"sessionId":"b-fast","status":"active"}
+                    ]"#,
+                    "current_url" if request["arguments"]["sessionId"] == "a-slow" => {
+                        stalled.push(stream);
+                        continue;
+                    }
+                    "current_url" if request["arguments"]["sessionId"] == "b-fast" => {
+                        "https://example.org/"
+                    }
+                    _ => panic!("unexpected request: {request}"),
+                };
+                let reply = serde_json::json!({"content": [{"text": text}]});
+                write_http_response(&mut stream, "200 OK", "application/json", &reply.to_string());
+            }
+            assert_eq!(stalled.len(), 1);
+            cli.join().unwrap()
+        });
+        let elapsed = start.elapsed();
+        assert!(elapsed < Duration::from_secs(5), "list waited {elapsed:?}");
+        assert_eq!(result.exit_code, 0, "{}", result.stdout);
+        let json: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
+        assert_eq!(json["output"]["backend_reachable"], !stall_inventory);
+        if stall_inventory {
+            assert!(elapsed >= Duration::from_secs(2), "list returned after {elapsed:?}");
+        }
+        let rows = json["output"]["sessions"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        for (id, status, url) in [
+            ("a-slow", "active", "?"),
+            ("b-fast", "active", "https://example.org/"),
+            ("c-stale", "stale", "-"),
+        ] {
+            let row = rows.iter().find(|r| r["session_id"] == id).unwrap();
+            let (status, url) = if stall_inventory { ("unknown", "-") } else { (status, url) };
+            assert_eq!(row["status"], status, "wrong status for {id}");
+            assert_eq!(row["url"], url, "wrong URL for {id}");
+        }
+    }
+}
+
 pub(super) fn test_list_no_sessions(ctx: &mut E2ECtx) {
     reset_cli_artifacts(ctx);
 
