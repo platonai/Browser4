@@ -8320,7 +8320,7 @@ async fn handle_list(
     let (probe, namespaces) = tokio::join!(probe_managed_sessions(client, base_url, deadline), local);
     let namespaces = namespaces.map_err(|e| format!("reading saved sessions failed: {e}"))?;
     let (backend_sessions, backend_note) = match probe {
-        Ok(result) => (Some(parse_backend_session_records(&result)), None),
+        Ok(records) => (Some(records), None),
         Err(error) if is_backend_unreachable_error(&error) => {
             let reason = if error.to_ascii_lowercase().contains("timed out") {
                 format!(
@@ -8790,11 +8790,30 @@ async fn find_reusable_persisted_session_id(
 }
 
 fn parse_backend_session_records(result: &str) -> Vec<BackendSessionRecord> {
+    decode_backend_session_records(result)
+        .map(|(_, records)| records)
+        .unwrap_or_default()
+}
+
+/// A listing must account for every entry. Otherwise a dropped record can
+/// make a saved session look stale or an unknown inventory look empty.
+fn parse_managed_inventory(result: &str) -> Result<Vec<BackendSessionRecord>, String> {
+    decode_backend_session_records(result)
+        .filter(|(count, records)| {
+            records.len() == *count && records.iter().all(|r| !r.session_id.trim().is_empty())
+        })
+        .map(|(_, records)| records)
+        .ok_or_else(|| "Invalid list_sessions response: expected an array of session IDs or records".to_string())
+}
+
+/// Keep the input count alongside the records for inventory probes. Existing
+/// single-session lookups can still use the valid entries in a partial reply.
+fn decode_backend_session_records(result: &str) -> Option<(usize, Vec<BackendSessionRecord>)> {
     serde_json::from_str::<Value>(result)
         .ok()
         .and_then(|value| {
             value.as_array().map(|entries| {
-                entries
+                let records = entries
                     .iter()
                     .filter_map(|entry| {
                         entry
@@ -8881,10 +8900,10 @@ fn parse_backend_session_records(result: &str) -> Vec<BackendSessionRecord> {
                                     })
                             })
                     })
-                    .collect()
+                    .collect();
+                (entries.len(), records)
             })
         })
-        .unwrap_or_default()
 }
 
 fn session_status_is_active(status: Option<&str>) -> bool {
@@ -31104,8 +31123,8 @@ async fn probe_managed_sessions(
     client: &Client,
     base_url: &str,
     deadline: tokio::time::Instant,
-) -> Result<String, String> {
-    tokio::select! {
+) -> Result<Vec<BackendSessionRecord>, String> {
+    let result = tokio::select! {
         biased;
         _ = tokio::time::sleep_until(deadline) => Err("Managed sessions probe timed out".to_string()),
         result = call_tool_with_timeout_override(
@@ -31115,7 +31134,8 @@ async fn probe_managed_sessions(
             json!({}),
             Some(DISCOVER_SESSIONS_TIMEOUT_MAX_SECS + 1),
         ) => result,
-    }
+    }?;
+    parse_managed_inventory(&result)
 }
 
 /// The reason `discover` prints when its bounded managed-sessions probe could not answer.
@@ -31404,8 +31424,7 @@ async fn handle_discover(
         .map_err(|e| format!("managed sessions probe failed: {e}"))?;
     let backend_reachable = probe.is_ok();
     let managed_sessions: Vec<(String, String, String, String, String)> = match probe {
-        Ok(result) => {
-            let records = parse_backend_session_records(&result);
+        Ok(records) => {
             cli_println!();
             cli_println!("== Browser4 managed sessions ==");
             cli_println!();
@@ -46886,6 +46905,21 @@ linkGroups:
         let ids = parse_active_session_ids(r#"["session-1","session-2"]"#);
 
         assert_eq!(ids, vec!["session-1".to_string(), "session-2".to_string()]);
+    }
+
+    #[test]
+    fn managed_inventory_distinguishes_empty_from_invalid_replies() {
+        assert!(parse_managed_inventory("[]").unwrap().is_empty());
+        let rows = parse_managed_inventory(r#"["legacy", {"sessionId":"current"}]"#).unwrap();
+        assert_eq!(rows[0].session_id, "legacy");
+        assert_eq!(rows[1].session_id, "current");
+
+        for invalid in ["not-json", "{}", "null", "[{}]", r#"[" "]"#, r#"["ok", {}]"#] {
+            let error = parse_managed_inventory(invalid).unwrap_err();
+            assert!(!is_backend_unreachable_error(&error), "{invalid}: {error}");
+        }
+        // Existing lookups for one ID still tolerate unrelated invalid entries.
+        assert!(session_is_active(r#"["ok", {}]"#, "ok"));
     }
 
     #[test]
