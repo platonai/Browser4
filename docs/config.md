@@ -483,6 +483,11 @@ docker run -d -p 18182:18182 `
 
   > This is a settle budget, not a content wait: a lazy-loading SPA can still render after it.
   > Follow with `wait "<css>"` (or `eval --wait-selector`) for the element that carries the result.
+  >
+  > Navigation itself returns once the document is at least parsed and the DOM goes quiet
+  > (`readyState` `interactive` or `complete`) — not when every image, font or stylesheet has
+  > finished loading. A screenshot taken right after `goto` can therefore show missing images:
+  > wait for them first, e.g. `wait --fn "Array.from(document.images).every(i => i.complete)"`.
 
 * **`mcp.http.enabled`** *(default: `false`)*
   Opt-in **MCP-over-HTTP** endpoint (`POST /mcp`, default port `8088`, standard Streamable HTTP) for MCP clients such as Claude Desktop or Cursor. The CLI does **not** need it — it talks to the REST dispatcher on `server.port`.

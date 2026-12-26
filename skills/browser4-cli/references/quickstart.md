@@ -92,6 +92,8 @@ browser4-cli htmlsnapshot get all text "<css-selector>"   # all matches
 
 `wait --load networkidle` is a network-idle heuristic, not a readiness guarantee: a page whose results are computed by its own JS after load (or fetched by a long-running XHR) can still be empty when it reports success. For result-style pages, poll the result element (`wait "<result-selector>"`, or `eval --wait-selector <css>`) before reading or screenshotting.
 
+`goto` has the same boundary: it returns once the document is at least parsed (`readyState` `interactive`) and the DOM is quiet, so slow images/fonts may still be loading. Before a screenshot that must show them, wait explicitly — `wait --fn "Array.from(document.images).every(i => i.complete)"`.
+
 `get` returns only the first match; `get all` returns every match (querySelectorAll). `--stdout` prints directly; the default writes to a file. The CLI snapshots automatically after interactions; `--no-snapshot` skips that round-trip.
 
 ## Key Commands
