@@ -2119,8 +2119,8 @@
     "cliOptions" : "--selector=<String>"
   } ],
   "returnType" : "String?",
-  "description" : "Generates a unique CSS selector path for the element located by [selector].",
-  "help" : "Generates a unique CSS selector path for the element located by [selector].\n\nWalks up the DOM from the target element, building a CSS selector segment for each ancestor using the best available strategy: `#id`, `tag.stable-classes`, or `tag:nth-of-type(n)`. The resulting path is joined with `>` separators, producing a concise, human-readable selector suitable for use in other commands.",
+  "description" : "Generates a unique, validated CSS selector for the element located by [selector].",
+  "help" : "Generates a unique, validated CSS selector for the element located by [selector].\n\nPrefers stable anchors in order: unique non-dynamic `#id`, `[data-testid=\"...\"]`, `[aria-label=\"...\"]`, `[name=\"...\"]`, semantic classes (dynamic hash/CSS-in-JS/ Tailwind/state classes are filtered), then a short path using only the `:nth-of-type(n)` segments needed to disambiguate siblings. Dynamic ids (React `:r1:`, Radix/MUI, UUIDs) and utility/state classes are skipped.\n\nThe result is validated with `querySelectorAll(selector).length === 1`; a selector that would match multiple elements is never returned. Elements inside a shadow root or iframe are rejected with a scope hint because a main-document CSS selector cannot reach them (use the snapshot ref or `frame <label>`).\n\nelement is inside a shadow root/iframe, or no unique selector can be built.",
   "expression" : "tab.generateLocator(selector: String)",
   "cli" : "browser4-cli tab generateLocator --selector=<String>"
 }, {
