@@ -155,7 +155,9 @@ class HTMLSnapshotToolExecutor(
                 "A selector the CSS engine cannot parse is rejected as invalid instead of answering \"no elements " +
                 "matched\". " +
                 "Operates on a FRESH snapshot of the active page: the live tab is captured first, then read, so form " +
-                "submissions, SPA updates and `eval` mutations are visible without a separate capture. Pass expires=1d " +
+                "submissions, SPA updates and `eval` mutations are visible without a separate capture. " +
+                "The serialized snapshot does not include shadow-root or iframe content; use browser snapshot refs " +
+                "or `frame <label>` scope for elements inside them. Pass expires=1d " +
                 "to serve the stored snapshot instead when it is younger than that, so the read works on the previous " +
                 "snapshot version without touching the tab. With field=attr and absoluteUrls=true, URL-valued " +
                 "attributes (href, src, …) are resolved against the page URL.",
@@ -200,7 +202,9 @@ class HTMLSnapshotToolExecutor(
                 "A selector the CSS engine cannot parse is rejected as invalid instead of answering \"no elements " +
                 "matched\". " +
                 "Operates on a FRESH snapshot of the active page: the live tab is captured first, then read, so form " +
-                "submissions, SPA updates and `eval` mutations are visible without a separate capture. Pass expires=1d " +
+                "submissions, SPA updates and `eval` mutations are visible without a separate capture. " +
+                "The serialized snapshot does not include shadow-root or iframe content; use browser snapshot refs " +
+                "or `frame <label>` scope for elements inside them. Pass expires=1d " +
                 "to serve the stored snapshot instead when it is younger than that. With field=attr and " +
                 "absoluteUrls=true, URL-valued attributes are resolved against the page URL. " +
                 "With includeMeta=true the answer is {values, totalMatches, returned, offset, limit} instead of the " +

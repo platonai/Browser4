@@ -218,3 +218,60 @@ private fun validatesAcrossMatches(selector: String, attribute: String, matches:
 }
 
 private val WHITESPACE = Regex("\\s+")
+
+/**
+ * Cheap, deterministic fragility assessment for a selector suggested by `htmlsnapshot inspect`.
+ * It does not re-rank suggestions; it annotates them so a caller can prefer stable anchors over
+ * positional or generated-class paths (see checklist E4).
+ */
+internal data class SelectorStability(
+    /** `stable`, `moderate` or `fragile`. */
+    val tier: String,
+    val issues: List<String>,
+)
+
+internal fun assessSelectorStability(selector: String): SelectorStability {
+    val s = selector.trim()
+    val issues = mutableListOf<String>()
+    if (POSITIONAL_PSEUDO.containsMatchIn(s)) {
+        issues += "positional pseudo-class (:nth-child/:nth-of-type) drifts when siblings are inserted or reordered"
+    }
+    val depth = s.split(">").size
+    if (depth > 4) {
+        issues += "long ancestor chain ($depth segments) is sensitive to wrapper/container changes"
+    }
+    if (DYNAMIC_ID_PATTERN.containsMatchIn(s)) {
+        issues += "id segment looks like a framework-generated dynamic id"
+    }
+    if (CLASS_TOKEN_PATTERN.findAll(s).any { isDynamicClassToken(it.groupValues[1]) }) {
+        issues += "class segment looks like a generated or hashed class"
+    }
+    if (BARE_TAG_PATTERN.matches(s) && s in BROAD_TAGS) {
+        issues += "bare tag selector is broad; add a stable id/data-testid/class anchor"
+    }
+    val tier = when {
+        issues.any { it.contains("positional") || it.contains("hashed") || it.contains("dynamic id") } -> "fragile"
+        issues.isNotEmpty() -> "moderate"
+        else -> "stable"
+    }
+    return SelectorStability(tier, issues)
+}
+
+private fun isDynamicClassToken(token: String): Boolean {
+    if (token.contains("__")) { return true }
+    if (Regex("""^(?:css|sc|jsx|emotion|styled|svelte)-""", RegexOption.IGNORE_CASE).containsMatchIn(token)) { return true }
+    val hyphen = token.indexOf('-')
+    if (hyphen > 0) {
+        val suffix = token.substring(hyphen + 1)
+        // Hash-like suffixes carry digits (e.g. Button_root-x7f2a, item-a1b2c3d4);
+        // plain semantic words like `product-container` are not flagged.
+        if (suffix.length >= 5 && suffix.any { it.isDigit() }) { return true }
+    }
+    return Regex("""^[0-9a-f]{5,}$""", RegexOption.IGNORE_CASE).matches(token)
+}
+
+private val POSITIONAL_PSEUDO = Regex(""":nth-(?:child|of-type|last-child|last-of-type)\s*\(""", RegexOption.IGNORE_CASE)
+private val DYNAMIC_ID_PATTERN = Regex("""#(?::r[0-9a-z]+:|ember\d+|radix-|react-|mui-|headlessui-|ext-gen\d+)""", RegexOption.IGNORE_CASE)
+private val CLASS_TOKEN_PATTERN = Regex("""\.([A-Za-z0-9_-]+)""")
+private val BARE_TAG_PATTERN = Regex("""^[a-z][a-z0-9]*$""")
+private val BROAD_TAGS = setOf("div", "span", "a", "p", "li", "ul", "button", "input")

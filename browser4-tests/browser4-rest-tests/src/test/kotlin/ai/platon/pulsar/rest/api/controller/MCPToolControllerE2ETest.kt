@@ -17,7 +17,10 @@ import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.http.MediaType
 import org.springframework.test.web.servlet.client.expectBody
+import java.net.BindException
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.ServerSocket
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
@@ -170,6 +173,16 @@ class MCPToolControllerE2ETest : RestAPITestBase() {
         val listAfterClose = callTool("list_sessions")
         assertNotError(listAfterClose)
         assertFalse(textContent(listAfterClose).contains(sessionId))
+    }
+
+    @Test
+    @DisplayName("fixture server never binds a port Chromium or moli refuses to load")
+    fun fixturePortAvoidsRestrictedPorts() {
+        assertTrue(FixtureServer.isRestrictedPort(5060), "5060 (sip) is restricted")
+        assertTrue(FixtureServer.isRestrictedPort(5061), "5061 (sips) is restricted")
+        assertFalse(FixtureServer.isRestrictedPort(18080), "MockSite's port is usable")
+        assertFalse(FixtureServer.isRestrictedPort(18081), "the pinned lightpanda fixture port is usable")
+        assertFalse(FixtureServer.isRestrictedPort(fixtureServer.port), "the fixture must be reachable from a browser")
     }
 
     @Test
@@ -1228,7 +1241,14 @@ class MCPToolControllerE2ETest : RestAPITestBase() {
             }
             Thread.sleep(300)
         }
-        throw AssertionError("$failureMessage. Expected <$expected> but got <$lastValue>")
+        val page = runCatching {
+            evalText(
+                sessionId,
+                "JSON.stringify({href:location.href,pathname:location.pathname,title:document.title," +
+                    "readyState:document.readyState,text:(document.body&&document.body.innerText||'').slice(0,300)})",
+            )
+        }.getOrDefault("<unavailable>")
+        throw AssertionError("$failureMessage. Expected <$expected> but got <$lastValue> (page=$page)")
     }
 
     private fun waitForCondition(
@@ -1456,8 +1476,10 @@ class MCPToolControllerE2ETest : RestAPITestBase() {
     private class FixtureServer private constructor(
         private val server: HttpServer,
         private val executor: java.util.concurrent.ExecutorService,
+        host: String,
     ) : AutoCloseable {
-        val baseUrl: String = "http://127.0.0.1:${server.address.port}"
+        val port: Int = server.address.port
+        val baseUrl: String = "http://$host:$port"
 
         fun interactiveUrl(): String = "$baseUrl/interactive"
         fun otherUrl(): String = "$baseUrl/other"
@@ -1481,9 +1503,54 @@ class MCPToolControllerE2ETest : RestAPITestBase() {
             private const val FRAME_NESTED_FIXTURE_RESOURCE = "static/b4/frame-nested.html"
             private const val FRAME_INNER_FIXTURE_RESOURCE = "static/b4/frame-inner.html"
 
+            /**
+             * Ports Chromium's navigation layer refuses to load (`url::kRestrictedPorts`) and
+             * reports as `ERR_UNSAFE_PORT`; moli mirrors that list and renders its error page
+             * (`chrome-error://chromewebdata/`, `location.pathname == "/"`) instead of the
+             * fixture. When the OS hands one of them out for the ephemeral fixture port, the
+             * page never loads — ephemeral port 5061 broke `testNavigationAndStorage` once
+             * (p2-moli-b3 round-02) even though the fixture server was listening and answered
+             * `200` to a direct request.
+             */
+            private val CHROMIUM_RESTRICTED_PORTS = setOf(
+                1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87,
+                95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139,
+                143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548,
+                554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659,
+                4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697,
+                10080,
+            )
+
+            fun isRestrictedPort(port: Int): Boolean = port in CHROMIUM_RESTRICTED_PORTS
+
+            private fun createEphemeralServer(host: String): HttpServer {
+                repeat(32) {
+                    val candidate = ServerSocket(0, 0, InetAddress.getByName(host)).use { it.localPort }
+                    if (isRestrictedPort(candidate)) return@repeat
+                    try {
+                        return HttpServer.create(InetSocketAddress(host, candidate), 0)
+                    } catch (_: BindException) {
+                        // Lost the race for the port between close and bind; try another one.
+                    }
+                }
+                error("Could not bind the fixture server to a non-restricted port on $host")
+            }
+
             fun start(): FixtureServer {
                 val executor = Executors.newCachedThreadPool()
-                val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+                // A non-Chromium engine running inside WSL cannot reach Windows' 127.0.0.1.
+                // The comparison harness pins the host to the Windows address WSL can reach
+                // (its default gateway) and the port to a fixed value, so both Chrome and the
+                // WSL engine reach the same fixture URL. Absent the properties this stays
+                // loopback + ephemeral, skipping ports Chromium/moli refuse to load.
+                val port = System.getProperty("browser4.test.fixture.port")?.toIntOrNull() ?: 0
+                val host = System.getProperty("browser4.test.fixture.host")?.takeIf { it.isNotBlank() }
+                    ?: "127.0.0.1"
+                val server = if (port == 0) {
+                    createEphemeralServer(host)
+                } else {
+                    HttpServer.create(InetSocketAddress(host, port), 0)
+                }
                 val interactiveHtml = loadFixture(INTERACTIVE_FIXTURE_RESOURCE)
                 val otherHtml = loadFixture(OTHER_FIXTURE_RESOURCE)
                 val formHtml = loadFixture(FORM_FIXTURE_RESOURCE)
@@ -1495,6 +1562,12 @@ class MCPToolControllerE2ETest : RestAPITestBase() {
                 server.executor = executor
                 server.createContext("/") { exchange ->
                     val path = exchange.requestURI.path
+                    if (System.getProperty("browser4.test.fixture.log") == "true") {
+                        println(
+                            "[FixtureServer:${server.address.port}] ${exchange.requestMethod} ${exchange.requestURI} " +
+                                "host=${exchange.requestHeaders.getFirst("Host")}"
+                        )
+                    }
                     val (status, contentType, body) = when (path) {
                         "/", "/interactive" -> Triple(200, "text/html; charset=utf-8", interactiveHtml)
                         "/other" -> Triple(200, "text/html; charset=utf-8", otherHtml)
@@ -1512,7 +1585,7 @@ class MCPToolControllerE2ETest : RestAPITestBase() {
                     exchange.responseBody.use { it.write(bytes) }
                 }
                 server.start()
-                return FixtureServer(server, executor)
+                return FixtureServer(server, executor, host)
             }
 
             private fun loadFixture(resourcePath: String): String {

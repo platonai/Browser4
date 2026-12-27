@@ -20,6 +20,19 @@ pub const KEYBOARD_PATH: &str = "/keyboard";
 
 pub const DRAG_PATH: &str = "/drag-test";
 
+/// Selector-accuracy fixture: duplicate cards/buttons/inputs, stable anchors vs
+/// dynamic ids/utility classes, CSS-escaped id/class values, pseudo-classes, an
+/// occluded and a pointer-events:none target, a drag list, an async button, a
+/// shadow-root button and an iframe.
+pub const SELECTOR_PATH: &str = "/selector-accuracy";
+
+/// Same-origin frame embedded by the selector-accuracy fixture.
+pub const SELECTOR_FRAME_PATH: &str = "/selector-frame.html";
+
+/// Dynamic-page fixture: virtualized list re-render, auto-advancing carousel and
+/// lazy-mounted content.
+pub const SELECTOR_DYNAMIC_PATH: &str = "/selector-dynamic";
+
 pub const NETWORK_PATH: &str = "/network";
 
 /// Download fixture page (link to a `Content-Disposition: attachment` file).
@@ -109,6 +122,12 @@ pub const MOUSE_FIXTURE_FILE: &str = "mcp-tool-controller-mouse-fixture.html";
 pub const KEYBOARD_FIXTURE_FILE: &str = "mcp-tool-controller-keyboard-fixture.html";
 
 pub const DRAG_FIXTURE_FILE: &str = "drag-test.html";
+
+pub const SELECTOR_FIXTURE_FILE: &str = "selector-accuracy.html";
+
+pub const SELECTOR_FRAME_FIXTURE_FILE: &str = "selector-frame.html";
+
+pub const SELECTOR_DYNAMIC_FIXTURE_FILE: &str = "selector-dynamic.html";
 
 pub const NETWORK_FIXTURE_FILE: &str = "network-fixture.html";
 

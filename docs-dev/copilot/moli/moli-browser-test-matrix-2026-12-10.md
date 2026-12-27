@@ -1,5 +1,7 @@
 # moli 通道测试适用性评估
 
+> **2026-12-27 口径提醒**：若引用本文的并发/吞吐数字，须知它们早于 CLI 提交节拍修复（`b262a84c3a`：`swarm submit` 每 URL 一次跨进程锁 + 整表读改写，264–327 ms/URL，请求 32 在飞实测只有 ~10–12）。公平并发重测见 [nonchromium 下一轮计划](../nonchromium-next-round-test-plan-2026-12-25.md) §10.23–10.24。
+
 - 日期：2026-12-10
 - 代码：`4.17.x`（`4.17.6-SNAPSHOT`）
 - 通道：moli 1.1.28（非 Chromium 内核，CDP 接入）
@@ -17,16 +19,18 @@
 | 能力项 | moli 行为 | 依据 |
 |---|---|---|
 | 内核类型 | 非 Chromium（Rust 自研，原生 CDP） | `MoliBinaryResolver.isChromiumBased = false` |
-| 并发页面数 | **上限 1**，swarm/会话被钳制为 `maxOpenTabs=1 / maxBrowserContexts=1` | `MoliBinaryResolver.maxConcurrentPages = 1`；`PulsarSessionManager.engineMaxConcurrentPages()` |
+| 并发页面数 | **不声明上限**：一个进程的默认 native context 内可按 `maxOpenTabs` 开多个 tab（实测 4 contexts × 8 tabs = 32/32 在飞）；限制来自进程内页面并发的性能，而非声明上限（1.1.28 时期曾声明每进程 1 页） | `MoliBinaryResolver`（已移除 `maxConcurrentPagesPerContext`）；`PulsarSessionManager.engineMaxConcurrentPages()` 仅对声明了上限的引擎生效 |
 | 窗口模式 | 始终 headless（`moli serve --layout`），无可见窗口 | `buildCdpStartCommand()` |
 | 扩展支持 | 无 Chromium 扩展能力 | 非 Chromium 架构 |
 | 私网访问 | 默认追加 `--block-private-networks`，**屏蔽 127.0.0.1/localhost** | `buildCdpStartCommand()` |
 | 资源加载 | 默认不加载图片/字体/音视频，需 `--resource` | `MoliBinaryResolver` 可选参数 |
 | Profile | 无 Chromium `user-data-dir` / Preferences 概念 | 启动路径为 ProcessBuilder |
 | CDP 覆盖 | 自研实现，`Network.requestWillBeSent` 缺 `initialPriority`/`referrerPolicy`，已由 compat 层补齐 | `MoliCdpEventPatch`；M-4 修复记录 |
-| 单页成本 | 本地 MockSite 约 5–19s/页，串行 | 实测报告 §3 |
+| 单页成本 | 公平重测：单页 5,195–5,761 ms（4×8）／3,922 ms（32×1），`navigate` 中位 734–865 ms／165 ms；早期 swarm 口径的 5–19s/页含队列开销 | 公平并发重测（`b262a84c3a` 后） |
 
 已实测通过的边界（moli 1.1.28）：`open`/`eval`、`crawl -d 0/1/2` + X-SQL + CSV、swarm 串行批次、404/空提取失败语义、后台 crawl、跨 scheme 重定向、iframe 抓取、JS 水合页面。
+
+并发口径补充（公平重测，`b262a84c3a` 后 32/32 在飞）：moli 当前**不声明**引擎并发上限，4 contexts × 8 tabs 与一页一进程都能真的跑满在飞数——`Starts/s` 分别为 5.5–6.4 与 8.0，Chrome 对照 8.0–8.4。因此决定吞吐的是**每个进程内放几个 tab**：让每 tab 独占 socket 不改变 `navigate`（仍 799 ms），瓶颈在引擎进程内的页面并发。
 
 ---
 
@@ -90,7 +94,7 @@
 
 | 测试 / 场景 | 冲突原因 |
 |---|---|
-| `CrawlParallelTabsTest` | 断言 `maxConcurrentFetches >= 2` 且服务器侧并发 ≥2；moli 恒为 1，必然失败 |
+| `CrawlParallelTabsTest` | 断言 `maxConcurrentFetches >= 2` 且服务器侧并发 ≥2；moli 已不再声明并发上限（实测 32/32 在飞），前提重新成立并**已确认通过**：2026-12-27 在 moli 通道上 5/5 通过（69.6 s，probe 高水位 ≥2、`parallelTabs=1` 对照保持 1） |
 | `MassiveScrapeTaskTest` | 显式 `maxBrowserContexts(5).maxOpenTabs(8)`，且 `@Ignore` |
 | `SwarmCrawlFixtureTest` | ⚠️ 2/3 失败，但**与 moli 无关**：默认 Chrome 通道同样复现（见 §6.2） |
 | `SwarmControllerE2ETest` 的 URL 提交用例 | ⚠️ 4/5：仅 `testSubmitUrlAndQuerySwarmScrapeStatusResult` 失败，Chrome 同样复现 |
@@ -118,7 +122,7 @@
 | `PayloadAdaptingTransportTest` | 入站帧修复、出站原样委托（4 用例） |
 | `MoliServiceLoaderTest` | resolver 的 ServiceLoader 注册 |
 | `NonChromiumBrowserTest` | 进程回收、CDP 关闭异常、幂等关闭 |
-| `SwarmConcurrencyClampTest` | `maxConcurrentPages=1` 的并发钳制 |
+| `SwarmConcurrencyClampTest` | 声明了引擎并发上限的通道的钳制逻辑（moli 已不再声明，因此不再触发） |
 | `ChannelAwareBrowserFetcherTest` | 会话级 `browser.channel` 路由 |
 | `StreamingTaskLoopFetchSessionTest` | `swarm close` + `create --channel moli` 后的 fetch 会话重绑 |
 | `BrowserBinaryResolverRegistryTest` | channel 别名、配置覆盖 |
@@ -148,7 +152,7 @@ REST / JUnit 测试的 server 与测试同 JVM，用 surefire 的 `-Dmoli.block-
 
 ### 4.3 超时与资源
 
-- 单页 5–19s，7 页深度 2 批次约 61s；大批次需按串行时间设置 `--timeout`。
+- 单页成本见 §1（公平重测 3.9–5.8 s/页；早期 swarm 口径 5–19s/页、7 页深度 2 约 61s，含队列开销）。单会话串行时大批次需按串行时间设置 `--timeout`；多进程可横向扩展。
 - `CrawlTestBase` 的 10 分钟任务预算与 2 分钟 slack 在 moli 上可能不足，建议单独放宽。
 - 测试前清理残留自动化 Chrome 进程，避免 profile 锁触发 M-2（Chrome 启动失败链）。
 
@@ -273,6 +277,6 @@ real-world 侧可加：`crawl-link-options`、`crawl-sql-formats`、`x-sql-extra
 ## 7. 结论
 
 1. moli 可直接承接**采集类核心路径**：页面加载、JS 执行、X-SQL 提取、crawl 深度 0–2、后台任务；截图、cookie path、HTML snapshot、upload、多 tab 创建/切换也已实测通过。
-2. **真正的硬边界**是：并行（恒为 1）、headed（无窗口）、Chromium 扩展、未捕获页面异常事件（`Runtime.exceptionThrown`/`Log.entryAdded` 均缺失）。**已解除**：raw CDP 的常用域（`Runtime`/`Page`/`Network`/`Console`/`Target`）、Emulation 的 geo/offline/headers/media/device/timezone、`Page.printToPDF`、下载目录配置、图片资源（需 `--resource`）。剩余缺口见 §6.3。
+2. **真正的硬边界**是：单会话/单进程的并行（恒为 1，横向扩展靠多进程，见 §1 补充）、headed（无窗口）、Chromium 扩展、未捕获页面异常事件（`Runtime.exceptionThrown`/`Log.entryAdded` 均缺失）。**已解除**：raw CDP 的常用域（`Runtime`/`Page`/`Network`/`Console`/`Target`）、Emulation 的 geo/offline/headers/media/device/timezone、`Page.printToPDF`、下载目录配置、图片资源（需 `--resource`）。剩余缺口见 §6.3。
 3. swarm 的**页加载路径**（原始 URL 提交）在 moli 和默认 Chrome 通道都返回过 417，属**与浏览器无关的空提取判定缺陷**，已修复并有单测与 REST 用例覆盖；tab `close` 已通过 CDP `Target.closeTarget` 在 moli compat 层修复；frame 内 `click` 已通过出站 `Runtime.callFunctionOn` 的 realm 自适应改写修复，`testFrameSwitchTools` 在 moli 与 Chrome 均通过。
-4. 建议以最小回归集接入（`bin/tests/moli/run-moli-regression.ps1`），而不是全量参数化；moli 的串行成本决定了它适合作为 nightly/定点验证通道，不适合作为主 CI 门禁。
+4. 建议以最小回归集接入（`bin/tests/moli/run-moli-regression.ps1`），而不是全量参数化；moli 单会话/单进程串行，并发要靠多进程才能对齐（一页一进程 32×1 的 `Starts/s` 8.0 与 Chrome 同档，但 RSS 2.3 GB / 32 进程），因此适合作为 nightly/定点验证通道，不适合作为主 CI 门禁。

@@ -45,8 +45,11 @@ The bridge itself defines no flags — it composes `snapshot`, `htmlsnapshot ins
 | Symptom | Cause | Fix |
 |---------|-------|-----|
 | `htmlsnapshot get` rejects `@e5` | It accepts CSS selectors only, not refs | Use one of the three tiers to build a CSS selector |
-| Selector matches nothing | Stale or over-specific selector | Re-discover with `snapshot -i` + `htmlsnapshot inspect` |
-| Selector matches too much | Selector too generic | Add structural context (parent/child) from the snapshot |
+| Selector matches nothing | Stale or over-specific selector, element not rendered yet, or element is inside an iframe/shadow root | Re-discover with `snapshot -i` + `htmlsnapshot inspect`; for async content use `wait <selector>`; for iframe content run `frame <label>` first; for shadow-root content use the snapshot ref (`eN`) |
+| `Invalid CSS selector ...` | Syntax error (unbalanced bracket/quote, unescaped special character) | Fix the selector; escape characters that are special in CSS (`#\31 23numeric`, `.x\:y`, `.disabled\:opacity-50`) or let `generate locator` build it |
+| Selector matches too much | Selector too generic | Add structural context (parent/child) from the snapshot, or use a stable anchor; `click`/`fill`/`type` refuse ambiguous selectors that match multiple elements |
+| `not clickable ... covered by another element or pointer-events: none` | Target is occluded or non-interactive | Dismiss the overlay, wait for it to close, or choose an actionable element — the click is not dispatched to the wrong element |
+| Ref is stale / detached | DOM changed after `snapshot` | Re-run `snapshot` and use a fresh `eN` ref |
 
 ## The Two Systems
 
@@ -118,6 +121,26 @@ browser4-cli htmlsnapshot get attr "[name=\"email\"]" value
 - A class name is visible in the snapshot and likely unique to the target
 - You only need the first match (no disambiguation needed)
 
+> **Verify uniqueness before extracting.** `htmlsnapshot get` follows `querySelector`
+> semantics and returns only the **first** match, so `.price` on a listing page
+> silently returns the first product. Confirm the match count first:
+>
+> ```bash
+> browser4-cli htmlsnapshot get all text ".price" --include-meta   # totalMatches must be 1
+> # or check in the live page
+> browser4-cli eval "document.querySelectorAll('.price').length"
+> ```
+>
+> Prefer `id` > `data-testid` / `aria-label` / `name` > semantic class > scoped path.
+> Text-based selectors (`:contains(...)`, attribute values copied from visible labels)
+> are a last resort: copy/translations change and the selector breaks; re-verify them
+> after localization or content updates.
+>
+> **Scope limits:** CSS selectors address the active document only. They cannot cross
+> a shadow-root boundary, and iframe content needs `frame <label>` first. Use the
+> snapshot ref (`eN`) for shadow-root elements; `htmlsnapshot` (static snapshot) does
+> not include shadow-root or iframe content at all.
+
 ---
 
 ### Tier 2: Extract Identifying Attributes from the Ref
@@ -180,8 +203,12 @@ Use the built-in `generate locator` command:
 # Generate a unique CSS selector for element e5
 SELECTOR=$(browser4-cli generate locator e5)
 
-# SELECTOR is now something like:
-# "#main-content > div.product-card:nth-child(3) > div.price-container > span.price"
+# SELECTOR is now something like (stable anchors win over positional paths):
+# [data-testid="checkout-submit"]
+# #main-content > div.product-card:nth-of-type(3) > button.buy
+
+# Always validate uniqueness before relying on it
+browser4-cli htmlsnapshot get all text "$SELECTOR" --include-meta   # totalMatches == 1
 
 # Use it with htmlsnapshot
 browser4-cli htmlsnapshot get text "$SELECTOR"
@@ -191,19 +218,30 @@ browser4-cli htmlsnapshot get html "$SELECTOR"
 **How it works:**
 
 1. The backend resolves the ref (`e5`, `backend:15`) or CSS selector to a DOM element
-2. Checks if the element has an `id` → returns `#the-id` (shortest, fastest, most unique)
-3. Walks up from the element, building a selector path segment by segment
-4. For each ancestor, uses `tag#id`, `tag.class1.class2`, or `tag:nth-child(n)` as needed
-5. Stops when it reaches an element with an `id` or the document root
-6. Returns a single CSS selector string
+2. Stable anchors are tried in priority order: unique non-dynamic `#id` →
+   `[data-testid="..."]` / `[data-test-id="..."]` → `[aria-label="..."]` → `[name="..."]`
+3. Dynamic ids (React `:r1:`, Radix/MUI prefixes, UUIDs, long hex) are ignored
+4. Semantic classes are tried next; hash/CSS-in-JS (`css-1q2w3e-container`, `_root__x7f2a`),
+   Tailwind utility classes (`flex`, `px-4`) and state classes (`active`, `open`, `disabled`)
+   are filtered out
+5. Only if no unique anchor exists, it walks ancestors building `tag#id` / `tag.class` /
+   `:nth-of-type(n)` segments and stops at the nearest unique anchor (`#id`, data-testid) or `body`
+6. The final selector is verified with `querySelectorAll(selector).length === 1`; a selector
+   matching 0 or >1 elements is never returned — the command fails with an error instead
+7. Shadow-root and iframe elements are rejected with a scope hint: a main-document CSS
+   selector cannot reach them (use the snapshot ref or `frame <label>`)
 
-`generate locator` also accepts CSS selectors — pass one to get a fully-qualified path to that element:
+`generate locator` also accepts CSS selectors — pass one to get a unique selector for that element:
 
 ```bash
-# Resolve a CSS selector to a unique path
-browser4-cli generate locator ".price"
-# → "body > div.search-results > div.product-card:nth-child(1) > span.price"
+# Resolve a CSS selector to a unique selector
+browser4-cli generate locator ".product-card .price"
+# → "#main-content > div.product-card:nth-of-type(1) > span.price"
 ```
+
+> Positional `:nth-of-type` segments still drift if the page inserts siblings before the
+> target. Prefer elements carrying `id` / `data-testid` / stable class anchors; if the
+> generated selector contains `:nth-of-type`, re-check it after dynamic content loads.
 
 ---
 

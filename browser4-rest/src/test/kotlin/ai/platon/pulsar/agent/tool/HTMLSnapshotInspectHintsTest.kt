@@ -36,6 +36,36 @@ class HTMLSnapshotInspectHintsTest {
 
     private val mapper = pulsarObjectMapper()
 
+    @Test
+    @DisplayName("selector stability flags positional paths, long chains, hashed classes and bare tags")
+    fun selectorStabilityAssessment() {
+        assertEquals("stable", assessSelectorStability("#cards > div.card > button.buy").tier)
+        assertEquals("stable", assessSelectorStability("[data-testid=\"submit-order\"]").tier)
+
+        val positional = assessSelectorStability("#cards > div.card:nth-of-type(2) > button.buy")
+        assertEquals("fragile", positional.tier)
+        assertTrue(positional.issues.any { it.contains("positional") }, positional.issues.toString())
+
+        val hashed = assessSelectorStability("div.css-1q2w3e-container > button.buy")
+        assertEquals("fragile", hashed.tier)
+        assertTrue(hashed.issues.any { it.contains("hashed") }, hashed.issues.toString())
+
+        val semanticHyphen = assessSelectorStability("div#async-container > button#late-btn.submit-action")
+        assertEquals("stable", semanticHyphen.tier, semanticHyphen.issues.toString())
+
+        val dynamicId = assessSelectorStability("div#:r1:.css-abcde.flex")
+        assertEquals("fragile", dynamicId.tier)
+        assertTrue(dynamicId.issues.any { it.contains("dynamic id") }, dynamicId.issues.toString())
+
+        val longChain = assessSelectorStability("main > section > div > ul > li > a")
+        assertEquals("moderate", longChain.tier)
+        assertTrue(longChain.issues.any { it.contains("long ancestor chain") }, longChain.issues.toString())
+
+        val bare = assessSelectorStability("button")
+        assertEquals("moderate", bare.tier)
+        assertTrue(bare.issues.any { it.contains("bare tag") }, bare.issues.toString())
+    }
+
     /** Three books.toscrape.com-shaped cards: the label is clipped, the full title is in `title`. */
     private val cardsHtml = """
         <html><body><ol class="row">

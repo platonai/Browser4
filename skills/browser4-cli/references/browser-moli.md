@@ -1,6 +1,6 @@
 ---
 title: "moli — capability notes"
-description: "Required reading before using moli with Browser4. What the resolver configures, the 1.1.32 multi-tab capability (no declared concurrency ceiling), which core workflows are E2E verified, and which engine edges (HTTP status, ARIA refs, downloads) still need a probe."
+description: "Required reading before using moli with Browser4. What the resolver configures, how one process owns one profile (there is no --max-open-tabs launch flag), the measured per-process page-concurrency trade-off, which core workflows are E2E verified, and which engine edges (HTTP status, ARIA refs, downloads) still need a probe."
 tier: procedure
 ---
 
@@ -14,6 +14,13 @@ tier: procedure
 > reporting, ARIA refs, downloads and `networkidle`. Probe those before relying on
 > them (see
 > [non-standard-browsers.md](non-standard-browsers.md#how-to-probe-a-new-engine-before-relying-on-it)).
+>
+> **Concurrency figures re-measured 2026-12-27** at a verified 32/32 pages in flight:
+> a moli process loading 8 tabs at once pays 4–5× per-page navigation, and the same
+> engine at one page per process matches Chrome — see
+> [Concurrency and session shape](#concurrency-and-session-shape-measured). Throughput
+> numbers recorded before that date were limited by a CLI submit-pacing defect (a
+> 32-in-flight request really ran ~12), fixed in `b262a84c3a`.
 
 moli is a Rust headless browser (Lexmount) with a **non-Chromium engine**, aimed
 at AI agents. It speaks CDP natively (also WebDriver Classic and BiDi), ships as
@@ -53,10 +60,11 @@ moli 1.1.32 was probed directly against its CDP server:
 - `Target.createBrowserContext` creates additional **ephemeral** isolated
   contexts inside one process (`persistentPartitionId` is rejected);
 - `Target.createTarget` with `browserContextId` opens tabs in a context; tabs in
-  the same context share `localStorage`/cookies, have isolated `sessionStorage`
-  and JS realms, and load concurrently (8 tabs in one context, or 4 contexts ×
-  8 tabs in one process, complete in parallel apart from the default 6 HTTP
-  connections per host);
+  the same context share `localStorage`/cookies and have isolated `sessionStorage`
+  and JS realms. They do load in parallel (8 tabs in one context, or 4 contexts ×
+  8 tabs in one process, all finish), but "finish" is wall clock: at 8 tabs per
+  process each page's navigation takes 4–5× longer than when it owns the process —
+  see [Concurrency and session shape](#concurrency-and-session-shape-measured);
 - `Target.disposeBrowserContext` tears down all tabs of a context without
   affecting others;
 - persistence requires `moli serve --profile-dir <dir>` on the process; the
@@ -67,16 +75,60 @@ process** with its own `--profile-dir` (the `BrowserProfiles` context directory
 for DEFAULT/SEQUENTIAL/TEMPORARY). Tabs inside that context are driven over a
 single browser-level WebSocket using flattened
 `Target.attachToTarget(flatten=true)` sessions (the same multi-tab model
-Playwright uses against moli). `--max-open-tabs` is honored as requested, e.g.
-`--channel moli --max-browser-contexts 4 --max-open-tabs 8 --profile-mode TEMPORARY`
-reports `contexts=4, max-tabs=8` like Chrome and opens up to 8 tabs per moli
-context.
+Playwright uses against moli).
+
+`moli serve` has **no `--max-open-tabs` flag** (see `moli serve --help`): how many
+tabs a context opens is a Browser4 pool setting, and every tab of that context
+lands on the process's default native context, i.e. in the one `--profile-dir`
+that process owns. A shape such as `--channel moli --max-browser-contexts 4
+--max-open-tabs 8 --profile-mode TEMPORARY` therefore reports `contexts=4,
+max-tabs=8` like Chrome and shares one profile across the 8 tabs of each context.
 
 Historical note: moli 1.1.28 on real Amazon pages was observed returning empty
 bodies with 6–12 concurrent tabs per process (upstream #664), so it previously
 declared `maxConcurrentPagesPerContext = 1` and clamped `4×8 → 4×1`. That clamp
 has been removed after the 1.1.32 multi-tab probe; real-site runs should still be
 watched for the old empty-page symptom.
+
+### Concurrency and session shape (measured)
+
+A moli process loads several tabs at once, but each page pays for the others.
+Measured 2026-12-27 on MockSite (160 pages, verified 32/32 in flight, B-load
+options `-scrollCount 0 -requireNotBlank`, per-arm medians over ~192 pages from
+`[B4-DIAG] stage=page`; n=1 per shape, two swapped orders for chrome/moli):
+
+| Session shape | `navigate` median | Page median | Starts/s | RSS / processes |
+|---|---|---|---|---|
+| 4×8, browser-level single socket (default) | 734–865 ms | 5.2–5.8 s | 5.5–6.4 | 0.85 GB / 4 |
+| 4×8, one socket per tab (A/B only) | 799 ms | 5.0 s | 6.4 | 0.93 GB / 4 |
+| 32×1, one page per process | **165 ms** | **3.9 s** | **8.0** | 2.3 GB / 32 |
+| Chrome 4×8 (reference) | 108–115 ms | 3.8–4.0 s | 8.0–8.4 | 17 GB / 250 |
+
+Reading it:
+
+- The cost is **inside the engine process**, not the transport: giving every tab
+  its own socket leaves `navigate` at 799 ms. The engine's backend CPU stays at
+  40–48% in the 4×8 arms (it is waiting) and rises to ~117% at one page per
+  process (it is computing).
+- Sharing a profile **requires** sharing the process: moli takes an exclusive lock
+  on `--profile-dir`, and a second process on the same directory fails to start.
+  So "one page per process" and "tabs of one login share a profile" are mutually
+  exclusive, and Browser4 keeps the Chrome-like mapping (1 context = 1 process =
+  1 profile).
+- Practical rule: keep the default shape when tabs must share cookies/storage. If
+  raw throughput matters more than shared state, raise the context count and keep
+  1–2 tabs per context, and move state across processes with
+  `moli serve --cookie-jar <file>` (cookies exported on graceful shutdown) or
+  `moli fetch --profile-dir <dir>` (reads previously persisted `localStorage`).
+
+Measurement pitfalls this table already accounts for:
+
+- `Pages/min` measured over the arm wall is **not** comparable across arms — an
+  engine's startup can spend 35–40 s of the window before the first page starts.
+  Use `Starts/s` or the task span, or report startup separately.
+- Before `b262a84c3a` the CLI wrote its task registry once per submitted URL
+  (264–327 ms/URL), so a 160-page wave that asked for 32 in flight really ran
+  ~10–12 and its throughput figures are not a concurrency measurement.
 
 ### Stealth
 

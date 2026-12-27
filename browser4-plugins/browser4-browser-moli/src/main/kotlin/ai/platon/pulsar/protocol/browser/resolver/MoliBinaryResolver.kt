@@ -81,7 +81,9 @@ class MoliBinaryResolver : BrowserBinaryResolver {
      * 历史备注：moli 1.1.28 在真实网站并发 6–12 tab 时曾返回空页（issue #664），
      * 该现象在 1.1.32 本地探针中未复现；真实站点仍需继续观察。
      */
-    // 不再声明 maxConcurrentPagesPerContext：context 内允许按请求的 max-open-tabs 打开多个 tab。
+    // 不再声明 maxConcurrentPagesPerContext：moli 的 `serve` 没有 tab 数上限参数，一个进程
+    // 的默认 native context 内可以按客户端请求（本产品的 maxOpenTabs）开多个 tab，
+    // 这些 tab 共享该进程 `--profile-dir` 的存储（cookie/localStorage/IndexedDB）。
 
     /**
      * 接管 CDP 连接：沿用标准 HTTP 发现链路（moli 提供 `json/list`、`json/version` 等端点），

@@ -15,6 +15,7 @@
  */
 package ai.platon.pulsar.protocol.browser.emulator.impl
 
+import ai.platon.browser4.common.B4DiagStages
 import ai.platon.browser4.common.B4Diagnosis
 import ai.platon.pulsar.chrome.Browser4WebDriver
 import ai.platon.pulsar.chrome.PulsarWebDriver
@@ -850,11 +851,13 @@ open class InteractiveBrowserEmulator(
         emit1(EmulateEvents.willNavigate, page, driver)
 
         checkState(fetchTask, driver)
+        B4DiagStages.mark(page.id, B4DiagStages.NAVIGATE_START)
         try {
             driver.navigate(navigateEntry)
         } finally {
             emit1(EmulateEvents.navigated, page, driver)
         }
+        B4DiagStages.mark(page.id, B4DiagStages.NAVIGATE_END)
 
         require(driver is AbstractWebDriver)
 
@@ -918,6 +921,7 @@ open class InteractiveBrowserEmulator(
             runCatching { computeDocumentFeatures(interactTask, result) }
                 .onFailure { logger.warn("Failed to compute document features during capture: {}", it.message) }
         }
+        B4DiagStages.mark(page.id, B4DiagStages.VISIT_END)
 
         return result
     }
@@ -947,6 +951,7 @@ open class InteractiveBrowserEmulator(
             task.driver.navigateEntry.documentReadyTime = Instant.now()
             emit1(EmulateEvents.documentFullyLoaded, page, driver)
         }
+        B4DiagStages.mark(page.id, B4DiagStages.SETTLE_END)
 
         if (result.state.isContinue) {
             emit1(EmulateEvents.willScroll, page, driver)
@@ -984,6 +989,7 @@ open class InteractiveBrowserEmulator(
                 waitForElementUntilNonBlank(task, requiredElements)
             }
         }
+        B4DiagStages.mark(page.id, B4DiagStages.FIXED_WAIT_END)
 
         // `hasScript` is only a snapshot of the wait above.  The on-demand re-injection
         // below can make the runtime available afterwards, and the feature computation
@@ -1027,6 +1033,7 @@ open class InteractiveBrowserEmulator(
 
             emit1(EmulateEvents.featureComputed, page, driver)
         }
+        B4DiagStages.mark(page.id, B4DiagStages.VISIT_END)
 
         return result
     }

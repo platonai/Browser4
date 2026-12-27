@@ -228,6 +228,9 @@ struct FixturePages {
     mouse_html: String,
     keyboard_html: String,
     drag_html: String,
+    selector_html: String,
+    selector_frame_html: String,
+    selector_dynamic_html: String,
     network_html: String,
     download_html: String,
     frame_switch_html: String,
@@ -285,6 +288,9 @@ impl FixtureServer {
             mouse_html: load_html_fixture(MOUSE_FIXTURE_FILE),
             keyboard_html: load_html_fixture(KEYBOARD_FIXTURE_FILE),
             drag_html: load_html_fixture(DRAG_FIXTURE_FILE),
+            selector_html: load_html_fixture(SELECTOR_FIXTURE_FILE),
+            selector_frame_html: load_html_fixture(SELECTOR_FRAME_FIXTURE_FILE),
+            selector_dynamic_html: load_html_fixture(SELECTOR_DYNAMIC_FIXTURE_FILE),
             network_html: load_html_fixture(NETWORK_FIXTURE_FILE),
             download_html: load_html_fixture(DOWNLOAD_FIXTURE_FILE),
             frame_switch_html: load_html_fixture(FRAME_FIXTURE_FILE),
@@ -409,6 +415,24 @@ fn serve_fixture_request(mut stream: std::net::TcpStream, pages: Arc<FixturePage
             "200 OK",
             "text/html; charset=utf-8",
             pages.drag_html.clone(),
+        )
+    } else if path == SELECTOR_PATH {
+        (
+            "200 OK",
+            "text/html; charset=utf-8",
+            pages.selector_html.clone(),
+        )
+    } else if path == SELECTOR_FRAME_PATH {
+        (
+            "200 OK",
+            "text/html; charset=utf-8",
+            pages.selector_frame_html.clone(),
+        )
+    } else if path == SELECTOR_DYNAMIC_PATH {
+        (
+            "200 OK",
+            "text/html; charset=utf-8",
+            pages.selector_dynamic_html.clone(),
         )
     } else if path == NETWORK_PATH {
         (
@@ -3447,6 +3471,14 @@ impl E2ECtx {
 
     fn drag_url(&self) -> String {
         format!("{}{}", self.fixture_base_url, DRAG_PATH)
+    }
+
+    fn selector_url(&self) -> String {
+        format!("{}{}", self.fixture_base_url, SELECTOR_PATH)
+    }
+
+    fn selector_dynamic_url(&self) -> String {
+        format!("{}{}", self.fixture_base_url, SELECTOR_DYNAMIC_PATH)
     }
 
     fn network_url(&self) -> String {

@@ -1369,8 +1369,12 @@ class HTMLSnapshotToolExecutorTest {
             assertTrue(exception.message!!.contains("Invalid CSS selector \"$selector\""), exception.message)
         }
 
-        // Valid selectors pass — including the PowerCSS :expr() form the tool itself suggests.
-        for (selector in listOf(":root", "h3 a", "article.product_pod", """[class*="Add to basket"]""", "h3:expr(a>0)")) {
+        // Valid selectors pass — including the PowerCSS :expr() form the tool itself suggests,
+        // colon-bearing selectors and CSS.escape-produced escapes.
+        for (selector in listOf(
+            ":root", "h3 a", "article.product_pod", """[class*="Add to basket"]""", "h3:expr(a>0)",
+            "li:nth-child(2)", ".x\\:y", "#\\31 23numeric", ".disabled\\:opacity-50"
+        )) {
             requireParsableSnapshotSelector(selector)
         }
     }

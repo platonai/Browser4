@@ -5782,7 +5782,7 @@ pub fn all_commands() -> Vec<CommandDef> {
         },
         CommandDef {
             name: "generate-locator",
-            description: "Generate the best CSS selector (id, class, or nth-of-type path) for a snapshot ref or CSS selector",
+            description: "Generate a unique, validated CSS selector for a snapshot ref or CSS selector (prefers stable id, data-testid, aria-label, name, semantic class; falls back to a short path); rejects shadow-root/iframe elements and non-unique results",
             category: Category::Core,
             hidden: false,
             batch_supported: false,

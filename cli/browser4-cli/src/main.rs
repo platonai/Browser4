@@ -90,8 +90,9 @@ use state::{
     clear_all_state, clear_state, epoch_millis_to_display, format_async_task_list,
     format_timestamp_display, persist_async_task_refresh, persist_async_task_refresh_with,
     read_async_tasks, read_state, resolve_default_state_dir, resolve_global_state_dir, resolve_ref,
-    summarize_async_tasks, track_async_task, track_async_task_in_batch, update_async_task_status,
-    update_async_tasks, write_state, CliState, MousePosition, Table, WORKSPACES_DIR_NAME,
+    summarize_async_tasks, track_async_task, track_async_tasks_in_batch, update_async_task_status,
+    update_async_tasks, write_state, AsyncTaskRegistration, CliState, MousePosition, Table,
+    WORKSPACES_DIR_NAME,
 };
 
 const VERSION: &str = env!("BROWSER4_CLI_VERSION");
@@ -19376,6 +19377,7 @@ async fn handle_swarm_submit(
 
     // Submit each URL through the appropriate REST API.
     let mut json_submissions: Vec<serde_json::Value> = Vec::new();
+    let mut registrations: Vec<AsyncTaskRegistration> = Vec::with_capacity(urls.len());
     for u in &urls {
         let (result, method) = if let Some(ref q) = query {
             // X-SQL query mode: send structured JSON to /api/swarm/query
@@ -19418,9 +19420,18 @@ async fn handle_swarm_submit(
             "batch_id": batch_id,
         }));
 
-        // Persist each task for cross-session tracking, tagged with its batch
-        let _ = track_async_task_in_batch(&task_id, "swarm-submit", u, Some(&batch_id), None);
+        // Persist each task for cross-session tracking, tagged with its batch. The registry is
+        // written once after the loop: a write per URL takes the cross-process lock, parses the
+        // registry and rewrites the file, which paced a 160-URL submission at ~326 ms per URL and
+        // capped the batch's real concurrency (see `track_async_tasks_in_batch`).
+        registrations.push(AsyncTaskRegistration {
+            task_id,
+            command: "swarm-submit".to_string(),
+            description: u.clone(),
+            batch_id: Some(batch_id.clone()),
+        });
     }
+    let _ = track_async_tasks_in_batch(registrations, None);
     json_field("submissions", json!(json_submissions));
 
     // The batch id is how a caller refers to this submission as a whole
@@ -19581,6 +19592,7 @@ async fn handle_swarm_query(
 
     // Submit each URL via /api/swarm/query
     let mut json_submissions: Vec<serde_json::Value> = Vec::new();
+    let mut registrations: Vec<AsyncTaskRegistration> = Vec::with_capacity(urls.len());
     let q = query.expect("query was validated above");
     for u in &urls {
         let payload = json!({
@@ -19596,9 +19608,16 @@ async fn handle_swarm_query(
             "task_id": task_id,
         }));
 
-        // Persist each task for cross-session tracking (so they appear in swarm list)
-        let _ = track_async_task_in_batch(&task_id, "swarm-query", u, Some(&batch_id), None);
+        // Persist each task for cross-session tracking (so they appear in swarm list); one registry
+        // write for the batch, see the note in the plain submit loop above.
+        registrations.push(AsyncTaskRegistration {
+            task_id,
+            command: "swarm-query".to_string(),
+            description: u.clone(),
+            batch_id: Some(batch_id.clone()),
+        });
     }
+    let _ = track_async_tasks_in_batch(registrations, None);
     json_field("submissions", json!(json_submissions));
     cli_println!(
         "Batch ID: {} — track it with 'swarm list --batch {}'",

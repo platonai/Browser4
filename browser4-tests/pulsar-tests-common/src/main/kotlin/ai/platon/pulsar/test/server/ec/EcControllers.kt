@@ -102,9 +102,16 @@ class ListPageRenderer {
         """.trimIndent()
     }
 
+    /**
+     * The product image URL, always local — see `HtmlRenderer.productImage`.
+     *
+     * A remote `<img>` keeps `document.readyState` at `loading` until it settles, so a
+     * slow or unreachable image host turns every navigation into a ~30 s wait. The
+     * fixture must stay independent of outbound network access.
+     */
     private fun resolveImage(p: Product): String {
-        val img = p.image?.takeIf { it.isNotBlank() && !it.endsWith("placeholder.png") }
-        return escapeHtml(img ?: "https://picsum.photos/seed/${p.id.hashCode()}/200/140")
+        val img = p.image?.takeIf { it.isNotBlank() } ?: "/ec/static/img/placeholder.png"
+        return escapeHtml(img)
     }
 
     private fun loadTemplate(): String {

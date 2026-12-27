@@ -1,0 +1,174 @@
+{
+  "probedAt": "2026-12-26T12:07:03.3817667+08:00",
+  "moli": "C:\\Users\\pereg\\AppData\\Local\\Moli\\bin\\moli.exe",
+  "port": 40034,
+  "pageUrl": "https://quotes.toscrape.com/js/",
+  "timeout": 45,
+  "selector": "div.quote",
+  "batches": [
+    {
+      "n": 1,
+      "withContent": 1,
+      "empty": 0,
+      "p50Seconds": 1.6,
+      "p90Seconds": 1.6,
+      "maxSeconds": 1.6,
+      "rssMiB": 59.0,
+      "targets": [
+        {
+          "target": 0,
+          "content": true,
+          "seconds": 1.6,
+          "bodyLength": 1499,
+          "matches": 10,
+          "title": "Quotes to Scrape"
+        }
+      ]
+    },
+    {
+      "n": 2,
+      "withContent": 2,
+      "empty": 0,
+      "p50Seconds": 0.81,
+      "p90Seconds": 0.81,
+      "maxSeconds": 0.81,
+      "rssMiB": 65.5,
+      "targets": [
+        {
+          "target": 0,
+          "content": true,
+          "seconds": 0.81,
+          "bodyLength": 1499,
+          "matches": 10,
+          "title": "Quotes to Scrape"
+        },
+        {
+          "target": 1,
+          "content": true,
+          "seconds": 0.81,
+          "bodyLength": 1499,
+          "matches": 10,
+          "title": "Quotes to Scrape"
+        }
+      ]
+    },
+    {
+      "n": 4,
+      "withContent": 4,
+      "empty": 0,
+      "p50Seconds": 0.79,
+      "p90Seconds": 1.06,
+      "maxSeconds": 1.06,
+      "rssMiB": 76.3,
+      "targets": [
+        {
+          "target": 0,
+          "content": true,
+          "seconds": 0.78,
+          "bodyLength": 1499,
+          "matches": 10,
+          "title": "Quotes to Scrape"
+        },
+        {
+          "target": 1,
+          "content": true,
+          "seconds": 0.78,
+          "bodyLength": 1499,
+          "matches": 10,
+          "title": "Quotes to Scrape"
+        },
+        {
+          "target": 2,
+          "content": true,
+          "seconds": 0.79,
+          "bodyLength": 1499,
+          "matches": 10,
+          "title": "Quotes to Scrape"
+        },
+        {
+          "target": 3,
+          "content": true,
+          "seconds": 1.06,
+          "bodyLength": 1499,
+          "matches": 10,
+          "title": "Quotes to Scrape"
+        }
+      ]
+    },
+    {
+      "n": 8,
+      "withContent": 8,
+      "empty": 0,
+      "p50Seconds": 1.07,
+      "p90Seconds": 1.08,
+      "maxSeconds": 1.08,
+      "rssMiB": 96.9,
+      "targets": [
+        {
+          "target": 0,
+          "content": true,
+          "seconds": 0.78,
+          "bodyLength": 1499,
+          "matches": 10,
+          "title": "Quotes to Scrape"
+        },
+        {
+          "target": 1,
+          "content": true,
+          "seconds": 0.79,
+          "bodyLength": 1499,
+          "matches": 10,
+          "title": "Quotes to Scrape"
+        },
+        {
+          "target": 2,
+          "content": true,
+          "seconds": 0.8,
+          "bodyLength": 1499,
+          "matches": 10,
+          "title": "Quotes to Scrape"
+        },
+        {
+          "target": 3,
+          "content": true,
+          "seconds": 1.07,
+          "bodyLength": 1499,
+          "matches": 10,
+          "title": "Quotes to Scrape"
+        },
+        {
+          "target": 4,
+          "content": true,
+          "seconds": 1.07,
+          "bodyLength": 1499,
+          "matches": 10,
+          "title": "Quotes to Scrape"
+        },
+        {
+          "target": 5,
+          "content": true,
+          "seconds": 1.08,
+          "bodyLength": 1499,
+          "matches": 10,
+          "title": "Quotes to Scrape"
+        },
+        {
+          "target": 6,
+          "content": true,
+          "seconds": 1.08,
+          "bodyLength": 1499,
+          "matches": 10,
+          "title": "Quotes to Scrape"
+        },
+        {
+          "target": 7,
+          "content": true,
+          "seconds": 1.08,
+          "bodyLength": 1499,
+          "matches": 10,
+          "title": "Quotes to Scrape"
+        }
+      ]
+    }
+  ]
+}

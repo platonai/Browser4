@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Selector Dynamic Fixture</title>
+  <style>
+    #virtual-list { height: 120px; overflow: auto; border: 1px solid #999; }
+    .v-row { height: 30px; }
+    #carousel .slide { display: none; }
+    #carousel .slide.active { display: block; }
+  </style>
+</head>
+<body>
+  <h1>Dynamic list / carousel fixture</h1>
+
+  <!-- Virtualized list: rows are re-created and shifted when scrolled or after a delay -->
+  <div id="virtual-list" data-testid="virtual-list">
+    <div class="v-row" data-testid="row-1">Row 1</div>
+    <div class="v-row" data-testid="row-2">Row 2</div>
+    <div class="v-row" data-testid="row-3">Row 3</div>
+    <div class="v-row" data-testid="row-4">Row 4</div>
+  </div>
+  <button id="rerender-btn" data-testid="rerender-list">Rerender list</button>
+
+  <!-- Auto-advancing carousel: the active slide/next button moves every 500ms -->
+  <div id="carousel">
+    <div class="slide active" data-testid="slide-1">
+      <span class="title">Slide 1</span>
+      <button class="carousel-next" data-testid="next-1">Next 1</button>
+    </div>
+    <div class="slide" data-testid="slide-2">
+      <span class="title">Slide 2</span>
+      <button class="carousel-next" data-testid="next-2">Next 2</button>
+    </div>
+    <div class="slide" data-testid="slide-3">
+      <span class="title">Slide 3</span>
+      <button class="carousel-next" data-testid="next-3">Next 3</button>
+    </div>
+  </div>
+
+  <!-- Lazy content mounts 1s after load and also re-mounts on the refresh button -->
+  <div id="lazy-host"></div>
+  <button id="refresh-lazy" data-testid="refresh-lazy">Refresh lazy</button>
+
+  <script>
+    const list = document.getElementById('virtual-list');
+    let generation = 0;
+    function rerender() {
+      generation++;
+      // Prepend a new row and re-create all rows (positional paths drift).
+      const newRow = document.createElement('div');
+      newRow.className = 'v-row';
+      newRow.dataset.testid = 'row-new-' + generation;
+      newRow.textContent = 'Inserted ' + generation;
+      list.prepend(newRow);
+      while (list.children.length > 6) {
+        list.lastElementChild.remove();
+      }
+    }
+    document.getElementById('rerender-btn').addEventListener('click', rerender);
+
+    let slideIndex = 0;
+    const slides = Array.from(document.querySelectorAll('#carousel .slide'));
+    setInterval(() => {
+      slides[slideIndex].classList.remove('active');
+      slideIndex = (slideIndex + 1) % slides.length;
+      slides[slideIndex].classList.add('active');
+    }, 500);
+
+    function mountLazy() {
+      const host = document.getElementById('lazy-host');
+      host.innerHTML = '';
+      const btn = document.createElement('button');
+      btn.id = 'lazy-action';
+      btn.dataset.testid = 'lazy-action';
+      btn.textContent = 'Lazy action';
+      host.appendChild(btn);
+    }
+    document.getElementById('refresh-lazy').addEventListener('click', () => {
+      document.getElementById('lazy-host').innerHTML = '';
+      setTimeout(mountLazy, 300);
+    });
+    setTimeout(mountLazy, 1000);
+  </script>
+</body>
+</html>

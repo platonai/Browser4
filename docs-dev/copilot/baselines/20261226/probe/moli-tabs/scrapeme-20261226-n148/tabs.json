@@ -1,0 +1,174 @@
+{
+  "probedAt": "2026-12-26T12:06:55.2010762+08:00",
+  "moli": "C:\\Users\\pereg\\AppData\\Local\\Moli\\bin\\moli.exe",
+  "port": 8864,
+  "pageUrl": "https://scrapeme.live/shop/",
+  "timeout": 45,
+  "selector": "li.product",
+  "batches": [
+    {
+      "n": 1,
+      "withContent": 1,
+      "empty": 0,
+      "p50Seconds": 3.31,
+      "p90Seconds": 3.31,
+      "maxSeconds": 3.31,
+      "rssMiB": 71.6,
+      "targets": [
+        {
+          "target": 0,
+          "content": true,
+          "seconds": 3.31,
+          "bodyLength": 1146,
+          "matches": 16,
+          "title": "Shop – ScrapeMe"
+        }
+      ]
+    },
+    {
+      "n": 2,
+      "withContent": 2,
+      "empty": 0,
+      "p50Seconds": 3.75,
+      "p90Seconds": 3.75,
+      "maxSeconds": 3.75,
+      "rssMiB": 87.2,
+      "targets": [
+        {
+          "target": 0,
+          "content": true,
+          "seconds": 3.75,
+          "bodyLength": 1146,
+          "matches": 16,
+          "title": "Shop – ScrapeMe"
+        },
+        {
+          "target": 1,
+          "content": true,
+          "seconds": 3.22,
+          "bodyLength": 1146,
+          "matches": 16,
+          "title": "Shop – ScrapeMe"
+        }
+      ]
+    },
+    {
+      "n": 4,
+      "withContent": 4,
+      "empty": 0,
+      "p50Seconds": 6.47,
+      "p90Seconds": 6.48,
+      "maxSeconds": 6.48,
+      "rssMiB": 113.1,
+      "targets": [
+        {
+          "target": 0,
+          "content": true,
+          "seconds": 6.47,
+          "bodyLength": 1146,
+          "matches": 16,
+          "title": "Shop – ScrapeMe"
+        },
+        {
+          "target": 1,
+          "content": true,
+          "seconds": 6.18,
+          "bodyLength": 1146,
+          "matches": 16,
+          "title": "Shop – ScrapeMe"
+        },
+        {
+          "target": 2,
+          "content": true,
+          "seconds": 6.19,
+          "bodyLength": 1146,
+          "matches": 16,
+          "title": "Shop – ScrapeMe"
+        },
+        {
+          "target": 3,
+          "content": true,
+          "seconds": 6.48,
+          "bodyLength": 1146,
+          "matches": 16,
+          "title": "Shop – ScrapeMe"
+        }
+      ]
+    },
+    {
+      "n": 8,
+      "withContent": 8,
+      "empty": 0,
+      "p50Seconds": 11.16,
+      "p90Seconds": 12.01,
+      "maxSeconds": 12.01,
+      "rssMiB": 163.3,
+      "targets": [
+        {
+          "target": 0,
+          "content": true,
+          "seconds": 11.16,
+          "bodyLength": 1146,
+          "matches": 16,
+          "title": "Shop – ScrapeMe"
+        },
+        {
+          "target": 1,
+          "content": true,
+          "seconds": 11.19,
+          "bodyLength": 1146,
+          "matches": 16,
+          "title": "Shop – ScrapeMe"
+        },
+        {
+          "target": 2,
+          "content": true,
+          "seconds": 11.2,
+          "bodyLength": 1146,
+          "matches": 16,
+          "title": "Shop – ScrapeMe"
+        },
+        {
+          "target": 3,
+          "content": true,
+          "seconds": 10.24,
+          "bodyLength": 1146,
+          "matches": 16,
+          "title": "Shop – ScrapeMe"
+        },
+        {
+          "target": 4,
+          "content": true,
+          "seconds": 10.84,
+          "bodyLength": 1146,
+          "matches": 16,
+          "title": "Shop – ScrapeMe"
+        },
+        {
+          "target": 5,
+          "content": true,
+          "seconds": 10.88,
+          "bodyLength": 1146,
+          "matches": 16,
+          "title": "Shop – ScrapeMe"
+        },
+        {
+          "target": 6,
+          "content": true,
+          "seconds": 12.01,
+          "bodyLength": 1146,
+          "matches": 16,
+          "title": "Shop – ScrapeMe"
+        },
+        {
+          "target": 7,
+          "content": true,
+          "seconds": 10.53,
+          "bodyLength": 1146,
+          "matches": 16,
+          "title": "Shop – ScrapeMe"
+        }
+      ]
+    }
+  ]
+}

@@ -2609,6 +2609,168 @@ pub(super) fn test_drag_hardening(ctx: &mut E2ECtx) {
     run_command(ctx, &["close"]);
 }
 
+/// Selector-accuracy regression on the dedicated fixture: CSS selectors with
+/// `:` / escapes resolve across the driver and htmlsnapshot, generated
+/// locators prefer stable anchors and are unique, ambiguous/occluded/invalid
+/// interactions fail loudly, shadow/iframe scope errors carry hints, stale refs
+/// are rejected, and drag drift fails before dispatch.  A second page exercises
+/// virtualized-list rerenders, auto-advancing carousel content and lazy mounts.
+pub(super) fn test_selector_accuracy(ctx: &mut E2ECtx) {
+    reset_cli_artifacts(ctx);
+    run_command(ctx, &["open", &ctx.selector_url(), OPEN_PROFILE_MODE_ARG]);
+    run_command(ctx, &["resize", "1280", "900"]);
+    sleep(Duration::from_secs(1));
+
+    let find_ref = |tree: &str, needle: &str| -> String {
+        let line = tree
+            .lines()
+            .find(|line| line.contains(needle))
+            .unwrap_or_else(|| panic!("expected a snapshot line containing {needle:?} in:\n{tree}"));
+        let after = line
+            .split("[ref=")
+            .nth(1)
+            .unwrap_or_else(|| panic!("expected a [ref=...] on snapshot line: {line}"));
+        after.split(']').next().unwrap_or("").trim().to_string()
+    };
+
+    // ── 1. Colon pseudo-class, attribute colon and CSS-escaped id/class ────
+    let pseudo = run_command(ctx, &["get", "text", "#letters > li:nth-child(2)"]);
+    assert!(
+        pseudo.stdout.contains("Beta"),
+        "Expected nth-child selector to resolve li:nth-child(2), got:\n{}",
+        pseudo.stdout
+    );
+    let attr_colon = run_command(ctx, &["get", "text", "[id=\"a:b[1]/c 2\"]"]);
+    assert!(
+        attr_colon.stdout.contains("Weird id"),
+        "Expected attribute selector containing ':' to resolve, got:\n{}",
+        attr_colon.stdout
+    );
+    let escaped_class = run_command(ctx, &["get", "text", ".x\\:y"]);
+    assert!(
+        escaped_class.stdout.contains("Colon class"),
+        "Expected escaped class selector to resolve, got:\n{}",
+        escaped_class.stdout
+    );
+    let html_numeric = run_command(ctx, &["htmlsnapshot", "get", "text", "#\\31 23numeric"]);
+    assert!(
+        html_numeric.stdout.contains("Numeric id"),
+        "Expected PowerCSS to resolve escaped numeric id, got:\n{}",
+        html_numeric.stdout
+    );
+    let html_space = run_command(ctx, &["htmlsnapshot", "get", "text", "#a\\ b"]);
+    assert!(
+        html_space.stdout.contains("Space id"),
+        "Expected PowerCSS to resolve escaped-space id, got:\n{}",
+        html_space.stdout
+    );
+
+    // ── 2. generate-locator prefers stable anchors and unique paths ────────
+    let gen_testid = run_command(ctx, &["generate-locator", "[data-testid=\"submit-order\"]"]);
+    assert!(
+        gen_testid.stdout.contains("[data-testid=\"submit-order\"]"),
+        "Expected data-testid anchor in generated locator, got:\n{}",
+        gen_testid.stdout
+    );
+    let gen_card = run_command(
+        ctx,
+        &["generate-locator", "#cards > div.card:nth-of-type(2) > button.buy"],
+    );
+    assert!(
+        gen_card.stdout.contains("button.buy") && gen_card.stdout.contains(":nth-of-type(2)"),
+        "Expected unique disambiguated path for the second card button, got:\n{}",
+        gen_card.stdout
+    );
+
+    // ── 3. Ambiguity / occlusion / invalid / missing failures ──────────────
+    run_command_expecting_failure(ctx, &["click", ".buy"], "ambiguous");
+    run_command_expecting_failure(ctx, &["fill", ".dup-input", "x"], "ambiguous");
+    run_command_expecting_failure(ctx, &["click", "#occluded-btn"], "not clickable");
+    run_command_expecting_failure(ctx, &["click", "#pe-none-btn"], "not clickable");
+    run_command_expecting_failure(ctx, &["click", "div[&bad"], "Invalid CSS selector");
+    run_command_expecting_failure(
+        ctx,
+        &["click", "#no-such-element"],
+        "no element matches selector",
+    );
+
+    // ── 4. Cross-frame hint, shadow/iframe locator scope and stale refs ────
+    run_command_expecting_failure(ctx, &["get", "text", "#frame-btn"], "frame");
+
+    // A ref captured before the node is removed must be reported as stale.
+    let stale_snapshot = run_command(ctx, &["snapshot", "--stdout"]);
+    let dup_ref = find_ref(&stale_snapshot.stdout, "button \"Dup A\"");
+    run_command(ctx, &["eval", "document.querySelector('#amb > button.dup').remove()"]);
+    run_command_expecting_failure(ctx, &["get", "attr", &dup_ref, "class"], "stale");
+
+    let snapshot = run_command(ctx, &["snapshot", "--stdout"]);
+    let shadow_ref = find_ref(&snapshot.stdout, "button \"Shadow button\"");
+    let frame_ref = find_ref(&snapshot.stdout, "button \"frame-btn Frame button\"");
+
+    run_command_expecting_failure(ctx, &["generate-locator", &frame_ref], "iframe");
+    run_command_expecting_failure(ctx, &["generate-locator", &shadow_ref], "shadow");
+
+    // Shadow ref still clicks through the DOM fallback, but says so visibly.
+    let shadow_click = run_command(ctx, &["click", &shadow_ref]);
+    let shadow_out = format!("{}\n{}", shadow_click.stdout, shadow_click.stderr);
+    assert!(
+        shadow_out.contains("synthetic DOM fallback"),
+        "Expected a visible fallback warning for the shadow click, got:\n{shadow_out}"
+    );
+    let shadow_state = run_command(ctx, &["eval", "window.__shadowClicked === true"]);
+    assert!(
+        shadow_state.stdout.contains("true"),
+        "Expected the shadow button click handler to run, got:\n{}",
+        shadow_state.stdout
+    );
+
+    // ── 5. Drag drift guard: sibling inserted after sampling, before drop ──
+    run_command(
+        ctx,
+        &[
+            "eval",
+            "(() => { const t = document.querySelector('#d2'); const orig = t.getBoundingClientRect.bind(t); let done = false; t.getBoundingClientRect = function(){ if (!done) { done = true; setTimeout(() => { const li = document.createElement('li'); li.textContent = 'Inserted'; t.parentNode.insertBefore(li, t); }, 0); } return orig(); }; return true; })()",
+        ],
+    );
+    let drift = run_command_allowing_failure(ctx, &["drag", "#drag-source", "#d2"]);
+    let drift_out = format!("{}\n{}", drift.stdout, drift.stderr);
+    assert!(
+        drift.exit_code != 0
+            && (drift_out.contains("moved or was replaced") || drift_out.contains("occluded or moved")),
+        "Expected the mid-drag sibling insertion to fail loudly before dispatch, got exit={}:\n{}",
+        drift.exit_code,
+        drift_out
+    );
+
+    // ── 6. Dynamic page: lazy mount + virtualized list rerender ────────────
+    run_command(ctx, &["goto", &ctx.selector_dynamic_url()]);
+    sleep(Duration::from_millis(1400));
+    let lazy = run_command(ctx, &["get", "text", "[data-testid=\"lazy-action\"]"]);
+    assert!(
+        lazy.stdout.contains("Lazy action"),
+        "Expected lazily mounted action to become readable, got:\n{}",
+        lazy.stdout
+    );
+    let lazy_selector = run_command(
+        ctx,
+        &["generate-locator", "[data-testid=\"lazy-action\"]"],
+    );
+    assert!(
+        lazy_selector.stdout.contains("#lazy-action"),
+        "Expected stable id anchor after lazy mount, got:\n{}",
+        lazy_selector.stdout
+    );
+    run_command(ctx, &["click", "[data-testid=\"rerender-list\"]"]);
+    let rerendered = run_command(ctx, &["get", "text", "[data-testid=\"row-new-1\"]"]);
+    assert!(
+        rerendered.stdout.contains("Inserted 1"),
+        "Expected the newly prepended row to be addressable by data-testid, got:\n{}",
+        rerendered.stdout
+    );
+
+    run_command(ctx, &["close"]);
+}
+
 /// Test mousemove, mousedown, mouseup with button tracking on the mouse fixture.
 pub(super) fn test_mouse_low_level_events(ctx: &mut E2ECtx) {
     reset_cli_artifacts(ctx);
