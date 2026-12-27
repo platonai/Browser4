@@ -200,7 +200,7 @@
 | 1i/1j/1k | `expires` 语义（1d / 0s / 非法值） | 产品侧 |
 | 2a–2c、3a | 新闻页/标题类 X-SQL 与计数 | 数据管线 |
 
-**做法**：整类在 moli 上跑一遍；失败项按 1.3 判定。1g/1h 若因 `maxConcurrentPages=1` 无法成立，标注为「用例前提不满足」，不算引擎缺陷。
+**做法**：整类在 moli 上跑一遍；失败项按 1.3 判定。1g/1h 若因并发前提不成立，标注为「用例前提不满足」，不算引擎缺陷。（注：moli 已不再声明 `maxConcurrentPages` 上限，该前提需按当前通道重新确认。）
 
 ---
 
@@ -306,7 +306,7 @@ pwsh bin/tests/moli/run-moli-regression.ps1
 |---|---|---|
 | moli 版本升级改变 CDP 行为 | 探针结论过期 | G0 脚本参数化版本号；升级时重跑并对比 JSON |
 | 探针把「空成功」当实现 | 误判 PASS | G0 必须配合页面副作用断言（G3 的 fixture 断言） |
-| `maxConcurrentPages=1` 导致用例前提不成立 | 误判引擎缺陷 | 先判「用例前提」，再看结果（G6 1g/1h） |
+| `maxConcurrentPages` 上限导致用例前提不成立（moli 当前已不声明该上限，需重新确认） | 误判引擎缺陷 | 先判「用例前提」，再看结果（G6 1g/1h） |
 | headless + `--layout` 的坐标/截图差异 | 交互结论不稳定 | 交互组固定 `--layout`，并与 Chrome headless 对照 |
 | 把引擎缺口修进核心 | 违反兼容策略 | 核心改动走单独审批；默认在 compat 层显式报错/降级 |
 | 网络/环境波动 | 下载、Emulation 用例偶发 | 下载/offline 用本地 fixture 与固定超时，失败重跑一次再定性 |

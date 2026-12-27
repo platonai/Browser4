@@ -22,7 +22,7 @@
 | 冷启动 | Chrome 每轮第一个测试类包含驱动/页面初始化成本 | 每通道预热 1 轮并丢弃 |
 | 单次采样 | 每用例只有 1 个样本，无法区分噪声与差异 | 每通道 5 轮，报告中位数与 P90 |
 | 执行顺序 | 先跑完 Chrome 再跑 moli，机器状态可能漂移 | 交替执行 chrome → moli → chrome → moli |
-| 并发差异 | moli `maxConcurrentPages=1`，Chrome 默认并行 | `fair` stage 只包含单页/单会话用例；多页 crawl 归入 `throughput`，只报告不判定 |
+| 并发差异 | 执行当时 moli 声明 `maxConcurrentPages=1`，Chrome 默认并行；**当前 moli 已不声明上限**，实测 32/32 在飞 | `fair` stage 只包含单页/单会话用例；多页 crawl 归入 `throughput`，只报告不判定 |
 | 构建时间污染 | Maven 墙钟包含 15 模块 reactor 构建 | 主指标用 Surefire `testcase time`；墙钟单独记录 |
 | 环境干扰 | 26 个残留自动化 Chrome、用户后端占内存 | 运行前清理残留 Chrome、停止 18182 后端、记录 CPU/内存/电源计划 |
 | 测试自身波动 | `RequiresAI` 用例依赖模型与外部 CLI | 默认排除 `ManualOnly,RequiresAI` |
@@ -47,7 +47,7 @@
 | `CrawlLinkDiscoveryTest` | 多页链接发现，Chrome 侧 `parallelTabs` 可能 >1，moli 被钳制为 1 |
 | `CrawlXSqlE2ETest` | 多页 crawl，同上 |
 
-产能档的结论必须写成「相同批次规模下的总耗时」，并注明「moli 串行、Chrome 并行」，不能直接换算成单页快慢。
+产能档的结论必须写成「相同批次规模下的总耗时」，并注明「moli 串行、Chrome 并行」，不能直接换算成单页快慢；跨引擎的吞吐结论以 `Starts/s` 与 task span 为准，不用含引擎启动的页/分（公平并发重测见 [nonchromium 下一轮计划](../nonchromium-next-round-test-plan-2026-12-25.md) §10.23–10.24）。
 
 ## 4. 采样设计
 
@@ -292,6 +292,6 @@ pwsh -NoProfile -File bin/tests/moli/run-fair-comparison.ps1 -Stage fair -Warmup
 
 1. 在单页/单会话路径上，moli 1.1.32 的稳态耗时约为 Chrome 159 的 **39%**，且结论在 5 轮内高度稳定（55/63 用例稳定同侧）。
 2. Chrome 唯一「稳定更快」的两项都是毫秒级固定开销，不影响吞吐判断。
-3. 结论仅覆盖 `fair` stage 的单页路径。多页并发（`throughput` stage）未在本次运行中执行，考虑到 moli `maxConcurrentPages=1`，那里的结论会不同，不能由 38.9% 外推。
+3. 结论仅覆盖 `fair` stage 的单页路径，不能由 38.9% 外推多页并发；`throughput` stage 本次未执行。公平并发重测（`b262a84c3a` 后 32/32 在飞）的并发侧数字为：moli 4 contexts × 8 tabs `Starts/s` 5.5–6.4、一页一进程（32×1）8.0，对照 Chrome 8.0–8.4 —— 即并发要靠多进程，单进程内的页面并发才是 moli 的瓶颈。
 4. 本次与 12-12（53%）不可直接比较：机器状态不同（Chrome 352s→747s、moli 186s→291s）且 moli 版本从 1.1.28 升到 1.1.32。38.9% 只能作为同一环境内、同一日的比值使用。
 5. 12 次运行均无失败，未触发 §5 第 4 条的异常处理，因此本轮没有作废轮次，也没有事后剔除。
