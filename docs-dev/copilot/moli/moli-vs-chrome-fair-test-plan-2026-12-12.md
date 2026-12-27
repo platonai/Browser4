@@ -1,6 +1,8 @@
 # moli × Chrome 公平性能对比测试计划
 
 > 方法部分已由 [Chrome × moli 测试方法论（统一版）](moli-vs-chrome-test-methodology-2026-12-19.md) 取代；本文保留为执行记录，其结果属于 L1a（用例级单页成本），不能外推吞吐。
+>
+> **2026-12-27 口径提醒**：本文的任何并发/吞吐数字都早于 CLI 提交节拍修复（`b262a84c3a`：`swarm submit` 每 URL 一次跨进程锁 + 整表读改写，请求 32 在飞实测只有 ~10–12）。单页计时（L1a）不受该缺陷影响；吞吐结论请改用 [nonchromium 下一轮计划](../nonchromium-next-round-test-plan-2026-12-25.md) §10.23–10.24 的公平重测。
 
 - 日期：2026-12-12 03:00（Asia/Shanghai）执行
 - 代码基线：`4.17.x`（`4.17.7-SNAPSHOT`）

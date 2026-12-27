@@ -1,5 +1,7 @@
 # moli 通道 crawl / swarm 实测报告（复杂场景）
 
+> **2026-12-27 口径提醒**：本文的并发/吞吐数字早于 CLI 提交节拍修复（`b262a84c3a`：`swarm submit` 每 URL 一次跨进程锁 + 整表读改写，264–327 ms/URL），当时"请求 32 在飞"实测可能只有 ~10–12，页/分不可跨臂比较。公平并发重测见 [nonchromium 下一轮计划](../nonchromium-next-round-test-plan-2026-12-25.md) §10.23–10.24。
+
 - 日期：2026-12-10
 - 代码：`4.17.x`，`4.17.6-SNAPSHOT`（含 `30eb3d173b fix(swarm): rebind the crawl loop when its fetch session is closed or replaced`）
 - 通道：moli 1.1.28（`%LOCALAPPDATA%\Moli\bin\moli.exe serve --host … --port … --layout`）

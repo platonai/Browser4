@@ -1,5 +1,7 @@
 # B4 框架下 moli × Chrome 对照测试计划
 
+> **2026-12-27 口径提醒**：本文的并发/吞吐数字采集于 CLI 提交节拍缺陷修复前（`swarm submit` 每 URL 一次跨进程锁 + 整表读改写，264–327 ms/URL，请求 32 在飞实测只有 ~10–12；`b262a84c3a` 已修复）。引用时须标注该前提；跨引擎比较用 `Starts/s` 或 task span，不用含引擎启动的页/分。公平并发重测见 [nonchromium 下一轮计划](../nonchromium-next-round-test-plan-2026-12-25.md) §10.23–10.24，moli 形状取舍见 [多 tab 模拟方案](moli-multi-browser-tab-simulation-plan-2026-12-17.md) §18。
+
 > 方法部分已由 [Chrome × moli 测试方法论（统一版）](moli-vs-chrome-test-methodology-2026-12-19.md) 取代；本文保留为执行记录。
 
 - 日期：2026-12-11

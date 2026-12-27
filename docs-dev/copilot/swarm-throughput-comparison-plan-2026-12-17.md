@@ -1,5 +1,7 @@
 # Swarm 吞吐对比测试方案（Chrome vs moli）
 
+> **2026-12-27 口径更新**：本方案里的"在飞"与"页/分"受两个陷阱影响，已在本轮修正——(1) `swarm submit` 曾每 URL 一次跨进程锁 + 整表读改写（264–327 ms/URL），请求 32 在飞实测只有 ~10–12（`b262a84c3a` 修复，整批一次写入）；(2) 臂墙钟页/分含引擎启动（chrome/lightpanda 可达 37–41 s 落在首任务前）。因此吞吐结论必须记录起跑速率/按任务时间戳的并发峰值，跨引擎用 `Starts/s` 或 task span。公平并发重测与分阶段归因见 [nonchromium 下一轮测试计划](nonchromium-next-round-test-plan-2026-12-25.md) §10.23–10.24，moli 形状取舍见 [多 tab 模拟方案](moli/moli-multi-browser-tab-simulation-plan-2026-12-17.md) §18。
+
 > 方法部分已由 [Chrome × moli 测试方法论（统一版）](moli/moli-vs-chrome-test-methodology-2026-12-19.md) 取代；本文保留为方案与脚本说明，实际结果以方法论文档 §7.6 的基线为准。
 
 - 日期：2026-12-17
