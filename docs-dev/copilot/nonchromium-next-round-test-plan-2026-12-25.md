@@ -403,6 +403,8 @@ A、B、C 全部落地。
 
 ### 10.6 P3 L3 B 档吞吐 + 噪声带 — moli vs Chrome（`target/throughput/p3-moli-b-g1b-mf`、`g2-cf`、`g3-cf`、`g4-mf`）
 
+> ⚠ 本节数据采集于 CLI 提交节拍缺陷修复前（§10.23）：请求的 32 在飞实际只有 ~10–12，排名与比值不可直接引用；公平条件重测见 §10.24。
+
 配置：`-Arm both -Site mock -Pages 160 -Concurrency 160 -Waves 1 -LoadOptions '-scrollCount 0 -requireNotBlank' -ServerOpts '-Dmoli.block-private-networks=false -Dbrowser4.diagnosis=true -Dbrowser4.diag.skipRpaWait=true'`；backend 每次调用重启并由脚本 `jcmd` 回读开关；commit `c79517a8b3` dirty；bundle zip `2026-12-26 10:55:00`；4 轮 ABBA（moli-first / chrome-first / chrome-first / moli-first）。每轮两臂均 160/160 ok、0 failed、0 unaccounted；请求形状 4×8=32 在飞（`In-flight peak` 32–33）。
 
 | 轮次 | 顺序 | moli 页/分（墙钟 s） | Chrome 页/分（墙钟 s） | moli/Chrome | moli task span (s) | Chrome task span (s) |
@@ -433,6 +435,8 @@ A、B、C 全部落地。
 
 ### 10.7 P3 L3 B 档吞吐 + 噪声带 — lightpanda vs Chrome（`target/throughput/p3-lp-b-h1-lpf`、`h2-cf`、`h3-cf`、`h4-lpf`）
 
+> ⚠ 本节数据采集于 CLI 提交节拍缺陷修复前（§10.23）：请求的 32 在飞实际只有 ~10–12，排名与比值不可直接引用；公平条件重测见 §10.24。
+
 配置：`-Arm both -Site mock -Pages 160 -Concurrency 160 -Waves 1 -ArmOrder lightpanda-first|chrome-first -LoadOptions '-scrollCount 0 -requireNotBlank' -ServerOpts '-Dbrowser4.diagnosis=true -Dbrowser4.diag.skipRpaWait=true'`；backend 每次重启并 `jcmd` 回读；bundle zip `2026-12-26 10:55:00`；4 轮 ABBA（lp-first / chrome-first / chrome-first / lp-first）。每轮两臂 160/160 ok、0 failed、0 unaccounted；形状 4×8=32 在飞（峰值 32–34）。
 
 | 轮次 | 顺序 | lightpanda 页/分（墙钟 s） | Chrome 页/分（墙钟 s） | lp/Chrome | lp task span (s) | Chrome task span (s) |
@@ -460,6 +464,8 @@ A、B、C 全部落地。
 备注：① lightpanda 单波内进程 4 个、RSS 稳定在 ~319–340 MiB，未复现公平计时多轮串行时的轮内累积（该累积是跨轮/多 session 现象，另行跟踪）。② 整机 CPU 峰值 48–68%，MockSite 延迟正常；后端 JVM CPU 在 lightpanda 臂偏高（均值 76–123%、峰值最高 352%），与 lightpanda 吞吐更高（单位时间更多页面经后端）方向一致。③ 两引擎的 Chrome 基线（g 系列 vs h 系列）处于同一水平（275.9–298.1 vs 280.7–323.2 页/分）。
 
 ### 10.8 P4 E 档并发梯度（MockSite，B 档诊断开关，`-Pages 160 -Concurrency 160 -Waves 1`，固定 160 页单波，改变 `-ChromeTabs` 得到 4×2=8 / 4×4=16 / 4×8=32 在飞）
+
+> ⚠ 本节三档"在飞"（8/16/32）采集于 CLI 提交节拍缺陷修复前（§10.23），实际并发只有 ~10–12，因此"吞吐随并发上升"的斜率不可当作并发扩展性结论；公平条件（32/32）重测见 §10.24。
 
 | 在飞 / 形状 | 运行目录 | Chrome 页/分 | moli 页/分 | moli/Chrome | Chrome CPU 峰/均 % | Chrome 后端 CPU 峰/均 % | moli CPU 峰/均 % | moli 后端 CPU 峰/均 % | MockSite p50/p95 ms（chrome / moli） |
 |---|---|---|---|---|---|---|---|---|---|
@@ -804,8 +810,8 @@ A、B、C 全部落地。
 | L0 | 两引擎是否功能等价 | moli 75 例与 Chrome 同判（`open_session` 扁平 `profileMode` 系测试调用形状问题，§10.17/#7 修正后 boundary 2/2 通过）；lightpanda 73 SAME-PASS + 2 个已声明引擎缺口（#12 iframe、#13 dialog），无新增 `CANDIDATE-FAIL` | §7.2、§10.17；2026-12-25/26 |
 | L1a / A 档 | 产品默认单页耗时（用户体感路径） | moli 引擎更快：比值 ≈0.88（5+1 轮稳定）；lightpanda 与 Chrome 持平：比值 ≈1.08 | §10.14–10.16；5+1 轮，ratio = 引擎 / Chrome |
 | L1a / B 档 | 关闭产品等待后的引擎计时成本 | moli 仍更快（≈0.88）；lightpanda 持平带上沿（逐轮比值 1.063–1.120、中位 1.100，仅 3/5 >1.10 → 只写方向，不写稳定） | §10.14–10.16；噪声带：Chrome 8.1% / moli 3.9%（moli 轮），lp 5.7% / Chrome 15.1% |
-| L3 / B 档 | 去等待端到端吞吐（160 页） | moli 与 Chrome 无显著差异（比值 0.957，在噪声带内）；lightpanda 比 Chrome 快 ≈27%（1.272，超出噪声带）——属引擎成本差异，不换算单页时延、不与 A 档并列 | §10.6–10.7；ABBA 4 轮，`-requireNotBlank` |
-| E 档 | 瓶颈归属（8/16/32 在飞） | 吞吐随并发持续上升（页/分：Chrome 126.8→215.7→293.6；moli 114.6→197.1→283.6，比值 0.904/0.914/0.957；lightpanda 126.0→234.1→367.9，比值 0.998/1.048/1.270），整机 CPU 峰值仅 45–75%、MockSite p50 ≈1 ms → **32 在飞未撞顶**；lightpanda 优势来自高并发扩展性 | §10.8；160 页单波三档 |
+| L3 / B 档 | 去等待端到端吞吐（160 页） | **2026-12-27 修正（§10.24）**：公平并发（32/32）下 lightpanda 比 Chrome 快 ≈19%（`Starts/s` 10.0 vs 8.0–8.42），moli 4×8 比 Chrome 慢 27–45%（5.5–6.4 vs 8.0–8.42），moli 32×1 与 Chrome 持平（8.0）。原结论「moli 0.957 ≈ Chrome、lightpanda 1.272」是在 CLI 提交节拍压制（实测仅 ~10–12 在飞）下测得，只作历史记录 | §10.6–10.7（旧口径）+ §10.23–10.24（修正）；ABBA 4 轮、两序交换、`-requireNotBlank` |
+| E 档 | 瓶颈归属（8/16/32 在飞） | 吞吐随并发持续上升（页/分：Chrome 126.8→215.7→293.6；moli 114.6→197.1→283.6，比值 0.904/0.914/0.957；lightpanda 126.0→234.1→367.9，比值 0.998/1.048/1.270），整机 CPU 峰值仅 45–75%、MockSite p50 ≈1 ms → **32 在飞未撞顶**；lightpanda 优势来自高并发扩展性。**修正（§10.23–10.24）**：三档"在飞"实为提交节拍产物（真实 ~10–12）；修复后 32/32 下的排名为 lightpanda > Chrome > moli 32×1 > moli 4×8 | §10.8（旧口径）+ §10.23–10.24；160 页单波三档 |
 | C 档 / L5 | 裸 CDP 容量上界与真站稳定性 | moli 探针 1248/1248（p50 16.78 s）；lightpanda 单连接探针 1248/1248（p50 11.14 s）；Chrome 同构探针 N=1/2/4/8 全命中（RSS 487→512.5 MiB / 11 进程，不跑 1248）；L5-a 3 站 N=1/2/4/8 全部 `content=N/N`，L5-b 6 次运行 4/4 ok | §10.19、§10.21 #2、§10.9 |
 | L2 / D 档 | 单页耗时多少落在引擎、多少落在流水线 | moli vs Chrome：可归因引擎段 8.0% / 8.1%（≈1.42 s / 1.43 s）；lightpanda vs Chrome：6.7% / 8.0%（1.11 s / 1.38 s）；`preFetch`（67–70%）+ `fixedWait`（22–24%）≈90–93% 为产品等待 → **不归因引擎** | §10.21、§10.22；32 页单波，A 档等待参数，`-Dbrowser4.diagnosis=true` |
 | 采样与工具 | 结论是否可复现、可归因 | 已补：fair 采样器 Chrome 归属修复、吞吐 provenance、E 档整机/后端 CPU 与 MockSite 延迟、`jstat` JVM GC（各臂 GC 仅 0.06–0.15% 墙钟，非瓶颈）、Chrome 裸 CDP 同构探针、D 档诊断打点（`B4DiagStages`，默认关闭零影响）、基线摘要进仓库 | §0、§10.21–10.22 |
@@ -813,8 +819,8 @@ A、B、C 全部落地。
 ### 11.2 汇总结论（一句话）
 
 - **用户体感路径（A 档）**：三引擎单页 ~17–18 s 中约 90% 是产品等待（`preFetch` 随机/人性化等待 + `fixedWait` 2 s 与滚动），引擎相关阶段合计 <10%（安排：lightpanda ≈1.11 s、moli ≈1.42 s、Chrome ≈1.43 s）。因此 A 档的差异首先反映产品等待与流水线，而非引擎。
-- **引擎成本路径（B 档）**：去掉等待后，moli 在单页计时（≈0.88）与端到端吞吐（0.957，噪声带内）都不慢于 Chrome；lightpanda 单页计时持平（1.08 / 持平带上沿），但去等待的端到端吞吐比 Chrome 快 ≈27%（1.272），属于引擎成本差异。
-- **高并发路径（E 档）**：32 在飞仍未撞顶（CPU 45–75%、MockSite ~1 ms），并发越高 lightpanda 相对优势越大（8→16→32 在飞：0.998→1.048→1.270 比值 vs Chrome），说明其吞吐优势来自扩展性而非单页速度；moli 在 32 在飞仍略低于 Chrome（0.957）但差距随并发收窄。
+- **引擎成本路径（B 档）**：去掉等待后，moli 的单页计时（≈0.88）不慢于 Chrome，但在**公平并发**（32/32，§10.24）下 4×8 的端到端吞吐比 Chrome 慢 27–45%，差距集中在 `navigate`（+620–750 ms/页）——原因是引擎的进程内页面并发，不是传输层（每 tab 独占 socket 仍是 799 ms）；1 页/进程时整页 3.9 s、与 Chrome 的 3.8–4.0 s 持平。lightpanda 单页计时持平（1.08 / 持平带上沿），公平并发下端到端比 Chrome 快 ≈19%（旧口径的 27% 出自节拍压制环境）。
+- **高并发路径（E 档）**：8/16/32 三档的"在飞"是提交节拍的产物（真实 ~10–12），不构成并发梯度结论；修复后 32 在飞仍未撞顶（整机 CPU 45–75%、MockSite ~1 ms），排名为 lightpanda（10.0 starts/s）> Chrome（8.0–8.42）> moli 32×1（8.0）> moli 4×8（5.5–6.4），lightpanda 的优势来自扩展性而非单页速度。
 - **方法层**：D 档阶段表证明「单页慢/快」必须分阶段解释；E 档证明「A 档无差距」不能在低并发下外推为引擎结论；C 档给出容量上界；L0/L5 给出功能与真站稳定性边界。
 
 ### 11.3 未决与已知限制
