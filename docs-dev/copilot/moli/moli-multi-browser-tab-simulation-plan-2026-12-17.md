@@ -535,6 +535,8 @@ moli 的真实启动成本是**秒级**，不是 30–60 s。那个数字来自 
 
 ## 16. moli 的 browser context 与多 tab 模拟（2026-12-18，已落地）
 
+> 2026-12-27 修正：本节的多 tab 能力与 profile 语义仍然成立，但"8 tab 并行完成"只是墙钟成立——实测每页 `navigate` 被拉长 4–5 倍，且当时的"N 在飞"受 CLI 提交节拍限制。数据、归因与使用建议见 **§18**。
+
 ### 16.1 moli 仓库中的正确用法（moli 1.1.32 源码 + CDP 探针）
 
 - **原生 browser context**：`Target.createBrowserContext`（`moli-protocol/src/domains/target/browser_context.rs`）
@@ -1119,6 +1121,56 @@ runtime bundle 已重建；文档与基线 `fixes_included` 已同步。
 - 原有心跳/promise 到达/预算耗尽/已 promise 不睡眠/上下文不可用提前结束用例继续通过。
 
 **文档/基线**：`docs/config.md` 更新 `browser.task.wait.max` 的推导与兜底语义；基线 JSON `fixes_included` 更新。runtime bundle 已重建。
+
+## 18. 形状与吞吐：2026-12-27 公平并发重测（对 §16/§17 的修正）
+
+### 18.1 为什么要重测
+
+§16/§17「放开到 4 contexts × 8 tabs」依据的是 1.1.32 探针的**墙钟并行**结论（8 tab 或 32 tab 都"能全部完成"）与当时的吞吐数字。2026-12-27 用修复后的 CLI 复测发现两件事：
+
+1. 当时"32 在飞"是 CLI 提交节拍（264–327 ms/URL）与单页耗时的乘积，实际并发只有 ~10–12（`b262a84c3a` 修复，详见下一轮计划的 §10.23）；
+2. 真正跑到 32/32 后，8 tab 挤在一个 moli 进程里会让**每页导航**被拉长 4–5 倍。
+
+### 18.2 数据（MockSite，160 页单波，B 档关等待，实测 32/32，两序交换）
+
+| 形状 | `navigate` 中位 | 单页中位 | Starts/s | RSS / 进程 |
+|---|---|---|---|---|
+| moli 4×8，浏览器级单 socket（§16 落地形态） | 734–865 ms | 5,195–5,761 ms | 5.5–6.4 | 0.85 GB / 4 |
+| moli 4×8，每 tab 独占 socket（仅 A/B，开关已移除） | 799 ms | 4,958 ms | 6.4 | 0.93 GB / 4 |
+| moli 32×1（一页一进程） | **165 ms** | **3,922 ms** | **8.0** | 2.3 GB / 32 |
+| Chrome 4×8（参照） | 108–115 ms | 3,793–3,995 ms | 8.0–8.4 | 17 GB / 250 |
+
+分阶段中位（`[B4-DIAG] stage=page`，每臂 ~192 页，ms）：
+
+| 形状 | navigate | settle | fixedWait | capture | 单页总量 |
+|---|---|---|---|---|---|
+| Chrome 4×8 | 108–115 | 1,122–1,181 | 1,696–1,765 | 168–223 | 3,793–3,995 |
+| moli 4×8 单 socket | 734–865 | 1,280–1,323 | 1,865–1,931 | 292–336 | 5,195–5,761 |
+| moli 4×8 每 tab socket | 799 | 536 | 2,106 | 389 | 4,958 |
+| moli 32×1 | 165 | 1,185 | 1,724 | 234 | 3,922 |
+
+`poolWait` 四臂都是几十毫秒；moli 4×8 的后端 CPU 仅 40–48%（在等），32×1 升到 ~117%（在算）。
+
+### 18.3 对 §16/§17 的影响
+
+- **功能同构成立**：4×8 能开、8 个 tab 共享同一 `--profile-dir`、160/160 无空页；§16 的 context↔profile 映射不变。
+- **吞吐不同构**：moli 4×8 的 `navigate` 是 Chrome 的 6–8 倍，整页慢 30–44%；差距的来源是**引擎进程内的页面并发**——给每 tab 独占 socket 后 `navigate` 仍 799 ms，传输层不背这个锅。
+- 「一页一进程」可回到 Chrome 水平，但与「多 tab 共享同一 profile」互斥（`--profile-dir` 被进程独占，第二个进程起不来，§16.1 探针）。曾在 2026-12-27 试做过该形状（会话摊平 4×8→32×1），验证后**已回退**，理由与实测见下一轮计划 §10.25。
+- 因此本轮只改**使用建议**，不改默认形状：需共享登录态/存储时保持本文形状，并按 §18.2 预期单页耗时；需要吞吐且不需要共享状态时，提高 context 数、每 context 留 1–2 个 tab，跨进程用 `moli serve --cookie-jar <file>` 或 `moli fetch --profile-dir <dir>` 传状态。
+- 历史数字（§13–§15 的 101–148 s、§16.1 的 3,242 ms/8 tab 等）都出自节拍压制或纯墙钟口径，不可与 §18.2 混用。
+
+### 18.4 复现
+
+```powershell
+# chrome / moli 同一次调用、两序交换（B 档关等待）
+pwsh bin/tests/moli/run-swarm-throughput.ps1 -Arm both -ArmOrder chrome-first -Site mock `
+  -Pages 160 -Concurrency 160 -Waves 1 -ChromeContexts 4 -ChromeTabs 8 `
+  -LoadOptions '-scrollCount 0 -requireNotBlank' `
+  -ServerOpts '-Dmoli.block-private-networks=false -Dbrowser4.diagnosis=true -Dbrowser4.diag.skipRpaWait=true' `
+  -Out target/throughput/disc3-a
+```
+产物：`target/throughput/disc3-a`、`disc3-b`（chrome/moli）、`disc4-moli-32x1`（一页一进程）、`disc5-moli-4x8-per-tab-socket`（每 tab socket，对应开关已移除）。脚本自带 `-MinInFlightRatio`（默认 0.8）门禁与按任务时间戳重建的并发曲线。
+
 
 
 
