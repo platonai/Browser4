@@ -351,6 +351,106 @@
         "throughput.md",
         "b4-diag-lines.txt"
       ]
+    },
+    {
+      "layer": "L3-DISC",
+      "run": "disc-moli-4x8",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence\\20261227\\throughput\\disc-moli-4x8",
+      "copied": [
+        "throughput.json",
+        "throughput.md"
+      ]
+    },
+    {
+      "layer": "L3-DISC",
+      "run": "disc-moli-32x1",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence\\20261227\\throughput\\disc-moli-32x1",
+      "copied": [
+        "throughput.json",
+        "throughput.md"
+      ]
+    },
+    {
+      "layer": "L3-DISC",
+      "run": "disc2-chrome-4x8",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence\\20261227\\throughput\\disc2-chrome-4x8",
+      "copied": [
+        "throughput.json",
+        "throughput.md"
+      ]
+    },
+    {
+      "layer": "L3-DISC",
+      "run": "disc2-lightpanda-4x8",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence\\20261227\\throughput\\disc2-lightpanda-4x8",
+      "copied": [
+        "throughput.json",
+        "throughput.md"
+      ]
+    },
+    {
+      "layer": "L3-DISC",
+      "run": "disc2-moli-4x8",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence\\20261227\\throughput\\disc2-moli-4x8",
+      "copied": [
+        "throughput.json",
+        "throughput.md"
+      ]
+    },
+    {
+      "layer": "L3-DISC",
+      "run": "disc2-moli-32x1",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence\\20261227\\throughput\\disc2-moli-32x1",
+      "copied": [
+        "throughput.json",
+        "throughput.md"
+      ]
+    },
+    {
+      "layer": "L3-DISC",
+      "run": "disc3-a",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence\\20261227\\throughput\\disc3-a",
+      "copied": [
+        "throughput.json",
+        "throughput.md"
+      ]
+    },
+    {
+      "layer": "L3-DISC",
+      "run": "disc3-b",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence\\20261227\\throughput\\disc3-b",
+      "copied": [
+        "throughput.json",
+        "throughput.md"
+      ]
+    },
+    {
+      "layer": "L3-DISC",
+      "run": "disc4-moli-32x1",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence\\20261227\\throughput\\disc4-moli-32x1",
+      "copied": [
+        "throughput.json",
+        "throughput.md"
+      ]
+    },
+    {
+      "layer": "L3-DISC",
+      "run": "disc5-moli-4x8-per-tab-socket",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence\\20261227\\throughput\\disc5-moli-4x8-per-tab-socket",
+      "copied": [
+        "throughput.json",
+        "throughput.md"
+      ]
+    },
+    {
+      "layer": "L3-DISC",
+      "run": "disc6-moli-proc-per-tab",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence\\20261227\\throughput\\disc6-moli-proc-per-tab",
+      "copied": [
+        "throughput.json",
+        "throughput.md"
+      ]
     }
-  ]
+  ],
+  "archivedAtDiscTier": "2026-12-27T23:04:07.879323+08:00"
 }

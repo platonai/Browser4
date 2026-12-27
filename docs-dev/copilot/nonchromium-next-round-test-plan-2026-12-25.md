@@ -1,6 +1,6 @@
-# 非 Chromium 引擎下一轮对比测试计划（2026-12-25，待审查）
+# 非 Chromium 引擎下一轮对比测试计划（2026-12-25，已审查）
 
-- 状态：已审查（2026-12-25）。审查结论：两引擎都跑完整 4 个 stage；fair 计时正式轮次用 5 轮；批准 P4 所需的 CPU/MockSite 采样脚本改动；新增 `-Site custom` 跑 L5-b 小批产品链路。P4 采样与 `-Site custom` 脚本能力已完成并验证，参照本文件顺序执行。
+- 状态：已审查（2026-12-25）。审查结论：两引擎都跑完整 4 个 stage；fair 计时正式轮次用 5 轮；批准 P4 所需的 CPU/MockSite 采样脚本改动；新增 `-Site custom` 跑 L5-b 小批产品链路。P4 采样与 `-Site custom` 脚本能力已完成并验证，参照本文件顺序执行。执行记录与结论见 §7–§11（更新至 2026-12-27）。
 - 范围：moli、lightpanda 与 Chrome 的对比测试；**沿用当前主框架**（`bin/tests/moli/`、`bin/tests/lightpanda/` 脚本 + 分层方法论 `docs-dev/copilot/moli/moli-vs-chrome-test-methodology-2026-12-19.md` 的 L0–L5 层与 A–E 档），不重写、不替换框架。
 - 结论口径：所有数字必须带「层 / 档 / 形状 / 样本量 / commit / dirty / 引擎版本 / 运行日期 / 证据路径」。
 
@@ -48,8 +48,8 @@
 
 目的：证明本轮拿到的数字来自当前源码、格式正确、采样不再静默缺失。
 
-1. 清理工作区与残留：`git status --short` 确认无与本轮无关的改动（当前有 1 个与测试框架无关的
-   `coverage-exclusions.psd1` 改动，需确认保留或还原以免 `provenance.dirty=true`）；`b4w.ps1 stop`；
+1. 清理工作区与残留：`git status --short` 确认无与本轮无关的改动（当时那 1 个与测试框架无关的
+   `coverage-exclusions.psd1` 改动已单独提交为 `79a0a0edb1`，见 §4；此后每轮开跑前工作区应为干净）；`b4w.ps1 stop`；
    清理 `.browser4` / `PULSAR` 的残留 Chrome 与残留 moli/lightpanda。
 2. 重建并核对 bundle：`build-runtime-bundle.ps1`（后端停止后）→ 核对
    `plugins/browser4-browser-moli-*.jar`、`plugins/browser4-browser-lightpanda-*.jar` 的 mtime/hash；
@@ -241,7 +241,7 @@ provenance 均为 `dirty=false`、commit 为当前 HEAD；形状 `4x8` 全部生
 3. `/ec/dp` 是唯一引用站外资源的夹具页：`HtmlRenderer.productImage()` 对 `image` 为 `/ec/static/img/placeholder.png` 的商品回落成 `https://picsum.photos/seed/<hash>/200/140`，而 `mock-amazon/data/products.json` 里**所有**商品都是 placeholder ⇒ 每个详情页都带一张外链图片。
 4. 受控复核（本机，2026-12-25 21:55）：同一个本地页面 `goto` 4.3 s / 1.4 s；仅额外加一个 `<img src="http://10.255.255.1/x.png">`（不可路由地址）后变成 22.3 s，同 URL 复访 22.2 s，后端日志无任何告警。⇒ 一个挂住的子资源即可让导航多花 20–30 s。
 
-机制：图片是子资源，`document.readyState` 在图片请求结束前一直是 `loading`；两个等待者都以 `complete` 为判据、上限 30 s——[Browser4WebDriver.kt#L2342](file:///d:/workspace/Browser4/Browser4-4.17/browser4-core/browser4-browser/src/main/kotlin/ai/platon/pulsar/chrome/Browser4WebDriver.kt#L2342) 的 `waitForNavigationSettled` 与 [AgentToolManager.kt#L1193](file:///d:/workspace/Browser4/Browser4-4.17/browser4-agentic/src/main/kotlin/ai/platon/pulsar/agentic/tools/AgentToolManager.kt#L1193) 的 `onDidNavigate`。图片最终失败（Windows 连接超时约 21 s，picsum 还有 CDN 跳转，实测 28–30 s）后 readyState 才变成 `complete`，所以大多数慢导航**不打 WARN**；日志里 3 条 `document never became ready`（16:45:59、17:36:40、17:37:13）是极少数超过 30 s 上限的情形。
+机制：图片是子资源，`document.readyState` 在图片请求结束前一直是 `loading`；两个等待者都以 `complete` 为判据、上限 30 s——[Browser4WebDriver.kt#L2511](file:///d:/workspace/Browser4/Browser4-4.17/browser4-core/browser4-browser/src/main/kotlin/ai/platon/pulsar/chrome/Browser4WebDriver.kt#L2511) 的 `waitForNavigationSettled` 与 [AgentToolManager.kt#L1193](file:///d:/workspace/Browser4/Browser4-4.17/browser4-agentic/src/main/kotlin/ai/platon/pulsar/agentic/tools/AgentToolManager.kt#L1193) 的 `onDidNavigate`。图片最终失败（Windows 连接超时约 21 s，picsum 还有 CDN 跳转，实测 28–30 s）后 readyState 才变成 `complete`，所以大多数慢导航**不打 WARN**；日志里 3 条 `document never became ready`（16:45:59、17:36:40、17:37:13）是极少数超过 30 s 上限的情形。
 
 补充结论：
 
@@ -262,8 +262,8 @@ A、B、C 全部落地。
 
 | # | 实施 | 文件 |
 |---|---|---|
-| A | 商品图回落改为本地 `/ec/static/img/placeholder.png`，同时去掉「placeholder 也回落」的过滤（商品本来就用这张图）；`ListPageRenderer.resolveImage` 同改，夹具页零外网依赖 | [HtmlRenderer.kt](file:///d:/workspace/Browser4/Browser4-4.17/browser4-tests/pulsar-tests-common/src/main/kotlin/ai/platon/pulsar/test/server/ec/HtmlRenderer.kt#L85-L98)、[EcControllers.kt](file:///d:/workspace/Browser4/Browser4-4.17/browser4-tests/pulsar-tests-common/src/main/kotlin/ai/platon/pulsar/test/server/ec/EcControllers.kt#L105-L115)、[ec/README.md](file:///d:/workspace/Browser4/Browser4-4.17/browser4-tests/pulsar-tests-common/src/main/kotlin/ai/platon/pulsar/test/server/ec/README.md#L338-L342) |
-| B | 三处等待者都把 `interactive` 视为就绪（`complete` 仍优先立即返回）：规范实现 `waitForNavigationSettled`、legacy 回退 `waitForPotentialNavigation`、`onDidNavigate`；仅在 `interactive` 时打一条 debug（不再 WARN，因其已不是导航失败）；body 等待与 DOM-quiet 保留 | [Browser4WebDriver.kt](file:///d:/workspace/Browser4/Browser4-4.17/browser4-core/browser4-browser/src/main/kotlin/ai/platon/pulsar/chrome/Browser4WebDriver.kt#L2316-L2426)、[BrowserTabToolExecutor.kt](file:///d:/workspace/Browser4/Browser4-4.17/browser4-agentic/src/main/kotlin/ai/platon/pulsar/agentic/tools/builtin/BrowserTabToolExecutor.kt#L1186-L1262)、[AgentToolManager.kt](file:///d:/workspace/Browser4/Browser4-4.17/browser4-agentic/src/main/kotlin/ai/platon/pulsar/agentic/tools/AgentToolManager.kt#L1193-L1240) |
+| A | 商品图回落改为本地 `/ec/static/img/placeholder.png`，同时去掉「placeholder 也回落」的过滤（商品本来就用这张图）；`ListPageRenderer.resolveImage` 同改，夹具页零外网依赖 | [HtmlRenderer.kt](file:///d:/workspace/Browser4/Browser4-4.17/browser4-tests/pulsar-tests-common/src/main/kotlin/ai/platon/pulsar/test/server/ec/HtmlRenderer.kt#L89-L103)、[EcControllers.kt](file:///d:/workspace/Browser4/Browser4-4.17/browser4-tests/pulsar-tests-common/src/main/kotlin/ai/platon/pulsar/test/server/ec/EcControllers.kt#L106-L117)、[ec/README.md](file:///d:/workspace/Browser4/Browser4-4.17/browser4-tests/pulsar-tests-common/src/main/kotlin/ai/platon/pulsar/test/server/ec/README.md#L338-L342) |
+| B | 三处等待者都把 `interactive` 视为就绪（`complete` 仍优先立即返回）：规范实现 `waitForNavigationSettled`、legacy 回退 `waitForPotentialNavigation`、`onDidNavigate`；仅在 `interactive` 时打一条 debug（不再 WARN，因其已不是导航失败）；body 等待与 DOM-quiet 保留 | [Browser4WebDriver.kt](file:///d:/workspace/Browser4/Browser4-4.17/browser4-core/browser4-browser/src/main/kotlin/ai/platon/pulsar/chrome/Browser4WebDriver.kt#L2511-L2602)、[BrowserTabToolExecutor.kt](file:///d:/workspace/Browser4/Browser4-4.17/browser4-agentic/src/main/kotlin/ai/platon/pulsar/agentic/tools/builtin/BrowserTabToolExecutor.kt#L1220-L1311)、[AgentToolManager.kt](file:///d:/workspace/Browser4/Browser4-4.17/browser4-agentic/src/main/kotlin/ai/platon/pulsar/agentic/tools/AgentToolManager.kt#L1193-L1240) |
 | C | 新增夹具页 `static/b4/navigation-readiness-fixture.html` + MockSite 端 `/__probe/slow-resource?delayMs=`（把请求挂住返回 PNG，故意不声明 `produces`，否则 `<img>` 的 `Accept` 会拿到 406 而永挂不住）+ `TestUrls.MOCK_PENDING_SUBRESOURCE_URL` + 真机用例 `NavigationReadinessE2ETest` | [navigation-readiness-fixture.html](file:///d:/workspace/Browser4/Browser4-4.17/browser4-tests/pulsar-tests-common/src/main/resources/static/b4/navigation-readiness-fixture.html)、[ConcurrencyProbeController.kt](file:///d:/workspace/Browser4/Browser4-4.17/browser4-tests/pulsar-tests-common/src/main/kotlin/ai/platon/pulsar/test/server/ConcurrencyProbeController.kt#L100-L123)、[TestUrls.kt](file:///d:/workspace/Browser4/Browser4-4.17/browser4-tests/pulsar-tests-common/src/main/kotlin/ai/platon/pulsar/test/TestUrls.kt#L35-L41)、[NavigationReadinessE2ETest.kt](file:///d:/workspace/Browser4/Browser4-4.17/browser4-tests/browser4-rest-tests/src/test/kotlin/ai/platon/pulsar/rest/api/controller/NavigationReadinessE2ETest.kt) |
 
 验证（最小范围，未跑全量）：
@@ -403,7 +403,7 @@ A、B、C 全部落地。
 
 ### 10.6 P3 L3 B 档吞吐 + 噪声带 — moli vs Chrome（`target/throughput/p3-moli-b-g1b-mf`、`g2-cf`、`g3-cf`、`g4-mf`）
 
-> ⚠ 本节数据采集于 CLI 提交节拍缺陷修复前（§10.23）：请求的 32 在飞实际只有 ~10–12，排名与比值不可直接引用；公平条件重测见 §10.24。
+> ⚠ `页/分` 是臂墙钟（含引擎启动），按 §10.24 口径不可跨臂直接比较；跨引擎请用同批任务时间戳重建的 `Starts/s` / `Task span`（四轮 `Starts/s`：moli 6.67 / 6.96 / 6.40 / 6.67 vs Chrome 8.00 / 7.27 / 7.62 / 7.62，moli 低 4–17%）。本节归档运行的任务时间戳峰值 = 32/32（采样 `In-flight peak` 32–33），未受 §10.23 的提交节拍缺陷影响；公平条件（同一 `-Arm both` 调用、两序交换）复测见 §10.24。
 
 配置：`-Arm both -Site mock -Pages 160 -Concurrency 160 -Waves 1 -LoadOptions '-scrollCount 0 -requireNotBlank' -ServerOpts '-Dmoli.block-private-networks=false -Dbrowser4.diagnosis=true -Dbrowser4.diag.skipRpaWait=true'`；backend 每次调用重启并由脚本 `jcmd` 回读开关；commit `c79517a8b3` dirty；bundle zip `2026-12-26 10:55:00`；4 轮 ABBA（moli-first / chrome-first / chrome-first / moli-first）。每轮两臂均 160/160 ok、0 failed、0 unaccounted；请求形状 4×8=32 在飞（`In-flight peak` 32–33）。
 
@@ -435,7 +435,7 @@ A、B、C 全部落地。
 
 ### 10.7 P3 L3 B 档吞吐 + 噪声带 — lightpanda vs Chrome（`target/throughput/p3-lp-b-h1-lpf`、`h2-cf`、`h3-cf`、`h4-lpf`）
 
-> ⚠ 本节数据采集于 CLI 提交节拍缺陷修复前（§10.23）：请求的 32 在飞实际只有 ~10–12，排名与比值不可直接引用；公平条件重测见 §10.24。
+> ⚠ `页/分` 是臂墙钟（含引擎启动），不可跨臂直接比较。同批任务时间戳重建的 `Starts/s`：lightpanda 9.41 / 9.41 / 10.00 / 9.41 vs Chrome 7.27 / 7.62 / 7.27 / 7.62（lp 快 23–38%，与表中 `页/分` 比值 1.13–1.29 同向）。本节归档运行的任务时间戳峰值 = 32/32（采样峰值 32–34），未受 §10.23 的提交节拍缺陷影响；公平条件复测见 §10.24。
 
 配置：`-Arm both -Site mock -Pages 160 -Concurrency 160 -Waves 1 -ArmOrder lightpanda-first|chrome-first -LoadOptions '-scrollCount 0 -requireNotBlank' -ServerOpts '-Dbrowser4.diagnosis=true -Dbrowser4.diag.skipRpaWait=true'`；backend 每次重启并 `jcmd` 回读；bundle zip `2026-12-26 10:55:00`；4 轮 ABBA（lp-first / chrome-first / chrome-first / lp-first）。每轮两臂 160/160 ok、0 failed、0 unaccounted；形状 4×8=32 在飞（峰值 32–34）。
 
@@ -465,7 +465,7 @@ A、B、C 全部落地。
 
 ### 10.8 P4 E 档并发梯度（MockSite，B 档诊断开关，`-Pages 160 -Concurrency 160 -Waves 1`，固定 160 页单波，改变 `-ChromeTabs` 得到 4×2=8 / 4×4=16 / 4×8=32 在飞）
 
-> ⚠ 本节三档"在飞"（8/16/32）采集于 CLI 提交节拍缺陷修复前（§10.23），实际并发只有 ~10–12，因此"吞吐随并发上升"的斜率不可当作并发扩展性结论；公平条件（32/32）重测见 §10.24。
+> ⚠ 三档在飞由归档 `*-wave-01-list.txt` 任务时间戳重建的峰值为 8/8、16/16、32/32（与采样峰值 8/16/32–34 一致），即真的达到了请求并发，未受 §10.23 提交节拍缺陷影响；`吞吐随并发上升` 的梯度成立。跨引擎比较仍须用 `Starts/s` / `Task span`，不用含臂启动的 `页/分`（墙钟，同引擎跨档可比、跨引擎不可比）。
 
 | 在飞 / 形状 | 运行目录 | Chrome 页/分 | moli 页/分 | moli/Chrome | Chrome CPU 峰/均 % | Chrome 后端 CPU 峰/均 % | moli CPU 峰/均 % | moli 后端 CPU 峰/均 % | MockSite p50/p95 ms（chrome / moli） |
 |---|---|---|---|---|---|---|---|---|---|
@@ -501,6 +501,7 @@ A、B、C 全部落地。
 备注：① 功能结论：两引擎在 3 站 × 4 档全部 `content=N/N`、`empty=0`；`/js/` 客户端渲染页两引擎都能命中 `div.quote`。② `books.toscrape.com` 上 lightpanda 探针单页 17.8–22.8 s，而 WSL `curl` 到该站仅 1.3–1.5 s，属引擎侧（疑似等待子资源/空闲判定），非网络；仅记录不作为对比。③ moli 探针 `-Targets 1,2,4,8` 本轮首次用 `pwsh -File probe-moli-tabs.ps1` 调用时因参数为 `[int[]]` 被折叠成单值 `1248`，意外得到 N=1248：`content 1248/1248, empty 0, p50 30.06 s, p90 50.13 s, max 55.1 s, RSS 2601.1 MiB`（单独作为单进程容量观察，不入正式 1/2/4/8 结果；正式结果用 `pwsh -Command "& 'bin/tests/moli/probe-moli-tabs.ps1' -Targets 1,2,4,8 ..."` 重跑）。已修复：moli 探针 `-Targets` 改为 `[string[]]` 并按逗号拆分（与 lightpanda 一致），`-File -Targets 1,2,4,8` 自测 `target/probe/moli-tabs/selftest-targets-20261226` 输出 N=1/2/4/8 四行、content 全命中；README 同步更新。
 
 **L5-b 产品链路小批**（`-Site custom -Seeds target/seeds/<site>-4.txt -Pages 4 -Concurrency 4 -Waves 1`，每站 ≤4 页、并发 4；两引擎各跑一次 `-Arm both`，站点间交替臂顺序；产物 `target/throughput/l5-<moli|lp>-<site>/`）。`throughput.json` 记录 `site=custom`、`seedSource=target/seeds/...`；lightpanda 侧未启动 WSL relay（直连公网）。
+下表"墙钟"是该站**单波墙钟**（`throughput.json` 的 `Waves[0].wallClockSeconds`，不含臂启动；臂墙钟再多 1.4–2.3 s），两臂均 `in-flight peak 4`（形状 4×8 下只提交 4 页）。
 
 | 站点 | 脚本（顺序） | 引擎臂 | Chrome 臂 |
 |---|---|---|---|
@@ -522,8 +523,8 @@ A、B、C 全部落地。
 | P4 E 档梯度（并发 8/16/32，整机 CPU/后端 CPU/MockSite 延迟） | 完成 | §10.8；`target/throughput/p4-*` |
 | L5-a 真站探针（3 站 × 2 引擎 × N=1,2,4,8） | 完成 | §10.9；`target/probe/*` |
 | L5-b `-Site custom`（3 站 × 2 引擎脚本，4 页/并发 4） | 完成 | §10.9；`target/throughput/l5-*`；`target/seeds/*` |
-| P5 归档 | 完成 | `C:/Users/pereg/.browser4/evidence/20261226/`：`comparison`（4 个 P2 目录）、`throughput`（32 个运行目录，含修复前诊断样本与无效轮 g1）、`probe`（7 个探针目录）、`seeds`、`p3-deadlock-evidence`（4 份 `jcmd Thread.print` 线程转储 `m2/m3/m3b/f4-threads.txt`）、`partial-p3-target-throughput`（重建前备份） |
-| 提交 | **未提交**（用户未要求） | `git status` 未提交改动含协议修复 2 文件、navigate 修复、harness 采样器修复、文档 |
+| P5 归档 | 完成 | `C:/Users/pereg/.browser4/evidence/20261226/`：`comparison`（8 个 P2 目录：a2/a3/b2/b3 × 2 引擎）、`throughput`（34 个运行目录，含 p4 4、l5 6、nine-chrome-b 2、dryrun 与修复前/死锁诊断样本）、`probe`（9 个探针运行目录：moli 5、lightpanda 4）、`seeds`、`fix18-navigation`（2 份 E2E 日志）、`p3-deadlock-evidence`（4 份 `jcmd Thread.print` 线程转储 `m2/m3/m3b/f4-threads.txt`）、`partial-p3-target-throughput`（重建前备份） |
+| 提交 | 已完成 | 本轮测试/代码改动均已在 `d32aab335c` 等提交中（§10.25–§10.26）；除本文件的复查修改外工作区干净 |
 
 口径提醒：所有吞吐数字均属 L3/B 档/4×8（或 §10.8 指定形状）/MockSite/当日 bundle（10:55 zip，commit `c79517a8b3` + dirty）/2026-12-26；P2 公平计时属 L1a（00:37 bundle）；L5 只作功能可达性；跨档不得换算或并列。§10.5 的两处协议修复在 10:24/10:55 bundle 中，P2 未在修复后重跑（见 §10.5 口径影响）。
 
@@ -533,13 +534,13 @@ A、B、C 全部落地。
 |---|---|---|
 | 每个结论标注层、形状、样本量、运行日期、证据路径 | ✅ | §10.1–10.9、§10.21–10.22 逐段标注；吞吐轮次带 bundle zip 时间与运行目录 |
 | L0 每条用例四分类，无 `SILENT-NOOP` | ✅（沿用 P1） | P1 L0 记录在 §7 / 上一轮结论，本轮未重跑 L0 |
-| L1 预热丢弃、交替、≥5 轮、中位/P90、≥4/5 同侧，注明是否关等待 | ⚠ 部分 | P2 A/B 均 5+1、交替与中位已满足；lightpanda B 档逐轮比值 1.100/1.106/1.120/1.076/1.063 仅 3/5 >1.10，未达「≥4/5 同侧」，结论只写方向与持平带上沿 |
+| L1 预热丢弃、交替、≥5 轮、中位/P90、≥4/5 同侧，注明是否关等待 | ⚠ 部分 | P2 A/B 均 5+1、交替与中位已满足（§10.13–10.16）；moli A 0.877 / B 0.878，lightpanda A 1.078 / B 1.02（两档中位均落 0.90–1.10 持平带内）。逐轮同侧明细只在旧 bundle 轮次给出（§10.1/§10.2：moli 5/5；§10.4 lightpanda B 仅 3/5 >1.10），重跑轮未逐轮列出，故 lightpanda 只写持平、不写「稳定」 |
 | L2 阶段占比表，引擎份额 <50% 不下结论 | ✅ | §10.21（moli vs Chrome）与 §10.22（lightpanda vs Chrome）D 档阶段表：可归因引擎段 8.0%/8.1%（moli/Chrome）与 6.7%/8.0%（lightpanda/Chrome），均远低于 50%，不归因引擎；当前仅 A 档等待参数、32 页单波，`skipRpaWait` 变体未跑 |
-| L3 请求/生效/实测 in-flight 三件套（含 profile mode）、首波单列、守恒、空页与池耗尽分开 | ✅/⚠ | 报告含请求/生效形状、实测 in-flight 峰值、completed/failed/unaccounted、`-requireNotBlank` 空页判失败；单波运行故无「首波单列」，profile mode 只在 `provenance`/脚本层记录，未写入吞吐 JSON 字段 |
+| L3 请求/生效/实测 in-flight 三件套（含 profile mode）、首波单列、守恒、空页与池耗尽分开 | ✅/⚠ | 报告含请求/生效形状（`Requested*/Effective*`、`ShapesMatch`）、实测 in-flight 峰值（采样 + 任务时间戳两路）、completed/failed/pending/unaccounted、`-requireNotBlank` 空页判失败；单波运行故无「首波单列」；**profile mode 未落入任何吞吐产物**（`provenance` 只有 commit/dirty/chrome/引擎/java/os，`*-create.txt` 只回显 contexts/max-tabs），引用时须另行记录或视为缺失 |
 | L4 失败/空页/重试全零、RSS 平台期、进程归零 | ✅ | B 档轮内失败/空页全零、进程归零；lightpanda 公平计时跨轮平台化已由 §10.13 证实（5 轮峰值 RSS 131.8–131.9 MiB、峰值进程 3–4；修复前 6→16 进程 / 234→598 MiB） |
 | L5 内容选择器判据，反爬页面单独归类 | ✅ | §10.9 全站 `-ContentSelector`；本轮无 403/429，未触发反爬归类 |
 | 环境字段完整，残留进程与后端已清理 | ✅/⚠ | `provenance`（commit/dirty/chrome/引擎/java/os）、后端选项 `jcmd` 回读；运行结束浏览器进程 0；MockSite/后端为本轮测试主动保留 |
-| 基线数据写入 JSON 并归档；措辞符合 §12.3 | ✅ | 全部运行目录、`throughput.json`/`tabs.json`、线程转储已归档到 `C:/Users/pereg/.browser4/evidence/20261226/` 与 `…/20261227/`；摘要已进仓库 `docs-dev/copilot/baselines/{20261226,20261227}`（85 文件约 692 KB，`manifest-20261227.json`），逐轮 CSV/XML 仍留在 evidence |
+| 基线数据写入 JSON 并归档；措辞符合 §12.3 | ✅ | 全部运行目录、`throughput.json`/`tabs.json`、线程转储已归档到 `C:/Users/pereg/.browser4/evidence/20261226/` 与 `…/20261227/`；摘要已进仓库 `docs-dev/copilot/baselines/{20261226,20261227}`（85 文件约 695 KB，`manifest-20261227.json`），逐轮 CSV/XML 仍留在 evidence |
 
 补充：待办 #6 `placeholder.png` 已补为有效 68 字节 1×1 PNG；待办 #11 moli 探针 `-Targets` 已统一为 `[string[]]`（见 §10.9 备注 ③）；待办 #8 已补回归测试 `SingleSocketChromeServiceTest.controlCommandCompletesWhileSiblingWorkersBlockOnBrowserManagerMonitor`（§10.5 修复场景：Default worker 持监视器、兄弟 worker 全部阻塞时控制 RPC 仍须完成；单 socket 测试集 29 例通过）。
 
@@ -555,7 +556,7 @@ A、B、C 全部落地。
 **修复（compat 层，符合 AGENTS「浏览器特定兼容代码只在 `compat.patch`」）**：
 - 新增 [LightpandaWslProcess.kt](file:///d:/workspace/Browser4/Browser4-4.17/browser4-plugins/browser4-browser-lightpanda/src/main/kotlin/ai/platon/pulsar/browser/compat/patch/lightpanda/LightpandaWslProcess.kt)：仅 Windows 生效，`wsl -e bash -lc "pkill -f '^/[^ ]*lightpanda serve .*--port <port>( |$)'"` 按本次分配的端口杀 WSL 内引擎；模式锚定 `^/…lightpanda serve`，不会匹配承载该模式的 `bash -lc` 自身（实测旧写法不带锚点会把 pkill 自己的 shell 一起杀掉，退出码 15），端口后加 `( |$)` 避免前缀误杀（19334 vs 193340）；pkill 退出码 0（命中）或 1（无匹配）都视为成功，超时 5 s。
 - [LightpandaChromeService.kt](file:///d:/workspace/Browser4/Browser4-4.17/browser4-plugins/browser4-browser-lightpanda/src/main/kotlin/ai/platon/pulsar/browser/compat/patch/lightpanda/LightpandaChromeService.kt) 的 `close()` 末尾调用 `LightpandaWslProcess.reap(cdpPort)`（`PulsarBrowser.close()/destroyForcibly()` 都会走到 `ChromeService.close()`，两条 teardown 路径都覆盖；重复调用幂等）。
-- 单测 [LightpandaWslProcessTest.kt](file:///d:/workspace/Browser4/Browser4-4.17/browser4-plugins/browser4-browser-lightpanda/src/test/kotlin/ai/platon/pulsar/browser/compat/patch/lightpanda/LightpandaWslProcessTest.kt) 5 例通过（模式匹配/端口前缀/不匹配自身、非 Windows 不执行、Windows 命令形状、异常吞掉不抛、非法端口忽略）。
+- 单测 [LightpandaWslProcessTest.kt](file:///d:/workspace/Browser4/Browser4-4.17/browser4-plugins/browser4-browser-lightpanda/src/test/kotlin/ai/platon/pulsar/browser/compat/patch/lightpanda/LightpandaWslProcessTest.kt) 5 例通过（模式匹配/端口前缀/不匹配自身、非 Windows 不执行、Windows 命令形状、异常吞掉不抛、非法端口忽略）；补 `isWindows()` 后共 6 例（见下文 shutdown hook 一条）。
 - 真实链路验证：起 `lightpanda.exe serve --port 9405`（WSL 内 pid 可见）→ 运行 `LightpandaLiveConnectTest#navigatesOverRootSocket -Dlightpanda.cdp.url=ws://127.0.0.1:9405/` → 用例 `service.close()` 后 WSL 内 `lightpanda serve` 进程 0、shim 亦退出。
 
 **bundle 重建与回归验证（2026-12-26 14:04）**：
@@ -677,8 +678,8 @@ A、B、C 全部落地。
 
 #### #3 基线归档（进仓库的摘要）
 
-- `docs-dev/copilot/baselines/20261226/`：8 个公平计时目录只拷贝 `fair-metrics.json/md`、`comparison-meta.json`、`comparison.md`（不拷 11 MB/目录的逐轮 XML 与内存 CSV，完整产物仍在 `evidence/20261226/comparison/`）；20 个吞吐目录（p3 8 个、p4 4 个、nine-chrome-b 2 个、l5 6 个）拷贝 `throughput.json/md`；探针目录拷贝 `tabs.md`（n148 另含小体积 `tabs.json`；1248 的约 258 KB `tabs.json` 留在 evidence）。
-- `docs-dev/copilot/baselines/20261227/`：Chrome 探针、GC 冒烟、D 档轮次摘要与 `b4-diag-lines.txt`。`docs-dev/copilot/baselines/manifest-20261227.json` 记录每个被归档运行的原 evidence 路径与被拷贝文件名；共 80 文件、约 0.5 MB。权威完整产物仍以 `C:/Users/pereg/.browser4/evidence/20261226|20261227/` 为准。
+- `docs-dev/copilot/baselines/20261226/`：4 个公平计时目录（p2-moli-a3/b3、p2-lightpanda-a3/b3；evidence 的 8 个目录含已被修复版取代的 a2/b2）只拷贝 `fair-metrics.json/md`、`comparison-meta.json`、`comparison.md`（不拷 11 MB/目录的逐轮 XML 与内存 CSV，完整产物仍在 `evidence/20261226/comparison/`）；20 个吞吐目录（p3 8 个、p4 4 个、nine-chrome-b 2 个、l5 6 个）拷贝 `throughput.json/md`；探针目录（moli 5、lightpanda 4、Chrome 2）拷贝 `tabs.md`（n148 与 Chrome 另含小体积 `tabs.json`；1248 的约 258 KB `tabs.json` 留在 evidence）。
+- `docs-dev/copilot/baselines/20261227/`：Chrome 探针、GC 冒烟、D 档轮次摘要与 `b4-diag-lines.txt`。`docs-dev/copilot/baselines/manifest-20261227.json` 记录 38 个归档运行项的原 evidence 路径与被拷贝文件名；共 84 个摘要文件 + manifest = 85 文件、约 695 KB。权威完整产物仍以 `C:/Users/pereg/.browser4/evidence/20261226|20261227/` 为准。
 
 #### #1 D 档分阶段打点（L2 时延分解）
 
@@ -706,7 +707,7 @@ A、B、C 全部落地。
 
   - **归因（方法论 §6.3）**：可归因引擎的 `navigate+settle+capture` 合计 moli ≈1.42 s（8.0%）/ chrome ≈1.43 s（8.1%），远低于 50%；`preFetch`（69.5% / 67.1%）+ `fixedWait`（21.3% / 23.2%）≈90% 为产品等待，方向与 §6.2 历史实验一致。两臂阶段分布几乎一致（同形状下 ~17.5–17.9 s/页），本层**不归因引擎**；两臂 p90 同时抬到 ~24 s 来自 `preFetch` 随机等待长尾（两臂同发，非引擎差异）。
   - **口径**：L2 / D 档（[diagnostic]）/ 32 页单波 / 4×8 / A 档等待参数（未关 `skipRpaWait`）/ MockSite / 2026-12-27 / commit `ce95033503` + dirty / bundle zip 04:19 / 证据运行目录 + `b4-diag-lines.txt`（384 行原始，128 行去重），已归档 `evidence/20261227/throughput/d-tier-moli-chrome-a-20261227` 与 `baselines/20261227/throughput/d-tier-moli-chrome-a-20261227`。
-- **说明与遗留**：lightpanda 侧 D 档已补测，见 §10.22；`skipRpaWait`/`skipPostFetch` 变体同法可出 A/B 阶段表；`T_queue`、`T_targetCreate` 未单列（后者含在 `poolWaitMs`，量级 20–45 ms）。本轮未提交代码。
+- **说明与遗留**：lightpanda 侧 D 档已补测，见 §10.22；`skipRpaWait`/`skipPostFetch` 变体同法可出 A/B 阶段表；`T_queue`、`T_targetCreate` 未单列（后者含在 `poolWaitMs`，量级 20–45 ms）。当时未提交的 D 档打点代码随后并入 `d32aab335c`（§10.26）。
 
 ### 10.22 D 档补测：lightpanda vs Chrome（2026-12-27 04:30–04:34）
 
@@ -737,7 +738,7 @@ A、B、C 全部落地。
 
 ### 10.23 提交节拍压制并发：CLI 侧根因与修复（2026-12-27 16:30–17:10）
 
-**症状**：160 页单波请求 `4 contexts × 8 tabs`（32 在飞），`swarm list` 的任务时间戳重建出的并发峰值只有 10–11，Pages/min 93.4（4×8）/ 92.4（32×1）。
+**症状**：160 页单波请求 `4 contexts × 8 tabs`（32 在飞），2 s 采样并发峰值只有 10–11（`swarm list` 任务时间戳重建峰值 13–15，起跑速率 ~3.0/s），Pages/min 93.4（4×8）/ 92.4（32×1）。产物：`evidence/20261227/throughput/disc-moli-4x8`、`evidence/20261227/throughput/disc-moli-32x1`（原始目录原在 `target/throughput/`，已移出，防 `mvn clean`）。
 
 **逐个排除**：
 
@@ -760,6 +761,8 @@ A、B、C 全部落地。
 | moli 4×8（浏览器级单 socket） | 10 → **32** | 93.4 → **223.3**（+139%） |
 | moli 32×1 | 11 → **32** | 92.4 → **261.6**（+183%） |
 
+> 适用范围：该缺陷只在 2026-12-27 的 `disc-*` 运行（`disc-moli-*` 与修复后 `disc2-*`）观测到；2026-12-26 的 §10.6–§10.8 归档运行按同一批任务时间戳重建，峰值已达到请求值（32/16/8），未受压制（见各自节首说明）。
+
 ### 10.24 公平条件四臂复测与 moli 归因（2026-12-27 17:47–20:32）
 
 修复后 CLI，B 档（`-scrollCount 0 -requireNotBlank` + `-Dbrowser4.diag.skipRpaWait=true`），MockSite，160 页单波，全部 `Completed=160 / Failed=0 / Unaccounted=0`、时间戳并发 32/32。chrome 与 moli 在**同一次 `-Arm both` 调用**内跑，两轮交换顺序；分阶段为该臂窗口内 ~192 页的 `[B4-DIAG] stage=page` 中位（ms）。
@@ -776,11 +779,11 @@ A、B、C 全部落地。
 
 **结论**：
 
-1. 同条件下排名（`Starts/s`）：lightpanda 10.0 > chrome 8.0–8.42 > moli 32×1 8.0 > moli 4×8 5.5–6.4。moli 在 4×8 下比 chrome 慢 27–45%，差距超出单轮噪声（两序一致）。
+1. 同条件下排名（`Starts/s`）：lightpanda 10.0 > chrome 8.0–8.42 > moli 32×1 8.0 > moli 4×8 5.5–6.4。同序配对：moli 4×8 的起跑速率比 Chrome 低 27%（A 序 6.15 vs 8.42）/ 31%（B 序 5.52 vs 8.00），两序一致；每 tab socket 的 6.40 落在同一区间。
 2. 差距归因（moli 4×8 − chrome，两序区间）：**navigate +620…+750 ms**（占 moli 多耗时间约 45%）、capture +70…+170、settle +140…+160、fixedWait +100…+235、postProcess +17…+24；`poolWait` 两臂都只有几十毫秒。
 3. **传输层不是原因**：给 8 tab/进程改成每 tab 一条 socket 后 navigate 仍是 799 ms（p10 337 / p90 1,173），total 只降 4%。
 4. **原因在引擎的进程内页面并发**：32×1 时 navigate 165 ms（p10 75 / p90 490）、整页 3,922 ms，回到 chrome 的 3,793–3,995 区间。4×8 的后端 CPU 只有 40–48%（在等），32×1 升到 117%（在算）。
-5. §16.1 的"1 默认 context × 8 tab → 3242 ms 8/8"是在 1.5 s 延迟的本地服务器上按总时长衡量，掩盖了每页被拉长 4–5 倍的事实。
+5. `moli-multi-browser-tab-simulation-plan-2026-12-17.md` §16.1 的"1 默认 context × 8 tab → 3242 ms 8/8"是在 1.5 s 延迟的本地服务器上按总时长衡量，掩盖了每页被拉长 4–5 倍的事实。
 
 **口径（新增）**：
 
@@ -793,25 +796,54 @@ A、B、C 全部落地。
 
 验证：`swarm create --channel moli --max-browser-contexts 4 --max-open-tabs 8` 回显 `contexts=32, max-tabs=1`，在飞 32/32，但 Pages/min 212.9（6.4 starts/s、单页中位 5 s），低于显式 32×1 的 277.5（8.0/s、4 s）；同形状两次测量差异属 n=1 噪声，无法据此宣称收益。
 
-**决定：回退**。理由：moli 一个 `--profile-dir` 只能被一个进程占用（§16.1 探针：第二个进程因 profile 锁竞态起不来），所以"多 tab 共享同一 profile"与"一页一进程"互斥；产品保持"一个 context 内多 tab 共享 profile"的语义，引擎的进程内并发特性不作为默认形状修改依据。同批移除的还有 `moli.single-socket` A/B 开关（§10.24 第 3 条已证明它不影响 navigate）。
+**决定：回退**。理由：moli 一个 `--profile-dir` 只能被一个进程占用（`moli-multi-browser-tab-simulation-plan-2026-12-17.md` §16.1 探针：第二个进程因 profile 锁竞态起不来），所以"多 tab 共享同一 profile"与"一页一进程"互斥；产品保持"一个 context 内多 tab 共享 profile"的语义，引擎的进程内并发特性不作为默认形状修改依据。同批移除的还有 `moli.single-socket` A/B 开关（§10.24 第 3 条已证明它不影响 navigate）。
 
 **提交**：`b262a84c3a`（CLI 提交节拍修复 + 脚本门禁）、`59fddce921`（§11.1/§11.2 方向修正、README 差异 #16）、`1d14c81760`（moli profile/tab 语义注释）。本节数据均来自修复后的 bundle。
+
+### 10.26 文档复查与修正（2026-12-27）
+
+复查方式：把正文数字与仓库内 `docs-dev/copilot/baselines/`、`C:/Users/pereg/.browser4/evidence/` 的归档产物逐项对账，并核对 `git` 提交/工作区状态、当前源码行号链接、脚本参数与单测数量。
+
+已核对无误：§10.13–10.16 的四份 `fair-metrics.json`（中位和、比值、逐例分布、RSS/进程、`extraMavenArgs`）；§10.6–10.7 与 §10.8 的每臂页/分、CPU 峰/均、MockSite 延迟、GC 列；§10.19、§10.21 的 1248/Chrome 探针 `tabs.md` 与 GC 冒烟、D 档两轮的 `throughput.json`、`b4-diag-lines.txt` 384 行；`B4DiagStagesTest` 2 例 + `B4DiagnosisTest` 4 例 = 6 例；`placeholder.png` 68 字节；两脚本 `-Site custom`、`-MinInFlightRatio`、`Resolve-Jstat` 等能力存在；`bin/tests/chrome/probe-chrome-tabs.ps1` 与已引用提交哈希均存在。第二轮续查：§7.1 P0 冒烟 4 组数字（`evidence/20261225/throughput/p0-*`，含 16/16、0 unaccounted、RSS/样本数、CPU、形状 4×8、`dirty=false`）；§10.9 L5-a 六张探针表（3 站 × 2 引擎 × N=1/2/4/8 的命中/p50/p90/RSS，含 lightpanda books 17.75–22.83 s、quotes 1.61–6.56 s）与 L5-b 六个运行的 ok/wall（数值即 `Waves[0].wallClockSeconds`，与表中 6 行逐一相符）；§3.3 站点 selector 与 `docs-dev/test-scraping-sites.md`（`.product_pod h3 a`、`.product_main h1`、`li.product`、`.product_title`、`.woocommerce-Price-amount`、`div.quote` 10 条）；`run-fair-comparison.ps1` 的 `-Rounds/-Warmup/-Stage/-Out/-ExtraMavenArgs/-DryRun` 与 lightpanda 侧 `-ModuleOnly`、`run-channel-comparison.ps1` 的 smoke/core/interaction/boundary 四 stage、两套 README 的「B 档的两个前置条件」；§10.5 两处协议修复代码（`runBlocking { channel.send(payload) }`、`sendLock = Any()` + `synchronized`）；§10.17 的 `capabilities` 嵌套与 §10.20 的 `CHROMIUM_RESTRICTED_PORTS`/`createEphemeralServer`/`fixturePortAvoidsRestrictedPorts`。
+
+本次修正：
+
+1. **§10.6–§10.8 的"在飞被提交节拍压制"警告与归档数据不符**：三节归档运行的 `*-wave-01-list.txt` 任务时间戳按脚本算法重建的并发峰值分别为 32/32（P3 各 8 个臂）与 8/8、16/16、32/32（P4 t2/t4），与采样峰值 32–34、8–16 一致，不存在"实际只有 ~10–12"。警告已改为口径提示（`Pages/min` 为含引擎启动的臂墙钟、跨引擎改用 `Starts/s`/`Task span`），并补上从同一批时间戳重建的 `Starts/s`：moli 6.40–6.96 vs Chrome 7.27–8.00（低 4–17%），lightpanda 9.41–10.00 vs Chrome 7.27–7.62（快 23–38%）。
+2. **§10.23 症状数字更正**：`disc-moli-4x8`/`disc-moli-32x1` 的 10–11 是 2 s 采样峰值；任务时间戳重建峰值为 15/13（起跑速率 ~3.0/s）。该缺陷只影响 `disc-*` 批次，已在 §10.23 末尾注明适用范围。
+3. **§10.24 / §11 的"moli 4×8 比 Chrome 慢 27–45%"改为可复算口径**：原区间混用了"moli 相对 Chrome 低多少"与"Chrome 相对 moli 高多少"两种分母；现写为同序配对低 27%（A 序 6.15 vs 8.42）/ 31%（B 序 5.52 vs 8.00），lightpanda 快 19–25%（10.0 vs 8.0–8.42）。§11.1 L3/E 行与 §11.2 同步改写：撤回"旧结论在节拍压制下测得"（该批任务时间戳峰值同为 32/32），E 档 8/16/32 并发梯度恢复为有效结论；§11.3 并发口径条目重写。
+4. **§11.1 L1a/B 行更新为修复后 bundle 的重测结果**：lightpanda B 中位 1.02（落 0.90–1.10 持平带内；逐例 lp 更快 12 / Chrome 更快 1 / 持平 50），旧 1.097（b2，修复前）仅作历史记录；同时删掉误挂在该行的 L3 吞吐噪声带（Chrome 8.1% 等属 §10.6/§10.7）。引用区间由 §10.14–10.16 更正为 §10.13–10.16；§10.11 L1 准出行同步更新。
+5. **归档与代码状态**：baselines 当时为 85 文件（38 个运行项、84 个摘要文件 + `manifest-20261227.json`，约 695 KB；补归档 11 个 `disc*` 运行后为 49 个运行项、107 文件约 761 KB，见 §11.3），`20261226/comparison` 在仓库内只归档 4 个公平计时目录（evidence 的 8 个含被取代的 a2/b2）；§10.21 #3 的"8 个目录 / 80 文件 / 约 0.5 MB"已更正。代码状态由"13 项未提交"更正为工作区干净：`d32aab335c` 已含 13 项改动，其后 `59fddce921` → `53710d8362` 均已提交。
+6. **过期源码行号链接修正**：§7.4 `Browser4WebDriver.kt#L2342`→`#L2511`；§7.5 `Browser4WebDriver.kt#L2316-L2426`→`#L2511-L2602`、`BrowserTabToolExecutor.kt#L1186-L1262`→`#L1220-L1311`、`HtmlRenderer.kt#L85-L98`→`#L89-L103`、`EcControllers.kt#L105-L115`→`#L106-L117`（`AgentToolManager.kt#L1193-L1240` 未变）。
+7. 标题由"待审查"改为"已审查"，与状态行一致。
+8. **§10.11 的 "profile mode 只在 `provenance`/脚本层记录"不成立**：`throughput.json.provenance` 只有 commit/dirty/chrome/引擎/java/os，脚本也不写 profile mode，`*-create.txt` 只回显 `contexts=…, max-tabs=…`。该行已改为"profile mode 未落入任何吞吐产物，引用时须另行记录或视为缺失"，并补上 `Requested*/Effective*/ShapesMatch` 与两路 in-flight 峰值。
+9. **§10.9 L5-b 的"墙钟"歧义**：表中 6 组数字（40.1/29.4、42.8/28.8、31.7/28.8、25.9/28.9、28.7/26.0、25.8/25.8）是 `Waves[0].wallClockSeconds`（单波墙钟，不含臂启动；臂墙钟多 1.4–2.3 s），与 §10.24 的"`Pages/min` 用臂墙钟"是不同口径；已在表前注明，并补两臂 `in-flight peak 4`。
+10. **§2 P0 第 1 步的"当前有 1 个 `coverage-exclusions.psd1` 改动"已过时**：该改动早已单独提交为 `79a0a0edb1`（§4），改为"当时…已提交，此后每轮开跑前工作区应为干净"。
+11. **§10.10 进度表的归档计数与提交状态已过期**：`evidence/20261226/comparison` 实为 8 个 P2 目录（a2/a3/b2/b3 × 2 引擎，各 65 个文件，与 §10.13–10.16 的"65 个文件"一致，原写"4 个"）、`throughput` 34 个运行目录（原写 32）、`probe` 9 个运行目录（moli 5 + lightpanda 4，原写 7），并补上漏列的 `fix18-navigation`（2 份 E2E 日志，§10.20 引用）；"提交：未提交"改为"已完成（`d32aab335c` 等）"。
+12. **§10.12 单测例数前后不一**：该节第 3 条写"5 例"（补 `isWindows()` 之前），后文又写"6 例"；现按时间顺序注明"5 例…补 `isWindows()` 后共 6 例"，实测文件恰为 6 个 `@Test`。
+13. **§10.24/§10.25 的 "§16.1" 是悬空引用**：本计划与方法论文档（`moli-vs-chrome-test-methodology-2026-12-19.md`，其 §16 是准出检查单，无 §16.1）都没有 §16.1；"3242 ms 8/8"与"两个进程共用同一 profile 起不来"出自 `docs-dev/copilot/moli/moli-multi-browser-tab-simulation-plan-2026-12-17.md` §16.1（第 40/559/563 行），两处已补全文档名。
+14. **`target/` 里被引用的 `disc*` 产物已移出**：11 个运行目录整目录移到 `C:/Users/pereg/.browser4/evidence/20261227/throughput/`（原始 `*-wave-01-list.txt`、`*-submit.txt`、`*-memory.csv` 等一并保留），`throughput.json/md` 摘要拷入 `docs-dev/copilot/baselines/20261227/throughput/` 并在 `manifest-20261227.json` 追加 `layer=L3-DISC` 条目；§10.23 的产物路径、§10.26 遗留项与 §11.3 已同步改写。
+
+未改动、仅部分复算的部分：
+
+- §10.24 第 2–4 条的分阶段中位（navigate/settle/fixedWait/capture 等）来自运行期 `[B4-DIAG]` 日志，未落盘：`evidence/20261227/throughput/disc*/`（原在 `target/throughput/`）只有 `*-submit/list/gc.txt`、`*-memory.csv` 与 `throughput.json/md`，没有后端 console 日志，故无法独立复算，只能按其时终端输出引用。
+- §10.1–§10.4（a2/b2，修复前 bundle）的汇总值已复核并与 `evidence/20261226/comparison/p2-*/fair-metrics.json` 一致：moli A 193.73/170.43（0.88，51/1/11）、B 192.65/163.62（0.849，57/0/6）；lightpanda A 205.12/225.15（1.098，18/10/35）、B 218.53/239.74（1.097，10/14/39）；内存峰值 moli 199.2/222.0 MiB（4 进程）、lightpanda 597.8/640.2 MiB（16/18 进程）、chrome 2668.8–2684.8 / 2672.9–2676.4 MiB。未复算的是逐轮序列（如 lightpanda 6→8→10→13→16 进程、逐轮 RSS/墙钟）：汇总只保留峰值，逐轮值需回逐轮 CSV 才能核对。
+- §7.3/§7.4 的 Chrome ~30 s 卡顿诊断（21 次慢导航、`/ec/dp`、受控复现 22.3 s）依赖当时后端日志与手工复现，日志未进归档摘要；其修复与复验结论由 §7.5/§8.1 的 E2E 证据支撑，本轮不重算。
 
 ---
 
 ## 11. 总报告与结论（截至 2026-12-27 汇总）
 
-> 本节只做跨层汇总；每个数字的完整口径（层 / 档 / 形状 / 样本量 / commit / dirty / 引擎版本 / 日期 / 证据路径）见对应小节，不在此重复。仓库内归档摘要：`docs-dev/copilot/baselines/{20261226,20261227}/` + `docs-dev/copilot/baselines/manifest-20261227.json`（85 文件约 692 KB）；完整产物（逐轮 CSV/XML、原始日志行）：`C:/Users/pereg/.browser4/evidence/{20261226,20261227}/`。本轮改动未提交；其后的三项修复已提交（见 §10.25）。
+> 本节只做跨层汇总；每个数字的完整口径（层 / 档 / 形状 / 样本量 / commit / dirty / 引擎版本 / 日期 / 证据路径）见对应小节，不在此重复。仓库内归档摘要：`docs-dev/copilot/baselines/{20261226,20261227}/` + `docs-dev/copilot/baselines/manifest-20261227.json`（107 文件约 761 KB）；完整产物（逐轮 CSV/XML、原始日志行）：`C:/Users/pereg/.browser4/evidence/{20261226,20261227}/`。测试与代码改动已全部提交：`d32aab335c`（13 项改动：Chrome 探针、GC 采样、D 档打点 + 单测、README/baselines、`MCPToolControllerE2ETest` 夹具端口修复）、`59fddce921`、`b262a84c3a`、`1d14c81760`（§10.25），以及后续文档口径提交 `3a82600999`、`3967351abb`、`d9b7a46f30`、`5cfb1421d9`、`eeb27ddba1`、`44df5704d2`、`53710d8362`（见 §10.26 复查）；§10.26 复查与 `disc*` 归档产生的本次修改尚未提交。
 
 ### 11.1 按层结论总表
 
 | 层 | 回答的问题 | 结论 | 依据与口径 |
 |---|---|---|---|
 | L0 | 两引擎是否功能等价 | moli 75 例与 Chrome 同判（`open_session` 扁平 `profileMode` 系测试调用形状问题，§10.17/#7 修正后 boundary 2/2 通过）；lightpanda 73 SAME-PASS + 2 个已声明引擎缺口（#12 iframe、#13 dialog），无新增 `CANDIDATE-FAIL` | §7.2、§10.17；2026-12-25/26 |
-| L1a / A 档 | 产品默认单页耗时（用户体感路径） | moli 引擎更快：比值 ≈0.88（5+1 轮稳定）；lightpanda 与 Chrome 持平：比值 ≈1.08 | §10.14–10.16；5+1 轮，ratio = 引擎 / Chrome |
-| L1a / B 档 | 关闭产品等待后的引擎计时成本 | moli 仍更快（≈0.88）；lightpanda 持平带上沿（逐轮比值 1.063–1.120、中位 1.100，仅 3/5 >1.10 → 只写方向，不写稳定） | §10.14–10.16；噪声带：Chrome 8.1% / moli 3.9%（moli 轮），lp 5.7% / Chrome 15.1% |
-| L3 / B 档 | 去等待端到端吞吐（160 页） | **2026-12-27 修正（§10.24）**：公平并发（32/32）下 lightpanda 比 Chrome 快 ≈19%（`Starts/s` 10.0 vs 8.0–8.42），moli 4×8 比 Chrome 慢 27–45%（5.5–6.4 vs 8.0–8.42），moli 32×1 与 Chrome 持平（8.0）。原结论「moli 0.957 ≈ Chrome、lightpanda 1.272」是在 CLI 提交节拍压制（实测仅 ~10–12 在飞）下测得，只作历史记录 | §10.6–10.7（旧口径）+ §10.23–10.24（修正）；ABBA 4 轮、两序交换、`-requireNotBlank` |
-| E 档 | 瓶颈归属（8/16/32 在飞） | 吞吐随并发持续上升（页/分：Chrome 126.8→215.7→293.6；moli 114.6→197.1→283.6，比值 0.904/0.914/0.957；lightpanda 126.0→234.1→367.9，比值 0.998/1.048/1.270），整机 CPU 峰值仅 45–75%、MockSite p50 ≈1 ms → **32 在飞未撞顶**；lightpanda 优势来自高并发扩展性。**修正（§10.23–10.24）**：三档"在飞"实为提交节拍产物（真实 ~10–12）；修复后 32/32 下的排名为 lightpanda > Chrome > moli 32×1 > moli 4×8 | §10.8（旧口径）+ §10.23–10.24；160 页单波三档 |
+| L1a / A 档 | 产品默认单页耗时（用户体感路径） | moli 引擎更快：比值 ≈0.88（0.877，5+1 轮）；lightpanda 与 Chrome 持平：比值 ≈1.08（1.078） | §10.13–10.16；5+1 轮，ratio = 引擎 / Chrome |
+| L1a / B 档 | 关闭产品等待后的引擎计时成本 | moli 仍更快（0.878）；lightpanda 与 Chrome 持平（中位 1.02，落 0.90–1.10 带内；逐例 lightpanda 更快 12 / Chrome 更快 1 / 持平 50）。旧 bundle（WSL 进程回收修复前）lightpanda 为 1.097，仅作历史记录 | §10.13–10.16；5+1 轮，ratio = 引擎 / Chrome；B 档阈值以本档实测为准，不沿用 A 档数值 |
+| L3 / B 档 | 去等待端到端吞吐（160 页） | **2026-12-27 修正（§10.24）**：公平并发（32/32）下 lightpanda 比 Chrome 快 19–25%（`Starts/s` 10.0 vs 8.0–8.42）；moli 4×8 同序配对低 27%（A 序 6.15 vs 8.42）/ 31%（B 序 5.52 vs 8.00）；moli 32×1 与 Chrome 持平（8.0）。2026-12-26 四轮 ABBA（§10.6–10.7，任务时间戳峰值同为 32/32）按同批时间戳重建 `Starts/s`：moli 6.40–6.96 vs Chrome 7.27–8.00（低 4–17%）、lightpanda 9.41–10.00 vs Chrome 7.27–7.62（快 23–38%），与 §10.24 同向；`Pages/min`（墙钟，含臂启动）不可跨臂比较 | §10.6–10.7 + §10.23–10.24；ABBA 4 轮、两序交换、`-requireNotBlank` |
+| E 档 | 瓶颈归属（8/16/32 在飞） | 三档在飞峰值分别 8/8、16/16、32/32（任务时间戳与采样一致），吞吐随并发上升但增速递减（页/分：Chrome 126.8→215.7→293.6；moli 114.6→197.1→283.6，比值 0.904/0.914/0.957；lightpanda 126.0→234.1→367.9，比值 0.998/1.048/1.270），整机 CPU 峰值 45–75%、MockSite p50 ≈1 ms → **32 在飞未撞顶**；lightpanda 优势来自高并发扩展性。公平并发复测（§10.24）排名 lightpanda > Chrome > moli 32×1 > moli 4×8 | §10.8 + §10.23–10.24；160 页单波三档 |
 | C 档 / L5 | 裸 CDP 容量上界与真站稳定性 | moli 探针 1248/1248（p50 16.78 s）；lightpanda 单连接探针 1248/1248（p50 11.14 s）；Chrome 同构探针 N=1/2/4/8 全命中（RSS 487→512.5 MiB / 11 进程，不跑 1248）；L5-a 3 站 N=1/2/4/8 全部 `content=N/N`，L5-b 6 次运行 4/4 ok | §10.19、§10.21 #2、§10.9 |
 | L2 / D 档 | 单页耗时多少落在引擎、多少落在流水线 | moli vs Chrome：可归因引擎段 8.0% / 8.1%（≈1.42 s / 1.43 s）；lightpanda vs Chrome：6.7% / 8.0%（1.11 s / 1.38 s）；`preFetch`（67–70%）+ `fixedWait`（22–24%）≈90–93% 为产品等待 → **不归因引擎** | §10.21、§10.22；32 页单波，A 档等待参数，`-Dbrowser4.diagnosis=true` |
 | 采样与工具 | 结论是否可复现、可归因 | 已补：fair 采样器 Chrome 归属修复、吞吐 provenance、E 档整机/后端 CPU 与 MockSite 延迟、`jstat` JVM GC（各臂 GC 仅 0.06–0.15% 墙钟，非瓶颈）、Chrome 裸 CDP 同构探针、D 档诊断打点（`B4DiagStages`，默认关闭零影响）、基线摘要进仓库 | §0、§10.21–10.22 |
@@ -819,8 +851,8 @@ A、B、C 全部落地。
 ### 11.2 汇总结论（一句话）
 
 - **用户体感路径（A 档）**：三引擎单页 ~17–18 s 中约 90% 是产品等待（`preFetch` 随机/人性化等待 + `fixedWait` 2 s 与滚动），引擎相关阶段合计 <10%（安排：lightpanda ≈1.11 s、moli ≈1.42 s、Chrome ≈1.43 s）。因此 A 档的差异首先反映产品等待与流水线，而非引擎。
-- **引擎成本路径（B 档）**：去掉等待后，moli 的单页计时（≈0.88）不慢于 Chrome，但在**公平并发**（32/32，§10.24）下 4×8 的端到端吞吐比 Chrome 慢 27–45%，差距集中在 `navigate`（+620–750 ms/页）——原因是引擎的进程内页面并发，不是传输层（每 tab 独占 socket 仍是 799 ms）；1 页/进程时整页 3.9 s、与 Chrome 的 3.8–4.0 s 持平。lightpanda 单页计时持平（1.08 / 持平带上沿），公平并发下端到端比 Chrome 快 ≈19%（旧口径的 27% 出自节拍压制环境）。
-- **高并发路径（E 档）**：8/16/32 三档的"在飞"是提交节拍的产物（真实 ~10–12），不构成并发梯度结论；修复后 32 在飞仍未撞顶（整机 CPU 45–75%、MockSite ~1 ms），排名为 lightpanda（10.0 starts/s）> Chrome（8.0–8.42）> moli 32×1（8.0）> moli 4×8（5.5–6.4），lightpanda 的优势来自扩展性而非单页速度。
+- **引擎成本路径（B 档）**：去掉等待后，moli 的单页计时（A 0.877 / B 0.878，即约为 Chrome 的 88%）快于 Chrome；但在**公平并发**（32/32，§10.24）下 4×8 的 `Starts/s` 比 Chrome 低 27%（A 序）/ 31%（B 序），差距集中在 `navigate`（+620–750 ms/页）——原因是引擎的进程内页面并发，不是传输层（每 tab 独占 socket 仍是 799 ms）；1 页/进程时整页 3.9 s、与 Chrome 的 3.8–4.0 s 持平。lightpanda 单页计时持平（A 1.078 / B 1.02，均落 0.90–1.10 带内），公平并发下端到端比 Chrome 快 19–25%（2026-12-26 四轮按 `Starts/s` 为 23–38%，同向）。
+- **高并发路径（E 档）**：三档在飞 8/16/32 均达到请求值（任务时间戳峰值 8/16/32，采样峰值一致），吞吐随并发上升但增速递减，且 32 在飞仍未撞顶（整机 CPU 45–75%、MockSite ~1 ms）；公平并发排名为 lightpanda（10.0 starts/s）> Chrome（8.0–8.42）> moli 32×1（8.0）> moli 4×8（5.5–6.4），lightpanda 的优势来自扩展性而非单页速度。
 - **方法层**：D 档阶段表证明「单页慢/快」必须分阶段解释；E 档证明「A 档无差距」不能在低并发下外推为引擎结论；C 档给出容量上界；L0/L5 给出功能与真站稳定性边界。
 
 ### 11.3 未决与已知限制
@@ -829,5 +861,6 @@ A、B、C 全部落地。
 - **残余风险**：Chrome B 档偶发 408 在当前 bundle 未复现（§10.18，必须保留 `-requireNotBlank`）；`browser_navigate` 落到错误页仍返回 OK 的产品语义、其余 E2E 夹具服务器受限端口风险（§10.20，仅记录）。
 - **引擎能力边界**：lightpanda #12 iframe、#13 dialog（引擎侧，不在本轮范围）。
 - **D 档口径限制**：仅 A 档等待参数、32 页单波、n=32/臂；p90 差异受 `preFetch` 随机等待长尾影响，不作引擎结论；lightpanda 段 `capture` 执行了同一步 DOM 特征计算，但其 `getBoundingClientRect` 只是流式近似（`vi` 非空、坐标不可信：`h1` 为 `0 0 1920 20`，Chrome 同页为 `382.5 22 750 45.09`），该步因而便宜，其 19 ms 不可单独解释为性能优势（证据见 `bin/tests/lightpanda/README.md` 差异 #16）。
-- **代码状态**：本轮 13 项改动未提交（Chrome 探针、GC 采样、D 档打点 + 单测、README/plan/baselines、`MCPToolControllerE2ETest` 夹具端口修复）；其后的三项修复已提交（见 §10.25，`b262a84c3a` / `59fddce921` / `1d14c81760`）。
-- **并发口径（2026-12-27 修正，§10.23–10.25）**：§10.6–§10.8 与 §11.1 的 L3/E 行里的"N 在飞"是 CLI 提交节拍（修复前 264–327 ms/URL）与单页耗时的乘积，不是受控变量——同一脚本同为"32 在飞"的请求，实测只有 10–11。`b262a84c3a` 修复后同参数可达 32/32（moli 4×8 223.3 页/分、32×1 261.6）。引用这些吞吐数字必须标注该前提，且 `Pages/min`（wall）含臂启动、不可跨臂比较，跨引擎一律用 `Starts/s` 或 `Task span`。
+- **代码状态**：测试与代码改动均已提交：`d32aab335c`（13 项改动：Chrome 探针、GC 采样、D 档打点 + 单测、README/baselines、`MCPToolControllerE2ETest` 夹具端口修复）、`59fddce921`、`b262a84c3a`、`1d14c81760`（§10.25），以及后续文档提交 `3a82600999`、`3967351abb`、`d9b7a46f30`、`5cfb1421d9`、`eeb27ddba1`、`44df5704d2`、`53710d8362`；仅本文件的 §10.26 复查修改尚未提交。
+- **并发口径（2026-12-27 修正，§10.23–10.25）**：CLI 提交节拍缺陷（`swarm submit` 每 URL 一次跨进程锁 + 整表读改写）只在 2026-12-27 的 `disc-*` 运行观测到（`disc-moli-4x8` / `disc-moli-32x1` 并发峰值 10–11、页/分 93.4/92.4；修复后 `disc2-*` 达 32/32、223.3/261.6）。§10.6–§10.8 的归档运行任务时间戳与采样峰值均为请求值（32/16/8），未受该缺陷压制；其 `Pages/min` 为含引擎启动的臂墙钟、不可跨臂比较。跨引擎一律用 `Starts/s` 或 `Task span`。
+- **数据归档（2026-12-27 补做）**：§10.23–§10.25 的 11 个 `disc*` 运行（`disc-moli-4x8`、`disc-moli-32x1`、`disc2-{chrome-4x8,lightpanda-4x8,moli-4x8,moli-32x1}`、`disc3-a`、`disc3-b`、`disc4-moli-32x1`、`disc5-moli-4x8-per-tab-socket`、`disc6-moli-proc-per-tab`）已从 `target/throughput/` 整目录移到 `C:/Users/pereg/.browser4/evidence/20261227/throughput/`（含 `*-wave-01-list.txt`、`*-submit.txt`、`*-memory.csv`、`wave-01.txt` 等原始产物），`throughput.json/md` 摘要另拷入 `docs-dev/copilot/baselines/20261227/throughput/<run>/` 并在 `manifest-20261227.json` 追加 `layer=L3-DISC` 条目；仓库内 baselines 现为 107 文件约 761 KB。后端 console 日志（`[B4-DIAG]` 行）当时未保留，仍不可复算（见 §10.26）。
