@@ -729,11 +729,73 @@ A、B、C 全部落地。
 - **口径**：L2 / D 档（[diagnostic]）/ 32 页单波 / 4×8 / A 档等待参数（未关 `skipRpaWait`）/ MockSite / 2026-12-27 / commit `ce95033503` + dirty / bundle zip 04:19。证据：`C:/Users/pereg/.browser4/evidence/20261227/throughput/d-tier-lightpanda-chrome-a-20261227`（含 `b4-diag-lines.txt` 384 行原始、去重 128 行）与 `docs-dev/copilot/baselines/20261227/throughput/d-tier-lightpanda-chrome-a-20261227`。
 - **结论汇总（三引擎）**：D 档两轮（§10.21 moli vs Chrome、§10.22 lightpanda vs Chrome）下，单页 ~16.6–17.9 s 中 ~88–93% 为产品等待（`preFetch` 产品人性化等待 + `fixedWait` 2 s 等待与滚动），可归因引擎段 6.7–8.1%（lightpanda 1.11 s < moli 1.42 s ≈ Chrome 1.43 s，主要在 `navigate` 与 `capture`）。本层不支持「引擎快慢」结论；lightpanda 的引擎段略低的优势被产品等待完全淹没。
 
+### 10.23 提交节拍压制并发：CLI 侧根因与修复（2026-12-27 16:30–17:10）
+
+**症状**：160 页单波请求 `4 contexts × 8 tabs`（32 在飞），`swarm list` 的任务时间戳重建出的并发峰值只有 10–11，Pages/min 93.4（4×8）/ 92.4（32×1）。
+
+**逐个排除**：
+
+| 嫌疑 | 实测 | 结论 |
+|---|---|---|
+| CLI 逐 URL POST 太慢 | 服务端 `POST /api/swarm/submit` 单次 13–18 ms（80 URL 共 1.06 s） | 不是 |
+| 后端排队积压 | `queuedMillis`（created→started）p50 460 ms、max 1.01 s | 不是 |
+| 驱动池槽位不足 | 192 页 `poolWaitMs` p50 8 ms，仅占 `totalMs` 8.8% | 不是（池子整程有空槽） |
+| 上下文未启动完 | 内存 CSV 全程 4 个 moli 进程存活 | 不是 |
+| CDP socket 形态 | 32×1（每 tab 独立 socket）同样只有 11 在飞 | 不是 |
+
+**根因**：`swarm submit` 每提交一个 URL 就调用一次 `track_async_task_in_batch` → `update_async_tasks`，该调用取跨进程文件锁并整表读改写 `async-tasks.json`，成本随已跟踪任务数增长。160 个 URL 的 `createdTime` 相邻间隔中位 **326 ms**，起跑速率被钉在 3.07/s；单页耗 3.8 s，于是 `并发 ≈ 3.07 × 3.8 ≈ 12`。
+
+**修复**（`b262a84c3a`）：新增 `track_async_tasks_in_batch`（`AsyncTaskRegistration`），整批只做一次读改写；`swarm submit` / `swarm query` 在循环后一次注册。同一测试下 24 URL 提交 6,446 ms → **385 ms**（264 → 2 ms/URL）。
+
+**效果**（同脚本、同参数、仅换 CLI）：
+
+| 臂 | 在飞（修复前 → 后） | Pages/min（前 → 后） |
+|---|---|---|
+| moli 4×8（浏览器级单 socket） | 10 → **32** | 93.4 → **223.3**（+139%） |
+| moli 32×1 | 11 → **32** | 92.4 → **261.6**（+183%） |
+
+### 10.24 公平条件四臂复测与 moli 归因（2026-12-27 17:47–20:32）
+
+修复后 CLI，B 档（`-scrollCount 0 -requireNotBlank` + `-Dbrowser4.diag.skipRpaWait=true`），MockSite，160 页单波，全部 `Completed=160 / Failed=0 / Unaccounted=0`、时间戳并发 32/32。chrome 与 moli 在**同一次 `-Arm both` 调用**内跑，两轮交换顺序；分阶段为该臂窗口内 ~192 页的 `[B4-DIAG] stage=page` 中位（ms）。
+
+| 臂 | 形状 | 在飞 | Starts/s | Task span | 单页总量 | navigate | settle | fixedWait | capture | RSS / 进程 | 后端 CPU 均 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| chrome（A 序） | 4×8 | 32/32 | 8.42 | 25 s | 3,793 | 108 | 1,122 | 1,765 | 168 | 17.1 GB / 250 | 72.8% |
+| chrome（B 序） | 4×8 | 32/32 | 8.00 | 23 s | 3,995 | 115 | 1,181 | 1,696 | 223 | 17.0 GB / 248 | 52.9% |
+| moli 单 socket（A 序） | 4×8 | 32/32 | 6.15 | 30 s | 5,195 | 734 | 1,280 | 1,865 | 292 | 850 MB / 4 | 48.2% |
+| moli 单 socket（B 序） | 4×8 | 32/32 | 5.52 | 33 s | 5,761 | 865 | 1,323 | 1,931 | 336 | 847 MB / 4 | 40.6% |
+| moli 每 tab socket | 4×8 | 32/32 | 6.40 | 29 s | 4,958 | **799** | 536 | 2,106 | 389 | 934 MB / 4 | 109.7% |
+| moli | 32×1 | 32/32 | **8.00** | **24 s** | **3,922** | **165** | 1,185 | 1,724 | 234 | 2.3 GB / 32 | 116.8% |
+| lightpanda（另脚本，参考） | 4×8 | 32/32 | 10.0 | 19 s | — | — | — | — | — | 336 MB / 4 | 64% |
+
+**结论**：
+
+1. 同条件下排名（`Starts/s`）：lightpanda 10.0 > chrome 8.0–8.42 > moli 32×1 8.0 > moli 4×8 5.5–6.4。moli 在 4×8 下比 chrome 慢 27–45%，差距超出单轮噪声（两序一致）。
+2. 差距归因（moli 4×8 − chrome，两序区间）：**navigate +620…+750 ms**（占 moli 多耗时间约 45%）、capture +70…+170、settle +140…+160、fixedWait +100…+235、postProcess +17…+24；`poolWait` 两臂都只有几十毫秒。
+3. **传输层不是原因**：给 8 tab/进程改成每 tab 一条 socket 后 navigate 仍是 799 ms（p10 337 / p90 1,173），total 只降 4%。
+4. **原因在引擎的进程内页面并发**：32×1 时 navigate 165 ms（p10 75 / p90 490）、整页 3,922 ms，回到 chrome 的 3,793–3,995 区间。4×8 的后端 CPU 只有 40–48%（在等），32×1 升到 117%（在算）。
+5. §16.1 的"1 默认 context × 8 tab → 3242 ms 8/8"是在 1.5 s 延迟的本地服务器上按总时长衡量，掩盖了每页被拉长 4–5 倍的事实。
+
+**口径（新增）**：
+
+- `Pages/min`（wall）含臂启动，chrome/lp 臂有 37–41 s 落在首任务之前，**不可跨臂比较**；跨引擎只用 `Starts/s` 与 `Task span`，或单列启动耗时。
+- `bin/tests/moli/run-swarm-throughput.ps1` 已加：按任务时间戳重建并发曲线、`Starts/s`、`Median task`，以及 `-MinInFlightRatio`（默认 0.8）硬门禁——实测峰值低于声明并发的 80% 时该轮判无效。
+
+### 10.25 "一页一进程"产品改动：试做后回退（2026-12-27 20:2x–20:4x）
+
+依据 §10.24 的第 4 条，试做了"moli 一页一进程"：`BrowserBinaryResolver` 新增 `prefersProcessPerTab`，`PulsarSessionManager.clampSwarmConcurrency` 在收到该标志时把 `contexts × tabs` 保持总并发不变摊成 `(contexts × tabs) × 1`（`browser4.swarm.max-processes` 默认 32 封顶，超出部分回流成 tab）。
+
+验证：`swarm create --channel moli --max-browser-contexts 4 --max-open-tabs 8` 回显 `contexts=32, max-tabs=1`，在飞 32/32，但 Pages/min 212.9（6.4 starts/s、单页中位 5 s），低于显式 32×1 的 277.5（8.0/s、4 s）；同形状两次测量差异属 n=1 噪声，无法据此宣称收益。
+
+**决定：回退**。理由：moli 一个 `--profile-dir` 只能被一个进程占用（§16.1 探针：第二个进程因 profile 锁竞态起不来），所以"多 tab 共享同一 profile"与"一页一进程"互斥；产品保持"一个 context 内多 tab 共享 profile"的语义，引擎的进程内并发特性不作为默认形状修改依据。同批移除的还有 `moli.single-socket` A/B 开关（§10.24 第 3 条已证明它不影响 navigate）。
+
+**提交**：`b262a84c3a`（CLI 提交节拍修复 + 脚本门禁）、`59fddce921`（§11.1/§11.2 方向修正、README 差异 #16）、`1d14c81760`（moli profile/tab 语义注释）。本节数据均来自修复后的 bundle。
+
 ---
 
 ## 11. 总报告与结论（截至 2026-12-27 汇总）
 
-> 本节只做跨层汇总；每个数字的完整口径（层 / 档 / 形状 / 样本量 / commit / dirty / 引擎版本 / 日期 / 证据路径）见对应小节，不在此重复。仓库内归档摘要：`docs-dev/copilot/baselines/{20261226,20261227}/` + `docs-dev/copilot/baselines/manifest-20261227.json`（85 文件约 692 KB）；完整产物（逐轮 CSV/XML、原始日志行）：`C:/Users/pereg/.browser4/evidence/{20261226,20261227}/`。本轮改动未提交。
+> 本节只做跨层汇总；每个数字的完整口径（层 / 档 / 形状 / 样本量 / commit / dirty / 引擎版本 / 日期 / 证据路径）见对应小节，不在此重复。仓库内归档摘要：`docs-dev/copilot/baselines/{20261226,20261227}/` + `docs-dev/copilot/baselines/manifest-20261227.json`（85 文件约 692 KB）；完整产物（逐轮 CSV/XML、原始日志行）：`C:/Users/pereg/.browser4/evidence/{20261226,20261227}/`。本轮改动未提交；其后的三项修复已提交（见 §10.25）。
 
 ### 11.1 按层结论总表
 
@@ -761,4 +823,5 @@ A、B、C 全部落地。
 - **残余风险**：Chrome B 档偶发 408 在当前 bundle 未复现（§10.18，必须保留 `-requireNotBlank`）；`browser_navigate` 落到错误页仍返回 OK 的产品语义、其余 E2E 夹具服务器受限端口风险（§10.20，仅记录）。
 - **引擎能力边界**：lightpanda #12 iframe、#13 dialog（引擎侧，不在本轮范围）。
 - **D 档口径限制**：仅 A 档等待参数、32 页单波、n=32/臂；p90 差异受 `preFetch` 随机等待长尾影响，不作引擎结论；lightpanda 段 `capture` 执行了同一步 DOM 特征计算，但其 `getBoundingClientRect` 只是流式近似（`vi` 非空、坐标不可信：`h1` 为 `0 0 1920 20`，Chrome 同页为 `382.5 22 750 45.09`），该步因而便宜，其 19 ms 不可单独解释为性能优势（证据见 `bin/tests/lightpanda/README.md` 差异 #16）。
-- **代码状态**：本轮 13 项改动未提交（Chrome 探针、GC 采样、D 档打点 + 单测、README/plan/baselines、`MCPToolControllerE2ETest` 夹具端口修复）。
+- **代码状态**：本轮 13 项改动未提交（Chrome 探针、GC 采样、D 档打点 + 单测、README/plan/baselines、`MCPToolControllerE2ETest` 夹具端口修复）；其后的三项修复已提交（见 §10.25，`b262a84c3a` / `59fddce921` / `1d14c81760`）。
+- **并发口径（2026-12-27 修正，§10.23–10.25）**：§10.6–§10.8 与 §11.1 的 L3/E 行里的"N 在飞"是 CLI 提交节拍（修复前 264–327 ms/URL）与单页耗时的乘积，不是受控变量——同一脚本同为"32 在飞"的请求，实测只有 10–11。`b262a84c3a` 修复后同参数可达 32/32（moli 4×8 223.3 页/分、32×1 261.6）。引用这些吞吐数字必须标注该前提，且 `Pages/min`（wall）含臂启动、不可跨臂比较，跨引擎一律用 `Starts/s` 或 `Task span`。
