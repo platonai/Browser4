@@ -116,6 +116,13 @@ param(
     # Diagnostics only: report a batch where some seeded pages never registered instead of throwing.
     # Such a run is marked DEGRADED and its throughput counts only the pages that did register.
     [switch] $AllowMissing,
+    # The measured wave must actually reach the concurrency its shape declares, or the throughput
+    # reads "N in flight" while the batch only ever ran a fraction of N pages at once (observed: a
+    # 4 x 8 moli session settling at ~12 pages, peak 15 of 32, because the pool admitted fewer
+    # driver slots than the shape declares). The gate compares this fraction of the effective shape
+    # against the peak concurrency rebuilt from the tasks' own STARTED/FINISHED timestamps. Set 0 to
+    # measure diagnostics-only runs that report the shape they actually reached.
+    [double] $MinInFlightRatio = 0.8,
     [string] $ChromePath = '',
     [ValidateSet('swarm', 'cdp-tabs')] [string] $ChromeTopology = 'swarm',
     [ValidateSet('swarm', 'processes', 'parallel-tabs')] [string] $MoliTopology = 'swarm',
@@ -607,6 +614,51 @@ not the requested one, so it is rejected instead of reported.
     Write-Host "  backend pid $($listener.OwningProcess) on port $port carries the requested options (verified via jcmd)"
 }
 
+function Get-TaskTimelineStats(
+    [string] $ListOutput) {
+    # `swarm list --batch` prints one row per task with its own STARTED/FINISHED wall-clock
+    # timestamps. Rebuilding the interval overlap from them gives the concurrency the backend
+    # really sustained; the 2 s `processing` sampler cannot tell "the pool never filled" from
+    # "the wave finished between two samples". Start rate and median task duration are reported
+    # with the peak because throughput under a paced start is start-rate x duration, not the shape.
+    $rx = [regex]'(?<started>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\s+(?<finished>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)'
+    $rows = New-Object System.Collections.Generic.List[object]
+    foreach ($line in ($ListOutput -split "`r?`n")) {
+        if ($line -notmatch 'swarm-submit') { continue }
+        $m = $rx.Match($line)
+        if (-not $m.Success) { continue }
+        $started = [datetime]::ParseExact($m.Groups['started'].Value, 'yyyy-MM-dd HH:mm:ss', $null)
+        $finished = [datetime]::ParseExact($m.Groups['finished'].Value, 'yyyy-MM-dd HH:mm:ss', $null)
+        if ($finished -lt $started) { continue }
+        $rows.Add([pscustomobject]@{ started = $started; finished = $finished })
+    }
+    if ($rows.Count -eq 0) {
+        return [pscustomobject]@{ Tasks = 0; Peak = $null; StartRatePerSecond = $null; MedianSeconds = $null }
+    }
+    # Ends sort before starts at the same timestamp: at second granularity a slot that one task
+    # releases and the next acquires in the same second must not be counted twice.
+    $events = New-Object System.Collections.Generic.List[object]
+    foreach ($r in $rows) {
+        $events.Add([pscustomobject]@{ at = $r.started; delta = 1 })
+        $events.Add([pscustomobject]@{ at = $r.finished; delta = -1 })
+    }
+    $live = 0; $peak = 0
+    foreach ($e in ($events | Sort-Object at, delta)) {
+        $live += $e.delta
+        if ($live -gt $peak) { $peak = $live }
+    }
+    $durations = @($rows | ForEach-Object { ($_.finished - $_.started).TotalSeconds } | Sort-Object)
+    $ordered = @($rows | Sort-Object started)
+    $startSpan = ($ordered[-1].started - $ordered[0].started).TotalSeconds
+    $rate = if ($startSpan -gt 0) { [math]::Round($rows.Count / $startSpan, 2) } else { $null }
+    [pscustomobject]@{
+        Tasks              = $rows.Count
+        Peak               = $peak
+        StartRatePerSecond = $rate
+        MedianSeconds      = [math]::Round($durations[[int][math]::Floor($durations.Count / 2)], 1)
+    }
+}
+
 function Get-BatchCounts(
     [string] $ListOutput) {
     # `swarm list --batch` summarises as "Status: 32 total, 32 completed" for a clean batch and
@@ -918,6 +970,26 @@ Refusing to report a throughput number for a topology that was never verified.
         $inFlightPeak = if ($inFlightSamples.Count -gt 0) {
             ($inFlightSamples | Measure-Object -Maximum).Maximum
         } else { $null }
+        # The sampler above is advisory; the task timestamps are the record. A wave that never
+        # filled the pool is rejected here instead of being reported as an N-way load.
+        $timeline = Get-TaskTimelineStats -ListOutput $list.Output
+        if ($MinInFlightRatio -gt 0 -and $null -ne $timeline.Peak) {
+            $requiredPeak = [math]::Ceiling($inFlight * $MinInFlightRatio)
+            if ($timeline.Peak -lt $requiredPeak) {
+                $rateText = if ($null -ne $timeline.StartRatePerSecond) { "$($timeline.StartRatePerSecond)/s" } else { 'n/a' }
+                throw @"
+Wave $name never reached the concurrency its shape declares: peak $($timeline.Peak) of $inFlight requested ($requiredPeak required).
+
+The tasks started at $rateText and each ran a median of $($timeline.MedianSeconds) s, so at most
+$($timeline.Peak) pages were ever in flight: the throughput below would be start-rate x page duration,
+not an $inFlight-way load. Either the driver pool admitted fewer slots than the session shape declares
+(the backend logs ``LoadingWebDriverPool ... every driver slot is taken`` / ``no driver became
+available`` in that state), or the session's contexts were still starting when the wave began.
+
+Pass -MinInFlightRatio 0 for a diagnostics-only run that reports the concurrency it actually reached.
+"@
+            }
+        }
         # The status line's own total lags behind the submitted seeds (158/160 and 157/160 were both
         # observed), so a gap measured against that total hides tasks that never registered. The
         # seeded page count is the authoritative denominator.
@@ -949,14 +1021,16 @@ is computed from the pages that actually registered.
             }
             Write-Warning "Batch $batchId is DEGRADED: $($counts.Unaccounted) seeded page(s) never registered (-AllowMissing)."
         }
-        Write-Host ("  submit exit {0}, wall clock {1:N1} s, task span {2} s, in-flight peak {3}, completed {4} failed {5} pending {6}" -f `
-                $submit.ExitCode, $sw.Elapsed.TotalSeconds, $taskSpan, $inFlightPeak, $counts.Completed, $counts.Failed, $counts.Pending)
+        Write-Host ("  submit exit {0}, wall clock {1:N1} s, task span {2} s, in-flight peak {3} (sampled) / {4} (task timestamps, of {5}), starts {6}/s, median task {7} s, completed {8} failed {9} pending {10}" -f `
+                $submit.ExitCode, $sw.Elapsed.TotalSeconds, $taskSpan, $inFlightPeak, $timeline.Peak, $inFlight, $timeline.StartRatePerSecond, $timeline.MedianSeconds, $counts.Completed, $counts.Failed, $counts.Pending)
         $waveResults.Add([ordered]@{
                 arm = $Channel; wave = $name; batchId = $batchId; pages = $pages
                 submitExitCode = $submit.ExitCode
                 completed = $counts.Completed; failed = $counts.Failed; pending = $counts.Pending
                 unaccounted = $counts.Unaccounted
                 inFlightPeak = $inFlightPeak; taskSpanSeconds = $taskSpan
+                timelinePeak = $timeline.Peak; startRatePerSecond = $timeline.StartRatePerSecond
+                medianTaskSeconds = $timeline.MedianSeconds
                 wallClockSeconds = [math]::Round($sw.Elapsed.TotalSeconds, 1)
                 listLog = $listPath
             })
@@ -966,7 +1040,9 @@ is computed from the pages that actually registered.
     $gc = Stop-GcSampler $gcSampler
 
     $completed = 0; $failed = 0; $pending = 0; $unaccounted = 0
-    $taskSpanSeconds = 0.0; $inFlightPeak = 0
+    $taskSpanSeconds = 0.0; $inFlightPeak = 0; $timelinePeak = 0
+    $startRates = New-Object System.Collections.Generic.List[double]
+    $medianTasks = New-Object System.Collections.Generic.List[double]
     foreach ($w in $waveResults) {
         if ($null -ne $w.completed) { $completed += $w.completed }
         if ($null -ne $w.failed) { $failed += $w.failed }
@@ -974,6 +1050,9 @@ is computed from the pages that actually registered.
         if ($null -ne $w.unaccounted) { $unaccounted += $w.unaccounted }
         if ($null -ne $w.taskSpanSeconds) { $taskSpanSeconds += $w.taskSpanSeconds }
         if ($null -ne $w.inFlightPeak -and $w.inFlightPeak -gt $inFlightPeak) { $inFlightPeak = $w.inFlightPeak }
+        if ($null -ne $w.timelinePeak -and $w.timelinePeak -gt $timelinePeak) { $timelinePeak = $w.timelinePeak }
+        if ($null -ne $w.startRatePerSecond) { $startRates.Add($w.startRatePerSecond) }
+        if ($null -ne $w.medianTaskSeconds) { $medianTasks.Add($w.medianTaskSeconds) }
     }
     return [pscustomobject]@{
         Channel = $Channel
@@ -985,6 +1064,9 @@ is computed from the pages that actually registered.
         Completed = $completed; Failed = $failed; Pending = $pending; Unaccounted = $unaccounted
         WallClockSeconds = [math]::Round($armWatch.Elapsed.TotalSeconds, 1)
         TaskSpanSeconds = [math]::Round($taskSpanSeconds, 1); InFlightPeak = $inFlightPeak
+        TimelinePeak = $timelinePeak
+        StartRatePerSecond = if ($startRates.Count -gt 0) { [math]::Round(($startRates | Measure-Object -Average).Average, 2) } else { $null }
+        MedianTaskSeconds = if ($medianTasks.Count -gt 0) { ($medianTasks | Measure-Object -Maximum).Maximum } else { $null }
         MemoryPeakMiB = $memory.PeakMiB; MemoryAvgMiB = $memory.AvgMiB
         MemoryProcs = $memory.Procs; MemorySamples = $memory.Samples
         RendererPeakMiB = $memory.RendererPeakMiB; RendererAvgMiB = $memory.RendererAvgMiB
@@ -1442,12 +1524,12 @@ try {
     $md.Add("commit: ``$($prov.commit)`` | dirty: $($prov.dirty) | chrome: $($prov.chrome) | moli: $($prov.moli) | java: $($prov.java)")
     if (-not [string]::IsNullOrWhiteSpace($report.serverOpts)) { $md.Add("server opts: ``$($report.serverOpts)``") }
     $md.Add('')
-    $md.Add('| Arm | Effective shape | In flight | Wall clock (s) | Pages | Pages/min | Peak RSS (MiB) | Avg RSS (MiB) | Peak procs |')
+    $md.Add('| Arm | Effective shape | In flight (declared / observed) | Wall clock (s) | Pages | Pages/min | Peak RSS (MiB) | Avg RSS (MiB) | Peak procs |')
     $md.Add('|---|---|---|---|---|---|---|---|---|')
     if ($null -ne $report.chrome) {
         $secs = $report.chrome.WallClockSeconds
         $shape = if ($ChromeTopology -eq 'cdp-tabs') { "$ChromeContexts browsers x $ChromeTabs tabs" } else { "$($report.chrome.EffectiveContexts) contexts x $($report.chrome.EffectiveTabs) tabs" }
-        $inFlight = if ($ChromeTopology -eq 'cdp-tabs') { $ChromeContexts * $ChromeTabs } else { $report.chrome.EffectiveInFlight }
+        $inFlight = if ($ChromeTopology -eq 'cdp-tabs') { $ChromeContexts * $ChromeTabs } else { "$($report.chrome.EffectiveInFlight) / $($report.chrome.TimelinePeak)" }
         $ok = if ($ChromeTopology -eq 'cdp-tabs') { $report.chrome.Success } else { $report.chrome.Completed }
         $mem = "$($report.chrome.MemoryPeakMiB) | $($report.chrome.MemoryAvgMiB) | $($report.chrome.MemoryProcs)"
         $md.Add("| chrome (product swarm) | $shape | $inFlight | $secs | $ok / $Pages ok | $([math]::Round($ok / ($secs / 60), 1)) | $mem |")
@@ -1456,7 +1538,7 @@ try {
         $secs = $report.moli.WallClockSeconds
         if ($MoliTopology -eq 'swarm') {
             $shape = "$($report.moli.EffectiveContexts) contexts x $($report.moli.EffectiveTabs) tabs (requested $ChromeContexts x $ChromeTabs)"
-            $inFlight = $report.moli.EffectiveInFlight
+            $inFlight = "$($report.moli.EffectiveInFlight) / $($report.moli.TimelinePeak)"
             $ok = $report.moli.Completed
             $mem = "$($report.moli.MemoryPeakMiB) | $($report.moli.MemoryAvgMiB) | $($report.moli.MemoryProcs)"
             $md.Add("| moli (product swarm) | $shape | $inFlight | $secs | $ok / $Pages ok, $($report.moli.Failed) failed, $($report.moli.Pending) pending, $($report.moli.Unaccounted) unaccounted | $([math]::Round($ok / ($secs / 60), 1)) | $mem |")
@@ -1511,20 +1593,25 @@ try {
         $md.Add('')
         $md.Add("$armName waves:")
         $md.Add('')
-        $md.Add("| Wave | Pages | OK | Failed | Pending | Unaccounted | In-flight peak | Task span (s) | Wall clock (s) |")
-        $md.Add('|---|---|---|---|---|---|---|---|---|')
+        $md.Add("| Wave | Pages | OK | Failed | Pending | Unaccounted | In-flight peak (sampled) | In-flight peak (task timestamps) | Starts/s | Median task (s) | Task span (s) | Wall clock (s) |")
+        $md.Add('|---|---|---|---|---|---|---|---|---|---|---|---|')
         foreach ($w in $armReport.Waves) {
             $ok = if ($null -ne $w.completed) { $w.completed } else { $w.ok }
             $bad = if ($null -ne $w.failed) { $w.failed } else { $w.failed }
             $pend = if ($null -ne $w.pending) { $w.pending } else { '-' }
             $unacc = if ($null -ne $w.unaccounted) { $w.unaccounted } else { '-' }
             $peak = if ($null -ne $w.inFlightPeak) { $w.inFlightPeak } else { '-' }
+            $tpeak = if ($null -ne $w.timelinePeak) { $w.timelinePeak } else { '-' }
+            $rate = if ($null -ne $w.startRatePerSecond) { $w.startRatePerSecond } else { '-' }
+            $mtask = if ($null -ne $w.medianTaskSeconds) { $w.medianTaskSeconds } else { '-' }
             $span = if ($null -ne $w.taskSpanSeconds) { $w.taskSpanSeconds } else { '-' }
-            $md.Add("| $($w.wave) | $($w.pages) | $ok | $bad | $pend | $unacc | $peak | $span | $($w.wallClockSeconds) |")
+            $md.Add("| $($w.wave) | $($w.pages) | $ok | $bad | $pend | $unacc | $peak | $tpeak | $rate | $mtask | $span | $($w.wallClockSeconds) |")
         }
         if ($null -ne $armReport.InFlightPeak) {
             $md.Add('')
-            $md.Add("$armName task span $($armReport.TaskSpanSeconds) s (task timestamps) vs wall clock $($armReport.WallClockSeconds) s; in-flight peak $($armReport.InFlightPeak) of requested $($armReport.EffectiveInFlight).")
+            $md.Add("$armName task span $($armReport.TaskSpanSeconds) s (task timestamps) vs wall clock $($armReport.WallClockSeconds) s; in-flight peak $($armReport.InFlightPeak) sampled / $($armReport.TimelinePeak) from task timestamps, of requested $($armReport.EffectiveInFlight); starts $($armReport.StartRatePerSecond)/s, median task $($armReport.MedianTaskSeconds) s.")
+            $md.Add('')
+            $md.Add("Concurrency here is what the batch actually sustained, not what the shape declares: with a paced start each page's slot time is ``start rate x page duration``, so a wave that admits fewer driver slots than the shape reports a lower in-flight peak. Runs below $([math]::Round(100 * $MinInFlightRatio))% of the effective shape are rejected by the harness (``-MinInFlightRatio``) rather than reported as an N-way load.")
         }
     }
     if ($null -ne $report.moli -and $MoliTopology -eq 'parallel-tabs') {
