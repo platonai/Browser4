@@ -436,6 +436,58 @@ if ($currentBranch -eq 'main' -or $currentBranch -eq 'master') {
         -Ok ($planText -match 'winget manifest') -Detail $planText
 }
 
+# ---------------------------------------------------------------------------
+# Every release job that packages a distributable artifact must finalize the
+# version before it builds (issue #663).
+#
+# `trigger-release.ps1` tags a `X.Y.Z-SNAPSHOT` tree, so a job that builds the
+# checkout as-is ships artifacts whose version string keeps the suffix.
+# `build-core-and-docker` always ran `version.mjs release`; `build-runtime-bundles`
+# did not, and the runtime bundle is the only artifact `browser4-cli install`
+# downloads — v4.17.4 installed as `browser4-rest-4.17.4-SNAPSHOT.jar` and every
+# installed backend answered `4.17.4-SNAPSHOT` on /api/system/build, which the
+# CLI canonicalizes to "local" (a source build).
+# ---------------------------------------------------------------------------
+Write-Host "`n=== release jobs finalize the version before packaging ===" -ForegroundColor Cyan
+
+$releaseWorkflowPath = Join-Path $RepoRoot '.github' 'workflows' 'release.yml'
+
+function Get-WorkflowJobBlock([string]$workflowText, [string]$jobName) {
+    # Job keys live at two spaces; step names and everything else are deeper.
+    $pattern = "(?ms)^  $([regex]::Escape($jobName)):[ \t]*\r?\n.*?(?=^  [A-Za-z0-9_-]+:[ \t]*\r?\n|\z)"
+    $match = [regex]::Match($workflowText, $pattern)
+    if ($match.Success) { return $match.Value }
+    return ''
+}
+
+if (-not (Test-Path -LiteralPath $releaseWorkflowPath)) {
+    Write-Check -Name 'release.yml is present' -Ok $false -Detail $releaseWorkflowPath
+} else {
+    $releaseWorkflow = Get-Content -LiteralPath $releaseWorkflowPath -Raw
+
+    foreach ($jobName in @('build-core-and-docker', 'build-runtime-bundles')) {
+        $jobBlock = Get-WorkflowJobBlock -workflowText $releaseWorkflow -jobName $jobName
+        Write-Check -Name "$jobName runs 'version.mjs release'" `
+            -Ok ($jobBlock -match 'node bin/version\.mjs release') `
+            -Detail "job block length: $($jobBlock.Length)"
+    }
+
+    $bundleJob = Get-WorkflowJobBlock -workflowText $releaseWorkflow -jobName 'build-runtime-bundles'
+    $releaseIndex = $bundleJob.IndexOf('node bin/version.mjs release', [System.StringComparison]::Ordinal)
+    $buildIndex = $bundleJob.IndexOf('build-runtime-bundle.ps1', [System.StringComparison]::Ordinal)
+    Write-Check -Name 'the runtime bundle finalizes the version before building' `
+        -Ok ($releaseIndex -ge 0 -and $buildIndex -ge 0 -and $releaseIndex -lt $buildIndex) `
+        -Detail "release at $releaseIndex, build at $buildIndex"
+
+    # `release` strips `-rc.N` too, which would leave an installed rc bundle
+    # reporting a version the CLI does not recognize as its tag.  Both spellings
+    # of the guard are accepted: `== 'false'` and `!= 'true'` mean the same
+    # thing to GitHub Actions.
+    Write-Check -Name 'the runtime bundle skips the rewrite for prerelease tags' `
+        -Ok ($bundleJob -match "is_prerelease\s*(?:==\s*'false'|!=\s*'true')") `
+        -Detail 'prerelease trees already carry their final X.Y.Z-rc.N version'
+}
+
 Write-Host ''
 if ($script:Failures -gt 0) {
     Write-Host "FAILED: $($script:Failures) check(s)" -ForegroundColor Red

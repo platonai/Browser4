@@ -44,6 +44,10 @@ on:
       # The release-notes template embeds `browser4-cli ...` examples; a PS test checks it
       # against commands.rs, so a template edit has to run that gate.
       - '.github/actions/create-release-notes/action.yml'
+      # version-mjs.tests.ps1 checks that every release job which packages a
+      # distributable artifact finalizes the version first (issue #663), so an
+      # edit to the release workflow has to run that guard.
+      - '.github/workflows/release.yml'
       - 'browser4-tests/real-world-scenarios/tasks/**'
       - '.github/workflows/ps1-tests.yml'
   # Every PR touching PowerShell code, whatever branch it targets (pr.yml only
@@ -57,6 +61,7 @@ on:
       # The release-notes template embeds `browser4-cli ...` examples; a PS test checks it
       # against commands.rs, so a template edit has to run that gate.
       - '.github/actions/create-release-notes/action.yml'
+      - '.github/workflows/release.yml'
       - 'browser4-tests/real-world-scenarios/tasks/**'
       - '.github/workflows/ps1-tests.yml'
   # On demand. GitHub only exposes workflow_dispatch once the file is on the

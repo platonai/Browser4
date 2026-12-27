@@ -314,6 +314,13 @@ Invoke-Pester .\bin\release\tests\monitor-release.tests.ps1
    fast-forwards and pushes main first, and it aborts when `origin/main` has
    commits the branch lacks (merge them in, then re-run). `release.yml` also
    refuses any tag that is off both the latest main and the matching release branch.
+   The tag itself is cut from a `X.Y.Z-SNAPSHOT` tree, so `release.yml` runs
+   `node bin/version.mjs release` inside the jobs that package distributable
+   artifacts (`build-core-and-docker`, `build-runtime-bundles`) before they
+   build; no manual step is needed. A runtime bundle that kept the suffix made
+   every installed backend report `X.Y.Z-SNAPSHOT` on `/api/system/build`
+   (issue #663). Prerelease tags keep their `-rc.N` qualifier — those trees
+   already carry the final version.
 5. Wait for CI to build and publish to GitHub Releases.
 6. Run `.\bin\release\monitor-release.ps1 -Apply` (or `node bin/version.mjs bump patch`)
    to bump the version for the next bug-fix cycle. `monitor-release.ps1` also
