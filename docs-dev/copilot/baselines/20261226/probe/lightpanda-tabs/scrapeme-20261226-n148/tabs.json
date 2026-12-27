@@ -1,0 +1,175 @@
+{
+  "probedAt": "2026-12-26T12:09:02.2420710+08:00",
+  "lightpanda": "1.1.0-nightly.13032+a60b8407e",
+  "binary": "C:\\Users\\pereg\\bin\\lightpanda.exe",
+  "port": 4999,
+  "pageUrl": "https://scrapeme.live/shop/",
+  "timeout": 45,
+  "selector": "li.product",
+  "batches": [
+    {
+      "n": 1,
+      "withContent": 1,
+      "empty": 0,
+      "p50Seconds": 2.95,
+      "p90Seconds": 2.95,
+      "maxSeconds": 2.95,
+      "rssMiB": 33.2,
+      "targets": [
+        {
+          "target": 0,
+          "content": true,
+          "seconds": 2.95,
+          "bodyLength": 1179,
+          "matches": 16,
+          "title": "Shop – ScrapeMe"
+        }
+      ]
+    },
+    {
+      "n": 2,
+      "withContent": 2,
+      "empty": 0,
+      "p50Seconds": 3.71,
+      "p90Seconds": 3.71,
+      "maxSeconds": 3.71,
+      "rssMiB": 34.6,
+      "targets": [
+        {
+          "target": 0,
+          "content": true,
+          "seconds": 2.55,
+          "bodyLength": 1179,
+          "matches": 16,
+          "title": "Shop – ScrapeMe"
+        },
+        {
+          "target": 1,
+          "content": true,
+          "seconds": 3.71,
+          "bodyLength": 1179,
+          "matches": 16,
+          "title": "Shop – ScrapeMe"
+        }
+      ]
+    },
+    {
+      "n": 4,
+      "withContent": 4,
+      "empty": 0,
+      "p50Seconds": 4.53,
+      "p90Seconds": 5.59,
+      "maxSeconds": 5.59,
+      "rssMiB": 36.5,
+      "targets": [
+        {
+          "target": 0,
+          "content": true,
+          "seconds": 4.11,
+          "bodyLength": 1179,
+          "matches": 16,
+          "title": "Shop – ScrapeMe"
+        },
+        {
+          "target": 1,
+          "content": true,
+          "seconds": 4.11,
+          "bodyLength": 1179,
+          "matches": 16,
+          "title": "Shop – ScrapeMe"
+        },
+        {
+          "target": 2,
+          "content": true,
+          "seconds": 4.53,
+          "bodyLength": 1179,
+          "matches": 16,
+          "title": "Shop – ScrapeMe"
+        },
+        {
+          "target": 3,
+          "content": true,
+          "seconds": 5.59,
+          "bodyLength": 1179,
+          "matches": 16,
+          "title": "Shop – ScrapeMe"
+        }
+      ]
+    },
+    {
+      "n": 8,
+      "withContent": 8,
+      "empty": 0,
+      "p50Seconds": 8.64,
+      "p90Seconds": 10.22,
+      "maxSeconds": 10.22,
+      "rssMiB": 39.7,
+      "targets": [
+        {
+          "target": 0,
+          "content": true,
+          "seconds": 8.64,
+          "bodyLength": 1179,
+          "matches": 16,
+          "title": "Shop – ScrapeMe"
+        },
+        {
+          "target": 1,
+          "content": true,
+          "seconds": 8.64,
+          "bodyLength": 1179,
+          "matches": 16,
+          "title": "Shop – ScrapeMe"
+        },
+        {
+          "target": 2,
+          "content": true,
+          "seconds": 8.64,
+          "bodyLength": 1179,
+          "matches": 16,
+          "title": "Shop – ScrapeMe"
+        },
+        {
+          "target": 3,
+          "content": true,
+          "seconds": 8.64,
+          "bodyLength": 1179,
+          "matches": 16,
+          "title": "Shop – ScrapeMe"
+        },
+        {
+          "target": 4,
+          "content": true,
+          "seconds": 8.64,
+          "bodyLength": 1179,
+          "matches": 16,
+          "title": "Shop – ScrapeMe"
+        },
+        {
+          "target": 5,
+          "content": true,
+          "seconds": 8.65,
+          "bodyLength": 1179,
+          "matches": 16,
+          "title": "Shop – ScrapeMe"
+        },
+        {
+          "target": 6,
+          "content": true,
+          "seconds": 9.18,
+          "bodyLength": 1179,
+          "matches": 16,
+          "title": "Shop – ScrapeMe"
+        },
+        {
+          "target": 7,
+          "content": true,
+          "seconds": 10.22,
+          "bodyLength": 1179,
+          "matches": 16,
+          "title": "Shop – ScrapeMe"
+        }
+      ]
+    }
+  ]
+}

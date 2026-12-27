@@ -1,0 +1,180 @@
+{
+  "probedAt": "2026-12-27T04:04:58.2398724+08:00",
+  "chrome": "Chrome/159.0.8154.113",
+  "binary": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+  "port": 57006,
+  "pageUrl": "http://localhost:18080/ec/dp/B0E000001",
+  "timeout": 45,
+  "selector": "#productTitle",
+  "connectionMode": "browser-ws-plus-per-tab-page-ws",
+  "batches": [
+    {
+      "n": 1,
+      "withContent": 1,
+      "empty": 0,
+      "p50Seconds": 0.2,
+      "p90Seconds": 0.2,
+      "maxSeconds": 0.2,
+      "rssMiB": 487.0,
+      "procs": 11,
+      "targets": [
+        {
+          "target": 0,
+          "content": true,
+          "seconds": 0.2,
+          "bodyLength": 2148,
+          "matches": 1,
+          "title": "Product: 4K OLED TV 55"
+        }
+      ]
+    },
+    {
+      "n": 2,
+      "withContent": 2,
+      "empty": 0,
+      "p50Seconds": 0.1,
+      "p90Seconds": 0.1,
+      "maxSeconds": 0.1,
+      "rssMiB": 492.2,
+      "procs": 11,
+      "targets": [
+        {
+          "target": 0,
+          "content": true,
+          "seconds": 0.1,
+          "bodyLength": 2148,
+          "matches": 1,
+          "title": "Product: 4K OLED TV 55"
+        },
+        {
+          "target": 1,
+          "content": true,
+          "seconds": 0.1,
+          "bodyLength": 2148,
+          "matches": 1,
+          "title": "Product: 4K OLED TV 55"
+        }
+      ]
+    },
+    {
+      "n": 4,
+      "withContent": 4,
+      "empty": 0,
+      "p50Seconds": 0.1,
+      "p90Seconds": 0.1,
+      "maxSeconds": 0.1,
+      "rssMiB": 502.4,
+      "procs": 11,
+      "targets": [
+        {
+          "target": 0,
+          "content": true,
+          "seconds": 0.08,
+          "bodyLength": 2148,
+          "matches": 1,
+          "title": "Product: 4K OLED TV 55"
+        },
+        {
+          "target": 1,
+          "content": true,
+          "seconds": 0.09,
+          "bodyLength": 2148,
+          "matches": 1,
+          "title": "Product: 4K OLED TV 55"
+        },
+        {
+          "target": 2,
+          "content": true,
+          "seconds": 0.1,
+          "bodyLength": 2148,
+          "matches": 1,
+          "title": "Product: 4K OLED TV 55"
+        },
+        {
+          "target": 3,
+          "content": true,
+          "seconds": 0.1,
+          "bodyLength": 2148,
+          "matches": 1,
+          "title": "Product: 4K OLED TV 55"
+        }
+      ]
+    },
+    {
+      "n": 8,
+      "withContent": 8,
+      "empty": 0,
+      "p50Seconds": 0.17,
+      "p90Seconds": 0.2,
+      "maxSeconds": 0.2,
+      "rssMiB": 512.5,
+      "procs": 11,
+      "targets": [
+        {
+          "target": 0,
+          "content": true,
+          "seconds": 0.1,
+          "bodyLength": 2148,
+          "matches": 1,
+          "title": "Product: 4K OLED TV 55"
+        },
+        {
+          "target": 1,
+          "content": true,
+          "seconds": 0.11,
+          "bodyLength": 2148,
+          "matches": 1,
+          "title": "Product: 4K OLED TV 55"
+        },
+        {
+          "target": 2,
+          "content": true,
+          "seconds": 0.14,
+          "bodyLength": 2148,
+          "matches": 1,
+          "title": "Product: 4K OLED TV 55"
+        },
+        {
+          "target": 3,
+          "content": true,
+          "seconds": 0.16,
+          "bodyLength": 2148,
+          "matches": 1,
+          "title": "Product: 4K OLED TV 55"
+        },
+        {
+          "target": 4,
+          "content": true,
+          "seconds": 0.17,
+          "bodyLength": 2148,
+          "matches": 1,
+          "title": "Product: 4K OLED TV 55"
+        },
+        {
+          "target": 5,
+          "content": true,
+          "seconds": 0.19,
+          "bodyLength": 2148,
+          "matches": 1,
+          "title": "Product: 4K OLED TV 55"
+        },
+        {
+          "target": 6,
+          "content": true,
+          "seconds": 0.2,
+          "bodyLength": 2148,
+          "matches": 1,
+          "title": "Product: 4K OLED TV 55"
+        },
+        {
+          "target": 7,
+          "content": true,
+          "seconds": 0.2,
+          "bodyLength": 2148,
+          "matches": 1,
+          "title": "Product: 4K OLED TV 55"
+        }
+      ]
+    }
+  ]
+}

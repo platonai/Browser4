@@ -8,13 +8,13 @@
 | 脚本 | 用途 |
 |---|---|
 | `moli-cdp.ps1` | 共享 CDP 工具库（端口、就绪等待、命令发送、进程树 RSS），被 `run-swarm-throughput.ps1` dot-source |
-| `probe-moli-tabs.ps1` | 单进程 N=1/2/4/8 标签页并发探针；默认按 `document.body.innerText` 非空判定，传 `-ContentSelector` 时按内容选择器命中判定；输出 `tabs.json`/`tabs.md`。`-Targets` 为 `[string[]]` 且支持逗号分隔，`pwsh -File … -Targets 1,2,4,8` 与 `-Command` 传数组均可 |
+| `probe-moli-tabs.ps1` | 单进程 N=1/2/4/8 标签页并发探针；默认按 `document.body.innerText` 非空判定，传 `-ContentSelector` 时按内容选择器命中判定；输出 `tabs.json`/`tabs.md`。`-Targets` 为 `[string[]]` 且支持逗号分隔，`pwsh -File … -Targets 1,2,4,8` 与 `-Command` 传数组均可；Chrome 腿同构探针对应 `bin/tests/chrome/probe-chrome-tabs.ps1`（同一 schema，`connectionMode=browser-ws-plus-per-tab-page-ws`） |
 | `run-moli-regression.ps1` | moli 最小回归集（插件冒烟 + 3 个 REST 用例），强制 `-Dbrowser.channel=moli` |
 | `run-channel-comparison.ps1` | 双通道逐阶段采集器：baseline(chrome) 先跑，失败即中止；candidate(moli) 失败只记录 |
 | `channel-comparison-stages.psd1` | 上面的 stage 目录（smoke/core/interaction/swarm/boundary/fair/throughput） |
 | `summarize-channel-comparison.ps1` | 按 `classname#name` 对齐两通道的 Surefire 结果，输出 `comparison.json`/`comparison.md` |
 | `run-fair-comparison.ps1` | 公平计时对比：丢弃 warmup、两通道交替、只取 Surefire 用例耗时；skipped 不计入通过也不计入计时；每个被测 fork 采样引擎 RSS（total/renderer/browser 三档） |
-| `run-swarm-throughput.ps1` | 走产品路径（`swarm create`/`submit`）的吞吐对比；记录 requested 与 effective 形状、真实在飞峰值、任务跨度（任务时间戳）、三档 RSS、整机/后端 CPU 与 MockSite 延迟；`-Site mock\|amazon\|custom`，`custom` 用 `-Seeds` 指定真实站点 URL 文件 |
+| `run-swarm-throughput.ps1` | 走产品路径（`swarm create`/`submit`）的吞吐对比；记录 requested 与 effective 形状、真实在飞峰值、任务跨度（任务时间戳）、三档 RSS、整机/后端 CPU、MockSite 延迟与 JVM GC（每臂一个 `jstat -gc -t <后端pid> 2000` 进程，写 `<arm>-wave-gc.txt` 并汇总到 `throughput.json` 的 `Gc*` 字段与 md GC 表）；`-Site mock\|amazon\|custom`，`custom` 用 `-Seeds` 指定真实站点 URL 文件 |
 
 ## 差异报告原则
 
@@ -129,8 +129,9 @@ A 档的算术依据：105 s 任务跨度 / 32 槽位 / 160 页 ≈ 每页每槽
 |---|---|---|
 | B 档后端 diag 开关 | 手工设 `BROWSER4_SERVER_OPTS` | 脚本参数化，重启后端并校验生效 |
 | 整机/后端 CPU、MockSite 延迟 | 已采集（2026-12-25，E 档用）：同一 2 s 采样 job 写 `cpuPct`/`backendCpuPct`/`mockMs` 列，汇总输出 CPU 峰值/均值与 MockSite p50/p95/max；后端 JVM 按监听端口 PID 定位 | 并发梯度仍按需手工/循环跑（E 档） |
+| JVM GC 采样 | 已采集（2026-12-27）：每臂一个 `jstat -gc -t <后端pid> 2000`（读 hsperfdata，不 attach、不触发 safepoint），写 `<arm>-wave-gc.txt`；`throughput.json` 记录 `GcSamples/GcSpanSeconds/GcYoung*/GcFull*/GcConcurrent*/GcTotal*/GcHeapUsedPeakMiB/GcOldUsedPeakMiB` 等，md 输出 GC 表（含占总臂墙钟百分比） | — |
 | 并发梯度 | 需手工改参数 | 循环 16/8/32，各出一行 |
-| 分阶段耗时 | 无 | 优先从日志时间戳推算，不足再做后端打点 |
+| 分阶段耗时 | 已补（2026-12-27，D 档）：`-Dbrowser4.diagnosis=true` 时后端每条页加载写一行 `[B4-DIAG] stage=page url=… totalMs=… poolWaitMs=… preFetchMs=… navigateMs=… settleMs=… fixedWaitMs=… captureMs=… visitMs=… postProcessMs=… persistMs=…`（`B4DiagStages`，缺标记为 -1；未开诊断时零行为变化），从后端 `logs/pulsar.log` 聚合分位数 | 用 `-ServerOpts '-Dmoli.block-private-networks=false -Dbrowser4.diagnosis=true'` 跑一轮后解析日志 |
 
 ### 共用控制项
 
@@ -173,7 +174,7 @@ A 档的算术依据：105 s 任务跨度 / 32 槽位 / 160 页 ≈ 每页每槽
 | 完整性校验 | `unaccounted` 以**种子页数**为分母（不是 status 行自报的 total，那个值会滞后），非 0 直接抛错并附原始 `swarm list` |
 | 形状回显硬校验 | 读不到 `contexts=…, max-tabs=…` 直接抛错，不回退到「假设请求生效」 |
 | 内存口径隔离 | 只统计本次运行拥有的引擎进程（三规则取并集：本脚本进程树的子孙；命令行含 `.browser4` / 输出目录；命令行含 `--user-data-dir` 且创建时间晚于本轮开始——Chrome 的启动 pid 可能在拉起真实 browser 后 ~1 s 内退出导致进程树断链），排除用户自己的浏览器；分 total / renderer(`--type=renderer`) / browser-UI 三档；采样在 warmup 之后开始，另存 CSV 曲线；某轮 0 采样时输出告警，不再静默留空；某轮样本 < 20 告警并在 `comparison-meta.json` / `fair-metrics.json` 的 `memoryAttribution` 标 `incomplete` |
-| 系统采样 | 与 RSS 同一 2 s 采样 job 记录整机 CPU（`Win32_PerfFormattedData_PerfOS_Processor(_Total).PercentProcessorTime`）、后端 JVM CPU（按监听端口 PID 的 `PerfProc` 值）、MockSite 延迟（`-Site mock` 时每 tick 一次 HTTP GET，仅作 E 档归因，不是吞吐指标） |
+| 系统采样 | 与 RSS 同一 2 s 采样 job 记录整机 CPU（`Win32_PerfFormattedData_PerfOS_Processor(_Total).PercentProcessorTime`）、后端 JVM CPU（按监听端口 PID 的 `PerfProc` 值）、MockSite 延迟（`-Site mock` 时每 tick 一次 HTTP GET，仅作 E 档归因，不是吞吐指标）；同臂另起 `jstat -gc -t <后端pid> 2000` 记录 JVM GC 次数/耗时/堆占用（首末样本差值为本臂 GC 成本） |
 | 口径标注 | A 档（产品默认，含自动等待）／B 档（引擎成本，关等待）／C 档（裸 CDP 上限）严格分开，不合并成一张表 |
 | 汇总自检 | fair-metrics 的 RSS 聚合先把 OrderedDictionary 记录投影成值数组再 `Measure-Object`；`fair-metrics.md` 写明 `Extra Maven args` 诊断档；RSS 缺失的通道给出告警 |
 

@@ -1,0 +1,356 @@
+{
+  "archivedAt": "2026-12-27T04:06:52.4979408+08:00",
+  "note": "Selected baseline summaries copied from the workspace-external evidence dirs; full per-run artifacts (memory CSVs, submit/list logs, patch XMLs) remain in the evidence dirs.",
+  "rounds": [
+    {
+      "layer": "L1a",
+      "run": "p2-moli-a3",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence/20261226/comparison/p2-moli-a3",
+      "copied": [
+        "comparison-meta.json",
+        "comparison.md",
+        "fair-metrics.json",
+        "fair-metrics.md"
+      ]
+    },
+    {
+      "layer": "L1a",
+      "run": "p2-moli-b3",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence/20261226/comparison/p2-moli-b3",
+      "copied": [
+        "comparison-meta.json",
+        "comparison.md",
+        "fair-metrics.json",
+        "fair-metrics.md"
+      ]
+    },
+    {
+      "layer": "L1a",
+      "run": "p2-lightpanda-a3",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence/20261226/comparison/p2-lightpanda-a3",
+      "copied": [
+        "comparison-meta.json",
+        "comparison.md",
+        "fair-metrics.json",
+        "fair-metrics.md"
+      ]
+    },
+    {
+      "layer": "L1a",
+      "run": "p2-lightpanda-b3",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence/20261226/comparison/p2-lightpanda-b3",
+      "copied": [
+        "comparison-meta.json",
+        "comparison.md",
+        "fair-metrics.json",
+        "fair-metrics.md"
+      ]
+    },
+    {
+      "layer": "L3",
+      "run": "p3-moli-b-g1b-mf",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence/20261226/throughput/p3-moli-b-g1b-mf",
+      "copied": [
+        "throughput.json",
+        "throughput.md"
+      ]
+    },
+    {
+      "layer": "L3",
+      "run": "p3-moli-b-g2-cf",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence/20261226/throughput/p3-moli-b-g2-cf",
+      "copied": [
+        "throughput.json",
+        "throughput.md"
+      ]
+    },
+    {
+      "layer": "L3",
+      "run": "p3-moli-b-g3-cf",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence/20261226/throughput/p3-moli-b-g3-cf",
+      "copied": [
+        "throughput.json",
+        "throughput.md"
+      ]
+    },
+    {
+      "layer": "L3",
+      "run": "p3-moli-b-g4-mf",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence/20261226/throughput/p3-moli-b-g4-mf",
+      "copied": [
+        "throughput.json",
+        "throughput.md"
+      ]
+    },
+    {
+      "layer": "L3",
+      "run": "p3-lp-b-h1-lpf",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence/20261226/throughput/p3-lp-b-h1-lpf",
+      "copied": [
+        "throughput.json",
+        "throughput.md"
+      ]
+    },
+    {
+      "layer": "L3",
+      "run": "p3-lp-b-h2-cf",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence/20261226/throughput/p3-lp-b-h2-cf",
+      "copied": [
+        "throughput.json",
+        "throughput.md"
+      ]
+    },
+    {
+      "layer": "L3",
+      "run": "p3-lp-b-h3-cf",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence/20261226/throughput/p3-lp-b-h3-cf",
+      "copied": [
+        "throughput.json",
+        "throughput.md"
+      ]
+    },
+    {
+      "layer": "L3",
+      "run": "p3-lp-b-h4-lpf",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence/20261226/throughput/p3-lp-b-h4-lpf",
+      "copied": [
+        "throughput.json",
+        "throughput.md"
+      ]
+    },
+    {
+      "layer": "L3",
+      "run": "p4-moli-b-t2",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence/20261226/throughput/p4-moli-b-t2",
+      "copied": [
+        "throughput.json",
+        "throughput.md"
+      ]
+    },
+    {
+      "layer": "L3",
+      "run": "p4-moli-b-t4",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence/20261226/throughput/p4-moli-b-t4",
+      "copied": [
+        "throughput.json",
+        "throughput.md"
+      ]
+    },
+    {
+      "layer": "L3",
+      "run": "p4-lp-b-t2",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence/20261226/throughput/p4-lp-b-t2",
+      "copied": [
+        "throughput.json",
+        "throughput.md"
+      ]
+    },
+    {
+      "layer": "L3",
+      "run": "p4-lp-b-t4",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence/20261226/throughput/p4-lp-b-t4",
+      "copied": [
+        "throughput.json",
+        "throughput.md"
+      ]
+    },
+    {
+      "layer": "L3",
+      "run": "nine-chrome-b-1",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence/20261226/throughput/nine-chrome-b-1",
+      "copied": [
+        "throughput.json",
+        "throughput.md"
+      ]
+    },
+    {
+      "layer": "L3",
+      "run": "nine-chrome-b-2",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence/20261226/throughput/nine-chrome-b-2",
+      "copied": [
+        "throughput.json",
+        "throughput.md"
+      ]
+    },
+    {
+      "layer": "L3",
+      "run": "l5-moli-books",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence/20261226/throughput/l5-moli-books",
+      "copied": [
+        "throughput.json",
+        "throughput.md"
+      ]
+    },
+    {
+      "layer": "L3",
+      "run": "l5-moli-quotes",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence/20261226/throughput/l5-moli-quotes",
+      "copied": [
+        "throughput.json",
+        "throughput.md"
+      ]
+    },
+    {
+      "layer": "L3",
+      "run": "l5-moli-scrapeme",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence/20261226/throughput/l5-moli-scrapeme",
+      "copied": [
+        "throughput.json",
+        "throughput.md"
+      ]
+    },
+    {
+      "layer": "L3",
+      "run": "l5-lp-books",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence/20261226/throughput/l5-lp-books",
+      "copied": [
+        "throughput.json",
+        "throughput.md"
+      ]
+    },
+    {
+      "layer": "L3",
+      "run": "l5-lp-quotes",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence/20261226/throughput/l5-lp-quotes",
+      "copied": [
+        "throughput.json",
+        "throughput.md"
+      ]
+    },
+    {
+      "layer": "L3",
+      "run": "l5-lp-scrapeme",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence/20261226/throughput/l5-lp-scrapeme",
+      "copied": [
+        "throughput.json",
+        "throughput.md"
+      ]
+    },
+    {
+      "layer": "C/L5",
+      "run": "moli-tabs/books-20261226",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence\\20261226\\probe\\moli-tabs\\books-20261226",
+      "copied": [
+        "tabs.md"
+      ]
+    },
+    {
+      "layer": "C/L5",
+      "run": "moli-tabs/books-20261226-n148",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence\\20261226\\probe\\moli-tabs\\books-20261226-n148",
+      "copied": [
+        "tabs.md",
+        "tabs.json"
+      ]
+    },
+    {
+      "layer": "C/L5",
+      "run": "moli-tabs/mocksite-1248-20261226",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence\\20261226\\probe\\moli-tabs\\mocksite-1248-20261226",
+      "copied": [
+        "tabs.md"
+      ]
+    },
+    {
+      "layer": "C/L5",
+      "run": "moli-tabs/quotes-20261226-n148",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence\\20261226\\probe\\moli-tabs\\quotes-20261226-n148",
+      "copied": [
+        "tabs.md",
+        "tabs.json"
+      ]
+    },
+    {
+      "layer": "C/L5",
+      "run": "moli-tabs/scrapeme-20261226-n148",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence\\20261226\\probe\\moli-tabs\\scrapeme-20261226-n148",
+      "copied": [
+        "tabs.md",
+        "tabs.json"
+      ]
+    },
+    {
+      "layer": "C/L5",
+      "run": "lightpanda-tabs/books-20261226-n148",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence\\20261226\\probe\\lightpanda-tabs\\books-20261226-n148",
+      "copied": [
+        "tabs.md",
+        "tabs.json"
+      ]
+    },
+    {
+      "layer": "C/L5",
+      "run": "lightpanda-tabs/mocksite-1248-20261226",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence\\20261226\\probe\\lightpanda-tabs\\mocksite-1248-20261226",
+      "copied": [
+        "tabs.md"
+      ]
+    },
+    {
+      "layer": "C/L5",
+      "run": "lightpanda-tabs/quotes-20261226-n148",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence\\20261226\\probe\\lightpanda-tabs\\quotes-20261226-n148",
+      "copied": [
+        "tabs.md",
+        "tabs.json"
+      ]
+    },
+    {
+      "layer": "C/L5",
+      "run": "lightpanda-tabs/scrapeme-20261226-n148",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence\\20261226\\probe\\lightpanda-tabs\\scrapeme-20261226-n148",
+      "copied": [
+        "tabs.md",
+        "tabs.json"
+      ]
+    },
+    {
+      "layer": "C",
+      "run": "chrome-tabs/hermetic-smoke-20261227",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence\\20261227\\probe\\chrome-tabs\\hermetic-smoke-20261227",
+      "copied": [
+        "tabs.json",
+        "tabs.md"
+      ]
+    },
+    {
+      "layer": "C",
+      "run": "chrome-tabs/mocksite-20261227",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence\\20261227\\probe\\chrome-tabs\\mocksite-20261227",
+      "copied": [
+        "tabs.json",
+        "tabs.md"
+      ]
+    },
+    {
+      "layer": "sampler-smoke",
+      "run": "gc-sampler-smoke-20261227",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence\\20261227\\throughput\\gc-sampler-smoke-20261227 (original target/ run dir was removed by the later bundle mvn clean)",
+      "copied": [
+        "throughput.json",
+        "throughput.md",
+        "chrome-wave-gc.txt"
+      ]
+    },
+    {
+      "layer": "L2-D",
+      "run": "d-tier-moli-chrome-a-20261227",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence\\20261227\\throughput\\d-tier-moli-chrome-a-20261227",
+      "copied": [
+        "throughput.json",
+        "throughput.md",
+        "b4-diag-lines.txt"
+      ]
+    },
+    {
+      "layer": "L2-D",
+      "run": "d-tier-lightpanda-chrome-a-20261227",
+      "source": "C:\\Users\\pereg\\.browser4\\evidence\\20261227\\throughput\\d-tier-lightpanda-chrome-a-20261227",
+      "copied": [
+        "throughput.json",
+        "throughput.md",
+        "b4-diag-lines.txt"
+      ]
+    }
+  ]
+}

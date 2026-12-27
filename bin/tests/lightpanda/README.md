@@ -18,13 +18,13 @@ WSL 上传路径（#14）已在 compat 层修复。
 | `lightpanda-cdp.ps1` | 共享 CDP 工具库（端口、就绪等待、命令发送、WSL 中继启动、lightpanda 进程树 RSS），被 `run-swarm-throughput.ps1` / `probe-lightpanda-tabs.ps1` dot-source |
 | `wsl-relay.py` | WSL → Windows 宿主机的端口中继（Windows 上 lightpanda 跑在 WSL 内，`127.0.0.1` 不通宿主机，MockSite 在 Windows `127.0.0.1:18080`） |
 | `moli-cdp.ps1` | 从 `bin/tests/moli/` 原样复制，仅用于 chrome 臂的 `cdp-tabs` 诊断（dot-source 顺序：先 `lightpanda-cdp.ps1` 再 `moli-cdp.ps1`） |
-| `probe-lightpanda-tabs.ps1` | 单进程 N=1/2/4/8 标签页并发探针；默认以 `document.body.innerText` 非空判定，传 `-ContentSelector` 时按内容选择器命中判定；默认每标签页一条 root WebSocket，大 N（如 1248）加 `-SingleConnection` 改为单连接多 target；输出 `tabs.json`/`tabs.md`（含 `connectionMode`） |
+| `probe-lightpanda-tabs.ps1` | 单进程 N=1/2/4/8 标签页并发探针；默认以 `document.body.innerText` 非空判定，传 `-ContentSelector` 时按内容选择器命中判定；默认每标签页一条 root WebSocket，大 N（如 1248）加 `-SingleConnection` 改为单连接多 target；输出 `tabs.json`/`tabs.md`（含 `connectionMode`）；Chrome 腿同构探针对应 `bin/tests/chrome/probe-chrome-tabs.ps1` |
 | `run-lightpanda-regression.ps1` | lightpanda 最小回归集（插件冒烟 + 3 个 REST 用例），强制 `-Dbrowser.channel=lightpanda` |
 | `run-channel-comparison.ps1` | 双通道逐阶段采集器：baseline(chrome) 先跑，失败即中止；candidate(lightpanda) 失败只记录 |
 | `channel-comparison-stages.psd1` | 上面的 stage 目录（smoke/core/interaction/boundary/fair/throughput） |
 | `summarize-channel-comparison.ps1` | 按 `classname#name` 对齐两通道的 Surefire 结果，输出 `comparison.json`/`comparison.md` |
 | `run-fair-comparison.ps1` | 公平计时对比：丢弃 warmup、两通道交替、只取 Surefire 用例耗时；skipped 不计入通过也不计入计时；每个被测 fork 采样引擎 RSS（total/renderer/browser 三档） |
-| `run-swarm-throughput.ps1` | 走产品路径（`swarm create`/`submit`）的吞吐对比；记录 requested 与 effective 形状、真实在飞峰值、任务跨度（任务时间戳）、三档 RSS、整机/后端 CPU 与 MockSite 延迟；`-Site mock\|amazon\|custom`，`custom` 用 `-Seeds` 指定真实站点 URL 文件（不启动 WSL relay、不做站点专用预热） |
+| `run-swarm-throughput.ps1` | 走产品路径（`swarm create`/`submit`）的吞吐对比；记录 requested 与 effective 形状、真实在飞峰值、任务跨度（任务时间戳）、三档 RSS、整机/后端 CPU、MockSite 延迟与 JVM GC（每臂一个 `jstat -gc -t <后端pid> 2000` 进程，写 `<arm>-wave-gc.txt` 并汇总到 `throughput.json` 的 `Gc*` 字段与 md GC 表）；`-Site mock\|amazon\|custom`，`custom` 用 `-Seeds` 指定真实站点 URL 文件（不启动 WSL relay、不做站点专用预热） |
 
 ## 差异报告原则
 
@@ -103,7 +103,7 @@ interaction 除 iframe 用例（等加载超时 5.1×）外 ratio 0.69–1.10×�
 | Q1 用户按默认配置感知到的速度 | **A** 产品路径 + 默认等待 | 已测（吞吐 ABBA 两轮），结论仅限此问题 |
 | Q2 去掉产品等待后引擎本身快多少 | **B** 关等待，仍走产品路径 | 已测（2026-12-26：公平计时 5+1 见 plan §10.4，L3 吞吐 4 轮 ABBA 见 §10.7） |
 | Q3 引擎的容量上限 | **C** 绕过产品链路，裸 CDP | 已测（`probe-lightpanda-tabs.ps1` N=1/2/4/8） |
-| Q4 每页耗时花在引擎还是流水线 | **D** 分阶段时间戳 | 未做 |
+| Q4 每页耗时花在引擎还是流水线 | **D** 分阶段时间戳 | 已测（2026-12-27：moli vs Chrome 见 plan §10.21；lightpanda vs Chrome 见 §10.22，引擎段 6.7% / 8.0%，~91–92% 为产品等待） |
 | Q5 资源成本（内存/进程） | 随 A 档采集 | 已稳定，与等待无关，可直接定论 |
 | Q6 两臂是否撞上共同瓶颈 | **E** 并发梯度 + 整机 CPU | 已测（2026-12-26：并发 8/16/32 梯度 + 整机 CPU/MockSite，见 plan §10.8） |
 
@@ -114,7 +114,7 @@ interaction 除 iframe 用例（等加载超时 5.1×）外 ratio 0.69–1.10×�
 | **A** 产品默认 | `-scrollCount 1 -waitAfterLoad 2s`，后端不加 diag | 任务跨度、页/分、三档 RSS | 「用户体感」；**不能**用于判断引擎差异 |
 | **B** 去等待 | 后端 `-Dbrowser4.diag.skipRpaWait=true`；`-LoadOptions '-scrollCount 0 -requireNotBlank'` | 任务跨度、页/分 | 「引擎成本」；噪声带需重测确定 |
 | **C** 引擎上限 | `probe-lightpanda-tabs.ps1` / 裸 CDP | 单页时延、并发标签页上限 | 上界参考，不可与 A/B 同表比较 |
-| **D** 分解 | 后端分阶段打点（导航/就绪/解析/落库） | 每页各阶段占比 | 定位剩余耗时的构成；涉及产品代码，需批准 |
+| **D** 分解 | 后端 `-Dbrowser4.diagnosis=true` 打点（每页一行 `[B4-DIAG] stage=page ...`：poolWait/preFetch/navigate/settle/fixedWait/capture/visit/postProcess/persist） | 每页各阶段占比 | 定位剩余耗时的构成；默认关闭零行为变化 |
 | **E** 瓶颈归属 | 并发 32/16/8 各一轮 + 采样整机 CPU、MockSite 延迟 | 吞吐随并发变化 | 判断是否共同撞顶 |
 
 A 档的算术依据：102 s 任务跨度 / 32 槽位 / 160 页 ≈ 每页每槽位 20 s，其中 `-waitAfterLoad 2s`

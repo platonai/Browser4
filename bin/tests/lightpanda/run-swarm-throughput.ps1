@@ -392,6 +392,133 @@ function Resolve-Jcmd {
     return $null
 }
 
+function Resolve-Jstat {
+    $candidate = (Get-Command jstat -ErrorAction SilentlyContinue).Source
+    if ($candidate) { return $candidate }
+    if ($env:JAVA_HOME) {
+        $exe = if ($IsWindows -or $env:OS -eq 'Windows_NT') { 'jstat.exe' } else { 'jstat' }
+        $fallback = Join-Path $env:JAVA_HOME (Join-Path 'bin' $exe)
+        if (Test-Path $fallback) { return $fallback }
+    }
+    return $null
+}
+
+function Start-GcSampler([int] $BackendPid, [string] $OutDir, [string] $Label) {
+    # JVM GC pause time is not a Windows perf counter: PercentProcessorTime is CPU time, so a JVM
+    # that spends its arm in stop-the-world pauses is indistinguishable from one that is working.
+    # jstat reads the JVM's hsperfdata counters from outside (no attach, no safepoint, no extra
+    # thread in the measured JVM) and prints cumulative YGC/YGCT/FGC/FGCT/CGC/CGCT/GCT plus heap
+    # usage every 2 s. One long-lived jstat per arm keeps the sampling cost flat.
+    $jstat = Resolve-Jstat
+    if ($BackendPid -le 0 -or -not $jstat) {
+        if ($BackendPid -gt 0) { Write-Host '  jstat not found; JVM GC sampling skipped' }
+        return $null
+    }
+    $gcPath = Join-Path $OutDir "$Label-gc.txt"
+    $gcErr = Join-Path $OutDir "$Label-gc.err"
+    Remove-Item -Force $gcPath, $gcErr -ErrorAction SilentlyContinue
+    $proc = Start-Process -FilePath $jstat -ArgumentList @('-gc', '-t', "$BackendPid", '2000') -RedirectStandardOutput $gcPath -RedirectStandardError $gcErr -PassThru -WindowStyle Hidden
+    return [pscustomobject]@{ Process = $proc; Path = $gcPath; ErrPath = $gcErr; StartedAt = (Get-Date) }
+}
+
+function Stop-GcSampler($Sampler) {
+    if ($null -eq $Sampler) { return Get-GcStats -Path '' -SpanSeconds 0 }
+    $spanSeconds = [math]::Round(((Get-Date) - $Sampler.StartedAt).TotalSeconds, 1)
+    $proc = $Sampler.Process
+    if ($proc -and -not $proc.HasExited) {
+        if ($IsWindows -or $env:OS -eq 'Windows_NT') {
+            & taskkill /PID $proc.Id /T /F 2>&1 | Out-Null
+        } else {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+        }
+    }
+    Start-Sleep -Milliseconds 300
+    if ($Sampler.ErrPath -and (Test-Path $Sampler.ErrPath) -and (Get-Item $Sampler.ErrPath).Length -eq 0) {
+        Remove-Item -Force $Sampler.ErrPath -ErrorAction SilentlyContinue
+    }
+    return Get-GcStats -Path $Sampler.Path -SpanSeconds $spanSeconds
+}
+
+function Get-GcStats([string] $Path, [double] $SpanSeconds = 0) {
+    $empty = [pscustomobject]@{
+        Samples = 0; SpanSeconds = $SpanSeconds
+        YoungCollections = $null; YoungTimeSeconds = $null
+        FullCollections = $null; FullTimeSeconds = $null
+        ConcurrentCollections = $null; ConcurrentTimeSeconds = $null
+        TotalCollections = $null; TotalTimeSeconds = $null
+        HeapUsedPeakMiB = $null; HeapUsedLastMiB = $null
+        OldUsedPeakMiB = $null; MetaUsedPeakMiB = $null
+    }
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path $Path)) { return $empty }
+    # `jstat -gc -t <pid> <interval>`: one header line, then fixed-width numeric rows. Columns are
+    # mapped by header name (JDKs with G1 add CGC/CGCT; Serial/Parallel omit them), never by index.
+    $header = $null
+    $rows = New-Object System.Collections.Generic.List[object]
+    foreach ($line in @(Get-Content -Path $Path -ErrorAction SilentlyContinue)) {
+        if ($line -match '\bS0C\b' -and $line -match '\bGCT\b') {
+            $header = @($line.Trim() -split '\s+')
+            continue
+        }
+        if ($null -eq $header) { continue }
+        $tokens = @($line.Trim() -split '\s+')
+        if ($tokens.Count -ne $header.Count) { continue }
+        $row = @{}
+        for ($i = 0; $i -lt $header.Count; $i++) {
+            $val = 0.0
+            if ([double]::TryParse($tokens[$i], [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref] $val)) {
+                $row[$header[$i]] = $val
+            }
+        }
+        if ($row.Count -gt 0) { $rows.Add($row) }
+    }
+    if ($rows.Count -eq 0) { return $empty }
+    $first = $rows[0]
+    $last = $rows[$rows.Count - 1]
+    $delta = {
+        param([string] $column)
+        if ($first.ContainsKey($column) -and $last.ContainsKey($column)) {
+            return [math]::Round([double]$last[$column] - [double]$first[$column], 3)
+        }
+        return $null
+    }
+    $young = & $delta 'YGC'; $youngT = & $delta 'YGCT'
+    $full = & $delta 'FGC'; $fullT = & $delta 'FGCT'
+    $conc = & $delta 'CGC'; $concT = & $delta 'CGCT'
+    $totalT = & $delta 'GCT'
+    $totalCount = 0
+    $hasCount = $false
+    foreach ($c in @($young, $full, $conc)) {
+        if ($null -ne $c) { $totalCount += [int]$c; $hasCount = $true }
+    }
+    $heapPeak = 0.0; $oldPeak = 0.0; $metaPeak = 0.0
+    foreach ($r in $rows) {
+        $heap = 0.0
+        foreach ($col in @('S0U', 'S1U', 'EU', 'OU')) { if ($r.ContainsKey($col)) { $heap += [double]$r[$col] } }
+        $heapMiB = $heap / 1024
+        if ($heapMiB -gt $heapPeak) { $heapPeak = $heapMiB }
+        if ($r.ContainsKey('OU') -and ($r['OU'] / 1024) -gt $oldPeak) { $oldPeak = [double]$r['OU'] / 1024 }
+        if ($r.ContainsKey('MU') -and ($r['MU'] / 1024) -gt $metaPeak) { $metaPeak = [double]$r['MU'] / 1024 }
+    }
+    $lastHeap = 0.0
+    foreach ($col in @('S0U', 'S1U', 'EU', 'OU')) { if ($last.ContainsKey($col)) { $lastHeap += [double]$last[$col] } }
+    return [pscustomobject]@{
+        Samples               = $rows.Count
+        SpanSeconds           = $SpanSeconds
+        YoungCollections      = $young
+        YoungTimeSeconds      = $youngT
+        FullCollections       = $full
+        FullTimeSeconds       = $fullT
+        ConcurrentCollections = $conc
+        ConcurrentTimeSeconds = $concT
+        TotalCollections      = if ($hasCount) { $totalCount } else { $null }
+        TotalTimeSeconds      = $totalT
+        HeapUsedPeakMiB       = [math]::Round($heapPeak, 1)
+        HeapUsedLastMiB       = [math]::Round($lastHeap / 1024, 1)
+        OldUsedPeakMiB        = [math]::Round($oldPeak, 1)
+        MetaUsedPeakMiB       = [math]::Round($metaPeak, 1)
+    }
+}
+
 function Get-ServerJvmSystemProperties([int] $ProcessId) {
     # The dev backend is started as `java @<argfile>` and the argfile is removed once the JVM is
     # up, so the process command line exposes neither the -D options nor the program arguments.
@@ -758,7 +885,9 @@ Refusing to report a throughput number for a topology that was never verified.
     # Start after the discarded warm-up so the peak belongs to the measured waves only.
     $engineName = if ($Channel -eq 'chrome') { 'chrome.exe' } else { 'lightpanda' }
     $probeUrl = if ($Site -eq 'mock') { "$($MockBase.TrimEnd('/'))/" } else { '' }
-    $memorySampler = Start-MemorySampler -EngineName $engineName -OutDir $OutDir -Label "$Channel-wave" -ProbeUrl $probeUrl -BackendPid (Get-BackendPid)
+    $backendPid = Get-BackendPid
+    $memorySampler = Start-MemorySampler -EngineName $engineName -OutDir $OutDir -Label "$Channel-wave" -ProbeUrl $probeUrl -BackendPid $backendPid
+    $gcSampler = Start-GcSampler -BackendPid $backendPid -OutDir $OutDir -Label "$Channel-wave"
     foreach ($file in $WaveFiles) {
         $name = [System.IO.Path]::GetFileNameWithoutExtension($file)
         $batchId = "tf-$Channel-$name-" + (Get-Date -Format 'HHmmss')
@@ -863,6 +992,7 @@ is computed from the pages that actually registered.
     }
     $armWatch.Stop()
     $memory = Stop-MemorySampler $memorySampler
+    $gc = Stop-GcSampler $gcSampler
 
     $completed = 0; $failed = 0; $pending = 0; $unaccounted = 0
     $taskSpanSeconds = 0.0; $inFlightPeak = 0
@@ -894,6 +1024,13 @@ is computed from the pages that actually registered.
         MockLatencyAvgMs = $memory.MockAvgMs; MockLatencyP50Ms = $memory.MockP50Ms
         MockLatencyP95Ms = $memory.MockP95Ms; MockLatencyMaxMs = $memory.MockMaxMs
         MockLatencySamples = $memory.MockSamples
+        GcSamples = $gc.Samples; GcSpanSeconds = $gc.SpanSeconds
+        GcYoungCollections = $gc.YoungCollections; GcYoungTimeSeconds = $gc.YoungTimeSeconds
+        GcFullCollections = $gc.FullCollections; GcFullTimeSeconds = $gc.FullTimeSeconds
+        GcConcurrentCollections = $gc.ConcurrentCollections; GcConcurrentTimeSeconds = $gc.ConcurrentTimeSeconds
+        GcTotalCollections = $gc.TotalCollections; GcTotalTimeSeconds = $gc.TotalTimeSeconds
+        GcHeapUsedPeakMiB = $gc.HeapUsedPeakMiB; GcHeapUsedLastMiB = $gc.HeapUsedLastMiB
+        GcOldUsedPeakMiB = $gc.OldUsedPeakMiB; GcMetaUsedPeakMiB = $gc.MetaUsedPeakMiB
     }
 }
 
@@ -1387,6 +1524,17 @@ try {
     }
     $md.Add('')
     $md.Add('CPU and probe latency share the 2 s sampler with RSS: CPU is Win32_PerfFormattedData_PerfOS_Processor(_Total).PercentProcessorTime; backend CPU is the backend JVM process on the server port (PercentProcessorTime); MockSite latency is one HTTP GET to `-MockBase` per tick (only for `-Site mock`). The probe adds one request per tick and is an E-tier attribution input, not a throughput metric.')
+    $md.Add('')
+    $md.Add('| Arm | jstat samples | GC window (s) | Young GC | Young GC time (s) | Full GC | Full GC time (s) | Concurrent GC | Concurrent time (s) | Total GC time (s) | GC % of arm | Heap used peak (MiB) | Old used peak (MiB) |')
+    $md.Add('|---|---|---|---|---|---|---|---|---|---|---|---|---|')
+    foreach ($gcArm in @('chrome', 'lightpanda')) {
+        $gcReport = $report[$gcArm]
+        if ($null -eq $gcReport) { continue }
+        $gcPct = if ($null -ne $gcReport.GcTotalTimeSeconds -and $gcReport.WallClockSeconds -gt 0) { [math]::Round(100 * $gcReport.GcTotalTimeSeconds / $gcReport.WallClockSeconds, 2) } else { $null }
+        $md.Add("| $gcArm | $($gcReport.GcSamples) | $($gcReport.GcSpanSeconds) | $($gcReport.GcYoungCollections) | $($gcReport.GcYoungTimeSeconds) | $($gcReport.GcFullCollections) | $($gcReport.GcFullTimeSeconds) | $($gcReport.GcConcurrentCollections) | $($gcReport.GcConcurrentTimeSeconds) | $($gcReport.GcTotalTimeSeconds) | $gcPct | $($gcReport.GcHeapUsedPeakMiB) | $($gcReport.GcOldUsedPeakMiB) |")
+    }
+    $md.Add('')
+    $md.Add('JVM GC is sampled by one `jstat -gc -t <backendPid> 2000` process per arm, started with the RSS sampler after the discarded warm-up and stopped with it; jstat reads the JVM hsperfdata counters from outside the process (no attach, no forced safepoint). Counts and times are the delta between the first and last sample; `GC % of arm` divides that delta by the arm wall clock. `jstat samples = 0` means jstat was unavailable or no backend pid could be resolved on the server port.')
     foreach ($armName in @('chrome', 'lightpanda')) {
         # PowerShell variable names are case-insensitive, so this must NOT be `$arm`:
         # that would rebind the `[ValidateSet]`-typed `$Arm` parameter and abort the report.

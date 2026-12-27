@@ -1,5 +1,6 @@
 package ai.platon.pulsar.skeleton.workflow.component
 
+import ai.platon.browser4.common.B4DiagStages
 import ai.platon.browser4.common.B4Diagnosis
 import ai.platon.pulsar.common.CheckState
 import ai.platon.pulsar.common.PulsarParams.VAR_FETCH_STATE
@@ -324,8 +325,10 @@ class LoadComponent(
         var failure: Throwable? = null
         try {
             fetchContentIfNecessaryDeferred(normURL, page)
+            B4DiagStages.mark(page.id, B4DiagStages.FETCH_DONE)
 
             onLoaded(page, normURL)
+            B4DiagStages.mark(page.id, B4DiagStages.POST_PROCESS_END)
         } catch (e: Throwable) {
             failure = e
             throw e
@@ -337,6 +340,7 @@ class LoadComponent(
             try {
                 if (normURL.options.persist && !page.isCanceled && !normURL.options.readonly && !B4Diagnosis.skipPostFetch()) {
                     persist(page, normURL.options)
+                    B4DiagStages.mark(page.id, B4DiagStages.PERSIST_END)
                 }
             } catch (e: Throwable) {
                 if (failure == null) {
@@ -346,6 +350,10 @@ class LoadComponent(
                 failure.addSuppressed(e)
                 logger.warn("Failed to persist the page state after a load failure | ${page.configuredUrl}", e)
             }
+        }
+
+        if (B4DiagStages.isEnabled()) {
+            logger.info(B4DiagStages.summary(page.id, page.configuredUrl))
         }
 
         return page

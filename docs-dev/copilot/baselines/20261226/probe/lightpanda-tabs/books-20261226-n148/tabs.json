@@ -1,0 +1,175 @@
+{
+  "probedAt": "2026-12-26T12:08:31.9355405+08:00",
+  "lightpanda": "1.1.0-nightly.13032+a60b8407e",
+  "binary": "C:\\Users\\pereg\\bin\\lightpanda.exe",
+  "port": 43609,
+  "pageUrl": "https://books.toscrape.com/",
+  "timeout": 45,
+  "selector": ".product_pod",
+  "batches": [
+    {
+      "n": 1,
+      "withContent": 1,
+      "empty": 0,
+      "p50Seconds": 17.75,
+      "p90Seconds": 17.75,
+      "maxSeconds": 17.75,
+      "rssMiB": 25.7,
+      "targets": [
+        {
+          "target": 0,
+          "content": true,
+          "seconds": 17.75,
+          "bodyLength": 1889,
+          "matches": 20,
+          "title": "All products | Books to Scrape - Sandbox"
+        }
+      ]
+    },
+    {
+      "n": 2,
+      "withContent": 2,
+      "empty": 0,
+      "p50Seconds": 17.95,
+      "p90Seconds": 17.95,
+      "maxSeconds": 17.95,
+      "rssMiB": 30.9,
+      "targets": [
+        {
+          "target": 0,
+          "content": true,
+          "seconds": 17.01,
+          "bodyLength": 1889,
+          "matches": 20,
+          "title": "All products | Books to Scrape - Sandbox"
+        },
+        {
+          "target": 1,
+          "content": true,
+          "seconds": 17.95,
+          "bodyLength": 1889,
+          "matches": 20,
+          "title": "All products | Books to Scrape - Sandbox"
+        }
+      ]
+    },
+    {
+      "n": 4,
+      "withContent": 4,
+      "empty": 0,
+      "p50Seconds": 20.38,
+      "p90Seconds": 20.38,
+      "maxSeconds": 20.38,
+      "rssMiB": 32.0,
+      "targets": [
+        {
+          "target": 0,
+          "content": true,
+          "seconds": 20.38,
+          "bodyLength": 1889,
+          "matches": 20,
+          "title": "All products | Books to Scrape - Sandbox"
+        },
+        {
+          "target": 1,
+          "content": true,
+          "seconds": 20.38,
+          "bodyLength": 1889,
+          "matches": 20,
+          "title": "All products | Books to Scrape - Sandbox"
+        },
+        {
+          "target": 2,
+          "content": true,
+          "seconds": 19.12,
+          "bodyLength": 1889,
+          "matches": 20,
+          "title": "All products | Books to Scrape - Sandbox"
+        },
+        {
+          "target": 3,
+          "content": true,
+          "seconds": 20.13,
+          "bodyLength": 1889,
+          "matches": 20,
+          "title": "All products | Books to Scrape - Sandbox"
+        }
+      ]
+    },
+    {
+      "n": 8,
+      "withContent": 8,
+      "empty": 0,
+      "p50Seconds": 22.83,
+      "p90Seconds": 25.35,
+      "maxSeconds": 25.35,
+      "rssMiB": 33.8,
+      "targets": [
+        {
+          "target": 0,
+          "content": true,
+          "seconds": 25.35,
+          "bodyLength": 1889,
+          "matches": 20,
+          "title": "All products | Books to Scrape - Sandbox"
+        },
+        {
+          "target": 1,
+          "content": true,
+          "seconds": 18.19,
+          "bodyLength": 1889,
+          "matches": 20,
+          "title": "All products | Books to Scrape - Sandbox"
+        },
+        {
+          "target": 2,
+          "content": true,
+          "seconds": 19.52,
+          "bodyLength": 1889,
+          "matches": 20,
+          "title": "All products | Books to Scrape - Sandbox"
+        },
+        {
+          "target": 3,
+          "content": true,
+          "seconds": 20.52,
+          "bodyLength": 1889,
+          "matches": 20,
+          "title": "All products | Books to Scrape - Sandbox"
+        },
+        {
+          "target": 4,
+          "content": true,
+          "seconds": 21.8,
+          "bodyLength": 1889,
+          "matches": 20,
+          "title": "All products | Books to Scrape - Sandbox"
+        },
+        {
+          "target": 5,
+          "content": true,
+          "seconds": 22.83,
+          "bodyLength": 1889,
+          "matches": 20,
+          "title": "All products | Books to Scrape - Sandbox"
+        },
+        {
+          "target": 6,
+          "content": true,
+          "seconds": 23.98,
+          "bodyLength": 1889,
+          "matches": 20,
+          "title": "All products | Books to Scrape - Sandbox"
+        },
+        {
+          "target": 7,
+          "content": true,
+          "seconds": 25.09,
+          "bodyLength": 1889,
+          "matches": 20,
+          "title": "All products | Books to Scrape - Sandbox"
+        }
+      ]
+    }
+  ]
+}
