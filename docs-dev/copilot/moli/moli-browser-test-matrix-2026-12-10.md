@@ -94,7 +94,7 @@
 
 | 测试 / 场景 | 冲突原因 |
 |---|---|
-| `CrawlParallelTabsTest` | 断言 `maxConcurrentFetches >= 2` 且服务器侧并发 ≥2；moli 已不再声明并发上限（实测 32/32 在飞），该用例的前提重新成立，需在 moli 上重跑确认 |
+| `CrawlParallelTabsTest` | 断言 `maxConcurrentFetches >= 2` 且服务器侧并发 ≥2；moli 已不再声明并发上限（实测 32/32 在飞），前提重新成立并**已确认通过**：2026-12-27 在 moli 通道上 5/5 通过（69.6 s，probe 高水位 ≥2、`parallelTabs=1` 对照保持 1） |
 | `MassiveScrapeTaskTest` | 显式 `maxBrowserContexts(5).maxOpenTabs(8)`，且 `@Ignore` |
 | `SwarmCrawlFixtureTest` | ⚠️ 2/3 失败，但**与 moli 无关**：默认 Chrome 通道同样复现（见 §6.2） |
 | `SwarmControllerE2ETest` 的 URL 提交用例 | ⚠️ 4/5：仅 `testSubmitUrlAndQuerySwarmScrapeStatusResult` 失败，Chrome 同样复现 |
