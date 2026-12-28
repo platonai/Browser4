@@ -527,7 +527,7 @@ const TIPS_GENERAL: &[Tip] = &[
         text: "Use `--server <url>` to target a remote Browser4 server for distributed scraping",
     },
     Tip {
-        text: "Use `list` to see all active sessions and their current page URLs at a glance — add `--all` to include the sessions persisted by other checkouts (Workspace column)",
+        text: "Use `list` to see every saved session with its live status and current page URL at a glance; the backend check is bounded to 3 s (`BROWSER4_CLI_DISCOVER_SESSIONS_TIMEOUT_SECS`), so saved sessions still appear when the backend is slow or down — add `--all` to include the sessions persisted by other checkouts (Workspace column)",
     },
     Tip {
         text: "Use `doctor` to diagnose Chrome, Java, and network issues when things aren't working",
