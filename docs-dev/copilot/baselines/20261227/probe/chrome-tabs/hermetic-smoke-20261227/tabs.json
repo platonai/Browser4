@@ -1,0 +1,104 @@
+{
+  "probedAt": "2026-12-27T04:00:52.7620359+08:00",
+  "chrome": "Chrome/159.0.8154.113",
+  "binary": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+  "port": 1371,
+  "pageUrl": "data-url (hermetic)",
+  "timeout": 45,
+  "selector": "",
+  "connectionMode": "browser-ws-plus-per-tab-page-ws",
+  "batches": [
+    {
+      "n": 1,
+      "withContent": 1,
+      "empty": 0,
+      "p50Seconds": 0.03,
+      "p90Seconds": 0.03,
+      "maxSeconds": 0.03,
+      "rssMiB": 480.4,
+      "procs": 11,
+      "targets": [
+        {
+          "target": 0,
+          "content": true,
+          "seconds": 0.03,
+          "bodyLength": 422,
+          "matches": -1,
+          "title": ""
+        }
+      ]
+    },
+    {
+      "n": 2,
+      "withContent": 2,
+      "empty": 0,
+      "p50Seconds": 0.04,
+      "p90Seconds": 0.04,
+      "maxSeconds": 0.04,
+      "rssMiB": 485.6,
+      "procs": 11,
+      "targets": [
+        {
+          "target": 0,
+          "content": true,
+          "seconds": 0.03,
+          "bodyLength": 422,
+          "matches": -1,
+          "title": ""
+        },
+        {
+          "target": 1,
+          "content": true,
+          "seconds": 0.04,
+          "bodyLength": 422,
+          "matches": -1,
+          "title": ""
+        }
+      ]
+    },
+    {
+      "n": 4,
+      "withContent": 4,
+      "empty": 0,
+      "p50Seconds": 0.05,
+      "p90Seconds": 0.05,
+      "maxSeconds": 0.05,
+      "rssMiB": 491.5,
+      "procs": 11,
+      "targets": [
+        {
+          "target": 0,
+          "content": true,
+          "seconds": 0.04,
+          "bodyLength": 422,
+          "matches": -1,
+          "title": ""
+        },
+        {
+          "target": 1,
+          "content": true,
+          "seconds": 0.05,
+          "bodyLength": 422,
+          "matches": -1,
+          "title": ""
+        },
+        {
+          "target": 2,
+          "content": true,
+          "seconds": 0.05,
+          "bodyLength": 422,
+          "matches": -1,
+          "title": ""
+        },
+        {
+          "target": 3,
+          "content": true,
+          "seconds": 0.05,
+          "bodyLength": 422,
+          "matches": -1,
+          "title": ""
+        }
+      ]
+    }
+  ]
+}

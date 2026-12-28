@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Navigation Readiness Fixture</title>
+</head>
+<!--
+  Regression fixture for post-navigation readiness (see
+  docs-dev/copilot/nonchromium-next-round-test-plan-2026-12-25.md §7.4).
+
+  The <img> below points at /__probe/slow-resource, which the mock server holds open for
+  delayMs. A pending sub-resource keeps document.readyState at "loading", so the document's
+  `load` event cannot fire — the same state a slow or unreachable image host puts a real page
+  in (that cost ~30 s per navigation while the readiness check required "complete").
+
+  The document itself is parsed and usable the whole time, so a navigation of this page must
+  return quickly, the DOM must be reachable, and readyState must still not be "complete".
+-->
+<body>
+<h1 id="fixture-title">Navigation Readiness Fixture</h1>
+<p id="fixture-note">The image below is held open by the server; the page itself is ready.</p>
+<img id="pending-image" src="/__probe/slow-resource?delayMs=30000" alt="held open by the server">
+<div id="fixture-marker">navigation-readiness-marker</div>
+</body>
+</html>

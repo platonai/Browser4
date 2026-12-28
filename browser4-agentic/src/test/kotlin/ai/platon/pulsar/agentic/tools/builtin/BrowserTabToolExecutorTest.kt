@@ -893,6 +893,34 @@ class BrowserTabToolExecutorTest {
     }
 
     @Test
+    fun `navigate treats a parsed document as ready while a sub-resource is still pending`() {
+        runBlocking {
+            val driver = Mockito.mock(WebDriver::class.java)
+            `when`(driver.currentUrl()).thenReturn("http://example.com")
+            // A sub-resource that never finishes (an image on an unreachable host, a
+            // stalled beacon) keeps readyState at "interactive" indefinitely, while the
+            // document itself is parsed and usable. Requiring "complete" used to burn the
+            // whole 30 s poll timeout on every such navigation.
+            `when`(driver.evaluateValue("document.readyState")).thenReturn("loading", "interactive")
+
+            val startedAt = System.currentTimeMillis()
+            executor.callFunctionOn(
+                ToolCall("tab", "navigate", mutableMapOf<String, Any?>("url" to "http://example.com")),
+                driver
+            )
+            val elapsed = System.currentTimeMillis() - startedAt
+
+            assertTrue(
+                elapsed < 5_000,
+                "A parsed document must count as ready; the poll waited $elapsed ms"
+            )
+            // The parsed document's body must still be awaited, and only with the short
+            // DOM-ready budget — never a second full poll timeout.
+            Mockito.verify(driver).waitForSelector("body", 10_000L)
+        }
+    }
+
+    @Test
     fun `navigate to a different URL waits for the new body`() {
         runBlocking {
             val driver = Mockito.mock(WebDriver::class.java)

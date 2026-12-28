@@ -1,5 +1,12 @@
 # Chrome × moli 测试方法论（统一版）
 
+> **2026-12-27 口径补充（吞吐类结论必须遵守）**
+> 1. **在飞不是受控变量**：CLI 的 `swarm submit` 曾每提交一个 URL 就取一次跨进程锁并整表读改写任务登记文件（264–327 ms/URL，随登记表增大而变慢），使"请求 32 在飞"实际只有 ~10–12；`b262a84c3a` 已修复（整批一次写入，2 ms/URL）。吞吐结论必须记录**起跑速率**或按任务时间戳重建的并发峰值，并声明达到的并发数。
+> 2. **臂墙钟 `页/分` 不可跨臂比较**：它含引擎启动，chrome/lightpanda 臂可有 37–41 s 落在首任务之前。跨引擎只用 `Starts/s` 或 task span，或把启动耗时单列。
+> 3. **多 tab 共享 profile ≠ 每页速度不变**：moli 一个进程内 8 tab 并行（墙钟成立）时，每页 `navigate` 是中位 734–865 ms，一页一进程 165 ms、与 Chrome 108–115 ms 持平；差距在引擎进程内并发，不在 CDP 传输（每 tab 独占 socket 仍 799 ms）。
+>
+> 公平并发重测：见 [nonchromium 下一轮测试计划](../nonchromium-next-round-test-plan-2026-12-25.md) §10.23–10.24；形状取舍与实测表：见 [moli 多 tab 模拟方案](moli-multi-browser-tab-simulation-plan-2026-12-17.md) §18。本文以下方法与脚本用法不变。
+
 - 日期：2026-12-19（2026-12-20 一致性校正）
 - 状态：方法论基线 v1.1（2026-12-20 一致性校正；同日补齐 `-ExtraMavenArgs` 与 moli 回归脚本注释）。此前三份文档的「方法」部分由本文取代，其执行记录仍以原文为准：
   - [B4 框架下 moli × Chrome 对照测试计划](moli-vs-chrome-comparison-test-plan-2026-12-11.md)

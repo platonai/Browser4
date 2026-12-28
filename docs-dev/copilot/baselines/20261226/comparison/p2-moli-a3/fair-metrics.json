@@ -1,0 +1,1183 @@
+{
+  "runId": "p2-moli-a3",
+  "stage": "fair",
+  "warmup": 1,
+  "rounds": 5,
+  "order": "alternating",
+  "extraMavenArgs": [],
+  "metric": "surefire testcase time (seconds), warmup and skipped cases excluded",
+  "memory": {
+    "metric": "summed working set of Browser4-owned engine processes (MiB), sampled every 2 s during each measured run",
+    "attribution": {
+      "moli": "ok",
+      "chrome": "ok"
+    },
+    "chrome": {
+      "measuredRuns": 5,
+      "peakMiB": 2648.5,
+      "avgMiB": 1854.2,
+      "peakProcs": 36.0,
+      "rendererPeakMiB": 1262.1,
+      "rendererAvgMiB": 796.9,
+      "rendererPeakProcs": 21.0,
+      "browserPeakMiB": 541.1,
+      "browserPeakProcs": 4.0
+    },
+    "moli": {
+      "measuredRuns": 5,
+      "peakMiB": 189.0,
+      "avgMiB": 137.3,
+      "peakProcs": 3.0,
+      "rendererPeakMiB": null,
+      "rendererAvgMiB": null,
+      "rendererPeakProcs": 0.0,
+      "browserPeakMiB": 189.0,
+      "browserPeakProcs": 3.0
+    }
+  },
+  "totals": {
+    "cases": 63,
+    "chromeMedianSumSeconds": 319.38,
+    "moliMedianSumSeconds": 280.21,
+    "moliOverChrome": 0.877,
+    "fasterMoli": 51,
+    "fasterChrome": 0,
+    "tieBand": 12
+  },
+  "cases": [
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.CommandXSqlTest#testPageVisitWithXSqlReturnsRows",
+      "chrome": {
+        "rounds": 5,
+        "min": 15.987,
+        "median": 17.805,
+        "p90": 21.109,
+        "max": 21.109
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 12.055,
+        "median": 16.557,
+        "p90": 19.277,
+        "max": 19.277
+      },
+      "ratioMedian": 0.93
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.CommandXSqlTest#whenSayHelloThenReturnsHello",
+      "chrome": {
+        "rounds": 5,
+        "min": 1.268,
+        "median": 1.411,
+        "p90": 1.428,
+        "max": 1.428
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 1.275,
+        "median": 1.352,
+        "p90": 1.392,
+        "max": 1.392
+      },
+      "ratioMedian": 0.958
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test10a_discoverFormFields",
+      "chrome": {
+        "rounds": 5,
+        "min": 4.298,
+        "median": 4.494,
+        "p90": 4.616,
+        "max": 4.616
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 3.815,
+        "median": 3.903,
+        "p90": 4.052,
+        "max": 4.052
+      },
+      "ratioMedian": 0.868
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test10b_discoverInputTypes",
+      "chrome": {
+        "rounds": 5,
+        "min": 5.455,
+        "median": 6.329,
+        "p90": 6.476,
+        "max": 6.476
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 5.163,
+        "median": 5.213,
+        "p90": 5.287,
+        "max": 5.287
+      },
+      "ratioMedian": 0.824
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test10c_getFullFormHtml",
+      "chrome": {
+        "rounds": 5,
+        "min": 6.493,
+        "median": 6.822,
+        "p90": 7.037,
+        "max": 7.037
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 5.694,
+        "median": 5.862,
+        "p90": 6.062,
+        "max": 6.062
+      },
+      "ratioMedian": 0.859
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test1a_extractSingleProductDetails",
+      "chrome": {
+        "rounds": 5,
+        "min": 4.408,
+        "median": 4.536,
+        "p90": 4.715,
+        "max": 4.715
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 3.855,
+        "median": 3.942,
+        "p90": 4.125,
+        "max": 4.125
+      },
+      "ratioMedian": 0.869
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test1b_queryProductDetailWithXSql",
+      "chrome": {
+        "rounds": 5,
+        "min": 5.563,
+        "median": 5.651,
+        "p90": 5.974,
+        "max": 5.974
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 4.813,
+        "median": 4.988,
+        "p90": 5.731,
+        "max": 5.731
+      },
+      "ratioMedian": 0.883
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test1c_exportForOfflineAnalysis",
+      "chrome": {
+        "rounds": 5,
+        "min": 8.425,
+        "median": 8.773,
+        "p90": 9.423,
+        "max": 9.423
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 7.865,
+        "median": 8.277,
+        "p90": 8.352,
+        "max": 8.352
+      },
+      "ratioMedian": 0.943
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test1d_queryReflectsLiveDomMutations",
+      "chrome": {
+        "rounds": 5,
+        "min": 5.646,
+        "median": 5.739,
+        "p90": 5.843,
+        "max": 5.843
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 5.3,
+        "median": 5.309,
+        "p90": 5.417,
+        "max": 5.417
+      },
+      "ratioMedian": 0.925
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test1e_captureSurvivesTabNewAndTabSelectBack",
+      "chrome": {
+        "rounds": 5,
+        "min": 5.383,
+        "median": 5.601,
+        "p90": 5.684,
+        "max": 5.684
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 4.739,
+        "median": 4.817,
+        "p90": 5.077,
+        "max": 5.077
+      },
+      "ratioMedian": 0.86
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test1f_secondCaptureOverwritesTheStoredCopy",
+      "chrome": {
+        "rounds": 5,
+        "min": 5.464,
+        "median": 5.626,
+        "p90": 5.791,
+        "max": 5.791
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 5.007,
+        "median": 5.272,
+        "p90": 5.332,
+        "max": 5.332
+      },
+      "ratioMedian": 0.937
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test1g_aReadFollowsTheActiveTabToAnotherPage",
+      "chrome": {
+        "rounds": 5,
+        "min": 5.662,
+        "median": 5.777,
+        "p90": 5.902,
+        "max": 5.902
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 5.126,
+        "median": 5.19,
+        "p90": 5.248,
+        "max": 5.248
+      },
+      "ratioMedian": 0.898
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test1h_aReadOfAnotherUrlDoesNotTouchTheActiveTab",
+      "chrome": {
+        "rounds": 5,
+        "min": 9.088,
+        "median": 9.452,
+        "p90": 10.288,
+        "max": 10.288
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 7.962,
+        "median": 8.145,
+        "p90": 8.817,
+        "max": 8.817
+      },
+      "ratioMedian": 0.862
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test1i_expiresReadsTheStoredSnapshotInsteadOfTheLivePage",
+      "chrome": {
+        "rounds": 5,
+        "min": 4.411,
+        "median": 4.584,
+        "p90": 4.657,
+        "max": 4.657
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 3.972,
+        "median": 4.109,
+        "p90": 4.351,
+        "max": 4.351
+      },
+      "ratioMedian": 0.896
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test1j_expiresZeroIsTheLivePageRead",
+      "chrome": {
+        "rounds": 5,
+        "min": 4.333,
+        "median": 4.429,
+        "p90": 4.473,
+        "max": 4.473
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 3.773,
+        "median": 3.791,
+        "p90": 3.85,
+        "max": 3.85
+      },
+      "ratioMedian": 0.856
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test1k_anInvalidExpiresValueIsRejectedByName",
+      "chrome": {
+        "rounds": 5,
+        "min": 4.138,
+        "median": 4.301,
+        "p90": 4.365,
+        "max": 4.365
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 3.599,
+        "median": 3.653,
+        "p90": 3.688,
+        "max": 3.688
+      },
+      "ratioMedian": 0.849
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test2a_queryNewsPageWithXSql",
+      "chrome": {
+        "rounds": 5,
+        "min": 5.717,
+        "median": 6.016,
+        "p90": 6.41,
+        "max": 6.41
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 5.041,
+        "median": 5.504,
+        "p90": 5.793,
+        "max": 5.793
+      },
+      "ratioMedian": 0.915
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test2b_getSingleHeadline",
+      "chrome": {
+        "rounds": 5,
+        "min": 4.099,
+        "median": 4.324,
+        "p90": 4.361,
+        "max": 4.361
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 3.679,
+        "median": 3.713,
+        "p90": 3.823,
+        "max": 3.823
+      },
+      "ratioMedian": 0.859
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test2c_exportNewsPage",
+      "chrome": {
+        "rounds": 5,
+        "min": 4.234,
+        "median": 4.26,
+        "p90": 4.494,
+        "max": 4.494
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 3.7,
+        "median": 3.701,
+        "p90": 3.711,
+        "max": 3.711
+      },
+      "ratioMedian": 0.869
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test3a_checkHeadingsExist",
+      "chrome": {
+        "rounds": 5,
+        "min": 4.298,
+        "median": 4.362,
+        "p90": 4.545,
+        "max": 4.545
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 3.755,
+        "median": 3.901,
+        "p90": 4.015,
+        "max": 4.015
+      },
+      "ratioMedian": 0.894
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test3b_findImagesMissingAlt",
+      "chrome": {
+        "rounds": 5,
+        "min": 4.194,
+        "median": 4.324,
+        "p90": 4.427,
+        "max": 4.427
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 3.627,
+        "median": 3.674,
+        "p90": 3.72,
+        "max": 3.72
+      },
+      "ratioMedian": 0.85
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test3c_extractMetaTags",
+      "chrome": {
+        "rounds": 5,
+        "min": 4.248,
+        "median": 4.304,
+        "p90": 4.34,
+        "max": 4.34
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 3.754,
+        "median": 3.772,
+        "p90": 3.856,
+        "max": 3.856
+      },
+      "ratioMedian": 0.876
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test3d_findOutboundLinks",
+      "chrome": {
+        "rounds": 5,
+        "min": 4.334,
+        "median": 4.568,
+        "p90": 4.684,
+        "max": 4.684
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 3.73,
+        "median": 3.805,
+        "p90": 3.848,
+        "max": 3.848
+      },
+      "ratioMedian": 0.833
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test4a_singleProductQuery",
+      "chrome": {
+        "rounds": 5,
+        "min": 5.383,
+        "median": 6.033,
+        "p90": 6.253,
+        "max": 6.253
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 5.199,
+        "median": 5.602,
+        "p90": 5.699,
+        "max": 5.699
+      },
+      "ratioMedian": 0.929
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test4b_queryMultipleUrls",
+      "chrome": {
+        "rounds": 5,
+        "min": 10.018,
+        "median": 10.022,
+        "p90": 10.034,
+        "max": 10.034
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 8.015,
+        "median": 9.019,
+        "p90": 9.026,
+        "max": 9.026
+      },
+      "ratioMedian": 0.9
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test5a_extractJobInfo",
+      "chrome": {
+        "rounds": 5,
+        "min": 5.539,
+        "median": 5.561,
+        "p90": 5.646,
+        "max": 5.646
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 5.137,
+        "median": 5.152,
+        "p90": 5.182,
+        "max": 5.182
+      },
+      "ratioMedian": 0.926
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test5b_getSingleField",
+      "chrome": {
+        "rounds": 5,
+        "min": 4.674,
+        "median": 5.137,
+        "p90": 5.258,
+        "max": 5.258
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 4.109,
+        "median": 4.226,
+        "p90": 4.45,
+        "max": 4.45
+      },
+      "ratioMedian": 0.823
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test5c_exportJobsPage",
+      "chrome": {
+        "rounds": 5,
+        "min": 4.143,
+        "median": 4.243,
+        "p90": 4.296,
+        "max": 4.296
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 3.617,
+        "median": 3.665,
+        "p90": 3.752,
+        "max": 3.752
+      },
+      "ratioMedian": 0.864
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test6a_verifyLegalDisclaimerExists",
+      "chrome": {
+        "rounds": 5,
+        "min": 4.275,
+        "median": 4.353,
+        "p90": 4.572,
+        "max": 4.572
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 3.779,
+        "median": 3.792,
+        "p90": 3.886,
+        "max": 3.886
+      },
+      "ratioMedian": 0.871
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test6b_verifyCookieBannerExists",
+      "chrome": {
+        "rounds": 5,
+        "min": 4.202,
+        "median": 4.312,
+        "p90": 4.388,
+        "max": 4.388
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 3.642,
+        "median": 3.737,
+        "p90": 3.751,
+        "max": 3.751
+      },
+      "ratioMedian": 0.867
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test6c_verifyAccessibilityLink",
+      "chrome": {
+        "rounds": 5,
+        "min": 4.269,
+        "median": 4.454,
+        "p90": 4.503,
+        "max": 4.503
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 3.628,
+        "median": 3.685,
+        "p90": 3.706,
+        "max": 3.706
+      },
+      "ratioMedian": 0.827
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test6d_verifyPrivacyLink",
+      "chrome": {
+        "rounds": 5,
+        "min": 4.152,
+        "median": 4.364,
+        "p90": 4.393,
+        "max": 4.393
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 3.599,
+        "median": 3.652,
+        "p90": 3.767,
+        "max": 3.767
+      },
+      "ratioMedian": 0.837
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test6e_exportForAuditTrail",
+      "chrome": {
+        "rounds": 5,
+        "min": 4.215,
+        "median": 4.336,
+        "p90": 4.567,
+        "max": 4.567
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 3.776,
+        "median": 3.817,
+        "p90": 3.923,
+        "max": 3.923
+      },
+      "ratioMedian": 0.88
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test7a_extractSearchResults",
+      "chrome": {
+        "rounds": 5,
+        "min": 5.957,
+        "median": 5.97,
+        "p90": 5.986,
+        "max": 5.986
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 4.971,
+        "median": 4.979,
+        "p90": 4.989,
+        "max": 4.989
+      },
+      "ratioMedian": 0.834
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test7b_extractIndividualPaper",
+      "chrome": {
+        "rounds": 5,
+        "min": 4.232,
+        "median": 4.38,
+        "p90": 4.553,
+        "max": 4.553
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 3.678,
+        "median": 3.751,
+        "p90": 4.006,
+        "max": 4.006
+      },
+      "ratioMedian": 0.856
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test8a_extractAllListings",
+      "chrome": {
+        "rounds": 5,
+        "min": 5.361,
+        "median": 6.022,
+        "p90": 6.253,
+        "max": 6.253
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 4.843,
+        "median": 4.916,
+        "p90": 5.765,
+        "max": 5.765
+      },
+      "ratioMedian": 0.816
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test8b_quickDiffCheck",
+      "chrome": {
+        "rounds": 5,
+        "min": 4.297,
+        "median": 4.342,
+        "p90": 4.399,
+        "max": 4.399
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 3.618,
+        "median": 3.703,
+        "p90": 3.733,
+        "max": 3.733
+      },
+      "ratioMedian": 0.853
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test9a_captureAndVerifyMetadata",
+      "chrome": {
+        "rounds": 5,
+        "min": 4.179,
+        "median": 4.243,
+        "p90": 4.523,
+        "max": 4.523
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 3.666,
+        "median": 3.724,
+        "p90": 3.759,
+        "max": 3.759
+      },
+      "ratioMedian": 0.878
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test9b_exportForDiff",
+      "chrome": {
+        "rounds": 5,
+        "min": 4.241,
+        "median": 4.369,
+        "p90": 4.445,
+        "max": 4.445
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 3.658,
+        "median": 3.69,
+        "p90": 3.714,
+        "max": 3.714
+      },
+      "ratioMedian": 0.845
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#test9c_captureAndExportCarryViBoundingBoxes",
+      "chrome": {
+        "rounds": 5,
+        "min": 4.358,
+        "median": 4.39,
+        "p90": 4.422,
+        "max": 4.422
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 3.823,
+        "median": 3.844,
+        "p90": 3.86,
+        "max": 3.86
+      },
+      "ratioMedian": 0.876
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.HtmlSnapshotScenariosE2ETest#whenSayHelloThenReturnsHello",
+      "chrome": {
+        "rounds": 5,
+        "min": 0.03,
+        "median": 0.037,
+        "p90": 0.04,
+        "max": 0.04
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 0.029,
+        "median": 0.032,
+        "p90": 0.036,
+        "max": 0.036
+      },
+      "ratioMedian": 0.865
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.MCPToolControllerE2ETest#testCommandBatchErrorHandling",
+      "chrome": {
+        "rounds": 5,
+        "min": 4.857,
+        "median": 5.004,
+        "p90": 5.149,
+        "max": 5.149
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 4.274,
+        "median": 4.293,
+        "p90": 4.424,
+        "max": 4.424
+      },
+      "ratioMedian": 0.858
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.MCPToolControllerE2ETest#testCommandBatchFormSubmission",
+      "chrome": {
+        "rounds": 5,
+        "min": 6.143,
+        "median": 6.173,
+        "p90": 6.238,
+        "max": 6.238
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 5.276,
+        "median": 5.449,
+        "p90": 5.645,
+        "max": 5.645
+      },
+      "ratioMedian": 0.883
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.MCPToolControllerE2ETest#testCommandBatchInteractiveFlow",
+      "chrome": {
+        "rounds": 5,
+        "min": 7.34,
+        "median": 7.502,
+        "p90": 7.608,
+        "max": 7.608
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 6.49,
+        "median": 6.552,
+        "p90": 6.658,
+        "max": 6.658
+      },
+      "ratioMedian": 0.873
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.MCPToolControllerE2ETest#testCommandBatchStatefulFocusAndMouseFlow",
+      "chrome": {
+        "rounds": 5,
+        "min": 4.487,
+        "median": 4.555,
+        "p90": 4.693,
+        "max": 4.693
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 3.964,
+        "median": 4.019,
+        "p90": 4.089,
+        "max": 4.089
+      },
+      "ratioMedian": 0.882
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.MCPToolControllerE2ETest#testErrorHandling",
+      "chrome": {
+        "rounds": 5,
+        "min": 2.311,
+        "median": 2.415,
+        "p90": 2.512,
+        "max": 2.512
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 1.98,
+        "median": 2.047,
+        "p90": 2.131,
+        "max": 2.131
+      },
+      "ratioMedian": 0.848
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.MCPToolControllerE2ETest#testFormControlsAndExports",
+      "chrome": {
+        "rounds": 5,
+        "min": 4.502,
+        "median": 4.632,
+        "p90": 4.767,
+        "max": 4.767
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 3.835,
+        "median": 3.899,
+        "p90": 4.002,
+        "max": 4.002
+      },
+      "ratioMedian": 0.842
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.MCPToolControllerE2ETest#testFrameSwitchTools",
+      "chrome": {
+        "rounds": 5,
+        "min": 5.214,
+        "median": 5.294,
+        "p90": 5.383,
+        "max": 5.383
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 4.434,
+        "median": 4.475,
+        "p90": 4.579,
+        "max": 4.579
+      },
+      "ratioMedian": 0.845
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.MCPToolControllerE2ETest#testInteractionCommands",
+      "chrome": {
+        "rounds": 5,
+        "min": 9.374,
+        "median": 9.656,
+        "p90": 9.715,
+        "max": 9.715
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 8.626,
+        "median": 8.695,
+        "p90": 8.884,
+        "max": 8.884
+      },
+      "ratioMedian": 0.9
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.MCPToolControllerE2ETest#testMouseDialogAndTabCommands",
+      "chrome": {
+        "rounds": 5,
+        "min": 5.98,
+        "median": 6.051,
+        "p90": 6.284,
+        "max": 6.284
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 5.171,
+        "median": 5.252,
+        "p90": 5.307,
+        "max": 5.307
+      },
+      "ratioMedian": 0.868
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.MCPToolControllerE2ETest#testMouseWheelCommand",
+      "chrome": {
+        "rounds": 5,
+        "min": 4.595,
+        "median": 4.604,
+        "p90": 4.638,
+        "max": 4.638
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 3.77,
+        "median": 3.826,
+        "p90": 3.864,
+        "max": 3.864
+      },
+      "ratioMedian": 0.831
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.MCPToolControllerE2ETest#testMouseWheelOnSelectorGlidesPointer",
+      "chrome": {
+        "rounds": 5,
+        "min": 4.676,
+        "median": 4.831,
+        "p90": 4.966,
+        "max": 4.966
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 3.851,
+        "median": 3.958,
+        "p90": 4.006,
+        "max": 4.006
+      },
+      "ratioMedian": 0.819
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.MCPToolControllerE2ETest#testMultipleBackAndForwardNavigation",
+      "chrome": {
+        "rounds": 5,
+        "min": 8.685,
+        "median": 8.764,
+        "p90": 8.765,
+        "max": 8.765
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 7.975,
+        "median": 8.0,
+        "p90": 8.04,
+        "max": 8.04
+      },
+      "ratioMedian": 0.913
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.MCPToolControllerE2ETest#testNavigationAndStorage",
+      "chrome": {
+        "rounds": 5,
+        "min": 6.567,
+        "median": 6.574,
+        "p90": 6.651,
+        "max": 6.651
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 5.893,
+        "median": 5.938,
+        "p90": 5.982,
+        "max": 5.982
+      },
+      "ratioMedian": 0.903
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.MCPToolControllerE2ETest#testOpenUsesTemporaryProfileMode",
+      "chrome": {
+        "rounds": 5,
+        "min": 0.049,
+        "median": 0.053,
+        "p90": 0.068,
+        "max": 0.068
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 0.027,
+        "median": 0.031,
+        "p90": 0.033,
+        "max": 0.033
+      },
+      "ratioMedian": 0.585
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.MCPToolControllerE2ETest#testSessionLifecycle",
+      "chrome": {
+        "rounds": 5,
+        "min": 0.093,
+        "median": 0.098,
+        "p90": 0.109,
+        "max": 0.109
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 0.047,
+        "median": 0.051,
+        "p90": 0.053,
+        "max": 0.053
+      },
+      "ratioMedian": 0.52
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.MCPToolControllerE2ETest#testStorageStateTools",
+      "chrome": {
+        "rounds": 5,
+        "min": 4.386,
+        "median": 4.522,
+        "p90": 4.603,
+        "max": 4.603
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 3.681,
+        "median": 3.774,
+        "p90": 3.982,
+        "max": 3.982
+      },
+      "ratioMedian": 0.835
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.MCPToolControllerE2ETest#testToolsEndpointCoversAllCliCommands",
+      "chrome": {
+        "rounds": 5,
+        "min": 0.044,
+        "median": 0.053,
+        "p90": 0.056,
+        "max": 0.056
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 0.02,
+        "median": 0.023,
+        "p90": 0.025,
+        "max": 0.025
+      },
+      "ratioMedian": 0.434
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.MCPToolControllerE2ETest#whenSayHelloThenReturnsHello",
+      "chrome": {
+        "rounds": 5,
+        "min": 0.079,
+        "median": 0.087,
+        "p90": 0.099,
+        "max": 0.099
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 0.051,
+        "median": 0.057,
+        "p90": 0.067,
+        "max": 0.067
+      },
+      "ratioMedian": 0.655
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.StorageStateCookiePathE2ETest#deepPathCookieIsScopedByPath",
+      "chrome": {
+        "rounds": 5,
+        "min": 7.026,
+        "median": 7.081,
+        "p90": 7.194,
+        "max": 7.194
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 6.341,
+        "median": 6.352,
+        "p90": 6.666,
+        "max": 6.666
+      },
+      "ratioMedian": 0.897
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.StorageStateCookiePathE2ETest#domainScopedDeepPathCookieIsScopedByPath",
+      "chrome": {
+        "rounds": 5,
+        "min": 5.595,
+        "median": 5.69,
+        "p90": 5.753,
+        "max": 5.753
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 4.925,
+        "median": 4.998,
+        "p90": 5.19,
+        "max": 5.19
+      },
+      "ratioMedian": 0.878
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.StorageStateCookiePathE2ETest#rootPathCookieVisibleEverywhere",
+      "chrome": {
+        "rounds": 5,
+        "min": 5.603,
+        "median": 5.655,
+        "p90": 5.748,
+        "max": 5.748
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 4.989,
+        "median": 5.066,
+        "p90": 5.127,
+        "max": 5.127
+      },
+      "ratioMedian": 0.896
+    },
+    {
+      "id": "ai.platon.pulsar.rest.api.controller.StorageStateCookiePathE2ETest#whenSayHelloThenReturnsHello",
+      "chrome": {
+        "rounds": 5,
+        "min": 0.028,
+        "median": 0.029,
+        "p90": 0.03,
+        "max": 0.03
+      },
+      "moli": {
+        "rounds": 5,
+        "min": 0.014,
+        "median": 0.019,
+        "p90": 0.03,
+        "max": 0.03
+      },
+      "ratioMedian": 0.655
+    }
+  ]
+}

@@ -1103,6 +1103,15 @@ jobs:
 
           java -version
 
+      # This checkout is separate from build-core-and-docker. Keep prerelease
+      # versions intact because the release command also strips -rc.N.
+      - name: Set release version for the runtime bundle
+        if: needs.prepare.outputs.is_prerelease == 'false'
+        shell: bash
+        run: |
+          node bin/version.mjs release
+          node bin/version.mjs check
+
       - name: Build Browser4 runtime bundle
         shell: pwsh
         run: |

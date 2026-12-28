@@ -84,7 +84,7 @@
 [CmdletBinding()]
 param(
     [ValidateSet('chrome', 'moli', 'both')] [string] $Arm = 'both',
-    [ValidateSet('mock', 'amazon')] [string] $Site = 'mock',
+    [ValidateSet('mock', 'amazon', 'custom')] [string] $Site = 'mock',
     [int] $Pages = 160,
     [int] $Concurrency = 32,
     [int] $Waves = 5,
@@ -116,6 +116,13 @@ param(
     # Diagnostics only: report a batch where some seeded pages never registered instead of throwing.
     # Such a run is marked DEGRADED and its throughput counts only the pages that did register.
     [switch] $AllowMissing,
+    # The measured wave must actually reach the concurrency its shape declares, or the throughput
+    # reads "N in flight" while the batch only ever ran a fraction of N pages at once (observed: a
+    # 4 x 8 moli session settling at ~12 pages, peak 15 of 32, because the pool admitted fewer
+    # driver slots than the shape declares). The gate compares this fraction of the effective shape
+    # against the peak concurrency rebuilt from the tasks' own STARTED/FINISHED timestamps. Set 0 to
+    # measure diagnostics-only runs that report the shape they actually reached.
+    [double] $MinInFlightRatio = 0.8,
     [string] $ChromePath = '',
     [ValidateSet('swarm', 'cdp-tabs')] [string] $ChromeTopology = 'swarm',
     [ValidateSet('swarm', 'processes', 'parallel-tabs')] [string] $MoliTopology = 'swarm',
@@ -146,6 +153,41 @@ function Write-Banner([string] $Text) {
     Write-Host ('=' * 78)
     Write-Host $Text
     Write-Host ('=' * 78)
+}
+
+function Get-ToolVersion([string] $Command, [string[]] $VersionArgs) {
+    $tool = Get-Command $Command -ErrorAction SilentlyContinue
+    if (-not $tool) { return $null }
+    try { return ((& $tool.Source @VersionArgs 2>&1 | Select-Object -First 1) -as [string]) } catch { return $null }
+}
+
+function Get-ChromeFileVersion {
+    if (-not ($IsWindows -or $env:OS -eq 'Windows_NT')) { return $null }
+    $candidates = @(
+        (Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'),
+        (Join-Path ${env:ProgramFiles(x86)} 'Google\Chrome\Application\chrome.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Google\Chrome\Application\chrome.exe')
+    )
+    foreach ($path in $candidates) {
+        if ($path -and (Test-Path $path)) { return (Get-Item $path).VersionInfo.ProductVersion }
+    }
+    return $null
+}
+
+function Get-Provenance {
+    # A throughput number is only reproducible if the commit, dirty state and engine versions
+    # travel with it; a stale runtime bundle once produced numbers the repository could no longer
+    # reproduce.
+    $dirty = $false
+    try { $dirty = @(git status --porcelain).Count -gt 0 } catch { }
+    return [ordered]@{
+        commit = (git rev-parse HEAD)
+        dirty = $dirty
+        chrome = Get-ChromeFileVersion
+        moli = Get-ToolVersion -Command 'moli' -VersionArgs @('--version')
+        java = Get-ToolVersion -Command 'java' -VersionArgs @('-version')
+        os = [System.Runtime.InteropServices.RuntimeInformation]::OSDescription
+    }
 }
 
 function Resolve-Cli {
@@ -353,6 +395,133 @@ function Resolve-Jcmd {
     return $null
 }
 
+function Resolve-Jstat {
+    $candidate = (Get-Command jstat -ErrorAction SilentlyContinue).Source
+    if ($candidate) { return $candidate }
+    if ($env:JAVA_HOME) {
+        $exe = if ($IsWindows -or $env:OS -eq 'Windows_NT') { 'jstat.exe' } else { 'jstat' }
+        $fallback = Join-Path $env:JAVA_HOME (Join-Path 'bin' $exe)
+        if (Test-Path $fallback) { return $fallback }
+    }
+    return $null
+}
+
+function Start-GcSampler([int] $BackendPid, [string] $OutDir, [string] $Label) {
+    # JVM GC pause time is not a Windows perf counter: PercentProcessorTime is CPU time, so a JVM
+    # that spends its arm in stop-the-world pauses is indistinguishable from one that is working.
+    # jstat reads the JVM's hsperfdata counters from outside (no attach, no safepoint, no extra
+    # thread in the measured JVM) and prints cumulative YGC/YGCT/FGC/FGCT/CGC/CGCT/GCT plus heap
+    # usage every 2 s. One long-lived jstat per arm keeps the sampling cost flat.
+    $jstat = Resolve-Jstat
+    if ($BackendPid -le 0 -or -not $jstat) {
+        if ($BackendPid -gt 0) { Write-Host '  jstat not found; JVM GC sampling skipped' }
+        return $null
+    }
+    $gcPath = Join-Path $OutDir "$Label-gc.txt"
+    $gcErr = Join-Path $OutDir "$Label-gc.err"
+    Remove-Item -Force $gcPath, $gcErr -ErrorAction SilentlyContinue
+    $proc = Start-Process -FilePath $jstat -ArgumentList @('-gc', '-t', "$BackendPid", '2000') -RedirectStandardOutput $gcPath -RedirectStandardError $gcErr -PassThru -WindowStyle Hidden
+    return [pscustomobject]@{ Process = $proc; Path = $gcPath; ErrPath = $gcErr; StartedAt = (Get-Date) }
+}
+
+function Stop-GcSampler($Sampler) {
+    if ($null -eq $Sampler) { return Get-GcStats -Path '' -SpanSeconds 0 }
+    $spanSeconds = [math]::Round(((Get-Date) - $Sampler.StartedAt).TotalSeconds, 1)
+    $proc = $Sampler.Process
+    if ($proc -and -not $proc.HasExited) {
+        if ($IsWindows -or $env:OS -eq 'Windows_NT') {
+            & taskkill /PID $proc.Id /T /F 2>&1 | Out-Null
+        } else {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+        }
+    }
+    Start-Sleep -Milliseconds 300
+    if ($Sampler.ErrPath -and (Test-Path $Sampler.ErrPath) -and (Get-Item $Sampler.ErrPath).Length -eq 0) {
+        Remove-Item -Force $Sampler.ErrPath -ErrorAction SilentlyContinue
+    }
+    return Get-GcStats -Path $Sampler.Path -SpanSeconds $spanSeconds
+}
+
+function Get-GcStats([string] $Path, [double] $SpanSeconds = 0) {
+    $empty = [pscustomobject]@{
+        Samples = 0; SpanSeconds = $SpanSeconds
+        YoungCollections = $null; YoungTimeSeconds = $null
+        FullCollections = $null; FullTimeSeconds = $null
+        ConcurrentCollections = $null; ConcurrentTimeSeconds = $null
+        TotalCollections = $null; TotalTimeSeconds = $null
+        HeapUsedPeakMiB = $null; HeapUsedLastMiB = $null
+        OldUsedPeakMiB = $null; MetaUsedPeakMiB = $null
+    }
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path $Path)) { return $empty }
+    # `jstat -gc -t <pid> <interval>`: one header line, then fixed-width numeric rows. Columns are
+    # mapped by header name (JDKs with G1 add CGC/CGCT; Serial/Parallel omit them), never by index.
+    $header = $null
+    $rows = New-Object System.Collections.Generic.List[object]
+    foreach ($line in @(Get-Content -Path $Path -ErrorAction SilentlyContinue)) {
+        if ($line -match '\bS0C\b' -and $line -match '\bGCT\b') {
+            $header = @($line.Trim() -split '\s+')
+            continue
+        }
+        if ($null -eq $header) { continue }
+        $tokens = @($line.Trim() -split '\s+')
+        if ($tokens.Count -ne $header.Count) { continue }
+        $row = @{}
+        for ($i = 0; $i -lt $header.Count; $i++) {
+            $val = 0.0
+            if ([double]::TryParse($tokens[$i], [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref] $val)) {
+                $row[$header[$i]] = $val
+            }
+        }
+        if ($row.Count -gt 0) { $rows.Add($row) }
+    }
+    if ($rows.Count -eq 0) { return $empty }
+    $first = $rows[0]
+    $last = $rows[$rows.Count - 1]
+    $delta = {
+        param([string] $column)
+        if ($first.ContainsKey($column) -and $last.ContainsKey($column)) {
+            return [math]::Round([double]$last[$column] - [double]$first[$column], 3)
+        }
+        return $null
+    }
+    $young = & $delta 'YGC'; $youngT = & $delta 'YGCT'
+    $full = & $delta 'FGC'; $fullT = & $delta 'FGCT'
+    $conc = & $delta 'CGC'; $concT = & $delta 'CGCT'
+    $totalT = & $delta 'GCT'
+    $totalCount = 0
+    $hasCount = $false
+    foreach ($c in @($young, $full, $conc)) {
+        if ($null -ne $c) { $totalCount += [int]$c; $hasCount = $true }
+    }
+    $heapPeak = 0.0; $oldPeak = 0.0; $metaPeak = 0.0
+    foreach ($r in $rows) {
+        $heap = 0.0
+        foreach ($col in @('S0U', 'S1U', 'EU', 'OU')) { if ($r.ContainsKey($col)) { $heap += [double]$r[$col] } }
+        $heapMiB = $heap / 1024
+        if ($heapMiB -gt $heapPeak) { $heapPeak = $heapMiB }
+        if ($r.ContainsKey('OU') -and ($r['OU'] / 1024) -gt $oldPeak) { $oldPeak = [double]$r['OU'] / 1024 }
+        if ($r.ContainsKey('MU') -and ($r['MU'] / 1024) -gt $metaPeak) { $metaPeak = [double]$r['MU'] / 1024 }
+    }
+    $lastHeap = 0.0
+    foreach ($col in @('S0U', 'S1U', 'EU', 'OU')) { if ($last.ContainsKey($col)) { $lastHeap += [double]$last[$col] } }
+    return [pscustomobject]@{
+        Samples               = $rows.Count
+        SpanSeconds           = $SpanSeconds
+        YoungCollections      = $young
+        YoungTimeSeconds      = $youngT
+        FullCollections       = $full
+        FullTimeSeconds       = $fullT
+        ConcurrentCollections = $conc
+        ConcurrentTimeSeconds = $concT
+        TotalCollections      = if ($hasCount) { $totalCount } else { $null }
+        TotalTimeSeconds      = $totalT
+        HeapUsedPeakMiB       = [math]::Round($heapPeak, 1)
+        HeapUsedLastMiB       = [math]::Round($lastHeap / 1024, 1)
+        OldUsedPeakMiB        = [math]::Round($oldPeak, 1)
+        MetaUsedPeakMiB       = [math]::Round($metaPeak, 1)
+    }
+}
+
 function Get-ServerJvmSystemProperties([int] $ProcessId) {
     # The dev backend is started as `java @<argfile>` and the argfile is removed once the JVM is
     # up, so the process command line exposes neither the -D options nor the program arguments.
@@ -445,6 +614,51 @@ not the requested one, so it is rejected instead of reported.
     Write-Host "  backend pid $($listener.OwningProcess) on port $port carries the requested options (verified via jcmd)"
 }
 
+function Get-TaskTimelineStats(
+    [string] $ListOutput) {
+    # `swarm list --batch` prints one row per task with its own STARTED/FINISHED wall-clock
+    # timestamps. Rebuilding the interval overlap from them gives the concurrency the backend
+    # really sustained; the 2 s `processing` sampler cannot tell "the pool never filled" from
+    # "the wave finished between two samples". Start rate and median task duration are reported
+    # with the peak because throughput under a paced start is start-rate x duration, not the shape.
+    $rx = [regex]'(?<started>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\s+(?<finished>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)'
+    $rows = New-Object System.Collections.Generic.List[object]
+    foreach ($line in ($ListOutput -split "`r?`n")) {
+        if ($line -notmatch 'swarm-submit') { continue }
+        $m = $rx.Match($line)
+        if (-not $m.Success) { continue }
+        $started = [datetime]::ParseExact($m.Groups['started'].Value, 'yyyy-MM-dd HH:mm:ss', $null)
+        $finished = [datetime]::ParseExact($m.Groups['finished'].Value, 'yyyy-MM-dd HH:mm:ss', $null)
+        if ($finished -lt $started) { continue }
+        $rows.Add([pscustomobject]@{ started = $started; finished = $finished })
+    }
+    if ($rows.Count -eq 0) {
+        return [pscustomobject]@{ Tasks = 0; Peak = $null; StartRatePerSecond = $null; MedianSeconds = $null }
+    }
+    # Ends sort before starts at the same timestamp: at second granularity a slot that one task
+    # releases and the next acquires in the same second must not be counted twice.
+    $events = New-Object System.Collections.Generic.List[object]
+    foreach ($r in $rows) {
+        $events.Add([pscustomobject]@{ at = $r.started; delta = 1 })
+        $events.Add([pscustomobject]@{ at = $r.finished; delta = -1 })
+    }
+    $live = 0; $peak = 0
+    foreach ($e in ($events | Sort-Object at, delta)) {
+        $live += $e.delta
+        if ($live -gt $peak) { $peak = $live }
+    }
+    $durations = @($rows | ForEach-Object { ($_.finished - $_.started).TotalSeconds } | Sort-Object)
+    $ordered = @($rows | Sort-Object started)
+    $startSpan = ($ordered[-1].started - $ordered[0].started).TotalSeconds
+    $rate = if ($startSpan -gt 0) { [math]::Round($rows.Count / $startSpan, 2) } else { $null }
+    [pscustomobject]@{
+        Tasks              = $rows.Count
+        Peak               = $peak
+        StartRatePerSecond = $rate
+        MedianSeconds      = [math]::Round($durations[[int][math]::Floor($durations.Count / 2)], 1)
+    }
+}
+
 function Get-BatchCounts(
     [string] $ListOutput) {
     # `swarm list --batch` summarises as "Status: 32 total, 32 completed" for a clean batch and
@@ -470,16 +684,40 @@ function Get-BatchCounts(
     return [pscustomobject]@{ Total = $null; Completed = $null; Failed = $null; Pending = $null; Unaccounted = $null }
 }
 
-function Start-MemorySampler([string] $EngineName, [string] $OutDir, [string] $Label) {
+function Get-BackendPid {
+    # The E-tier attribution needs the backend JVM's CPU. Resolve the process listening on the
+    # backend port once per arm (default 18182; -Server may point elsewhere).
+    $port = 18182
+    if (-not [string]::IsNullOrWhiteSpace($Server)) {
+        try { $u = [Uri]$Server; if ($u.Port -gt 0) { $port = $u.Port } } catch { }
+    }
+    try {
+        $conn = Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction Stop | Select-Object -First 1
+        if ($conn) { return [int]$conn.OwningProcess }
+    } catch { }
+    return 0
+}
+
+function Start-MemorySampler([string] $EngineName, [string] $OutDir, [string] $Label, [string] $ProbeUrl = '', [int] $BackendPid = 0) {
     # Engine RSS is sampled only for processes this run owns (command line under .browser4 or the
     # run's output dir), so the user's own Chrome — or a browser left over from another session —
-    # cannot inflate the arm. Sampling runs in a job because a wave blocks on `swarm submit --wait`.
+    # cannot inflate the arm. Alongside RSS the same 2 s tick records whole-machine CPU, the
+    # backend JVM's CPU and the latency of one HTTP probe against MockSite (only when -ProbeUrl is
+    # set), which is what the E-tier bottleneck attribution needs. Sampling runs in a job because
+    # a wave blocks on `swarm submit --wait`.
     $samplePath = Join-Path $OutDir "$Label-memory.csv"
     $stopPath = Join-Path $OutDir "$Label-memory.stop"
     Remove-Item -Force $stopPath, $samplePath -ErrorAction SilentlyContinue
     $job = Start-Job -ScriptBlock {
-        param($engine, $outDir, $samplePath, $stopPath)
+        param($engine, $outDir, $samplePath, $stopPath, $probeUrl, $backendPid)
         $rows = New-Object System.Collections.Generic.List[string]
+        $http = $null
+        if ($probeUrl) {
+            try {
+                $http = New-Object System.Net.Http.HttpClient
+                $http.Timeout = [TimeSpan]::FromSeconds(5)
+            } catch { $http = $null }
+        }
         while (-not (Test-Path $stopPath)) {
             $totalProcs = 0; $totalMiB = 0.0
             $rendererProcs = 0; $rendererMiB = 0.0
@@ -497,16 +735,41 @@ function Start-MemorySampler([string] $EngineName, [string] $OutDir, [string] $L
                     $browserProcs++; $browserMiB += $mb
                 }
             }
-            if ($totalProcs -gt 0) {
-                $rows.Add(("{0},{1},{2},{3},{4},{5},{6}" -f (Get-Date -Format 'HH:mm:ss'),
+            $cpuPct = ''
+            try {
+                $cpu = Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction Stop
+                if ($null -ne $cpu -and $null -ne $cpu.PercentProcessorTime) { $cpuPct = [int]$cpu.PercentProcessorTime }
+            } catch { }
+            $backendPct = ''
+            if ($backendPid -gt 0) {
+                try {
+                    $proc = Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Filter "IDProcess=$backendPid" -ErrorAction Stop
+                    if ($proc) { $backendPct = [int]$proc.PercentProcessorTime }
+                } catch { }
+            }
+            $probeMs = ''
+            if ($null -ne $http) {
+                try {
+                    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+                    $resp = $http.GetAsync($probeUrl).GetAwaiter().GetResult()
+                    $sw.Stop()
+                    $ok = $resp.IsSuccessStatusCode
+                    $resp.Dispose()
+                    if ($ok) { $probeMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 1) }
+                } catch { }
+            }
+            if ($totalProcs -gt 0 -or $cpuPct -ne '' -or $probeMs -ne '') {
+                $rows.Add(("{0},{1},{2},{3},{4},{5},{6},{7},{8},{9}" -f (Get-Date -Format 'HH:mm:ss'),
                         $totalProcs, [math]::Round($totalMiB, 1),
                         $rendererProcs, [math]::Round($rendererMiB, 1),
-                        $browserProcs, [math]::Round($browserMiB, 1)))
+                        $browserProcs, [math]::Round($browserMiB, 1),
+                        $cpuPct, $backendPct, $probeMs))
             }
             Start-Sleep -Seconds 2
         }
+        if ($null -ne $http) { $http.Dispose() }
         $rows | Set-Content -Path $samplePath -Encoding UTF8
-    } -ArgumentList $EngineName, $OutDir, $samplePath, $stopPath
+    } -ArgumentList $EngineName, $OutDir, $samplePath, $stopPath, $ProbeUrl, $BackendPid
     return [pscustomobject]@{ Job = $job; StopPath = $stopPath; SamplePath = $samplePath }
 }
 
@@ -524,19 +787,36 @@ function Get-MemoryStats([string] $SamplePath) {
         PeakMiB = $null; AvgMiB = $null; Procs = $null; Samples = 0
         RendererPeakMiB = $null; RendererAvgMiB = $null; RendererProcs = $null
         BrowserPeakMiB = $null; BrowserProcs = $null
+        CpuPeakPct = $null; CpuAvgPct = $null
+        BackendCpuPeakPct = $null; BackendCpuAvgPct = $null
+        MockAvgMs = $null; MockP50Ms = $null; MockP95Ms = $null; MockMaxMs = $null; MockSamples = 0
     }
     if (-not (Test-Path $SamplePath)) { return $empty }
-    # time,totalProcs,totalMiB,rendererProcs,rendererMiB,browserProcs,browserMiB
+    # time,totalProcs,totalMiB,rendererProcs,rendererMiB,browserProcs,browserMiB,cpuPct,backendCpuPct,mockMs
     $rows = @(Get-Content $SamplePath | Where-Object { $_ -match '^\d' } | ForEach-Object {
             $parts = $_ -split ','
+            $cpu = if ($parts.Count -gt 7 -and $parts[7] -ne '') { [double]$parts[7] } else { $null }
+            $bcpu = if ($parts.Count -gt 8 -and $parts[8] -ne '') { [double]$parts[8] } else { $null }
+            $mock = if ($parts.Count -gt 9 -and $parts[9] -ne '') { [double]$parts[9] } else { $null }
             [pscustomobject]@{
                 Procs = [int]$parts[1]; MiB = [double]$parts[2]
                 RendererProcs = [int]$parts[3]; RendererMiB = [double]$parts[4]
                 BrowserProcs = [int]$parts[5]; BrowserMiB = [double]$parts[6]
+                CpuPct = $cpu; BackendCpuPct = $bcpu; MockMs = $mock
             }
         })
     if ($rows.Count -eq 0) { return $empty }
     $rendererRows = @($rows | Where-Object { $_.RendererProcs -gt 0 })
+    $cpus = @($rows | ForEach-Object { $_.CpuPct } | Where-Object { $null -ne $_ })
+    $bcpus = @($rows | ForEach-Object { $_.BackendCpuPct } | Where-Object { $null -ne $_ })
+    $mocks = @($rows | ForEach-Object { $_.MockMs } | Where-Object { $null -ne $_ })
+    $sortedMocks = @($mocks | Sort-Object)
+    $mockAt = {
+        param([double] $q)
+        if ($sortedMocks.Count -eq 0) { return $null }
+        $idx = [math]::Min($sortedMocks.Count - 1, [int][math]::Floor(($sortedMocks.Count - 1) * $q))
+        return [math]::Round([double]$sortedMocks[$idx], 1)
+    }
     return [pscustomobject]@{
         PeakMiB         = [math]::Round(($rows | Measure-Object MiB -Maximum).Maximum, 1)
         AvgMiB          = [math]::Round(($rows | Measure-Object MiB -Average).Average, 1)
@@ -547,6 +827,15 @@ function Get-MemoryStats([string] $SamplePath) {
         RendererProcs   = ($rows | Measure-Object RendererProcs -Maximum).Maximum
         BrowserPeakMiB  = [math]::Round(($rows | Measure-Object BrowserMiB -Maximum).Maximum, 1)
         BrowserProcs    = ($rows | Measure-Object BrowserProcs -Maximum).Maximum
+        CpuPeakPct      = if ($cpus.Count -gt 0) { ($cpus | Measure-Object -Maximum).Maximum } else { $null }
+        CpuAvgPct       = if ($cpus.Count -gt 0) { [math]::Round(($cpus | Measure-Object -Average).Average, 1) } else { $null }
+        BackendCpuPeakPct = if ($bcpus.Count -gt 0) { ($bcpus | Measure-Object -Maximum).Maximum } else { $null }
+        BackendCpuAvgPct  = if ($bcpus.Count -gt 0) { [math]::Round(($bcpus | Measure-Object -Average).Average, 1) } else { $null }
+        MockAvgMs       = if ($mocks.Count -gt 0) { [math]::Round(($mocks | Measure-Object -Average).Average, 1) } else { $null }
+        MockP50Ms       = & $mockAt 0.50
+        MockP95Ms       = & $mockAt 0.95
+        MockMaxMs       = if ($mocks.Count -gt 0) { [math]::Round(($mocks | Measure-Object -Maximum).Maximum, 1) } else { $null }
+        MockSamples     = $mocks.Count
     }
 }
 
@@ -618,7 +907,10 @@ Refusing to report a throughput number for a topology that was never verified.
     }
     # Start after the discarded warm-up so the peak belongs to the measured waves only.
     $engineName = if ($Channel -eq 'chrome') { 'chrome.exe' } else { 'moli.EXE' }
-    $memorySampler = Start-MemorySampler -EngineName $engineName -OutDir $OutDir -Label "$Channel-wave"
+    $probeUrl = if ($Site -eq 'mock') { "$($MockBase.TrimEnd('/'))/" } else { '' }
+    $backendPid = Get-BackendPid
+    $memorySampler = Start-MemorySampler -EngineName $engineName -OutDir $OutDir -Label "$Channel-wave" -ProbeUrl $probeUrl -BackendPid $backendPid
+    $gcSampler = Start-GcSampler -BackendPid $backendPid -OutDir $OutDir -Label "$Channel-wave"
     foreach ($file in $WaveFiles) {
         $name = [System.IO.Path]::GetFileNameWithoutExtension($file)
         $batchId = "tf-$Channel-$name-" + (Get-Date -Format 'HHmmss')
@@ -678,6 +970,26 @@ Refusing to report a throughput number for a topology that was never verified.
         $inFlightPeak = if ($inFlightSamples.Count -gt 0) {
             ($inFlightSamples | Measure-Object -Maximum).Maximum
         } else { $null }
+        # The sampler above is advisory; the task timestamps are the record. A wave that never
+        # filled the pool is rejected here instead of being reported as an N-way load.
+        $timeline = Get-TaskTimelineStats -ListOutput $list.Output
+        if ($MinInFlightRatio -gt 0 -and $null -ne $timeline.Peak) {
+            $requiredPeak = [math]::Ceiling($inFlight * $MinInFlightRatio)
+            if ($timeline.Peak -lt $requiredPeak) {
+                $rateText = if ($null -ne $timeline.StartRatePerSecond) { "$($timeline.StartRatePerSecond)/s" } else { 'n/a' }
+                throw @"
+Wave $name never reached the concurrency its shape declares: peak $($timeline.Peak) of $inFlight requested ($requiredPeak required).
+
+The tasks started at $rateText and each ran a median of $($timeline.MedianSeconds) s, so at most
+$($timeline.Peak) pages were ever in flight: the throughput below would be start-rate x page duration,
+not an $inFlight-way load. Either the driver pool admitted fewer slots than the session shape declares
+(the backend logs ``LoadingWebDriverPool ... every driver slot is taken`` / ``no driver became
+available`` in that state), or the session's contexts were still starting when the wave began.
+
+Pass -MinInFlightRatio 0 for a diagnostics-only run that reports the concurrency it actually reached.
+"@
+            }
+        }
         # The status line's own total lags behind the submitted seeds (158/160 and 157/160 were both
         # observed), so a gap measured against that total hides tasks that never registered. The
         # seeded page count is the authoritative denominator.
@@ -709,23 +1021,28 @@ is computed from the pages that actually registered.
             }
             Write-Warning "Batch $batchId is DEGRADED: $($counts.Unaccounted) seeded page(s) never registered (-AllowMissing)."
         }
-        Write-Host ("  submit exit {0}, wall clock {1:N1} s, task span {2} s, in-flight peak {3}, completed {4} failed {5} pending {6}" -f `
-                $submit.ExitCode, $sw.Elapsed.TotalSeconds, $taskSpan, $inFlightPeak, $counts.Completed, $counts.Failed, $counts.Pending)
+        Write-Host ("  submit exit {0}, wall clock {1:N1} s, task span {2} s, in-flight peak {3} (sampled) / {4} (task timestamps, of {5}), starts {6}/s, median task {7} s, completed {8} failed {9} pending {10}" -f `
+                $submit.ExitCode, $sw.Elapsed.TotalSeconds, $taskSpan, $inFlightPeak, $timeline.Peak, $inFlight, $timeline.StartRatePerSecond, $timeline.MedianSeconds, $counts.Completed, $counts.Failed, $counts.Pending)
         $waveResults.Add([ordered]@{
                 arm = $Channel; wave = $name; batchId = $batchId; pages = $pages
                 submitExitCode = $submit.ExitCode
                 completed = $counts.Completed; failed = $counts.Failed; pending = $counts.Pending
                 unaccounted = $counts.Unaccounted
                 inFlightPeak = $inFlightPeak; taskSpanSeconds = $taskSpan
+                timelinePeak = $timeline.Peak; startRatePerSecond = $timeline.StartRatePerSecond
+                medianTaskSeconds = $timeline.MedianSeconds
                 wallClockSeconds = [math]::Round($sw.Elapsed.TotalSeconds, 1)
                 listLog = $listPath
             })
     }
     $armWatch.Stop()
     $memory = Stop-MemorySampler $memorySampler
+    $gc = Stop-GcSampler $gcSampler
 
     $completed = 0; $failed = 0; $pending = 0; $unaccounted = 0
-    $taskSpanSeconds = 0.0; $inFlightPeak = 0
+    $taskSpanSeconds = 0.0; $inFlightPeak = 0; $timelinePeak = 0
+    $startRates = New-Object System.Collections.Generic.List[double]
+    $medianTasks = New-Object System.Collections.Generic.List[double]
     foreach ($w in $waveResults) {
         if ($null -ne $w.completed) { $completed += $w.completed }
         if ($null -ne $w.failed) { $failed += $w.failed }
@@ -733,6 +1050,9 @@ is computed from the pages that actually registered.
         if ($null -ne $w.unaccounted) { $unaccounted += $w.unaccounted }
         if ($null -ne $w.taskSpanSeconds) { $taskSpanSeconds += $w.taskSpanSeconds }
         if ($null -ne $w.inFlightPeak -and $w.inFlightPeak -gt $inFlightPeak) { $inFlightPeak = $w.inFlightPeak }
+        if ($null -ne $w.timelinePeak -and $w.timelinePeak -gt $timelinePeak) { $timelinePeak = $w.timelinePeak }
+        if ($null -ne $w.startRatePerSecond) { $startRates.Add($w.startRatePerSecond) }
+        if ($null -ne $w.medianTaskSeconds) { $medianTasks.Add($w.medianTaskSeconds) }
     }
     return [pscustomobject]@{
         Channel = $Channel
@@ -744,11 +1064,26 @@ is computed from the pages that actually registered.
         Completed = $completed; Failed = $failed; Pending = $pending; Unaccounted = $unaccounted
         WallClockSeconds = [math]::Round($armWatch.Elapsed.TotalSeconds, 1)
         TaskSpanSeconds = [math]::Round($taskSpanSeconds, 1); InFlightPeak = $inFlightPeak
+        TimelinePeak = $timelinePeak
+        StartRatePerSecond = if ($startRates.Count -gt 0) { [math]::Round(($startRates | Measure-Object -Average).Average, 2) } else { $null }
+        MedianTaskSeconds = if ($medianTasks.Count -gt 0) { ($medianTasks | Measure-Object -Maximum).Maximum } else { $null }
         MemoryPeakMiB = $memory.PeakMiB; MemoryAvgMiB = $memory.AvgMiB
         MemoryProcs = $memory.Procs; MemorySamples = $memory.Samples
         RendererPeakMiB = $memory.RendererPeakMiB; RendererAvgMiB = $memory.RendererAvgMiB
         RendererProcs = $memory.RendererProcs
         BrowserPeakMiB = $memory.BrowserPeakMiB; BrowserProcs = $memory.BrowserProcs
+        CpuPeakPct = $memory.CpuPeakPct; CpuAvgPct = $memory.CpuAvgPct
+        BackendCpuPeakPct = $memory.BackendCpuPeakPct; BackendCpuAvgPct = $memory.BackendCpuAvgPct
+        MockLatencyAvgMs = $memory.MockAvgMs; MockLatencyP50Ms = $memory.MockP50Ms
+        MockLatencyP95Ms = $memory.MockP95Ms; MockLatencyMaxMs = $memory.MockMaxMs
+        MockLatencySamples = $memory.MockSamples
+        GcSamples = $gc.Samples; GcSpanSeconds = $gc.SpanSeconds
+        GcYoungCollections = $gc.YoungCollections; GcYoungTimeSeconds = $gc.YoungTimeSeconds
+        GcFullCollections = $gc.FullCollections; GcFullTimeSeconds = $gc.FullTimeSeconds
+        GcConcurrentCollections = $gc.ConcurrentCollections; GcConcurrentTimeSeconds = $gc.ConcurrentTimeSeconds
+        GcTotalCollections = $gc.TotalCollections; GcTotalTimeSeconds = $gc.TotalTimeSeconds
+        GcHeapUsedPeakMiB = $gc.HeapUsedPeakMiB; GcHeapUsedLastMiB = $gc.HeapUsedLastMiB
+        GcOldUsedPeakMiB = $gc.OldUsedPeakMiB; GcMetaUsedPeakMiB = $gc.MetaUsedPeakMiB
     }
 }
 
@@ -1052,7 +1387,7 @@ try {
         if ($fetched.Count -ge $Pages) {
             $seedUrls = $fetched
         } else {
-            $prefix = if ($Site -eq 'mock') { "$MockBase/ec/dp/DRYRUN" } else { 'https://www.amazon.com/dp/DRYRUN' }
+            $prefix = if ($Site -eq 'mock') { "$MockBase/ec/dp/DRYRUN" } elseif ($Site -eq 'custom') { 'https://example.invalid/custom/DRYRUN' } else { 'https://www.amazon.com/dp/DRYRUN' }
             $placeholder = New-Object System.Collections.Generic.List[string]
             for ($n = 1; $n -le $Pages; $n++) { $placeholder.Add("$prefix$n") }
             $seedUrls = $placeholder.ToArray()
@@ -1114,17 +1449,22 @@ try {
     Write-Host "HTML files before: $(if ($null -eq $htmlBefore) { 'unknown (data dir missing)' } else { $htmlBefore })"
 
     if (-not $SkipWarmup) {
-        if ($Site -eq 'mock') { Invoke-WarmupMock } else { Invoke-WarmupAmazon }
+        if ($Site -eq 'mock') { Invoke-WarmupMock }
+        elseif ($Site -eq 'amazon') { Invoke-WarmupAmazon }
+        else { Write-Host 'custom site: no site-specific warmup (pass -SkipWarmup to silence)' }
     }
 
     $report = [ordered]@{
         startedAt = (Get-Date).ToString('o')
         site = $Site
+        seedSource = if ($Site -eq 'custom') { $Seeds } else { $null }
         pages = $Pages
         concurrency = $Concurrency
         waves = $Waves
         moliTopology = $MoliTopology
         loadOptions = $LoadOptions
+        serverOpts = $effectiveServerOpts
+        provenance = Get-Provenance
         dataDir = $dataDir
         htmlFilesBefore = $htmlBefore
         chrome = $null
@@ -1179,13 +1519,17 @@ try {
     $md.Add('# Swarm throughput comparison')
     $md.Add('')
     $md.Add("site: ``$Site`` | pages: $Pages | concurrency: $Concurrency | waves: $Waves")
+    if ($Site -eq 'custom') { $md.Add("seeds: ``$Seeds``") }
+    $prov = $report.provenance
+    $md.Add("commit: ``$($prov.commit)`` | dirty: $($prov.dirty) | chrome: $($prov.chrome) | moli: $($prov.moli) | java: $($prov.java)")
+    if (-not [string]::IsNullOrWhiteSpace($report.serverOpts)) { $md.Add("server opts: ``$($report.serverOpts)``") }
     $md.Add('')
-    $md.Add('| Arm | Effective shape | In flight | Wall clock (s) | Pages | Pages/min | Peak RSS (MiB) | Avg RSS (MiB) | Peak procs |')
+    $md.Add('| Arm | Effective shape | In flight (declared / observed) | Wall clock (s) | Pages | Pages/min | Peak RSS (MiB) | Avg RSS (MiB) | Peak procs |')
     $md.Add('|---|---|---|---|---|---|---|---|---|')
     if ($null -ne $report.chrome) {
         $secs = $report.chrome.WallClockSeconds
         $shape = if ($ChromeTopology -eq 'cdp-tabs') { "$ChromeContexts browsers x $ChromeTabs tabs" } else { "$($report.chrome.EffectiveContexts) contexts x $($report.chrome.EffectiveTabs) tabs" }
-        $inFlight = if ($ChromeTopology -eq 'cdp-tabs') { $ChromeContexts * $ChromeTabs } else { $report.chrome.EffectiveInFlight }
+        $inFlight = if ($ChromeTopology -eq 'cdp-tabs') { $ChromeContexts * $ChromeTabs } else { "$($report.chrome.EffectiveInFlight) / $($report.chrome.TimelinePeak)" }
         $ok = if ($ChromeTopology -eq 'cdp-tabs') { $report.chrome.Success } else { $report.chrome.Completed }
         $mem = "$($report.chrome.MemoryPeakMiB) | $($report.chrome.MemoryAvgMiB) | $($report.chrome.MemoryProcs)"
         $md.Add("| chrome (product swarm) | $shape | $inFlight | $secs | $ok / $Pages ok | $([math]::Round($ok / ($secs / 60), 1)) | $mem |")
@@ -1194,7 +1538,7 @@ try {
         $secs = $report.moli.WallClockSeconds
         if ($MoliTopology -eq 'swarm') {
             $shape = "$($report.moli.EffectiveContexts) contexts x $($report.moli.EffectiveTabs) tabs (requested $ChromeContexts x $ChromeTabs)"
-            $inFlight = $report.moli.EffectiveInFlight
+            $inFlight = "$($report.moli.EffectiveInFlight) / $($report.moli.TimelinePeak)"
             $ok = $report.moli.Completed
             $mem = "$($report.moli.MemoryPeakMiB) | $($report.moli.MemoryAvgMiB) | $($report.moli.MemoryProcs)"
             $md.Add("| moli (product swarm) | $shape | $inFlight | $secs | $ok / $Pages ok, $($report.moli.Failed) failed, $($report.moli.Pending) pending, $($report.moli.Unaccounted) unaccounted | $([math]::Round($ok / ($secs / 60), 1)) | $mem |")
@@ -1220,6 +1564,27 @@ try {
     }
     $md.Add('')
     $md.Add('moli renders every tab inside its single per-context process, so it has no `--type=renderer` child: its renderer row stays 0 by design and its browser/UI row is the whole engine. Contrast the chrome *renderer* row with the moli *total* row for page-rendering memory, and the totals for whole-engine cost.')
+    $md.Add('')
+    $md.Add('| Arm | CPU peak % | CPU avg % | Backend CPU peak % | Backend CPU avg % | MockSite p50 ms | MockSite p95 ms | MockSite max ms |')
+    $md.Add('|---|---|---|---|---|---|---|---|')
+    foreach ($sysArm in @('chrome', 'moli')) {
+        $sysReport = $report[$sysArm]
+        if ($null -eq $sysReport -or ($null -eq $sysReport.CpuPeakPct -and $null -eq $sysReport.MockLatencyP50Ms)) { continue }
+        $md.Add("| $sysArm | $($sysReport.CpuPeakPct) | $($sysReport.CpuAvgPct) | $($sysReport.BackendCpuPeakPct) | $($sysReport.BackendCpuAvgPct) | $($sysReport.MockLatencyP50Ms) | $($sysReport.MockLatencyP95Ms) | $($sysReport.MockLatencyMaxMs) |")
+    }
+    $md.Add('')
+    $md.Add('CPU and probe latency share the 2 s sampler with RSS: CPU is Win32_PerfFormattedData_PerfOS_Processor(_Total).PercentProcessorTime; backend CPU is the backend JVM process on the server port (PercentProcessorTime); MockSite latency is one HTTP GET to `-MockBase` per tick (only for `-Site mock`). The probe adds one request per tick and is an E-tier attribution input, not a throughput metric.')
+    $md.Add('')
+    $md.Add('| Arm | jstat samples | GC window (s) | Young GC | Young GC time (s) | Full GC | Full GC time (s) | Concurrent GC | Concurrent time (s) | Total GC time (s) | GC % of arm | Heap used peak (MiB) | Old used peak (MiB) |')
+    $md.Add('|---|---|---|---|---|---|---|---|---|---|---|---|---|')
+    foreach ($gcArm in @('chrome', 'moli')) {
+        $gcReport = $report[$gcArm]
+        if ($null -eq $gcReport) { continue }
+        $gcPct = if ($null -ne $gcReport.GcTotalTimeSeconds -and $gcReport.WallClockSeconds -gt 0) { [math]::Round(100 * $gcReport.GcTotalTimeSeconds / $gcReport.WallClockSeconds, 2) } else { $null }
+        $md.Add("| $gcArm | $($gcReport.GcSamples) | $($gcReport.GcSpanSeconds) | $($gcReport.GcYoungCollections) | $($gcReport.GcYoungTimeSeconds) | $($gcReport.GcFullCollections) | $($gcReport.GcFullTimeSeconds) | $($gcReport.GcConcurrentCollections) | $($gcReport.GcConcurrentTimeSeconds) | $($gcReport.GcTotalTimeSeconds) | $gcPct | $($gcReport.GcHeapUsedPeakMiB) | $($gcReport.GcOldUsedPeakMiB) |")
+    }
+    $md.Add('')
+    $md.Add('JVM GC is sampled by one `jstat -gc -t <backendPid> 2000` process per arm, started with the RSS sampler after the discarded warm-up and stopped with it; jstat reads the JVM hsperfdata counters from outside the process (no attach, no forced safepoint). Counts and times are the delta between the first and last sample; `GC % of arm` divides that delta by the arm wall clock. `jstat samples = 0` means jstat was unavailable or no backend pid could be resolved on the server port.')
     foreach ($armName in @('chrome', 'moli')) {
         # PowerShell variable names are case-insensitive, so this must NOT be `$arm`:
         # that would rebind the `[ValidateSet]`-typed `$Arm` parameter and abort the report.
@@ -1228,20 +1593,25 @@ try {
         $md.Add('')
         $md.Add("$armName waves:")
         $md.Add('')
-        $md.Add("| Wave | Pages | OK | Failed | Pending | Unaccounted | In-flight peak | Task span (s) | Wall clock (s) |")
-        $md.Add('|---|---|---|---|---|---|---|---|---|')
+        $md.Add("| Wave | Pages | OK | Failed | Pending | Unaccounted | In-flight peak (sampled) | In-flight peak (task timestamps) | Starts/s | Median task (s) | Task span (s) | Wall clock (s) |")
+        $md.Add('|---|---|---|---|---|---|---|---|---|---|---|---|')
         foreach ($w in $armReport.Waves) {
             $ok = if ($null -ne $w.completed) { $w.completed } else { $w.ok }
             $bad = if ($null -ne $w.failed) { $w.failed } else { $w.failed }
             $pend = if ($null -ne $w.pending) { $w.pending } else { '-' }
             $unacc = if ($null -ne $w.unaccounted) { $w.unaccounted } else { '-' }
             $peak = if ($null -ne $w.inFlightPeak) { $w.inFlightPeak } else { '-' }
+            $tpeak = if ($null -ne $w.timelinePeak) { $w.timelinePeak } else { '-' }
+            $rate = if ($null -ne $w.startRatePerSecond) { $w.startRatePerSecond } else { '-' }
+            $mtask = if ($null -ne $w.medianTaskSeconds) { $w.medianTaskSeconds } else { '-' }
             $span = if ($null -ne $w.taskSpanSeconds) { $w.taskSpanSeconds } else { '-' }
-            $md.Add("| $($w.wave) | $($w.pages) | $ok | $bad | $pend | $unacc | $peak | $span | $($w.wallClockSeconds) |")
+            $md.Add("| $($w.wave) | $($w.pages) | $ok | $bad | $pend | $unacc | $peak | $tpeak | $rate | $mtask | $span | $($w.wallClockSeconds) |")
         }
         if ($null -ne $armReport.InFlightPeak) {
             $md.Add('')
-            $md.Add("$armName task span $($armReport.TaskSpanSeconds) s (task timestamps) vs wall clock $($armReport.WallClockSeconds) s; in-flight peak $($armReport.InFlightPeak) of requested $($armReport.EffectiveInFlight).")
+            $md.Add("$armName task span $($armReport.TaskSpanSeconds) s (task timestamps) vs wall clock $($armReport.WallClockSeconds) s; in-flight peak $($armReport.InFlightPeak) sampled / $($armReport.TimelinePeak) from task timestamps, of requested $($armReport.EffectiveInFlight); starts $($armReport.StartRatePerSecond)/s, median task $($armReport.MedianTaskSeconds) s.")
+            $md.Add('')
+            $md.Add("Concurrency here is what the batch actually sustained, not what the shape declares: with a paced start each page's slot time is ``start rate x page duration``, so a wave that admits fewer driver slots than the shape reports a lower in-flight peak. Runs below $([math]::Round(100 * $MinInFlightRatio))% of the effective shape are rejected by the harness (``-MinInFlightRatio``) rather than reported as an N-way load.")
         }
     }
     if ($null -ne $report.moli -and $MoliTopology -eq 'parallel-tabs') {
