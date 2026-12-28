@@ -163,7 +163,7 @@ object ModuleMap {
         "browser4-plugins/browser4-browser-cloakbrowser" to listOf(),
         "browser4-plugins/browser4-browser-egolite" to listOf(),
         "browser4-plugins/browser4-browser-lightpanda" to listOf(
-            "browser4-plugins/browser4-browser-moli",
+            "browser4-plugins/browser4-browser-moli", "browser4-tests/browser4-rest-tests",
         ),
         "browser4-plugins/browser4-browser-moli" to listOf(
             "browser4-tests/browser4-rest-tests",
