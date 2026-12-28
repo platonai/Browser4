@@ -889,15 +889,10 @@ jobs:
             target: x86_64-pc-windows-gnu
             binary: browser4-cli-win32-x64.exe
             use_zigbuild: false
-          # macOS x64 + ARM64 combined into one job on macos-latest (Apple
-          # Silicon): the arm64 target builds natively, x64 cross-compiles
-          # with rustc's built-in linker. Two jobs on the same runner would
-          # double the queue load and has caused 2–5 minute waits during
-          # recent releases.
-          - name: macOS
-            os: macos-latest
-            targets: ["x86_64-apple-darwin", "aarch64-apple-darwin"]
-            binaries: ["browser4-cli-darwin-x64", "browser4-cli-darwin-arm64"]
+          # macOS (x64 + ARM64) is built by the dedicated build-macos job, not
+          # this matrix: every macOS job needs a scarce GitHub-hosted Apple
+          # Silicon runner, so all macOS work is consolidated into one job to
+          # need a single runner acquisition per release.
 
     steps:
       - name: Checkout repository
@@ -918,7 +913,7 @@ jobs:
         uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9  # v1
         with:
           toolchain: stable
-          targets: ${{ runner.os == 'macOS' && join(matrix.targets, ',') || matrix.target }}
+          targets: ${{ matrix.target }}
 
       - name: Install cross-compilation tools (Linux)
         if: runner.os == 'Linux'
@@ -957,7 +952,7 @@ jobs:
           workspaces: cli/browser4-cli
 
       - name: Build binaries (native)
-        if: ${{ !matrix.use_zigbuild && runner.os != 'macOS' }}
+        if: ${{ !matrix.use_zigbuild }}
         shell: bash
         run: |
           set -euo pipefail
@@ -984,15 +979,86 @@ jobs:
             chmod +x artifacts/${{ matrix.binary }}
           fi
 
+      - name: Upload single artifact
+        if: ${{ needs.prepare.outputs.should_publish_artifacts == 'true' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ matrix.binary }}
+          path: artifacts/${{ matrix.binary }}
+          retention-days: 7
+
+  build-macos:
+    name: Build macOS (CLI + runtime bundle)
+    # Every macOS job needs a GitHub-hosted Apple Silicon runner, and during
+    # capacity crunches those jobs can sit queued for 15 minutes and then be
+    # cancelled without ever starting (v4.17.9 and v4.17.10 both lost the CLI
+    # and runtime-bundle jobs that way). Concentrating all macOS work in one
+    # job means a single successful runner acquisition produces both CLI
+    # binaries, the darwin-arm64 runtime bundle and its smoke test. It also
+    # lets the macOS build run alongside build-core-and-docker instead of
+    # waiting for it first.
+    needs: prepare
+    if: needs.prepare.result == 'success'
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9  # v1
+        with:
+          toolchain: stable
+          targets: x86_64-apple-darwin,aarch64-apple-darwin
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4  # v2.9.1
+        with:
+          workspaces: cli/browser4-cli
+
+      - name: Setup JDK ${{ env.BUNDLE_JAVA_VERSION }} for jlink
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: ${{ env.BUNDLE_JAVA_VERSION }}
+          cache: maven
+
+      - name: Prepare bundle build environment
+        shell: pwsh
+        run: |
+          chmod +x ./mvnw
+          Write-Host "Ensured execute permission for mvnw" -ForegroundColor Cyan
+          java -version
+
+      # Finalize the reactor before either cargo or the bundle script runs:
+      # the release tag still carries -SNAPSHOT in VERSION/pom.xml.
+      - name: Set release version for the runtime bundle
+        if: needs.prepare.outputs.is_prerelease == 'false'
+        shell: bash
+        run: |
+          node bin/version.mjs release
+          node bin/version.mjs check
+
+      - name: Sync CLI version metadata
+        shell: bash
+        run: node bin/version.mjs cli sync
+
       - name: Build binaries (macOS combined)
-        if: runner.os == 'macOS'
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p artifacts
-          # matrix.targets and matrix.binaries are parallel lists of strings.
-          targets=( ${{ join(matrix.targets, ' ') }} )
-          binaries=( ${{ join(matrix.binaries, ' ') }} )
+          targets=(x86_64-apple-darwin aarch64-apple-darwin)
+          binaries=(browser4-cli-darwin-x64 browser4-cli-darwin-arm64)
           for i in "${!targets[@]}"; do
             tgt="${targets[$i]}"
             bin="${binaries[$i]}"
@@ -1002,45 +1068,116 @@ jobs:
             chmod +x "artifacts/$bin"
             echo "::endgroup::"
           done
+          # build-runtime-bundle.ps1 looks for the host-native binary in
+          # target/release; seed it from the arm64 build so it does not
+          # rebuild the CLI.
+          mkdir -p cli/browser4-cli/target/release
+          cp cli/browser4-cli/target/aarch64-apple-darwin/release/browser4-cli \
+            cli/browser4-cli/target/release/browser4-cli
 
-      - name: Upload single artifact
-        if: ${{ needs.prepare.outputs.should_publish_artifacts == 'true' && runner.os != 'macOS' }}
+      - name: Build Browser4 runtime bundle
+        shell: pwsh
+        run: |
+          ./browser4-apps/browser4-bundle/build-runtime-bundle.ps1 `
+            -JarPath "${{ env.BUNDLE_JAR_PATH }}" `
+            -OutputDirectory "browser4-apps/browser4-bundle/target/runtime-release" `
+            -AssetName "browser4-bundle-runtime-darwin-arm64.tar.gz" `
+            -Force
+
+      - name: Verify Browser4 runtime bundle (structure only)
+        shell: pwsh
+        run: |
+          ./browser4-apps/browser4-bundle/verify-runtime-bundle.ps1 `
+            -BundlePath "browser4-apps/browser4-bundle/target/runtime-release/browser4-bundle-runtime-darwin-arm64.tar.gz" `
+            -ExpectedAssetName "browser4-bundle-runtime-darwin-arm64.tar.gz" `
+            -SkipFunctionalTest
+
+      - name: Install Chrome (macOS)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ]; then
+            echo "✅ Google Chrome found"
+          elif command -v chromium &>/dev/null; then
+            echo "✅ Chromium found: $(which chromium)"
+          else
+            echo "::group::Installing Google Chrome..."
+            brew install --cask google-chrome
+            echo "::endgroup::"
+          fi
+
+      # The publish gate tolerates a failed smoke test but not a cancelled
+      # release, so keep a smoke failure non-fatal (as the separate smoke job
+      # used to be) while still recording its outcome.
+      - name: Run smoke test
+        id: smoke
+        continue-on-error: true
+        shell: bash
+        timeout-minutes: 15
+        env:
+          BROWSER4_SERVER_LOG_DIR: ${{ runner.temp }}/browser4-server-logs
+        run: |
+          BUNDLE_ARCHIVE="browser4-apps/browser4-bundle/target/runtime-release/browser4-bundle-runtime-darwin-arm64.tar.gz"
+          if [ ! -f "$BUNDLE_ARCHIVE" ]; then
+            echo "❌ No bundle archive found: $BUNDLE_ARCHIVE"
+            exit 1
+          fi
+          echo "Bundle archive: $BUNDLE_ARCHIVE"
+          chmod +x cli/scripts/smoke-test-runtime-bundle.sh
+          CLI_BIN="cli/browser4-cli/target/aarch64-apple-darwin/release/browser4-cli"
+          bash cli/scripts/smoke-test-runtime-bundle.sh \
+            "$CLI_BIN" \
+            "$BUNDLE_ARCHIVE" 0 300
+
+      - name: Upload server logs on failure
+        if: failure() || cancelled() || steps.smoke.outcome == 'failure'
         uses: actions/upload-artifact@v6
         with:
-          name: ${{ matrix.binary }}
-          path: artifacts/${{ matrix.binary }}
+          name: smoke-test-logs-browser4-bundle-runtime-darwin-arm64
+          path: ${{ runner.temp }}/browser4-server-logs/
           retention-days: 7
 
-      # Two upload steps instead of a loop: actions/upload-artifact takes a
-      # fixed artifact name per call, and there is no REST endpoint for
-      # uploading artifacts — hand-rolled curl against
-      # /actions/runs/{id}/artifacts 404s. Indexing matrix.binaries keeps the
-      # matrix entry as the single source of truth.
-      - name: Upload macOS artifact (first target)
-        if: ${{ needs.prepare.outputs.should_publish_artifacts == 'true' && runner.os == 'macOS' }}
+      - name: Upload CLI artifact (macOS x64)
+        if: needs.prepare.outputs.should_publish_artifacts == 'true' && needs.prepare.outputs.cli_should_build == 'true' && needs.prepare.outputs.bundle_only != 'true'
         uses: actions/upload-artifact@v6
         with:
-          name: ${{ matrix.binaries[0] }}
-          path: artifacts/${{ matrix.binaries[0] }}
+          name: browser4-cli-darwin-x64
+          path: artifacts/browser4-cli-darwin-x64
           retention-days: 7
 
-      - name: Upload macOS artifact (second target)
-        if: ${{ needs.prepare.outputs.should_publish_artifacts == 'true' && runner.os == 'macOS' }}
+      - name: Upload CLI artifact (macOS arm64)
+        if: needs.prepare.outputs.should_publish_artifacts == 'true' && needs.prepare.outputs.cli_should_build == 'true' && needs.prepare.outputs.bundle_only != 'true'
         uses: actions/upload-artifact@v6
         with:
-          name: ${{ matrix.binaries[1] }}
-          path: artifacts/${{ matrix.binaries[1] }}
+          name: browser4-cli-darwin-arm64
+          path: artifacts/browser4-cli-darwin-arm64
           retention-days: 7
+
+      - name: Upload runtime bundle artifact
+        if: needs.prepare.outputs.should_publish_artifacts == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: browser4-bundle-runtime-darwin-arm64
+          path: browser4-apps/browser4-bundle/target/runtime-release/browser4-bundle-runtime-darwin-arm64.tar.gz
+          retention-days: 7
+
+      - name: macOS build summary
+        if: always()
+        shell: bash
+        run: |
+          echo "::group::📊 macOS Build Summary"
+          echo "🎯 Platform: macOS ARM64"
+          echo "📦 Bundle: browser4-bundle-runtime-darwin-arm64.tar.gz"
+          echo "🧪 Smoke test: ${{ steps.smoke.outcome || 'skipped' }}"
+          echo "📊 Status: ${{ job.status }}"
+          echo "::endgroup::"
 
   build-runtime-bundles:
     name: Build runtime bundle (${{ matrix.name }})
-    # Serialise after build-cli-binaries: that job consumes one macos-latest
-    # runner per CLI target on its own matrix entries; adding it here lets
-    # the macOS ARM64 run finish before the runtime bundle on the same runner
-    # starts, capping concurrent macos-latest usage at 1 at a time instead of
-    # 3 (CLI x 2 + runtime bundle). Linux and Windows entries also wait but
-    # their queues have capacity — the macOS gate is the reason.
-    needs: [prepare, build-core-and-docker, build-cli-binaries]
+    # Windows/Linux runtime bundles only; macOS ARM64 is built by build-macos so
+    # the release needs just one macOS runner acquisition. No dependency on
+    # build-cli-binaries remains: the bundle script builds what it needs itself.
+    needs: [prepare, build-core-and-docker]
     if: |
       always() &&
       needs.prepare.result == 'success' &&
@@ -1060,21 +1197,6 @@ jobs:
             os: ubuntu-latest
             asset_name: browser4-bundle-runtime-linux-x64.tar.gz
             artifact_name: browser4-bundle-runtime-linux-x64
-          # macOS x64 (disabled — macos-13 runner deprecated; re-enable when
-          # cross-compilation from macos-latest is available):
-          # - name: macOS x64
-          #   os: macos-13
-          #   asset_name: browser4-bundle-runtime-darwin-x64.tar.gz
-          #   artifact_name: browser4-bundle-runtime-darwin-x64
-          - name: macOS ARM64
-            # `macos-14` was retired on 2026-11-02 and now fails in 1 s with
-            # "The configuration 'macos-14-arm64-us-default' is not supported".
-            # `macos-latest` is an arm64 image (the CLI build jobs above already
-            # cross-compile x86_64-apple-darwin on it), which is what this
-            # darwin-arm64 bundle needs.
-            os: macos-latest
-            asset_name: browser4-bundle-runtime-darwin-arm64.tar.gz
-            artifact_name: browser4-bundle-runtime-darwin-arm64
 
     steps:
       - name: Checkout repository
@@ -1102,6 +1224,15 @@ jobs:
           }
 
           java -version
+
+      # This checkout is separate from build-core-and-docker. Keep prerelease
+      # versions intact because the release command also strips -rc.N.
+      - name: Set release version for the runtime bundle
+        if: needs.prepare.outputs.is_prerelease == 'false'
+        shell: bash
+        run: |
+          node bin/version.mjs release
+          node bin/version.mjs check
 
       - name: Build Browser4 runtime bundle
         shell: pwsh
@@ -1167,12 +1298,6 @@ jobs:
             asset_name: browser4-bundle-runtime-linux-x64.tar.gz
             artifact_name: browser4-bundle-runtime-linux-x64
             target: x86_64-unknown-linux-gnu
-          - name: macOS ARM64
-            # See build-runtime-bundles: macos-14 was retired on 2026-11-02.
-            os: macos-latest
-            asset_name: browser4-bundle-runtime-darwin-arm64.tar.gz
-            artifact_name: browser4-bundle-runtime-darwin-arm64
-            target: aarch64-apple-darwin
 
     steps:
       - name: Checkout repository
@@ -1198,21 +1323,6 @@ jobs:
             echo "::endgroup::"
           fi
           df -h /dev/shm || true
-
-      - name: Install Chrome (macOS)
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ]; then
-            echo "✅ Google Chrome found"
-          elif command -v chromium &>/dev/null; then
-            echo "✅ Chromium found: $(which chromium)"
-          else
-            echo "::group::Installing Google Chrome..."
-            brew install --cask google-chrome
-            echo "::endgroup::"
-          fi
 
       - name: Install Chrome for Testing (Windows)
         if: runner.os == 'Windows'
@@ -1536,7 +1646,7 @@ jobs:
 
   publish-cli-npm:
     name: Publish browser4-cli to npm
-    needs: [prepare, build-core-and-docker, build-cli-binaries]
+    needs: [prepare, build-core-and-docker, build-cli-binaries, build-macos]
     if: needs.prepare.outputs.cli_should_publish_npm == 'true' && needs.prepare.outputs.dry_run != 'true' && needs.prepare.outputs.bundle_only != 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -1733,6 +1843,7 @@ jobs:
       - prepare
       - build-core-and-docker
       - build-cli-binaries
+      - build-macos
       - build-runtime-bundles
       - build-windows-installer
       - smoke-test-runtime-bundle
@@ -1743,6 +1854,7 @@ jobs:
       needs.prepare.outputs.bundle_only != 'true' &&
       needs.build-core-and-docker.result == 'success' &&
       (needs.build-cli-binaries.result == 'success' || needs.build-cli-binaries.result == 'skipped') &&
+      needs.build-macos.result == 'success' &&
       needs.build-runtime-bundles.result == 'success' &&
       (needs.build-windows-installer.result == 'success' || needs.build-windows-installer.result == 'skipped') &&
       (needs.smoke-test-runtime-bundle.result == 'success' || needs.smoke-test-runtime-bundle.result == 'skipped' || needs.smoke-test-runtime-bundle.result == 'failure') &&
@@ -1976,6 +2088,7 @@ jobs:
             echo "- **Prepare**: ${{ needs.prepare.result }}"
             echo "- **Core Build + Docker**: ${{ needs.build-core-and-docker.result }}"
             echo "- **CLI Binary Build**: ${{ needs.build-cli-binaries.result }}"
+            echo "- **macOS Build (CLI + runtime bundle)**: ${{ needs.build-macos.result }}"
             echo "- **Runtime Bundle Build**: ${{ needs.build-runtime-bundles.result }}"
             echo "- **CLI npm Publish**: ${{ needs.publish-cli-npm.result }}"
             echo ""
@@ -2010,6 +2123,7 @@ jobs:
       - prepare
       - build-core-and-docker
       - build-cli-binaries
+      - build-macos
       - build-runtime-bundles
       - build-windows-installer
       - smoke-test-runtime-bundle

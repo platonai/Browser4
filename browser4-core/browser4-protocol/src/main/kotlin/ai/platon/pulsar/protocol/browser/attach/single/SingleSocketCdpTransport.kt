@@ -2,8 +2,6 @@ package ai.platon.pulsar.protocol.browser.attach.single
 
 import ai.platon.pulsar.chrome.Transport
 import ai.platon.pulsar.chrome.util.ChromeIOException
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import org.slf4j.LoggerFactory
 import java.net.URI
 import java.net.http.HttpClient
@@ -72,8 +70,14 @@ internal class JdkWebSocketTransport(
      * socket, so under concurrent page loads (e.g. 8 tabs per moli process) a raw `sendText`
      * randomly fails, and the failed health check then retires healthy drivers. Serialize the
      * sends; the wire protocol is already one request stream.
+     *
+     * A plain monitor (not a kotlinx Mutex): every caller of [send] reaches it from a blocking
+     * bridge (`runBlocking`) and the body itself blocks in `get(timeout)`. A suspending mutex
+     * parked those bridges without any thread or holder to show in a thread dump when the
+     * browser-manager monitor was contended during a moli swarm startup; a monitor blocks the
+     * caller visibly and can never outlive the 20 s send timeout.
      */
-    private val sendLock = Mutex()
+    private val sendLock = Any()
 
     @Volatile
     private var socket: WebSocket? = null
@@ -112,7 +116,7 @@ internal class JdkWebSocketTransport(
             "CDP WebSocket is not open | $uri", null, false
         )
         try {
-            sendLock.withLock {
+            synchronized(sendLock) {
                 target.sendText(message, true).get(sendTimeoutMillis, TimeUnit.MILLISECONDS)
             }
         } catch (e: Exception) {

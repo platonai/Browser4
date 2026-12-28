@@ -335,7 +335,11 @@ applies (the more specific `produces` match on `EcCategoryController` takes prio
   `Product: Wireless Noise-Cancelling Headphones`.
 - Include canonical-like structure for consistent scraping.
 - Stable, descriptive IDs (unique per page) and reusable classes for selectors.
-- Product images: if the product's `image` field is blank or `placeholder.png`, the renderer falls back to `https://picsum.photos/seed/{hash}/200/140`.
+- Product images: the `image` field is used as-is; a blank one falls back to the local
+  `/ec/static/img/placeholder.png`. The renderer never points at a remote image service — a
+  remote `<img>` keeps `document.readyState` at `loading` until its host answers, which cost
+  ~30 s per navigation while the post-navigation wait required `complete`
+  (`docs-dev/copilot/nonchromium-next-round-test-plan-2026-12-25.md` §7.4).
 
 ### Suggested ID / Class Conventions
 - Home: `#category-list`, items: `li.category-item[data-category-id]`, link id: `cat-link-{categoryId}`.

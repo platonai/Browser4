@@ -1,0 +1,175 @@
+{
+  "probedAt": "2026-12-26T12:09:19.7810560+08:00",
+  "lightpanda": "1.1.0-nightly.13032+a60b8407e",
+  "binary": "C:\\Users\\pereg\\bin\\lightpanda.exe",
+  "port": 31177,
+  "pageUrl": "https://quotes.toscrape.com/js/",
+  "timeout": 45,
+  "selector": "div.quote",
+  "batches": [
+    {
+      "n": 1,
+      "withContent": 1,
+      "empty": 0,
+      "p50Seconds": 1.61,
+      "p90Seconds": 1.61,
+      "maxSeconds": 1.61,
+      "rssMiB": 29.4,
+      "targets": [
+        {
+          "target": 0,
+          "content": true,
+          "seconds": 1.61,
+          "bodyLength": 1489,
+          "matches": 10,
+          "title": "Quotes to Scrape"
+        }
+      ]
+    },
+    {
+      "n": 2,
+      "withContent": 2,
+      "empty": 0,
+      "p50Seconds": 2.1,
+      "p90Seconds": 2.1,
+      "maxSeconds": 2.1,
+      "rssMiB": 30.1,
+      "targets": [
+        {
+          "target": 0,
+          "content": true,
+          "seconds": 1.61,
+          "bodyLength": 1489,
+          "matches": 10,
+          "title": "Quotes to Scrape"
+        },
+        {
+          "target": 1,
+          "content": true,
+          "seconds": 2.1,
+          "bodyLength": 1489,
+          "matches": 10,
+          "title": "Quotes to Scrape"
+        }
+      ]
+    },
+    {
+      "n": 4,
+      "withContent": 4,
+      "empty": 0,
+      "p50Seconds": 3.21,
+      "p90Seconds": 3.78,
+      "maxSeconds": 3.78,
+      "rssMiB": 32.4,
+      "targets": [
+        {
+          "target": 0,
+          "content": true,
+          "seconds": 3.21,
+          "bodyLength": 1489,
+          "matches": 10,
+          "title": "Quotes to Scrape"
+        },
+        {
+          "target": 1,
+          "content": true,
+          "seconds": 3.21,
+          "bodyLength": 1489,
+          "matches": 10,
+          "title": "Quotes to Scrape"
+        },
+        {
+          "target": 2,
+          "content": true,
+          "seconds": 3.21,
+          "bodyLength": 1489,
+          "matches": 10,
+          "title": "Quotes to Scrape"
+        },
+        {
+          "target": 3,
+          "content": true,
+          "seconds": 3.78,
+          "bodyLength": 1489,
+          "matches": 10,
+          "title": "Quotes to Scrape"
+        }
+      ]
+    },
+    {
+      "n": 8,
+      "withContent": 8,
+      "empty": 0,
+      "p50Seconds": 6.56,
+      "p90Seconds": 7.1,
+      "maxSeconds": 7.1,
+      "rssMiB": 32.9,
+      "targets": [
+        {
+          "target": 0,
+          "content": true,
+          "seconds": 6.56,
+          "bodyLength": 1489,
+          "matches": 10,
+          "title": "Quotes to Scrape"
+        },
+        {
+          "target": 1,
+          "content": true,
+          "seconds": 6.56,
+          "bodyLength": 1489,
+          "matches": 10,
+          "title": "Quotes to Scrape"
+        },
+        {
+          "target": 2,
+          "content": true,
+          "seconds": 6.56,
+          "bodyLength": 1489,
+          "matches": 10,
+          "title": "Quotes to Scrape"
+        },
+        {
+          "target": 3,
+          "content": true,
+          "seconds": 6.56,
+          "bodyLength": 1489,
+          "matches": 10,
+          "title": "Quotes to Scrape"
+        },
+        {
+          "target": 4,
+          "content": true,
+          "seconds": 6.56,
+          "bodyLength": 1489,
+          "matches": 10,
+          "title": "Quotes to Scrape"
+        },
+        {
+          "target": 5,
+          "content": true,
+          "seconds": 6.57,
+          "bodyLength": 1489,
+          "matches": 10,
+          "title": "Quotes to Scrape"
+        },
+        {
+          "target": 6,
+          "content": true,
+          "seconds": 6.58,
+          "bodyLength": 1489,
+          "matches": 10,
+          "title": "Quotes to Scrape"
+        },
+        {
+          "target": 7,
+          "content": true,
+          "seconds": 7.1,
+          "bodyLength": 1489,
+          "matches": 10,
+          "title": "Quotes to Scrape"
+        }
+      ]
+    }
+  ]
+}

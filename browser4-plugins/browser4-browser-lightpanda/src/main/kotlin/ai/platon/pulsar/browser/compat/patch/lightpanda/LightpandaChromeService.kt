@@ -65,6 +65,21 @@ class LightpandaChromeService(
     private val closed = AtomicBoolean()
     private val versionInfo: ChromeVersion by lazy { loadVersion() }
 
+    /**
+     * Backstop for the JVM-exit path: on Windows the engine child the factory terminates is the
+     * WSL shim, and the factory's shutdown hook only kills that shim. A test JVM that exits
+     * without closing its sessions (a failed or timed-out case) would leave the Linux engine
+     * behind, so this hook reaps it too. Removed on a normal [close].
+     */
+    private val wslReapHook: Thread? = if (LightpandaWslProcess.isWindows()) {
+        Thread({ LightpandaWslProcess.reap(cdpPort) }, "lightpanda-wsl-reap-$cdpPort").also { hook ->
+            runCatching { Runtime.getRuntime().addShutdownHook(hook) }
+                .onFailure { logger.debug("Could not register the WSL reap hook for port {}: {}", cdpPort, it.message) }
+        }
+    } else {
+        null
+    }
+
     override val isActive: Boolean get() = !closed.get()
 
     /**
@@ -171,6 +186,10 @@ class LightpandaChromeService(
         tabs.values.forEach { runCatching { it.connection.close() } }
         tabs.clear()
         runCatching { control.close() }
+        // On Windows the engine lives inside WSL, beyond the reach of the `Process` handle the
+        // factory terminates; kill it by its port or it stays alive for the rest of the VM.
+        LightpandaWslProcess.reap(cdpPort)
+        wslReapHook?.let { runCatching { Runtime.getRuntime().removeShutdownHook(it) } }
     }
 
     private fun loadVersion(): ChromeVersion {

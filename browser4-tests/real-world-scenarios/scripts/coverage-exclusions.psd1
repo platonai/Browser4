@@ -40,4 +40,15 @@
     # tracked: it needs several live agent runs (LLM credits + browser) and only
     # reports what those runs recorded, so there is no deterministic assertion.
     'agent-channels' = 'read-only aggregate over tracked agent runs; needs several live agent tasks (LLM credits + browser)'
+
+    # `llm-status` reports the host's configured LLM keys and provider selection:
+    # the payload depends on which API keys this machine has, so a scenario cannot
+    # assert a deterministic result.  Rendering is covered by the Rust unit tests
+    # `render_llm_status_*` in cli/browser4-cli/src/main.rs.
+    'llm-status' = 'reports host-configured LLM keys/provider selection; output is machine-dependent and covered by Rust unit tests'
+
+    # `llm-use` writes `llm.provider` into the real config file and restarts the
+    # local backend — it mutates the user's provider choice, so it is not
+    # scenario-safe.  The request/response handling is covered by Rust unit tests.
+    'llm-use' = 'writes llm.provider to the real config file and restarts the local backend; mutates the host configuration'
 }

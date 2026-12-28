@@ -94,8 +94,9 @@ browser4-cli crawl --seed-file urls.txt -d 0 -a @loadopts.txt   # or: --args-std
 
 > **On lightpanda (verified), every page reports HTTP `200`** — a 404 or a DNS failure included,
 > because it emits no `Network.*` events. Do not use `statusCode` to count successful pages; require
-> the content that only a real page has, e.g. `-a "-requireNotBlank '.product-title'"`. Crawl also has
-> no ARIA refs on lightpanda, so `-ol` must be a CSS selector. **moli**: core crawl/X-SQL flows are E2E verified
+> the content that only a real page has, e.g. `-a "-requireNotBlank '.product-title'"`. ARIA refs on
+> lightpanda depend on the build: only builds that expose the AX tree (`snapshot --stdout` returns
+> nodes) accept refs in `-ol`, otherwise `-ol` must be a CSS selector. **moli**: core crawl/X-SQL flows are E2E verified
 > on 1.1.32 but its HTTP-status reporting is still probe-gated; **obscura is not E2E verified** — read
 > [browser-moli.md](browser-moli.md) / [browser-obscura.md](browser-obscura.md). Index: [non-standard-browsers.md](non-standard-browsers.md).
 
@@ -314,9 +315,6 @@ while many URLs where throughput beats one profile is `swarm create` + `swarm qu
 > (`-refresh` expands to `-i 0s`, so every stored copy looks expired), which makes the TTL
 > irrelevant. With `--readonly` the refresh is dropped and the TTL decides whether a stored
 > page may answer; the CLI prints a note when `--expires` is used without `--readonly`.
-
-> **Note — seed-only crawls:** a `--depth 0` fetch discovers nothing, so `--ignore-url-query` and
-> `--no-norm` are accepted and change nothing; a stderr advisory for that case is not emitted yet.
 
 ## Output formats
 

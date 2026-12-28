@@ -50,13 +50,18 @@ Use **snapshot** to observe the page and discover interactive element refs — i
 
 The snapshot file path is printed to stderr after capture. Snapshot files can be large — use viewport pagination or `snapshot grep` instead of reading them directly.
 
-> **On lightpanda (verified), `snapshot` fails with `the browser returned no accessibility tree`**
-> and refs are unavailable; use CSS selectors with `htmlsnapshot`, `eval`, `click '#css'`, and
-> `wait '<css>'` instead. Its HTTP status is also always `200`, so gate on page content rather than
-> `statusCode`. **Do not assume moli/obscura behave the same.** moli's core workflows are E2E
-> verified, but its ARIA refs are still probe-gated; obscura is not E2E verified. Read
-> their engine docs ([moli](browser-moli.md), [obscura](browser-obscura.md)) and run
-> `snapshot --stdout` before using refs. Index: [non-standard-browsers.md](non-standard-browsers.md).
+> **On lightpanda, `snapshot` only works on builds that expose the AX tree** (E2E verified on
+> `1.1.0-nightly.13032+a60b8407e`). Two engine gaps are bridged on the way: the snapshot collector
+> tolerates the missing `DOMSnapshot` domain by falling back to the DOM + AX trees (base library,
+> not the compat layer), and the compat layer rewrites `DOM.getDocument` depth, which the engine
+> otherwise answers with a 3-node stub — see [browser-lightpanda.md](browser-lightpanda.md). Older
+> builds answer the accessibility query with no nodes and `snapshot` fails with `the browser
+> returned no accessibility tree`; on those, use CSS selectors with `htmlsnapshot`, `eval`,
+> `click '#css'`, and `wait '<css>'`. Its HTTP status is also always `200`, so gate on page
+> content rather than `statusCode`. **Do not assume moli/obscura behave the same.** moli's core
+> workflows are E2E verified, but its ARIA refs are still probe-gated; obscura is not E2E
+> verified. Read their engine docs ([moli](browser-moli.md), [obscura](browser-obscura.md)) and
+> run `snapshot --stdout` before using refs. Index: [non-standard-browsers.md](non-standard-browsers.md).
 
 ### Node line shape
 

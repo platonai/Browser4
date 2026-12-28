@@ -1,5 +1,7 @@
 # moli 通道 crawl / swarm 实测报告（复杂场景）
 
+> **2026-12-27 口径提醒**：本文的并发/吞吐数字早于 CLI 提交节拍修复（`b262a84c3a`：`swarm submit` 每 URL 一次跨进程锁 + 整表读改写，264–327 ms/URL），当时"请求 32 在飞"实测可能只有 ~10–12，页/分不可跨臂比较。公平并发重测见 [nonchromium 下一轮计划](../nonchromium-next-round-test-plan-2026-12-25.md) §10.23–10.24。
+
 - 日期：2026-12-10
 - 代码：`4.17.x`，`4.17.6-SNAPSHOT`（含 `30eb3d173b fix(swarm): rebind the crawl loop when its fetch session is closed or replaced`）
 - 通道：moli 1.1.28（`%LOCALAPPDATA%\Moli\bin\moli.exe serve --host … --port … --layout`）
@@ -18,7 +20,7 @@
 | moli 二进制 | `C:\Users\pereg\AppData\Local\Moli\bin\moli.exe`（1.1.28） |
 | 启动参数 | resolver 生成：`serve --host <host> --port <port> --layout` |
 | **localhost 可达性** | `MoliBinaryResolver.buildCdpStartCommand` 在未配置时默认追加 `--block-private-networks`，会屏蔽 127.0.0.1。本地测试必须设置 `BROWSER4_SERVER_OPTS="-Dmoli.block-private-networks=false"` 后再启动后端 |
-| 并发上限 | resolver 声明 `maxConcurrentPages = 1`，swarm 会话被钳制为 `maxOpenTabs=1 / maxBrowserContexts=1`，fetch 层用 per-channel 信号量串行化 |
+| 并发上限 | 执行当时：resolver 声明 `maxConcurrentPages = 1`，swarm 会话被钳制为 `maxOpenTabs=1 / maxBrowserContexts=1`，fetch 层用 per-channel 信号量串行化。**当前状态**：该上限已移除（`MoliBinaryResolver` 不再声明），实测 4 contexts × 8 tabs 可 32/32 在飞；限制转为进程内页面并发的性能（见 §结论 1） |
 | 环境清理 | 机器上遗留的 `PULSAR_CHROME` 进程会锁住 profile，使 Chrome 以 `exit code 21` 启动失败（见缺陷 M-2），测试前需清理 |
 
 ---
@@ -50,9 +52,9 @@
 
 以下边界是在 moli 1.1.28 + 本机环境下**实测通过**的范围，超出该范围需重新验证：
 
-1. **并发边界**：moli 序列化页面的上限为 1。swarm 请求 6 tabs / 2 contexts 会被钳制到 1/1；5 个任务的批次耗时 ≈ 单任务耗时之和（实测 89s vs 单任务 13–19s）。
+1. **并发边界**：单会话/单进程的页面并发上限为 1（resolver 声明 `maxConcurrentPages = 1`），swarm 请求 6 tabs / 2 contexts 会被钳制到 1/1；5 个任务的批次耗时 ≈ 单任务耗时之和（§2 的执行记录为旧口径实测：89s vs 单任务 13–19s）。公平并发重测（`b262a84c3a` 后 32/32 在飞）显示横向扩展要靠多进程：moli 4 contexts × 8 tabs 的 `Starts/s` 为 5.5–6.4，一页一进程（32×1）为 8.0，与 Chrome 8.0–8.4 同档。
 2. **crawl 深度**：`-d 0`（批量抓取 + X-SQL）、`-d 1`、`-d 2` 均可用；`-ol`/`-olp`/`-tl` 的组合能正确去重并遵守页面预算（7 页 = 1+2+4）。
-3. **单页成本**：MockSite 本地页面 moli 约 5–19s/页（swarm 含队列开销），深度 2 的 7 页约 61s；据此估算大批次需按串行时间规划 `--timeout`。
+3. **单页成本**：早期 swarm 口径的「约 5–19s/页（含队列开销）」受提交节拍影响（见文首提醒）；公平并发重测为单页 5,195–5,761 ms（4×8）／3,922 ms（32×1），`navigate` 中位 734–865 ms／165 ms。规划大批次 `--timeout` 时按形状分别估算：单会话串行或多进程并发。
 4. **失败判定**：crawl 在“所有 X-SQL 字段为空”时判失败并 `exit 6`（404/400 页面），**swarm 不判失败**（见 M-1）。
 5. **重定向**：跨 scheme 重定向（http→https，跨 origin 提交）可用，`DOM_BASE_URI` 返回最终 URL，未触发 `TabOriginMismatchException`。
 6. **JS 水合**：moli 能执行页面脚本并捕获水合后的 DOM（列表页商品卡片可提取）。

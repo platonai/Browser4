@@ -27,7 +27,9 @@
 [CmdletBinding()]
 param(
     [string] $Url = '',
-    [int[]] $Targets = @(),
+    # [string[]] so `pwsh -File script.ps1 -Targets 1,2,4,8` keeps the list instead of
+    # collapsing it into a single integer (1248); a single comma-separated value is split below.
+    [string[]] $Targets = @(),
     [int] $TimeoutSeconds = 45,
     [string] $Out = '',
     [string] $MoliPath = '',
@@ -273,7 +275,14 @@ try {
 
     $browserSocket = Open-TargetSocket $version.webSocketDebuggerUrl
 
-    $targetList = if ($Targets.Count -eq 0) { @(1, 2, 4, 8) } else { $Targets }
+    $targetList = @()
+    foreach ($raw in $Targets) {
+        foreach ($part in ($raw -split ',')) {
+            $parsed = 0
+            if ([int]::TryParse($part.Trim(), [ref] $parsed) -and $parsed -gt 0) { $targetList += $parsed }
+        }
+    }
+    if ($targetList.Count -eq 0) { $targetList = @(1, 2, 4, 8) }
 
     $summaries = @()
     foreach ($n in $targetList) {

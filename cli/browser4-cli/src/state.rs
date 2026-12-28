@@ -2721,6 +2721,15 @@ pub fn persist_async_task_refresh(
     persist_async_task_refresh_with(snapshot, |_| false, state_dir).map(|_| ())
 }
 
+/// One task to register in the local task registry.
+#[derive(Debug, Clone)]
+pub struct AsyncTaskRegistration {
+    pub task_id: String,
+    pub command: String,
+    pub description: String,
+    pub batch_id: Option<String>,
+}
+
 /// Add a task to the tracked list and persist.
 pub fn track_async_task(
     task_id: &str,
@@ -2731,6 +2740,35 @@ pub fn track_async_task(
     track_async_task_in_batch(task_id, command, description, None, state_dir)
 }
 
+/// Register a whole submission batch in one read-modify-write pass.
+///
+/// [`track_async_task_in_batch`] takes the cross-process lock, parses the registry and rewrites the
+/// file, so calling it once per URL costs O(already-tracked tasks) per URL. On a 160-URL swarm wave
+/// that paced submissions at ~326 ms each (`createdTime` inter-arrival p50) and capped the batch at
+/// ~12 pages in flight whatever shape the session declared; registering the batch once removes the
+/// pacing. Every task of the batch shares one `submittedAt` stamp because it is one pass.
+pub fn track_async_tasks_in_batch(
+    registrations: impl IntoIterator<Item = AsyncTaskRegistration>,
+    state_dir: Option<&std::path::Path>,
+) -> std::io::Result<()> {
+    let submitted_at = chrono::Utc::now().to_rfc3339();
+    let entries: Vec<AsyncTaskEntry> = registrations
+        .into_iter()
+        .map(|r| AsyncTaskEntry {
+            task_id: r.task_id,
+            command: r.command,
+            description: r.description,
+            submitted_at: submitted_at.clone(),
+            batch_id: r.batch_id,
+            ..Default::default()
+        })
+        .collect();
+    if entries.is_empty() {
+        return Ok(());
+    }
+    update_async_tasks(state_dir, |list| list.tasks.extend(entries))
+}
+
 /// Add a task to the tracked list, tagging it with the batch it belongs to.
 pub fn track_async_task_in_batch(
     task_id: &str,
@@ -2739,20 +2777,15 @@ pub fn track_async_task_in_batch(
     batch_id: Option<&str>,
     state_dir: Option<&std::path::Path>,
 ) -> std::io::Result<()> {
-    update_async_tasks(state_dir, |list| {
-        list.tasks.push(AsyncTaskEntry {
+    track_async_tasks_in_batch(
+        [AsyncTaskRegistration {
             task_id: task_id.to_string(),
             command: command.to_string(),
             description: description.to_string(),
-            submitted_at: chrono::Utc::now().to_rfc3339(),
-            last_status: String::new(),
-            completed_at: None,
             batch_id: batch_id.map(|s| s.to_string()),
-            started_at: None,
-            duration_ms: None,
-            ..Default::default()
-        });
-    })
+        }],
+        state_dir,
+    )
 }
 
 /// Remove completed/failed/cancelled tasks from the tracked list.
@@ -4743,6 +4776,61 @@ mod tests {
             "a task appended during the refresh must survive the snapshot write"
         );
         assert_eq!(list.tasks[0].last_status, "completed");
+    }
+
+    fn batch_registration(task_id: &str, url: &str) -> AsyncTaskRegistration {
+        AsyncTaskRegistration {
+            task_id: task_id.to_string(),
+            command: "swarm-submit".to_string(),
+            description: url.to_string(),
+            batch_id: Some("batch".to_string()),
+        }
+    }
+
+    /// The submit loop registers a whole batch in one pass. A pass per URL was what paced a
+    /// 160-URL wave at ~326 ms per submission, so "one write stamps the whole batch" is the
+    /// property under test, not just that the entries land in the list.
+    #[test]
+    fn a_batch_is_registered_in_one_write_pass() {
+        let tmp = test_temp_dir();
+        let dir = tmp.path();
+
+        track_async_task_in_batch(
+            "existing",
+            "swarm-submit",
+            "https://a.com",
+            Some("old"),
+            Some(dir),
+        )
+        .unwrap();
+        track_async_tasks_in_batch(
+            [
+                batch_registration("t1", "https://b.com"),
+                batch_registration("t2", "https://c.com"),
+                batch_registration("t3", "https://d.com"),
+            ],
+            Some(dir),
+        )
+        .unwrap();
+        // An empty batch must not touch the registry at all.
+        track_async_tasks_in_batch(Vec::<AsyncTaskRegistration>::new(), Some(dir)).unwrap();
+
+        let list = read_async_tasks(Some(dir));
+        let ids: Vec<&str> = list.tasks.iter().map(|t| t.task_id.as_str()).collect();
+        assert_eq!(ids, vec!["existing", "t1", "t2", "t3"]);
+
+        let stamps: std::collections::HashSet<&str> = list
+            .tasks
+            .iter()
+            .filter(|t| t.batch_id.as_deref() == Some("batch"))
+            .map(|t| t.submitted_at.as_str())
+            .collect();
+        assert_eq!(
+            stamps.len(),
+            1,
+            "one registry write stamps the whole batch with a single submittedAt"
+        );
+        assert_eq!(list.tasks[0].batch_id.as_deref(), Some("old"));
     }
 
     /// Two writers never overwrite each other's tasks, whatever the

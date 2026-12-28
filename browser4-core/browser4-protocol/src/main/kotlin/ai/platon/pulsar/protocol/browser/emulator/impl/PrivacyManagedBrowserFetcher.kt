@@ -15,6 +15,7 @@
  */
 package ai.platon.pulsar.protocol.browser.emulator.impl
 
+import ai.platon.browser4.common.B4DiagStages
 import ai.platon.pulsar.api.AbstractWebDriver
 import ai.platon.pulsar.api.Browser
 import ai.platon.pulsar.api.BrowserManager
@@ -64,7 +65,9 @@ open class BrowserWebDriverFetcher(
 
     @Throws(Exception::class)
     override suspend fun fetchDeferred(task: FetchTask, driver: WebDriver): FetchResult {
+        B4DiagStages.mark(task.page.id, B4DiagStages.WILL_FETCH_START)
         emit(EventType.willFetch, task.page, driver)
+        B4DiagStages.mark(task.page.id, B4DiagStages.WILL_FETCH_END)
 
         val result = try {
             browserEmulator.visit(task, driver)
@@ -167,6 +170,7 @@ open class PrivacyManagedBrowserFetcher constructor(
     @Throws(Exception::class)
     suspend fun fetchDeferred(task: FetchTask): Response {
         runningTasks[task.id] = task
+        B4DiagStages.mark(task.page.id, B4DiagStages.REQUEST_START)
         try {
             // Attempt to get a specified web driver for the page
             val driver = getWebDriver(task.page)
@@ -182,6 +186,7 @@ open class PrivacyManagedBrowserFetcher constructor(
                 if (driverLeases.tryAcquire(driver.id, DRIVER_LEASE_TIMEOUT_MILLIS)) {
                     try {
                         taskDrivers[task.id] = driver
+                        B4DiagStages.mark(task.page.id, B4DiagStages.DRIVER_ACQUIRED)
                         return webdriverFetcher.fetchDeferred(task, driver).response
                     } finally {
                         taskDrivers.remove(task.id)
@@ -204,6 +209,7 @@ open class PrivacyManagedBrowserFetcher constructor(
             // The PrivacyManager will provide a driver for the task
             return privacyManager.run(task) { _, driver2 ->
                 taskDrivers[task.id] = driver2
+                B4DiagStages.mark(task.page.id, B4DiagStages.DRIVER_ACQUIRED)
                 try {
                     webdriverFetcher.fetchDeferred(task, driver2)
                 } finally {
