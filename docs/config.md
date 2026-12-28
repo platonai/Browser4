@@ -159,7 +159,8 @@ OpenRouter gives access to many models through one API. `model.name` defaults to
 ```properties
 trustedrouter.api.key=...
 trustedrouter.model.name=openai/gpt-6.1-sol
-trustedrouter.base.url=https://api.trustedrouter.com/v1  # optional
+# optional
+trustedrouter.base.url=https://api.trustedrouter.com/v1
 ```
 
 | Env var                    | Property                   | Default |
