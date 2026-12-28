@@ -18,9 +18,12 @@ tier: procedure
 > **Concurrency figures re-measured 2026-12-27** at a verified 32/32 pages in flight:
 > a moli process loading 8 tabs at once pays 4–5× per-page navigation, and the same
 > engine at one page per process matches Chrome — see
-> [Concurrency and session shape](#concurrency-and-session-shape-measured). Throughput
-> numbers recorded before that date were limited by a CLI submit-pacing defect (a
-> 32-in-flight request really ran ~12), fixed in `b262a84c3a`.
+> [Concurrency and session shape](#concurrency-and-session-shape-measured). The `disc-*`
+> runs of that day were paced by the older CLI (one task-registry write per submitted
+> URL, ~326 ms/URL, so the wave started at ~3/s and ran 10–15 in flight instead of 32);
+> that defect, fixed in `b262a84c3a`, limits only those runs — the 2026-12-26 P3/P4 runs
+> did reach their declared concurrency, but their `pages/min` is an arm wall clock
+> (engine start included) and still cannot be compared across arms.
 
 moli is a Rust headless browser (Lexmount) with a **non-Chromium engine**, aimed
 at AI agents. It speaks CDP natively (also WebDriver Classic and BiDi), ships as
