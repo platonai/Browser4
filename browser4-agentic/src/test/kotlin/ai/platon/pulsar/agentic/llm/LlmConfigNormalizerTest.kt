@@ -21,6 +21,8 @@ class LlmConfigNormalizerTest {
         "deepseek.model.name",
         "deepseek.base.url",
         "openrouter.api.key",
+        "trustedrouter.api.key",
+        "trustedrouter.model.name",
         "volcengine.api.key",
         "openai.api.key",
         "llm.api.key",
@@ -93,6 +95,22 @@ class LlmConfigNormalizerTest {
         assertEquals("sk-dotted-key", System.getProperty("deepseek.api.key"))
         assertEquals("deepseek-v4-flash", System.getProperty("deepseek.model.name"))
         assertEquals("https://api.deepseek.com", System.getProperty("deepseek.base.url"))
+    }
+
+    @Test
+    @DisplayName("TrustedRouter keys bind in both the env-style and the dotted form")
+    fun testBindsTrustedRouterKeys() {
+        val file = writeConf(
+            "application-private.properties",
+            "TRUSTEDROUTER_API_KEY=test-key\n" +
+                "trustedrouter.model.name=z-ai/glm-5.3\n"
+        )
+
+        normalize()
+
+        assertTrue(Files.readString(file).contains("trustedrouter.api.key=test-key"))
+        assertEquals("test-key", System.getProperty("trustedrouter.api.key"))
+        assertEquals("z-ai/glm-5.3", System.getProperty("trustedrouter.model.name"))
     }
 
     @Test

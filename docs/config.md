@@ -57,7 +57,7 @@ order wins:
 ```
 openrouter → deepseek → zhipu → moonshot → minimax → volcengine → hunyuan → qianfan →
 dashscope(bailian) → openai → anthropic → gemini → groq → together → mistral → xai →
-perplexity → fireworks → baichuan → yi → stepfun → (alias keys, e.g. KIMI_API_KEY)
+perplexity → fireworks → baichuan → yi → stepfun → trustedrouter → (alias keys, e.g. KIMI_API_KEY)
 ```
 
 > **This order belongs to Browser4, not to `browser4-base`.** It is declared in
@@ -68,7 +68,8 @@ perplexity → fireworks → baichuan → yi → stepfun → (alias keys, e.g. K
 > To use a different registry, set `-Dllm.provider.config.path=/path/to/providers.json`
 > (or the `LLM_PROVIDER_CONFIG_PATH` environment variable) — an explicit value always wins.
 > The file is a full provider catalog, not just an order: a provider added to the base
-> library must be added here too, and a unit test fails when the two catalogs diverge.
+> library must be added here too, and a unit test fails when one is missing. Browser4 may
+> list providers the base library does not have (e.g. `trustedrouter`).
 
 ### Model-level capabilities (reasoning, vision, protocol)
 
@@ -152,6 +153,22 @@ openrouter.base.url=https://openrouter.ai/api/v1/  # optional
 | `OPENROUTER_BASE_URL`   | `openrouter.base.url`   | `https://openrouter.ai/api/v1` |
 
 OpenRouter gives access to many models through one API. `model.name` defaults to a reasonable choice; override it to use any model available on OpenRouter (e.g. `anthropic/claude-sonnet-5.5`).
+
+### TrustedRouter
+
+```properties
+trustedrouter.api.key=...
+trustedrouter.model.name=openai/gpt-6.1-sol
+trustedrouter.base.url=https://api.trustedrouter.com/v1  # optional
+```
+
+| Env var                    | Property                   | Default |
+|----------------------------|----------------------------|---|
+| `TRUSTEDROUTER_API_KEY`    | `trustedrouter.api.key`    | — |
+| `TRUSTEDROUTER_MODEL_NAME` | `trustedrouter.model.name` | `openai/gpt-6.1-sol` |
+| `TRUSTEDROUTER_BASE_URL`   | `trustedrouter.base.url`   | `https://api.trustedrouter.com/v1` |
+
+[TrustedRouter](https://trustedrouter.com?utm_source=browser4) gives access to many models through one OpenAI-compatible API. Create a key in the [console](https://trustedrouter.com/console/api-keys?utm_source=browser4). `model.name` accepts any id from the [public model list](https://api.trustedrouter.com/v1/models). It is last in the provider order, so with several keys configured select it with `llm.provider=trustedrouter`.
 
 ### DeepSeek
 

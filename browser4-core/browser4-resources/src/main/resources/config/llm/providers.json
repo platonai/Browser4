@@ -269,6 +269,19 @@
       "supportsReasoning": true,
       "defaultReasoningEffort": "medium",
       "reasoningParamName": "reasoning_effort"
+    },
+    {
+      "apiKeyName": "TRUSTEDROUTER_API_KEY",
+      "modelNameKey": "TRUSTEDROUTER_MODEL_NAME",
+      "baseUrlKey": "TRUSTEDROUTER_BASE_URL",
+      "defaultModel": "openai/gpt-6.1-sol",
+      "defaultBaseUrl": "https://api.trustedrouter.com/v1",
+      "providerName": "trustedrouter",
+      "supportVision": true,
+      "apiProtocol": "OPENAI",
+      "supportsReasoning": true,
+      "defaultReasoningEffort": "medium",
+      "reasoningParamName": "reasoning_effort"
     }
   ],
   "aliases": {

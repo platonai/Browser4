@@ -164,8 +164,14 @@ test('sameAnswer() treats whitespace and containment as the same answer', () => 
 
 test('providerLabel() prefers a translated label, then the display name', () => {
   assert.equal(call("providerLabel('openrouter')"), call("t('provider.openrouter')"));
+  assert.equal(call("providerLabel('trustedrouter')"), call("t('provider.trustedrouter')"));
   assert.equal(call("providerLabel('mistral')"), 'Mistral');
   assert.equal(call("providerLabel('unknown-provider')"), 'unknown-provider');
+});
+
+test('the TrustedRouter model group starts at the backend default', () => {
+  assert.equal(call('PROVIDER_MODELS.trustedrouter[0]'), 'openai/gpt-6.1-sol');
+  assert.equal(call("PROVIDER_MODELS.trustedrouter.includes('z-ai/glm-5.3')"), true);
 });
 
 test('sessionTaskLabel() names a session by its oldest titled task', () => {

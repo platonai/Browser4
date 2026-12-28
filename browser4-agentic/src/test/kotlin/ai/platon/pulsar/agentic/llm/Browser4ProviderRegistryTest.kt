@@ -110,6 +110,31 @@ class Browser4ProviderRegistryTest {
     }
 
     @Test
+    @DisplayName("a TrustedRouter key should select the trustedrouter provider")
+    fun trustedRouterKeyShouldSelectTrustedRouter() {
+        // trustedrouter exists only in Browser4's registry, not in browser4-base.
+        Browser4ProviderRegistry.install(tempDir)
+        val conf = isolatedConfig().apply { set("TRUSTEDROUTER_API_KEY", "test-trustedrouter-key-12345") }
+
+        val selection = ChatModelFactory.describeActiveProvider(conf)
+
+        assertNotNull(selection)
+        assertEquals("trustedrouter", selection!!.provider)
+        assertEquals("TRUSTEDROUTER_API_KEY", selection.apiKeyName)
+
+        val provider = ProviderConfigLoader.load(conf).providers.single { it.providerName == "trustedrouter" }
+        assertEquals("https://api.trustedrouter.com/v1", provider.defaultBaseUrl)
+        assertEquals("openai/gpt-6.1-sol", provider.defaultModel)
+
+        // It is last in the order, so it never displaces a key that was already configured.
+        val both = isolatedConfig("OPENROUTER_API_KEY").apply {
+            set("OPENROUTER_API_KEY", "test-openrouter-key-12345")
+            set("TRUSTEDROUTER_API_KEY", "test-trustedrouter-key-12345")
+        }
+        assertEquals("openrouter", ChatModelFactory.describeActiveProvider(both)?.provider)
+    }
+
+    @Test
     @DisplayName("Browser4's registry should cover every provider the base library knows")
     fun browser4RegistryShouldCoverEveryBuiltInProvider() {
         // The external registry *replaces* the built-in one.  A provider added to
@@ -121,9 +146,10 @@ class Browser4ProviderRegistryTest {
         val base = ProviderConfigLoader.loadDefault()
         val browser4 = ProviderConfigLoader.load(conf)
 
+        // Browser4 may add providers of its own (trustedrouter); it must not lose one.
         assertEquals(
-            base.providers.map { it.providerName }.toSet(),
-            browser4.providers.map { it.providerName }.toSet(),
+            emptySet<String>(),
+            base.providers.map { it.providerName }.toSet() - browser4.providers.map { it.providerName }.toSet(),
             "browser4-base changed its provider catalog; update config/llm/providers.json"
         )
         assertEquals(

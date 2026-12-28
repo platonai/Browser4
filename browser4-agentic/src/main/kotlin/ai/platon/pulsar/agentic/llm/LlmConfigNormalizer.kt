@@ -37,7 +37,7 @@ object LlmConfigNormalizer {
     /**
      * Env-style prefixes that identify LLM-related keys. Mirrors every `apiKeyName`
      * / `modelNameKey` / `baseUrlKey` entry in `config/llm/providers.json` so the
-     * normalizer rewrites env-style configuration for ALL 21 providers, not just the
+     * normalizer rewrites env-style configuration for ALL 22 providers, not just the
      * original 5.  Each entry's trailing `_` matches keys like `DEEPSEEK_API_KEY`,
      * `ANTHROPIC_MODEL_NAME`, `MINIMAX_BASE_URL`, etc.
      *
@@ -72,6 +72,7 @@ object LlmConfigNormalizer {
         "BAICHUAN_",         // baichuan
         "YI_",               // yi (Lingyiwanwu)
         "STEPFUN_",          // stepfun
+        "TRUSTEDROUTER_",    // trustedrouter
     )
 
     /**
@@ -88,6 +89,7 @@ object LlmConfigNormalizer {
         "moonshot.", "zhipu.", "volcengine.", "hunyuan.", "qianfan.",
         "bailian.", "minimax.", "gemini.", "groq.", "together.", "mistral.",
         "xai.", "perplexity.", "fireworks.", "baichuan.", "yi.", "stepfun.",
+        "trustedrouter.",
     )
 
     /**

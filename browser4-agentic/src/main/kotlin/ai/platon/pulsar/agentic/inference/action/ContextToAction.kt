@@ -75,7 +75,8 @@ open class ContextToAction(
      * Falls back to "default" when no model name is configured.
      */
     private val metricsModelName: String =
-        conf.get("openai.model.name") ?: conf.get("openrouter.model.name") ?: "default"
+        conf.get("openai.model.name") ?: conf.get("openrouter.model.name")
+            ?: conf.get("trustedrouter.model.name") ?: "default"
 
     /** How tools are exposed to the LLM (config-driven). */
     val toolExposeMode: ToolExposeMode = ToolExposeMode.from(conf)

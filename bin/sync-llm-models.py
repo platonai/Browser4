@@ -72,6 +72,8 @@ PROVIDER_ALIAS: Dict[str, List[str]] = {
 MANUAL_OVERRIDES: Dict[str, str] = {
     # openrouter: 无独立 catalog 前缀，跟随 OpenAI 最新旗舰
     "openrouter": "openai/gpt-6.1-sol",
+    # trustedrouter: 同为聚合路由，默认模型与 openrouter 保持一致
+    "trustedrouter": "openai/gpt-6.1-sol",
     # fireworks: 无 catalog 条目，GLM 是他们主推的中文模型
     "fireworks": "accounts/fireworks/models/glm-5p3",
     # qianfan: 百度千帆 catalog 无条目，目前 deepseek 系列在千帆上架
