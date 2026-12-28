@@ -834,14 +834,14 @@ pub(super) fn test_discover_inventory_json(ctx: &mut E2ECtx) {
     }
 }
 
-fn list_with_timeouts(ctx: &mut E2ECtx, budget: &str, http: &str) -> CliRunResult {
+fn list_with_timeouts(ctx: &mut E2ECtx, budget: &str, http: &str, args: &[&str]) -> CliRunResult {
     // The harness reuses ctx after a panic. Keep the overrides local to this
     // command and return only its timing information to the shared context.
     let mut child = ctx.clone();
     child.step_timings.clear();
     child.set_env("BROWSER4_CLI_DISCOVER_SESSIONS_TIMEOUT_SECS", budget);
     child.set_env("BROWSER4_CLI_HTTP_TIMEOUT_SECS", http);
-    let result = run_command_allowing_failure(&mut child, &["list", "--json"]);
+    let result = run_command_allowing_failure(&mut child, args);
     ctx.step_timings.extend(child.take_step_timings());
     result
 }
@@ -861,7 +861,7 @@ pub(super) fn test_list_slow_backend(ctx: &mut E2ECtx) {
     fs::write(state_file_path(&ctx.state_dir, None), state.to_string()).unwrap();
 
     let start = Instant::now();
-    let result = list_with_timeouts(ctx, "1", "10");
+    let result = list_with_timeouts(ctx, "1", "10", &["list", "--json"]);
     let elapsed = start.elapsed();
 
     assert_eq!(result.exit_code, 0, "{}", result.stdout);
@@ -873,6 +873,15 @@ pub(super) fn test_list_slow_backend(ctx: &mut E2ECtx) {
     assert_eq!(row["session_id"], "local-only");
     assert_eq!(row["status"], "unknown");
     assert_eq!(row["next_open"], "refresh");
+
+    // --json hides the human note; the plain run must name the budget it gave up on.
+    let plain = list_with_timeouts(ctx, "1", "10", &["list"]);
+    assert_eq!(plain.exit_code, 0, "{}", plain.stdout);
+    assert!(
+        plain.stdout.contains("no answer within 1s"),
+        "Expected the bounded-timeout note in list output:\n{}",
+        plain.stdout
+    );
 }
 
 pub(super) fn test_list_partial_responses(ctx: &mut E2ECtx) {
@@ -892,7 +901,7 @@ pub(super) fn test_list_partial_responses(ctx: &mut E2ECtx) {
     for (stall_inventory, budget, http) in [(true, "2", "1"), (false, "1", "10")] {
         let start = Instant::now();
         let result = thread::scope(|scope| {
-            let cli = scope.spawn(|| list_with_timeouts(ctx, budget, http));
+            let cli = scope.spawn(|| list_with_timeouts(ctx, budget, http, &["list", "--json"]));
             let mut stalled = Vec::new();
             while !cli.is_finished() {
                 let (mut stream, _) = match listener.accept() {

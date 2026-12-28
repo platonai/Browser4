@@ -1249,7 +1249,8 @@ browser.channel.ego-lite.post-launch.webrtc.policy=disable_non_proxied_udp
   switch, each with its reason. `--coding` tasks are exempt. Each browsing task ensures a
   `discover` listing — its own 30 s deadline (killed at 45 s, partial output kept), whose
   managed-sessions probe is bounded to 3 s (`BROWSER4_CLI_DISCOVER_SESSIONS_TIMEOUT_SECS`,
-  1–30) so a slow backend cannot consume that deadline, and
+  1–30; `list` uses the same budget for its backend check and its missing-URL lookups) so a slow
+  backend cannot consume that deadline, and
   the CLI never starts or restarts a backend for it; a successful listing is cached for 30 s in
   the session (invalidated by `attach`/`open`/`close`) so consecutive tasks reuse it, and the
   preflight asks for `--no-recommend` because the prompt already carries the decision order;

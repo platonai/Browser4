@@ -83,7 +83,10 @@ With the global `--json` flag the same data is machine-readable: `cdp_browsers` 
 `targets` (per host: `ports`), `target_open_ports`, `covering_ports`, `daily_browser_running`),
 and `cache_age_secs` (`null` when this run scanned). `recommendation` is `null` with
 `--no-recommend`. When `backend_reachable` is false, the managed-session probe was
-skipped or timed out. An empty `sessions` array then means the inventory is unknown.
+skipped or timed out. An empty `sessions` array then means the inventory is unknown. A reply that
+is not a session inventory (malformed JSON, an object instead of an array, or an entry without a
+session ID) fails the command instead of setting `backend_reachable: false`: an unreadable
+inventory and an empty one must not look the same.
 
 ## Columns: PROFILE, AUTH, SESSION
 

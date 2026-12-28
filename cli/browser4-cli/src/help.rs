@@ -3217,6 +3217,11 @@ pub fn generate_command_help(cmd: &CommandDef) -> String {
             "  - ",
             4,
         ));
+        lines.push(wrap_text(
+            "A backend reply that is not a session inventory (malformed JSON, an object instead of an array, or an entry without a session ID) is reported as an error rather than shown as an empty inventory.",
+            "  - ",
+            4,
+        ));
         lines.push(
             "  - Status shows whether the backend currently reports the saved session as Active, Stale, or Unknown."
                 .to_string(),
