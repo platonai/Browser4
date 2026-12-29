@@ -642,8 +642,14 @@
              Boot 4.2.0 — the same compiler/Spring baseline this repository now uses.
 
              4.12.0-SNAPSHOT is installed from the sibling 4.12.x base tree so the e2e
-             suite runs against the current base sources instead of a release candidate. -->
-        <browser4-base.version>4.12.0-SNAPSHOT</browser4-base.version>
+             suite runs against the current base sources instead of a release candidate.
+
+             4.12.1 republishes the modules 4.12.0 left off Maven Central — pulsar-llm,
+             pulsar-parse, pulsar-protocol, pulsar-tests-common and pulsar-boot were
+             referenced by the 4.12.0 BOM but never deployed, so 4.12.0 could not
+             resolve at all.  (pulsar-app is still unpublished and is not a dependency
+             of this build.) -->
+        <browser4-base.version>4.12.1</browser4-base.version>
         <cdt-kotlin-client.version>4.8.0</cdt-kotlin-client.version>
 
         <!-- Agent memory system: SQLite FTS derived index (design: docs-dev/copilot/robust-browser-agent-memory-system-design.md) -->
