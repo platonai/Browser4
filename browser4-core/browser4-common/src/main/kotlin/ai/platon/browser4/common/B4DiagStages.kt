@@ -27,6 +27,13 @@ object B4DiagStages {
     const val NAVIGATE_END = "navigateEnd"
     const val SETTLE_END = "settleEnd"
     const val FIXED_WAIT_END = "fixedWaitEnd"
+    // Capture sub-steps, in execution order inside interact(). captureMs is the whole span;
+    // these split it so a page whose capture cost explodes with document volume (moli on large
+    // documents) can be attributed to one step instead of the whole block.
+    const val CAPTURE_READY = "captureReady"
+    const val CAPTURE_STEADY_END = "captureSteadyEnd"
+    const val CAPTURE_LENGTH_END = "captureLengthEnd"
+    const val CAPTURE_FEATURES_END = "captureFeaturesEnd"
     const val VISIT_END = "visitEnd"
     const val FETCH_DONE = "fetchDone"
     const val POST_PROCESS_END = "postProcessEnd"
@@ -65,6 +72,10 @@ object B4DiagStages {
                 " settleMs=${span(NAVIGATE_END, SETTLE_END)}" +
                 " fixedWaitMs=${span(SETTLE_END, FIXED_WAIT_END)}" +
                 " captureMs=${span(FIXED_WAIT_END, VISIT_END)}" +
+                " runtimeMs=${span(FIXED_WAIT_END, CAPTURE_READY)}" +
+                " steadyMs=${span(CAPTURE_READY, CAPTURE_STEADY_END)}" +
+                " lenMs=${span(CAPTURE_STEADY_END, CAPTURE_LENGTH_END)}" +
+                " featuresMs=${span(CAPTURE_LENGTH_END, CAPTURE_FEATURES_END)}" +
                 " visitMs=${span(WILL_FETCH_END, VISIT_END)}" +
                 " postProcessMs=${span(FETCH_DONE, POST_PROCESS_END)}" +
                 " persistMs=${span(POST_PROCESS_END, PERSIST_END)}"
