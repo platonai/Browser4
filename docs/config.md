@@ -169,7 +169,7 @@ trustedrouter.base.url=https://api.trustedrouter.com/v1
 | `TRUSTEDROUTER_MODEL_NAME` | `trustedrouter.model.name` | `openai/gpt-6.1-sol` |
 | `TRUSTEDROUTER_BASE_URL`   | `trustedrouter.base.url`   | `https://api.trustedrouter.com/v1` |
 
-[TrustedRouter](https://trustedrouter.com?utm_source=browser4) gives access to many models through one OpenAI-compatible API. Create a key in the [console](https://trustedrouter.com/console/api-keys?utm_source=browser4). `model.name` accepts any id from the [public model list](https://api.trustedrouter.com/v1/models). It is last in the provider order, so with several keys configured select it with `llm.provider=trustedrouter`.
+[TrustedRouter](https://trustedrouter.com) gives access to many models through one OpenAI-compatible API. Create a key in the [console](https://trustedrouter.com/console/api-keys). `model.name` accepts any id from the [public model list](https://api.trustedrouter.com/v1/models). It is last in the provider order, so with several keys configured select it with `llm.provider=trustedrouter`.
 
 ### DeepSeek
 

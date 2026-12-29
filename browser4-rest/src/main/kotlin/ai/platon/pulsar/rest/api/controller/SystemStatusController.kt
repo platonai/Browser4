@@ -125,8 +125,8 @@ class SystemStatusController(
     }
 
     private fun llmInfo(): Map<String, Any?> {
-        val envVars = LLM_ENV_VARS.filter { System.getenv(it) != null }
-        val properties = LLM_PROPERTIES.filter { System.getProperty(it) != null }
+        val envVars = LLM_ENV_VARS.filter { !System.getenv(it).isNullOrBlank() }
+        val properties = LLM_PROPERTIES.filter { !System.getProperty(it).isNullOrBlank() }
         val testLlmEnabled = TestChatModelFactory.isEnabled()
 
         // Primary check: same path used by DoctorController and the standalone app —
