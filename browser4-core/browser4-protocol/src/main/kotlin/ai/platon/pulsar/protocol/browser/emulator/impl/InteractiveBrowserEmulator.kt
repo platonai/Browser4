@@ -1016,14 +1016,17 @@ open class InteractiveBrowserEmulator(
             if (runtimeAvailable) {
                 updateCaptureMetaLinks(page, driver)
             }
+            B4DiagStages.mark(page.id, B4DiagStages.CAPTURE_READY)
 
             emit1(EmulateEvents.documentSteady, page, driver)
         }
+        B4DiagStages.mark(page.id, B4DiagStages.CAPTURE_STEADY_END)
 
         // Fast content-length estimation using native outerHTML.
         // Returns only an integer, avoiding the overhead of transferring
         // the full HTML string over the wire for a simple length check.
         task.navigateTask.originalContentLength = runCatching { getOriginalContentLength(driver) }.getOrDefault(0)
+        B4DiagStages.mark(page.id, B4DiagStages.CAPTURE_LENGTH_END)
         if (result.state.isContinue) {
             emit1(EmulateEvents.willComputeFeature, page, driver)
 
@@ -1033,6 +1036,7 @@ open class InteractiveBrowserEmulator(
 
             emit1(EmulateEvents.featureComputed, page, driver)
         }
+        B4DiagStages.mark(page.id, B4DiagStages.CAPTURE_FEATURES_END)
         B4DiagStages.mark(page.id, B4DiagStages.VISIT_END)
 
         return result

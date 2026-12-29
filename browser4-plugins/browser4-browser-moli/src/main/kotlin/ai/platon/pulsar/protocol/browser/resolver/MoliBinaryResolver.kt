@@ -164,6 +164,8 @@ class MoliBinaryResolver : BrowserBinaryResolver {
      * - `--http-proxy`：HTTP 代理
      * - `--user-agent`：自定义 UA
      * - `--profile-dir`：把 browser context 的存储持久化到该目录（cookie/localStorage/IndexedDB 等）
+     * - `--layout`：默认开启（点击/截图/坐标输入依赖布局树），可用配置项 `moli.layout=false` 关闭
+     * - `--http-max-host-connections`：每主机连接上限（引擎默认 6，可用配置项 `moli.http-max-host-connections` 覆盖）
      * - `--host` / `--port`：CDP 监听地址
      *
      * 工厂会分配好 cdpHost/cdpPort 后调用本方法。如果参数名不对，用户可用配置
@@ -195,8 +197,9 @@ class MoliBinaryResolver : BrowserBinaryResolver {
             add("--port"); add(cdpPort.toString())
 
             // 默认开启 --layout，让 Browser4 的点击/截图/坐标输入能正常工作
-            // （--layout 按需启用，不开的话只有 DOM 模式，截图空白）
-            add("--layout")
+            // （--layout 按需启用，不开的话只有 DOM 模式，截图空白）。
+            // 关闭它只用于诊断：`--layout` 会让每次导航多付一次布局成本。
+            if (config?.getBoolean("moli.layout", true) == true) add("--layout")
 
             profileDir?.let {
                 add("--profile-dir"); add(it.toAbsolutePath().toString())
@@ -212,6 +215,11 @@ class MoliBinaryResolver : BrowserBinaryResolver {
             }
             config?.get("moli.user-agent")?.trim()?.takeIf { it.isNotEmpty() }?.let {
                 add("--user-agent"); add(it)
+            }
+            // moli 默认 6 连接/主机（对齐 Chromium 的 HTTP/1 socket 池），同一 profile 下 8 个
+            // tab 访问同一主机时分两波完成。该键只用于诊断与吞吐调优，默认不覆盖引擎默认值。
+            config?.getInt("moli.http-max-host-connections", 0)?.takeIf { it > 0 }?.let {
+                add("--http-max-host-connections"); add(it.toString())
             }
         }
 

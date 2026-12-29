@@ -324,10 +324,20 @@ Invoke-Pester .\bin\release\tests\monitor-release.tests.ps1
 ## Release Testing Division (no duplicated smoke tests)
 
 The multi-platform runtime smoke test lives in **exactly one place** —
-`release.yml`'s `smoke-test-runtime-bundle` job (Windows x64 / Linux x64 /
-macOS ARM64), which downloads the release's runtime-bundle artifacts and
-runs `cli/scripts/smoke-test-runtime-bundle.sh` against them. It is a
-mandatory gate for `publish-github-release`.
+`release.yml` runs it against the release's runtime-bundle artifacts through
+`cli/scripts/smoke-test-runtime-bundle.sh`. Windows x64 and Linux x64 do this in
+`smoke-test-runtime-bundle` (downloading the artifacts); macOS ARM64 does it in
+the combined `build-macos` job right after building its bundle, so the macOS
+smoke test costs no extra runner acquisition. It is a mandatory gate for
+`publish-github-release`.
+
+All macOS work (CLI x64+ARM64 binaries, the darwin-arm64 runtime bundle and its
+smoke test) lives in the single `build-macos` job. GitHub-hosted Apple Silicon
+runners are scarce enough that jobs can sit queued for ~15 minutes and then be
+cancelled with “The job was not acquired by Runner of type hosted even after
+multiple attempts” (v4.17.9 and v4.17.10); splitting the work across three
+sequential macOS jobs tripled the chance of losing the release to that. Keep
+macOS steps inside `build-macos` instead of adding another `macos-latest` job.
 
 - The former `cross-platform-smoke.yml` was an exact duplicate of that job
   (same script, same matrix) and has been removed — do not re-add it.

@@ -316,9 +316,6 @@ while many URLs where throughput beats one profile is `swarm create` + `swarm qu
 > irrelevant. With `--readonly` the refresh is dropped and the TTL decides whether a stored
 > page may answer; the CLI prints a note when `--expires` is used without `--readonly`.
 
-> **Note — seed-only crawls:** a `--depth 0` fetch discovers nothing, so `--ignore-url-query` and
-> `--no-norm` are accepted and change nothing; a stderr advisory for that case is not emitted yet.
-
 ## Output formats
 
 ### X-SQL result formats (`--format`)

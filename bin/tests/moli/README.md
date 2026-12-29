@@ -63,6 +63,243 @@ bisect 验证**，归属仍为「待区分」。`MoliRuntimeInjectionTransport` 
 已知但尚未验证的怀疑项（未列入上表，验证后再补）：HTTP 状态码（`mainResponseStatus`）可用性、
 `Page.addScriptToEvaluateOnNewDocument` 是否真正生效、`Page.createIsolatedWorld` 的 world 复用语义。
 
+### E1 判别实验：`--http-max-host-connections` 6 vs 32（2026-12-28，moli 1.1.37 / Windows）
+
+moli 团队在 [lexmount/moli#7174](https://github.com/lexmount/moli/issues/7174) 的受控实验（200 ms
+服务端延迟、4 进程 × 8 tab）证明连接池会把同主机 8 个请求压成两波，因此这里按他们请求的形状
+重跑：Windows 11、moli 1.1.37、MockSite、B 档（`-Dbrowser4.diagnosis=true -Dbrowser4.diag.skipRpaWait=true`
++ `-LoadOptions '-scrollCount 0 -requireNotBlank'`）、4 上下文 × 8 tab、160 页单波、实测在飞 32/32、ABBA 换序。
+引擎侧通过新增的 `moli.http-max-host-connections` 配置键透传（`MoliBinaryResolverStartCommandTest` 锁定）。
+
+| 臂 | 任务跨度 | 单页中位 | `navigate` p50 | `totalMs` p50 | 起跑速率 | 峰值 RSS / 进程 |
+|---|---|---|---|---|---|---|
+| moli 默认（6/主机）r1 | 28 s | 5 s | 603 ms | 4 631 ms | 5.7 页/s | 609 MiB / 4 |
+| moli `32`/主机 r1 | 27 s | 5 s | 680 ms | 4 830 ms | 5.9 页/s | 598 MiB / 4 |
+| moli `32`/主机 r2 | 27 s | 5 s | 623 ms | 4 637 ms | 5.9 页/s | — |
+| moli 默认（6/主机）r2 | 26 s | 4 s | 463 ms | 4 326 ms | 6.2 页/s | — |
+| moli 32 上下文 × 1 tab（同 32 总并发） | 29 s | 5 s | 708 ms | 4 656 ms | 6.4 页/s | 32 进程 |
+| Chrome 159（对照） | 27 s | 4 s | 150 ms | 4 605 ms | 5.9 页/s | 17 067 MiB / 248 |
+
+结论（归属）：**`6` → `32` 对 `navigate`、跨度、起跑速率均无改善（`navigate` 反而略高）**，
+与 moli 在 macOS 产品路径上的结论一致；连接池不是「同 profile 多 tab」成本的决定项。
+**「同 profile 渲染串行」在本轮数据里不成立**：同 32 总并发下 32 上下文 × 1 tab 的 `navigate`
+p50 是 708 ms，而 4 上下文 × 8 tab 是 463–680 ms —— 每 profile 多 tab 反而更快，1.1.32 时期
+「32×1 = 165 ms vs 4×8 = 734 ms」的形状差在 1.1.37 上未能复现。
+`navigate` 仍是 Chrome 的 3–4.5 倍（463–708 ms vs 150 ms），但它只占单页成本约 10–15%，
+端到端吞吐已无差距（26–29 s vs 27 s），故 1.1.32 时期「起跑速率低 27–31%」在 1.1.37 上未复现。
+C 档（`-MoliTopology parallel-tabs`，4 进程 × 8 tab、160 页）为 28.5 s / 336.8 页/分；逐页 `seconds`
+p50 1.94 s，但这个值包含脚本单客户端每 150 ms 一轮、对 32 个页面串行 `Runtime.evaluate` 的检测延迟，
+**不能当作引擎加载延迟**。直接量引擎的是 `probe-moli-tabs.ps1`：同一 profile 内 1 tab p50 0.04 s、
+8 tab p50 0.06 s（「内容就绪」口径），即 8 tab 时看不到串行化；但它与产品路径的 `navigate`（stop watch
+到 load 事件）不是同一口径，两者不可互换。
+
+### 同夹具 A/B：moli 自己的 `probe-profile-tabs.py`（2026-12-29，Windows）
+
+用 moli PR [#7175](https://github.com/lexmount/moli/pull/7175) 的夹具（single-profile、tabs=8、rounds=10，
+每格为单页加载 / 整波中位毫秒）在 Windows 重跑，与他们的 Linux 数字对齐：
+
+| 负载 | 本机默认 6 | 本机 `32` | moli Linux（默认 / 32） |
+|---|---|---|---|
+| 立即响应 | 20.4 / 24.6 | 20.5 / 25.9 | 21.1 / 21.8 |
+| 200 ms 延迟 | 222.2 / 422.8 | 223.9 / 229.9 | 411.7 / 220.9 |
+| 150 ms 内联 JS | 170.3 / 175.3 | 169.6 / 175.0 | 170.9 / 171.5 |
+
+三行都落在他们 Linux 的同一区间内（200 ms 延迟臂的差别就是「6 连接两波 vs 32 连接一波」）。
+配合下面三条，`navigate` 残差可以定位到我们产品路径里 `driver.navigate()` 的**完成信号**，
+而不是引擎加载：
+
+- MockSite 商品页只有 1 张图、无脚本无样式（10 KB），排除「多资源把 load 事件拖后」；
+- 裸 CDP 内容就绪：moli 1 tab 0.04 s / 8 tab 0.06 s；加 `--layout` 后 0.12 s / 0.22 s；
+  Chrome 同页 1 tab 0.17 s / 8 tab 0.45 s —— moli 的内容就绪比 Chrome 更快，产品路径 `navigate` 却慢 3–4.5 倍；
+- 关掉 `--layout`（`-Dmoli.layout=false`）后产品路径反而更差（`navigate` p50 1 101 ms、单页 7 s、跨度 36 s），
+  所以这不是布局成本，且 `--layout` 默认必须保留。
+
+**CDP 导航时间线**（MockSite 商品页，带 `--layout`，`Page.navigate` 发出 → 各事件，中位毫秒）：
+
+| 引擎 | tab | `navigate` 响应 | frameNavigated | domContent | load | frameStoppedLoading |
+|---|---:|---:|---:|---:|---:|---:|
+| moli 1.1.37 | 1 | 12 | 15 | 18 | 19 | 19 |
+| moli 1.1.37 | 8 | 44 | 46 | 125 | 125 | 125 |
+| Chrome 159 | 1+8 | 34 | 61 | 69 | 87 | 87 |
+
+moli 的整条生命周期比 Chrome **更快**（19 / 125 ms 对 61–87 ms），可产品路径里 moli 的 `navigate`
+是 463–708 ms、Chrome 是 150 ms —— 所以那 ~500 ms 既不在引擎加载、也不在任何导航事件上。
+
+**导航后的 CDP 记账**（同样页面，moli 1 / 8 tab 中位毫秒；全部命令都是亚毫秒到几毫秒）：
+
+| 调用 | 1 tab | 8 tab |
+|---|---:|---:|
+| `Target.createTarget` / `attachToTarget` | 2.0 / 0.3 | 4.0 / 0.6 |
+| `Page/Runtime/DOM/Network/Log/Accessibility/CSS.enable` | ≤2.3 | ≤3.9 |
+| `Page.navigate` 响应 | 4.9 | 36.8 |
+| 到 `loadEventFired` | 16.7 | 144.1 |
+| `Runtime.evaluate(readyState)` / `DOM.getDocument` | 0.6 / 0.9 | 0.7 / 0.9 |
+
+domain 使能与首次求值都不是瓶颈。因此残差落在基类 `PulsarWebDriver.navigate`（兄弟目录
+`browser4base/pulsar-core/pulsar-browser`）内部，下一步要么在 `super.navigate(entry)` 前后加分段计时，
+要么补测 `Runtime.executionContextCreated` / `Page.lifecycleEvent(networkIdle)` 这类我们尚未打点的事件。
+
+**基类 navigate 的每导航固定工作**（`navigateInvaded`：设备指标覆盖 → 注入 page-world 脚本 →
+`Network.enable` → `Page.navigate`；主帧导航后重建 isolated world 并重新注入 runtime）：
+
+| 步骤 | moli 实测 |
+|---|---:|
+| `Emulation.setDeviceMetricsOverride` | 0.3 ms |
+| `Page.addScriptToEvaluateOnNewDocument`（263 KB 真实 bundle） | 3.0 ms |
+| `Network.setCacheDisabled` | 0.2 ms |
+| `Page.navigate` 响应 | 10.0 ms |
+| `Page.createIsolatedWorld` | 1.8 ms |
+| `Runtime.evaluate`（263 KB bundle） | 9.9 ms |
+| `Runtime.evaluate(typeof __pulsar_utils__)` | 0.5 ms |
+
+合计约 25 ms，仍然解释不了 500 ms。剩下来源只有 RPC/调度层（`rpc.invokeOnPage` 的重试与排队）
+或 navigate 之外的页面获取，需要用进程内分段计时才能定位 —— 外置探针到此为止。
+
+**B 档单页耗时构成**（160 页中位毫秒，`-Dmoli.layout=false` 那轮，日志字段原值）：
+`totalMs 6360 = poolWaitMs 29 + navigateMs 1101 + settleMs 1401 + fixedWaitMs 2155 + captureMs 362 + postProcessMs 54`。
+固定等待与 settle 才是单页主体（都和引擎无关，两个引擎一致），`navigateMs` 只占 10–25%；
+日志里没有任何重试/退避记录（`retrying` / `slip-up` 均为 0 行），所以 200 ms 退避重试也被排除。
+
+这两个大头都已定位到具体来源，且都不是引擎问题：
+
+- `settleMs ≈ 1.4 s` = `waitForNetworkIdle`：先等 `isNetworkActivityIdle(1000)`（网络静默 1 s），
+  再按 `NETWORK_IDLE_POLL_MS = 200` 轮询 —— 下限就是 1.0–1.2 s
+  （`InteractiveBrowserEmulator.kt:1207-1220, 1403-1405`）。
+- `fixedWaitMs`（`SETTLE_END` → `FIXED_WAIT_END`）= 传入的 `-waitAfterLoad` **加约 1.6 s 常量**。
+  单页串行实测（moli 1.1.37、MockSite 商品页、`-scrollCount 0`、`swarm submit --url … --wait`，2026-12-29）：
+
+  | `-waitAfterLoad` | 未传（0） | 500 ms | 1 s | 2 s | 4 s |
+  |---|---:|---:|---:|---:|---:|
+  | `fixedWaitMs` | 1604 / 1638 | 2101 | 3155 | 4181 / 4167 | 5587 |
+
+  斜率是 1:1，所以 A 档那 2.2 s 的主体确实是脚本默认的 2 s 观察窗
+  （`run-swarm-throughput.ps1:140`），不是产品开销。`-scrollCount` 不是这一段的来源：
+  同一命令下 `0` / `1` / `3` 的 `fixedWaitMs` 分别是 1625 / 1625 / 1623。
+- 残余的约 1.6 s **尚未归因**（待区分，暂按产品侧、与引擎无关处理）。区间内
+  （`InteractiveBrowserEmulator.kt:954-992`）只剩 `emit1(willScroll)` / `emit1(didScroll)`
+  与三个空选项分支（`clickBeforeCapture` 空、`waitAfterLoad` 0、`requireNotBlank` 空）；
+  该路径上 `page.browseEventHandlers` 为 null（`options.rawEvent` 未设置），
+  插件挂载点只注册 `onDocumentSteady`，静态阅读解释不了这 1.6 s —— 需要在
+  `SETTLE_END` 与 `FIXED_WAIT_END` 之间再加一个 `SCROLL_END` 分段标记（诊断模式才打点，
+  未开诊断零开销）才能定位。
+- 跨引擎：12-27 基线里的 384 行 diag（chrome + moli 两臂混合，均为 `-waitAfterLoad PT2S`）
+  `fixedWaitMs` 落在 3.5–5.0 s（中位约 3.9 s），两臂同一区间 → 这一段与引擎选择无关。
+
+所以单页 6.36 s 里约 3.2 s 是「静默窗口 + 观察窗 + 上表常量」，与 moli / Chrome 无关，
+这解释了吞吐为何持平；引擎侧的可比下限要用 `-waitAfterLoad 0s -scrollCount 0` 重测才看得到
+（按上表，此时单页仍有约 3.1 s：导航 0.17 + settle 1.1 + 常量 1.6 + 捕获 0.15）。
+
+
+
+
+
+
+### E1-B 三版本回溯：1.1.28 / 1.1.32 / 1.1.37（同日同夹具，2026-12-29）
+
+同一 `probe-profile-tabs.py`（tabs=8、rounds=10、单 profile）只换二进制重跑，每格仍是
+「单页加载 / 整波」中位毫秒，`默认` 即 moli 默认 6 连接/主机：
+
+| 负载 | 版本 | 默认 6 | `32` |
+|---|---|---:|---:|
+| 立即响应 | 1.1.28 | 30.6 / 36.8 | 28.9 / 34.0 |
+| 立即响应 | 1.1.32 | 25.9 / 30.7 | 20.8 / 25.4 |
+| 立即响应 | 1.1.37 | 21.4 / 26.6 | 23.7 / 29.9 |
+| 200 ms 延迟 | 1.1.28 | 228.7 / 424.4 | 232.0 / 238.7 |
+| 200 ms 延迟 | 1.1.32 | 228.9 / 426.0 | 230.4 / 237.0 |
+| 200 ms 延迟 | 1.1.37 | 221.9 / 419.8 | 222.9 / 229.4 |
+| 150 ms 内联 JS | 1.1.28 | 175.1 / 180.5 | 177.1 / 182.5 |
+| 150 ms 内联 JS | 1.1.32 | 177.3 / 181.4 | 178.3 / 183.7 |
+| 150 ms 内联 JS | 1.1.37 | 171.9 / 177.2 | 172.6 / 177.3 |
+
+结论：
+
+- **「6 连接把 8 个请求压成两波」在三个版本上完全一致**：默认臂 200 ms 负载的整波落在
+  419.8–426.0 ms，`32` 臂 229.4–238.7 ms。这不是 1.1.37 才有的行为，也不是回归，是连接池语义本身。
+- 1.1.28 → 1.1.37 只是小幅改善（立即响应臂单页 30.6 → 21.4 ms、200 ms 臂 228.7 → 221.9 ms、
+  150 ms JS 臂 175.1 → 171.9 ms），没有数量级变化 —— 所以产品路径上那 ~500 ms 的 `navigate`
+  残差与版本无关，不需要再按版本追。
+- 复现前提有两个版本漂移：1.1.28 的 `serve` **没有** `--lazy`（报
+  `unexpected argument '--lazy' found`，提示 `--layout`），其默认即「不构建布局/绘制」，
+  因此 1.1.28 腿等价地不加任何布局开关，1.1.32+ 必须带 `--lazy`；另外该 PR 的
+  `moli_benchmark/sampling.py` 在 `clock_ticks_evidence()` 里直接调 `os.sysconf`，
+  Windows 上会 `AttributeError`，本地临时改成 `hasattr(os, "sysconf")` 兜底后才跑通（夹具口径未变）。
+
+### capture 随页面体积的曲线（MockSite `?kb=` 夹具，2026-12-29）
+
+MockSite 原有页面的 HTML 全挤在 10–16 KB（商品页 10.4 KB、`/ec` 15.9 KB、分类页 12–13.4 KB），
+体积差不到 1.5 倍，测不出斜率。为此新增夹具 [SizeFixtureController.kt](file:///d:/workspace/Browser4/Browser4-4.17/browser4-tests/pulsar-tests-common/src/main/kotlin/ai/platon/pulsar/test/server/fixture/SizeFixtureController.kt)：
+`GET /generated/size?kb=N` 返回体积恰为 N KB 的确定性文档（固定头部 + 等长行重复，`#productTitle` 供质量闸门使用，
+不引用任何外部资源，所以 load 事件只取决于文档本身）。
+
+测量走产品路径（`swarm submit --url … --load-options '-scrollCount 0' --refresh --wait`，后端
+`-Dbrowser4.diagnosis=true -Dbrowser4.diag.skipRpaWait=true`），每个体积跑 2 次取中位，两臂各重启一次后端：
+
+| HTML | capture（moli / Chrome） | settle（moli / Chrome） | 单页 total（moli / Chrome） |
+|---:|---:|---:|---:|
+| 10 KB | 292 / 104 ms | 1 154 / 1 116 ms | 3 974 / 5 583 ms |
+| 50 KB | 961 / 51 ms | 1 518 / 1 065 ms | 4 984 / 3 339 ms |
+| 200 KB | 3 641 / 165 ms | 2 841 / 1 106 ms | 9 404 / 3 817 ms |
+| 800 KB | 13 792 / 530 ms | 8 399 / 1 469 ms | 28 288 / 5 240 ms |
+| 2 MB | 36 527 / 1 505 ms | 19 718 / 2 030 ms | 67 771 / 9 126 ms |
+
+结论：
+
+- **moli 的 capture 与 settle 都随文档体积线性增长**：capture 约 18 ms/KB、settle 约 10 ms/KB；
+  Chrome 的斜率约 0.75 ms/KB 与 0.5 ms/KB，差 24× 与 10×。
+- **10 KB 时两者只差约 0.2 s**，所以此前基于 MockSite 的 160 页对比得出「两臂端到端持平」，
+  只在 ~10 KB 文档上成立，**不能外推到真实页面**（真实列表/详情页常见 100–500 KB，
+  按曲线 moli 单页 capture 会是 2–9 s）。
+- 2 MB 文档 moli 单页 67.8 s、Chrome 8.7 s（7.8×）；其中 capture 36.5 vs 1.5 s（24×）、
+  settle 19.7 vs 2.0 s（10×）。
+- 归属：**已定位（引擎侧大 DOM 布局查询）**，两个判别实验见下两小节。
+
+**裸 CDP 大字符串对比（2026-12-29，排除「引擎搬运慢」这一项）**：直接用裸 CDP 连两个引擎
+（moli `serve -p … --lazy`；Chrome `--headless=new --remote-debugging-port`），同一夹具页面，
+每格为 2 次中位毫秒（探针：`%TEMP%\moli-fixture\raw-cdp-bigstring.mjs`）：
+
+| HTML | 引擎 | 小命令基线（`document.title`） | `DOM.getOuterHTML` | `Runtime.evaluate`（`returnByValue`） |
+|---:|---|---:|---:|---:|
+| 10 KB | moli 1.1.37 | 12.3 | 3.8 | 3.1 |
+| 10 KB | Chrome 159 | 3.4 | 4.6 | 3.5 |
+| 200 KB | moli 1.1.37 | 11.2 | 32.4 | 11.8 |
+| 200 KB | Chrome 159 | 33.5 | 18.9 | 14.6 |
+| 2 MB | moli 1.1.37 | 16.5 | 83.8 | 88.4 |
+| 2 MB | Chrome 159 | 292.0 | 123.6 | 452.8 |
+
+结论（归属更新）：**大字符串的引擎侧搬运不是瓶颈** —— 2 MB 文档上 moli 用 84–88 ms，
+Chrome 用 124–453 ms，moli 反而更快。所以 capture 那 24× 的差距不能归给「moli 传大字符串慢」。
+
+**capture 内部拆分（同日同夹具，moli vs Chrome，两次实测毫秒）**：diag 行新增
+`runtimeMs`（运行时检查 + meta links）/ `steadyMs`（`documentSteady` 插件处理器）/
+`lenMs`（`getOriginalContentLength`）/ `featuresMs`（`computeDocumentFeatures`）：
+
+| HTML | 引擎 | capture | runtime | steady | len | features |
+|---:|---|---:|---:|---:|---:|---:|
+| 200 KB | moli 1.1.37 | 3 378 / 3 589 | 14 / 11 | 18 / 0 | 10 / 7 | **3 334 / 3 570** |
+| 200 KB | Chrome 159 | 239 / 141 | 6 / 9 | 14 / 0 | 4 / 5 | **215 / 127** |
+| 2 MB | moli 1.1.37 | 34 844 / 35 406 | 21 / 20 | 0 / 0 | 32 / 36 | **34 789 / 35 348** |
+| 2 MB | Chrome 159 | 1 473 / 1 602 | 5 / 4 | 0 / 0 | 9 / 10 | **1 459 / 1 587** |
+
+`computeDocumentFeatures` 只是一条 `Runtime.evaluate("__pulsar_utils__.compute()")`，其余三段都是几十毫秒，
+所以那 36 s 全部落在这一条 JS 上 —— 「往返次数 × 单命令延迟」的假设同样排除。
+
+**裸 CDP 重 JS 对比（同页面、无 Browser4 代码在路径上，2 次中位毫秒，探针 `%TEMP%\moli-fixture\raw-cdp-heavy-js.mjs`）**：
+三条表达式都返回小值，排除结果传输的影响；`layout` 逐元素 `getBoundingClientRect()`：
+
+| HTML | 引擎 | `plain`（只遍历） | `layout`（逐元素布局） | `stringify`（布局 + JSON） |
+|---:|---|---:|---:|---:|
+| 200 KB | moli 1.1.37 | 39.5 | 508.1 | 103.2 |
+| 200 KB | Chrome 159 | 5.3 | 26.0 | 32.5 |
+| 2 MB | moli 1.1.37 | 338.7 | 4 978.5 | 957.0 |
+| 2 MB | Chrome 159 | 56.8 | 498.4 | 468.2 |
+
+归属结论：**moli 在大 DOM 上的逐元素布局查询比 Chrome 慢 10–19.5×**
+（`layout` 臂 508 vs 26 ms、4 978 vs 498 ms；纯遍历只差 6–7.5×）。
+`__pulsar_utils__.compute()` 每个元素要读多个包围盒（`x y w h`，见
+`InteractiveBrowserEmulator.kt` capture 段注释），于是引擎侧的布局差距被放大成 `featuresMs` 的 20×。
+即：**引擎差异（moli 的按需布局/布局读取更慢）+ 我们的 features JS 每元素多次布局读取**，
+既不是 CDP 传输，也不是往返次数。
+
 ### B 档 3 个批量交互用例的失败链（已修，2026-12-23）
 
 `testCommandBatchFormSubmission` / `testCommandBatchStatefulFocusAndMouseFlow` /
