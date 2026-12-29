@@ -37,13 +37,24 @@ class MoliBinaryResolverStartCommandTest {
         assertFalse(zero.contains("--http-max-host-connections"), "0 means 'keep the engine default': $zero")
     }
 
-    private fun config(httpMaxHostConnections: String?): ImmutableConfig {
+    @Test
+    @DisplayName("moli.layout is on by default and can be turned off for diagnostics")
+    fun layoutTogglesTheEngineFlag() {
+        val default = resolver.buildCdpStartCommand("127.0.0.1", 9222, config(null))
+        assertTrue(default.contains("--layout"), "layout is needed for click/screenshot: $default")
+
+        val off = resolver.buildCdpStartCommand("127.0.0.1", 9222, config(null, layout = "false"))
+        assertFalse(off.contains("--layout"), "moli.layout=false must drop the flag: $off")
+    }
+
+    private fun config(httpMaxHostConnections: String?, layout: String? = null): ImmutableConfig {
         // MutableConfig 持有自己的 MultiSourceProperties；ImmutableConfig.copy 会丢掉内存值，
         // 所以这里必须用 MutableConfig 写入，而不是构造一个已有 props 的 ImmutableConfig。
         val conf = MutableConfig()
         // resolveBinary 需要一个可执行文件；用当前 JVM 的 java 可执行文件代替真实 moli 二进制。
         conf.set("moli.path", javaExecutable().toString())
         httpMaxHostConnections?.let { conf.set("moli.http-max-host-connections", it) }
+        layout?.let { conf.set("moli.layout", it) }
         return conf
     }
 
