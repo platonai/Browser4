@@ -3,6 +3,15 @@
 本目录存放 moli（非 Chromium 引擎）通道的验证脚本，以及 moli 与 Chrome 行为差异的记录。
 脚本按用途分为四类：能力探针、回归、逐阶段对比、性能对比。
 
+## 迁移说明（临时位置）
+
+`bin/tests/moli/` 目前是这套 N 臂对比脚本的**临时位置**：仓库里还有未关闭的 issue，外部文档与脚本也按现路径引用它们，
+所以本轮**不删除、不搬迁**本目录下的任何脚本（`engines.psd1`、`engine-harness.ps1`、`run-channel-comparison.ps1`、
+`summarize-channel-comparison.ps1`、`run-fair-comparison.ps1`、`run-swarm-throughput.ps1`、stage 目录与探针/回归脚本）。
+
+这些脚本的内容已经与具体引擎无关——引擎差异只落在 `engines.psd1` 的描述项里——后续会整体迁移到通用的多引擎 harness 目录。
+迁移时需同步更新引用方：`bin/tests/lightpanda/` 下的转发包装器、`docs-dev/copilot/` 下的测试记录，以及 `skills/` 中的相关文档。
+
 ## 脚本
 
 | 脚本 | 用途 |
@@ -10,11 +19,13 @@
 | `moli-cdp.ps1` | 共享 CDP 工具库（端口、就绪等待、命令发送、进程树 RSS），被 `run-swarm-throughput.ps1` dot-source |
 | `probe-moli-tabs.ps1` | 单进程 N=1/2/4/8 标签页并发探针；默认按 `document.body.innerText` 非空判定，传 `-ContentSelector` 时按内容选择器命中判定；输出 `tabs.json`/`tabs.md`。`-Targets` 为 `[string[]]` 且支持逗号分隔，`pwsh -File … -Targets 1,2,4,8` 与 `-Command` 传数组均可；Chrome 腿同构探针对应 `bin/tests/chrome/probe-chrome-tabs.ps1`（同一 schema，`connectionMode=browser-ws-plus-per-tab-page-ws`） |
 | `run-moli-regression.ps1` | moli 最小回归集（插件冒烟 + 3 个 REST 用例），强制 `-Dbrowser.channel=moli` |
-| `run-channel-comparison.ps1` | 双通道逐阶段采集器：baseline(chrome) 先跑，失败即中止；candidate(moli) 失败只记录 |
+| `run-channel-comparison.ps1` | N 臂逐阶段采集器：`-Arms chrome,moli,lightpanda`（`-Baseline` 默认 chrome，先跑且失败即中止；其余臂失败只记录）。缺二进制的臂会被跳过并写进 `comparison-meta.json`，`-StrictArms` 改为直接失败；两臂简写 `-Candidate` 保留；`-RunId` 指定输出目录名；`engines.psd1` 中带 `WslFixture` 的臂会启用 WSL relay 并把 MockSite/fixture 固定到宿主 gateway |
+| `engines.psd1` | 引擎描述清单：每通道的二进制探测、安装提示、额外 `-D` 参数（如 moli 的 `block-private-networks`）、版本命令、能力声明、RSS 采样用的进程名（`ProcessName`）与是否跑在 WSL 内（`WslFixture`）；无条目的通道按通用 Chromium 通道运行 |
+| `engine-harness.ps1` | 被三个 harness 脚本 dot-source 的共享层：引擎描述查找、能力格式化、二进制探测与臂跳过（`Resolve-ComparisonArms`）、WSL relay 与宿主 gateway、按轮次轮转臂顺序（`Get-RotatedArms`）、引擎进程名（`Get-EngineProcessName`） |
 | `channel-comparison-stages.psd1` | 上面的 stage 目录（smoke/core/interaction/swarm/boundary/fair/throughput） |
-| `summarize-channel-comparison.ps1` | 按 `classname#name` 对齐两通道的 Surefire 结果，输出 `comparison.json`/`comparison.md` |
-| `run-fair-comparison.ps1` | 公平计时对比：丢弃 warmup、两通道交替、只取 Surefire 用例耗时；skipped 不计入通过也不计入计时；每个被测 fork 采样引擎 RSS（total/renderer/browser 三档） |
-| `run-swarm-throughput.ps1` | 走产品路径（`swarm create`/`submit`）的吞吐对比；记录 requested 与 effective 形状、真实在飞峰值、任务跨度（任务时间戳）、三档 RSS、整机/后端 CPU、MockSite 延迟与 JVM GC（每臂一个 `jstat -gc -t <后端pid> 2000` 进程，写 `<arm>-wave-gc.txt` 并汇总到 `throughput.json` 的 `Gc*` 字段与 md GC 表）；`-Site mock\|amazon\|custom`，`custom` 用 `-Seeds` 指定真实站点 URL 文件 |
+| `summarize-channel-comparison.ps1` | 按 `classname#name` 对齐 N 臂的 Surefire 结果，输出逐用例状态矩阵、相对 baseline 的耗时比与判定（`SAME-PASS` / `ARM-FAIL` / `ARM-SKIP` / `BASELINE-*` / `BOTH-FAIL`；两臂旧报告仍用 `CANDIDATE-*`），写 `comparison.json`/`comparison.md` |
+| `run-fair-comparison.ps1` | N 臂公平计时：`-Arms chrome,moli,lightpanda`；丢弃 warmup、按轮次轮转臂顺序（round k 从第 k mod N 个臂开始）、只取 Surefire 用例耗时；skipped 不计入通过也不计入计时；每臂按描述清单的进程名采样 RSS（total/renderer/browser 三档），无宿主进程的臂（WSL 内引擎）记为 `unsupported` 而非空值；`fair-metrics.json` 输出 `totals.byArm` 与逐用例 `ratios` 表，两臂 chrome/moli 时仍写 `moliOverChrome` 等旧字段 |
+| `run-swarm-throughput.ps1` | N 臂吞吐对比：`-Arms chrome,moli,lightpanda`（`-Arm both` 仍等价于 `chrome,moli`，`-ArmOrder <arm>-first` 决定先跑哪个臂）；走产品路径（`swarm create`/`submit`），记录 requested 与 effective 形状、真实在飞峰值、任务跨度（任务时间戳）、三档 RSS、整机/后端 CPU、MockSite 延迟与 JVM GC（每臂一个 `jstat -gc -t <后端pid> 2000` 进程，写 `<arm>-wave-gc.txt` 并汇总到 `throughput.json` 的 `Gc*` 字段与 md GC 表）；`throughput.json` 的 `arms` 按通道给出每臂结果（`chrome`/`moli` 旧键保留）；`-Site mock\|amazon\|custom`，`custom` 用 `-Seeds` 指定真实站点 URL 文件；`-ServerOpts` 默认取各臂描述清单里的 `-D` 参数 |
 
 ## 差异报告原则
 
@@ -449,12 +460,18 @@ pwsh bin/tests/moli/run-swarm-throughput.ps1 -Arm moli -Site mock -Pages 8 -Conc
 pwsh bin/tests/moli/run-swarm-throughput.ps1 -Arm both -Site mock -Pages 160 -Concurrency 160 -Waves 1 -ArmOrder chrome-first
 pwsh bin/tests/moli/run-swarm-throughput.ps1 -Arm both -Site mock -Pages 160 -Concurrency 160 -Waves 1 -ArmOrder moli-first
 
+# 三臂同轮对比（缺二进制的臂自动跳过并写进 throughput.json 的 arms，-StrictArms 改为直接失败）
+pwsh bin/tests/moli/run-swarm-throughput.ps1 -Arms chrome,moli,lightpanda -Site mock -Pages 160 -Concurrency 160 -Waves 1 -Out target/throughput/three-arms
+
 # 真实外部站点小批（L5 产品链路）：-Seeds 必须是提前探测过的 URL 列表，每行一个；
 # 不做站点专用预热，不使用 MockSite 延迟探针，结果只作内容/稳定性统计，不用于吞吐排名
 pwsh bin/tests/moli/run-swarm-throughput.ps1 -Arm both -Site custom -Seeds target/seeds/real-sites.txt -Pages 4 -Concurrency 4 -Waves 1 -Out target/throughput/l5-custom-moli
 
-# 单页公平计时（丢弃 warmup、交替 5 轮、剔除 skipped、带三档 RSS）
+# 单页公平计时（丢弃 warmup、按轮次轮转臂顺序 5 轮、剔除 skipped、带三档 RSS）
 pwsh bin/tests/moli/run-fair-comparison.ps1 -Rounds 5 -Warmup 1
+
+# 三臂公平计时（同一份 stage，轮次轮转保证没有哪个臂总占第一/最后一位）
+pwsh bin/tests/moli/run-fair-comparison.ps1 -Arms chrome,moli,lightpanda -Rounds 5 -Warmup 1 -Out target/comparison/fair-three-arms
 
 # 抓取重试原因（诊断日志）
 pwsh ./b4w.ps1 stop

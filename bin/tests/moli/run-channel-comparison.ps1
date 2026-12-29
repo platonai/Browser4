@@ -5,42 +5,77 @@
 # - Use $IsWindows / $IsLinux / $IsMacOS for platform detection.
 # - Use "($IsWindows -or $env:OS -eq 'Windows_NT')" for PS 5.1 compat.
 # ═══════════════════════════════════════════════════════════════════
+# TEMPORARY HOME: kept in bin/tests/moli while open issues and external
+# references point at these paths; migration to a generic multi-engine
+# harness directory is planned - do not delete or move these scripts yet.
 <#
 .SYNOPSIS
-    Run the same test stages twice - once per browser channel - and collect the
+    Run the same test stages once per browser channel (N arms) and collect the
     Surefire reports for a side-by-side comparison.
 
 .DESCRIPTION
     Implements the execution half of
-    docs-dev/copilot/moli/moli-vs-chrome-comparison-test-plan-2026-12-11.md:
+    docs-dev/copilot/moli/moli-vs-chrome-comparison-test-plan-2026-12-11.md,
+    generalized from two channels to N arms:
 
       stage (from channel-comparison-stages.psd1)
-        -> for each channel (baseline first, then candidate)
+        -> for each arm (baseline first, then the rest)
           -> for each round (1..Repeat)
-            -> mvn -pl <module> -am test -Dtest=<classes> -Dbrowser.channel=<channel>
+            -> mvn -pl <module> -am test -Dtest=<classes> -Dbrowser.channel=<arm>
             -> copy target/surefire-reports/TEST-*.xml under <Out>/runs/...
 
-    The two channels never share a JVM: browser.channel is a system property
-    read by the Spring test server, so each channel needs its own Maven fork.
-    That is why this is a double-run harness rather than a parameterized test.
+    The arms never share a JVM: browser.channel is a system property read by the
+    Spring test server, so each arm needs its own Maven fork. That is why this is
+    a multi-run harness rather than a parameterized test.
+
+    Per-arm plumbing (binary probe, install hint, extra -D properties such as
+    moli's -Dmoli.block-private-networks=false, declared capabilities) lives in
+    engines.psd1 next to this script. An arm without an entry still runs as a
+    generic Chromium channel: no probe, no extra properties, no capabilities.
+
+    An arm whose binary is missing is skipped and recorded in the metadata, so a
+    three-arm run still produces a report on a machine that only has two engines.
+    Pass -StrictArms to fail instead of skipping.
 
     Repeat exists for the performance batch: each round is an independent Maven
     fork, and the summarizer reports both the per-round result and the median
     per-test time. Use Repeat = 1 for pure correctness runs.
 
-    The baseline must stay green. A failing baseline makes every candidate
+    The baseline must stay green. A failing baseline makes every other arm's
     difference ambiguous (product bug vs. broken environment), so this script
-    stops when the baseline stage fails. Candidate failures are recorded and
+    stops when the baseline stage fails. Non-baseline failures are recorded and
     reported instead of aborting - they are the data the comparison exists for.
-
-    MockSite is served on 127.0.0.1; moli blocks private networks by default, so
-    the moli run also passes -Dmoli.block-private-networks=false.
 
 .PARAMETER Baseline
     Channel used as the control. Default: chrome (explicit -Dbrowser.channel=chrome).
+    It must be one of the arms and always runs first.
 
 .PARAMETER Candidate
-    Channel under test. Default: moli.
+    Single channel under test (two-arm shorthand). Ignored when -Arms is given.
+    Default: moli.
+
+.PARAMETER Arms
+    Channels to run, baseline included, e.g. 'chrome,moli,lightpanda'. Arms with
+    no binary on this machine are skipped unless -StrictArms is set.
+
+.PARAMETER StrictArms
+    Fail when an arm's binary is missing instead of skipping that arm.
+
+.PARAMETER MockPort
+    Port passed to the test JVM as -Dmock.server.port. Default: 0 (not passed, the
+    tests keep their own default). A WSL-backed arm needs it: the relay forwards
+    this port into WSL so the engine reaches the same MockSite as the baseline.
+
+.PARAMETER FixturePort
+    Port pinned for the per-test fixture server (-Dbrowser4.test.fixture.port).
+    Default: 0 (not passed). Set together with -MockPort when an arm runs inside
+    WSL: WSL cannot reach Windows' 127.0.0.1, so both arms are pointed at the
+    Windows host gateway instead.
+
+.NOTES
+    An engine descriptor with WslFixture = $true (lightpanda on Windows) makes the
+    script start the WSL relay and pin the fixture host before any arm runs. That
+    state is shared by every arm so the comparison still loads identical URLs.
 
 .PARAMETER Stage
     One or more stage names from channel-comparison-stages.psd1. Default: core.
@@ -68,7 +103,12 @@
     difference). Pass '' to use the root pom default.
 
 .PARAMETER Out
-    Output directory. Default: target/comparison/<yyyyMMdd-HHmmss>.
+    Output directory. Default: target/comparison/<yyyyMMdd-HHmmss>, or
+    target/comparison/<RunId> when -RunId is given.
+
+.PARAMETER RunId
+    Stable name for this run, used as the output directory name when -Out is not
+    given (the historical lightpanda harness spelling).
 
 .PARAMETER DryRun
     Print the Maven commands and stage plan without running them.
@@ -81,15 +121,24 @@
 
 .EXAMPLE
     ./run-channel-comparison.ps1 -Stage core,interaction -Repeat 5
+
+.EXAMPLE
+    ./run-channel-comparison.ps1 -Arms chrome,moli,lightpanda -Stage smoke,core
 #>
 [CmdletBinding()]
 param(
     [string] $Baseline = 'chrome',
     [string] $Candidate = 'moli',
+    [string[]] $Arms = @(),
+    [switch] $StrictArms,
+    [Alias('Stages')]
     [string[]] $Stage = @('core'),
     [int] $Repeat = 1,
+    [int] $MockPort = 0,
+    [int] $FixturePort = 0,
     [int] $CriticalMemoryThresholdMiB = 600,
     [string] $Out = '',
+    [string] $RunId = '',
     [string] $ExcludedGroups = 'ManualOnly,RequiresAI',
     [switch] $KeepStaleChrome,
     [switch] $DryRun
@@ -106,31 +155,8 @@ function Write-StageBanner([string] $Text) {
     Write-Host ('=' * 78)
 }
 
-function Get-ToolVersion([string] $Command, [string[]] $VersionArgs) {
-    $tool = Get-Command $Command -ErrorAction SilentlyContinue
-    if (-not $tool) { return $null }
-    try {
-        $output = & $tool.Source @VersionArgs 2>&1 | Select-Object -First 1
-        return ($output -as [string])
-    } catch {
-        return $null
-    }
-}
-
-function Get-ChromeFileVersion {
-    if (-not ($IsWindows -or $env:OS -eq 'Windows_NT')) { return $null }
-    $candidates = @(
-        (Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'),
-        (Join-Path ${env:ProgramFiles(x86)} 'Google\Chrome\Application\chrome.exe'),
-        (Join-Path $env:LOCALAPPDATA 'Google\Chrome\Application\chrome.exe')
-    )
-    foreach ($path in $candidates) {
-        if ($path -and (Test-Path $path)) {
-            return (Get-Item $path).VersionInfo.ProductVersion
-        }
-    }
-    return $null
-}
+# Shared engine/arm helpers (engine descriptors, binary probe, WSL relay).
+. (Join-Path $PSScriptRoot 'engine-harness.ps1')
 
 function Clear-StaleAutomationChrome {
     if (-not ($IsWindows -or $env:OS -eq 'Windows_NT')) { return }
@@ -203,25 +229,75 @@ try {
         throw "-Repeat must be >= 1 (got $Repeat)"
     }
 
-    if (-not $DryRun -and $Candidate -eq 'moli' -and -not (Get-Command moli -ErrorAction SilentlyContinue)) {
-        throw "moli binary not found on PATH. Install it (bin/install-non-chromium-browsers.ps1 -Only Moli) or set 'moli.path'."
+    # ---- arms -------------------------------------------------------------
+    # `pwsh -File ... -Arms chrome,moli` binds the whole text as one value, so split
+    # on commas here exactly like -Stage above.
+    $Arms = @($Arms | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if ($Arms.Count -eq 0) {
+        $Arms = @($Baseline, $Candidate)
+    }
+    $Arms = @($Arms | Select-Object -Unique)
+    if (-not ($Arms -contains $Baseline)) {
+        throw "-Baseline '$Baseline' must be one of the arms ($($Arms -join ', ' ))."
+    }
+    $armOrder = @($Baseline) + @($Arms | Where-Object { $_ -ne $Baseline })
+
+    $enginesPath = Join-Path $PSScriptRoot 'engines.psd1'
+    if (-not (Test-Path $enginesPath)) {
+        Write-Warning "Engine descriptors not found next to this script: $enginesPath. Every arm runs as a generic Chromium channel."
+    }
+    $engines = if (Test-Path $enginesPath) { Import-PowerShellDataFile -Path $enginesPath } else { @{} }
+    $armResolution = Resolve-ComparisonArms -Engines $engines -ArmOrder $armOrder -Baseline $Baseline -StrictArms:$StrictArms -DryRun:$DryRun
+    $armInfo = $armResolution.ArmInfo
+    $runnableArms = @($armResolution.Runnable)
+    $channels = @($runnableArms)
+
+    # ---- WSL-backed arms --------------------------------------------------
+    # lightpanda on Windows is a WSL shim, so its localhost is WSL's loopback. The
+    # per-test fixture server is pinned to a fixed port bound to the Windows host
+    # gateway that WSL can reach; relay and host are shared by every arm, otherwise
+    # the arms would load different URLs.
+    $fixtureHost = ''
+    $wslArms = @($runnableArms | Where-Object { $armInfo[$_].wslFixture })
+    if ($wslArms.Count -gt 0) {
+        if ($IsWindows -or $env:OS -eq 'Windows_NT') {
+            if ($MockPort -le 0) { $MockPort = 18080 }
+            if ($FixturePort -le 0) { $FixturePort = 18081 }
+            if (-not $DryRun) {
+                [void](Ensure-WslRelay -Port @($MockPort, $FixturePort))
+                $fixtureHost = Get-WslHostGateway
+                if (-not $fixtureHost) {
+                    throw 'Could not resolve the WSL host gateway; the fixture server cannot be reached from the WSL-backed arm.'
+                }
+                Write-Host ("WSL fixture: mock.server.port={0} fixture={1}:{2} arm(s)={3}" -f $MockPort, $fixtureHost, $FixturePort, ($wslArms -join ', '))
+            }
+        } else {
+            Write-Warning "Arm(s) $($wslArms -join ', ') declare WslFixture, but this host is not Windows; the relay is skipped."
+        }
     }
 
     if ([string]::IsNullOrWhiteSpace($Out)) {
-        $Out = Join-Path $RepoRoot ('target/comparison/' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+        $name = if ([string]::IsNullOrWhiteSpace($RunId)) { Get-Date -Format 'yyyyMMdd-HHmmss' } else { $RunId }
+        $Out = Join-Path $RepoRoot ('target/comparison/' + $name)
     } elseif (-not [System.IO.Path]::IsPathRooted($Out)) {
         $Out = Join-Path $RepoRoot $Out
     }
     $Out = [System.IO.Path]::GetFullPath($Out)
     New-Item -ItemType Directory -Force -Path $Out | Out-Null
 
-    $channels = @($Baseline, $Candidate)
     $startedAt = Get-Date
     $runs = New-Object System.Collections.Generic.List[object]
 
     Write-Host "Comparison run: $Out"
-    Write-Host "Baseline: $Baseline  Candidate: $Candidate  Repeats: $Repeat"
+    Write-Host "Baseline: $Baseline  Arms: $($armOrder -join ', ')  Repeats: $Repeat"
     Write-Host "Stages: $($Stage -join ', ')"
+    foreach ($channel in $armOrder) {
+        $info = $armInfo[$channel]
+        $state = if ($info.skipped) { 'SKIP' } else { 'run ' }
+        $binary = if ($info.binaryCommand) { $info.binaryCommand } else { 'launcher' }
+        Write-Host ("  {0,-12} {1} kind={2,-10} binary={3,-10} caps={4}" -f $info.id, $state, $info.kind, $binary, (Format-Capabilities $info.capabilities))
+        if ($info.note) { Write-Host ("  {0,-12}      note: {1}" -f '', $info.note) }
+    }
 
     if (-not $DryRun -and -not $KeepStaleChrome) {
         Clear-StaleAutomationChrome
@@ -255,8 +331,19 @@ try {
                     if ($CriticalMemoryThresholdMiB -gt 0) {
                         $mvnArgs += "-Dcritical.memory.threshold.MiB=$CriticalMemoryThresholdMiB"
                     }
-                    if ($channel -eq 'moli') {
-                        $mvnArgs += '-Dmoli.block-private-networks=false'
+                    # A WSL-backed arm reaches MockSite and the per-test fixture server
+                    # through the relay, so both arms must be pointed at the same host.
+                    if ($MockPort -gt 0) {
+                        $mvnArgs += "-Dmock.server.port=$MockPort"
+                    }
+                    if ($FixturePort -gt 0 -and $fixtureHost) {
+                        $mvnArgs += "-Dbrowser4.test.fixture.port=$FixturePort"
+                        $mvnArgs += "-Dbrowser4.test.fixture.host=$fixtureHost"
+                    }
+                    # Channel plumbing declared in engines.psd1 (e.g. moli's private-network
+                    # block applies to the test JVM, not to the CLI in this shell).
+                    foreach ($prop in $armInfo[$channel].mvnProps) {
+                        $mvnArgs += $prop
                     }
 
                     Write-StageBanner "[$channel] stage=$stageName round=$round/$Repeat module=$($suite.Module)"
@@ -329,11 +416,17 @@ try {
             repoRoot  = $RepoRoot
             commit    = (git rev-parse HEAD)
             baseline  = $Baseline
-            candidate = $Candidate
+            # Two-arm shorthand kept for readers of older reports; -Arms writes arms.
+            candidate = if ($armOrder.Count -eq 2) { $armOrder[1] } else { $null }
+            arms      = @($armOrder | ForEach-Object { $armInfo[$_] })
             repeat    = $Repeat
+            mockPort    = $MockPort
+            fixturePort = $FixturePort
+            fixtureHost = $fixtureHost
             stages    = @($Stage)
             engine    = [ordered]@{
-                moli   = Get-ToolVersion -Command 'moli' -VersionArgs @('--version')
+                # Per-arm engine versions and capabilities are in arms[]; this block is
+                # the toolchain every arm shares.
                 chrome = Get-ChromeFileVersion
                 java   = Get-ToolVersion -Command 'java' -VersionArgs @('-version')
                 os     = [System.Runtime.InteropServices.RuntimeInformation]::OSDescription

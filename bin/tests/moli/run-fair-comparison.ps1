@@ -5,20 +5,27 @@
 # - Use $IsWindows / $IsLinux / $IsMacOS for platform detection.
 # - Use "($IsWindows -or $env:OS -eq 'Windows_NT')" for PS 5.1 compat.
 # ═══════════════════════════════════════════════════════════════════
+# TEMPORARY HOME: kept in bin/tests/moli while open issues and external
+# references point at these paths; migration to a generic multi-engine
+# harness directory is planned - do not delete or move these scripts yet.
 <#
 .SYNOPSIS
-    Fair moli x Chrome timing comparison: warmup, alternating channels,
-    repeated rounds, and single-page cases only.
+    Fair multi-engine timing comparison: warmup, rotated arm order, repeated
+    rounds, and single-page cases only.
 
 .DESCRIPTION
-    Implements docs-dev/copilot/moli/moli-vs-chrome-fair-test-plan-2026-12-12.md.
+    Implements docs-dev/copilot/moli/moli-vs-chrome-fair-test-plan-2026-12-12.md,
+    generalized from two channels to N arms: the chrome baseline plus any engine
+    that engines.psd1 describes (moli, lightpanda, obscura, or a generic
+    Chromium channel).
 
     What makes it fair compared with the first-pass harness:
 
       1. Warmup rounds are discarded. The first run of a channel pays driver
          and page setup costs that never repeat.
-      2. Rounds alternate chrome/moli/chrome/moli instead of running one
-         channel to completion, so a machine slowdown lands on both sides.
+      2. Round k starts at arm k mod N (Latin-square rotation) instead of running
+         one channel to completion, so a machine slowdown, an antivirus scan or
+         an OS-cache advantage lands on every arm equally.
       3. Only the `fair` stage runs: one page or one session per case. Multi-page
          crawl cases live in `throughput` because moli is clamped to one page
          while Chrome runs parallel tabs - comparing those under one number
@@ -32,6 +39,19 @@
       comparison-meta.json / comparison.json / comparison.md  (via summarize)
       fair-metrics.json / fair-metrics.md                     (median + P90 per case)
       fair-run.log.txt                                        (console transcript)
+
+.PARAMETER Arms
+    Channels to compare, baseline included, e.g. 'chrome,moli,lightpanda'. An arm
+    whose binary is missing is skipped and recorded in the metadata unless
+    -StrictArms is set. Per-arm plumbing (extra -D properties, process name, WSL
+    fixture) comes from engines.psd1.
+
+.PARAMETER Baseline
+    Arm used as the control. Default: chrome. It must be one of the arms and runs
+    first within every round.
+
+.PARAMETER StrictArms
+    Fail when an arm's binary is missing instead of skipping that arm.
 
 .PARAMETER Rounds
     Measured rounds per channel. Default: 5.
@@ -57,6 +77,21 @@
 .PARAMETER KeepStaleChrome
     Do not stop leftover automation Chrome processes.
 
+.PARAMETER MockPort
+    MockSite port passed to the test JVM as -Dmock.server.port. Default: 0 (not
+    passed). A WSL-backed arm needs it: the relay forwards this port into WSL so
+    the engine reaches the same MockSite as the baseline.
+
+.PARAMETER FixturePort
+    Port pinned for the per-test fixture server (-Dbrowser4.test.fixture.port),
+    bound to the Windows host gateway WSL can reach. Default: 0 (not passed).
+
+.PARAMETER ModuleOnly
+    Run only the test module (`-pl <module>` without `-am`), skipping the upstream
+    reactor rebuild on every round. Use after installing the dependency chain once,
+    e.g. `./mvnw.cmd -pl browser4-tests/browser4-rest-tests -am install -DskipTests
+    -DrunRestTests=true`, so the per-round Maven overhead is the test module compile.
+
 .PARAMETER DryRun
     Print the execution plan without running Maven.
 
@@ -65,47 +100,35 @@
 #>
 [CmdletBinding()]
 param(
+    [string] $Baseline = 'chrome',
+    [string[]] $Arms = @(),
+    [switch] $StrictArms,
     [int] $Rounds = 5,
     [int] $Warmup = 1,
     [string] $Stage = 'fair',
     [string] $Out = '',
+    [int] $MockPort = 0,
+    [int] $FixturePort = 0,
     [int] $CriticalMemoryThresholdMiB = 600,
     [string] $ExcludedGroups = 'ManualOnly,RequiresAI',
     [string[]] $ExtraMavenArgs = @(),
     [switch] $KeepBackend,
     [switch] $KeepStaleChrome,
-    [switch] $DryRun
+    [switch] $DryRun,
+    [switch] $ModuleOnly
 )
 
 $ErrorActionPreference = 'Stop'
 $RepoRoot = git rev-parse --show-toplevel
-$Channels = @('chrome', 'moli')
 Push-Location $RepoRoot
+# Shared arm resolution: engine descriptors, binary probe, WSL relay.
+. (Join-Path $PSScriptRoot 'engine-harness.ps1')
 
 function Write-Banner([string] $Text) {
     Write-Host ''
     Write-Host ('=' * 78)
     Write-Host $Text
     Write-Host ('=' * 78)
-}
-
-function Get-ToolVersion([string] $Command, [string[]] $VersionArgs) {
-    $tool = Get-Command $Command -ErrorAction SilentlyContinue
-    if (-not $tool) { return $null }
-    try { return ((& $tool.Source @VersionArgs 2>&1 | Select-Object -First 1) -as [string]) } catch { return $null }
-}
-
-function Get-ChromeFileVersion {
-    if (-not ($IsWindows -or $env:OS -eq 'Windows_NT')) { return $null }
-    $candidates = @(
-        (Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'),
-        (Join-Path ${env:ProgramFiles(x86)} 'Google\Chrome\Application\chrome.exe'),
-        (Join-Path $env:LOCALAPPDATA 'Google\Chrome\Application\chrome.exe')
-    )
-    foreach ($path in $candidates) {
-        if ($path -and (Test-Path $path)) { return (Get-Item $path).VersionInfo.ProductVersion }
-    }
-    return $null
 }
 
 function Get-StaleAutomationChrome {
@@ -213,6 +236,16 @@ function Get-Median([double[]] $Values) {
     $mid = [int][math]::Floor($sorted.Count / 2)
     if ($sorted.Count % 2 -eq 1) { return [math]::Round($sorted[$mid], 3) }
     return [math]::Round((($sorted[$mid - 1] + $sorted[$mid]) / 2), 3)
+}
+
+function Get-CaseStats([double[]] $Values) {
+    return [ordered]@{
+        rounds = $Values.Count
+        min    = Get-Percentile -Values $Values -Percentile 0
+        median = Get-Median -Values $Values
+        p90    = Get-Percentile -Values $Values -Percentile 90
+        max    = Get-Percentile -Values $Values -Percentile 100
+    }
 }
 
 try {
@@ -329,8 +362,48 @@ function Stop-MemorySampler($Sampler) {
     if ($Rounds -lt 1) { throw "-Rounds must be >= 1" }
     if ($Warmup -lt 0) { throw "-Warmup must be >= 0" }
 
-    if (-not $DryRun -and -not (Get-Command moli -ErrorAction SilentlyContinue)) {
-        throw "moli binary not found on PATH. Install it (bin/install-non-chromium-browsers.ps1 -Only Moli) or set 'moli.path'."
+    # ---- arms -------------------------------------------------------------
+    # `pwsh -File ... -Arms chrome,moli` binds the whole text as one value, so split
+    # on commas as well as accepting an array.
+    $Arms = @($Arms | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if ($Arms.Count -eq 0) { $Arms = @($Baseline, 'moli') }
+    $Arms = @($Arms | Select-Object -Unique)
+    if (-not ($Arms -contains $Baseline)) {
+        throw "-Baseline '$Baseline' must be one of the arms ($($Arms -join ', '))."
+    }
+    $armOrder = @($Baseline) + @($Arms | Where-Object { $_ -ne $Baseline })
+
+    $enginesPath = Join-Path $PSScriptRoot 'engines.psd1'
+    if (-not (Test-Path $enginesPath)) {
+        Write-Warning "Engine descriptors not found next to this script: $enginesPath. Every arm runs as a generic Chromium channel."
+    }
+    $engines = if (Test-Path $enginesPath) { Import-PowerShellDataFile -Path $enginesPath } else { @{} }
+    $armResolution = Resolve-ComparisonArms -Engines $engines -ArmOrder $armOrder -Baseline $Baseline -StrictArms:$StrictArms -DryRun:$DryRun
+    $armInfo = $armResolution.ArmInfo
+    $Channels = @($armResolution.Runnable)
+
+    # ---- WSL-backed arms --------------------------------------------------
+    # lightpanda on Windows is a WSL shim, so its localhost is WSL's loopback. The
+    # per-test fixture server is pinned to a fixed port bound to the Windows host
+    # gateway that WSL can reach; relay and host are shared by every arm, otherwise
+    # the arms would load different URLs.
+    $fixtureHost = ''
+    $wslArms = @($Channels | Where-Object { $armInfo[$_].wslFixture })
+    if ($wslArms.Count -gt 0) {
+        if ($IsWindows -or $env:OS -eq 'Windows_NT') {
+            if ($MockPort -le 0) { $MockPort = 18080 }
+            if ($FixturePort -le 0) { $FixturePort = 18081 }
+            if (-not $DryRun) {
+                [void](Ensure-WslRelay -Port @($MockPort, $FixturePort))
+                $fixtureHost = Get-WslHostGateway
+                if (-not $fixtureHost) {
+                    throw 'Could not resolve the WSL host gateway; the fixture server cannot be reached from the WSL-backed arm.'
+                }
+                Write-Host ("WSL fixture: mock.server.port={0} fixture={1}:{2} arm(s)={3}" -f $MockPort, $fixtureHost, $FixturePort, ($wslArms -join ', '))
+            }
+        } else {
+            Write-Warning "Arm(s) $($wslArms -join ', ') declare WslFixture, but this host is not Windows; the relay is skipped."
+        }
     }
 
     if ([string]::IsNullOrWhiteSpace($Out)) {
@@ -349,8 +422,15 @@ function Stop-MemorySampler($Sampler) {
 
     Write-Host "Fair comparison: $Out"
     Write-Host "Stage: $Stage - $($stageDef.Description)"
-    Write-Host "Warmup: $Warmup round(s) per channel, discarded. Measured rounds: $Rounds (alternating $($Channels -join ' / '))."
+    Write-Host "Warmup: $Warmup round(s) per channel, discarded. Measured rounds: $Rounds (rotating $($Channels -join ' / '); baseline $Baseline)."
     Write-Host "Tests: $($suite.Tests -join ', ')"
+    foreach ($channel in $armOrder) {
+        $info = $armInfo[$channel]
+        $state = if ($info.skipped) { 'SKIP' } else { 'run ' }
+        $binary = if ($info.binaryCommand) { $info.binaryCommand } else { 'launcher' }
+        Write-Host ("  {0,-12} {1} kind={2,-10} binary={3,-10} caps={4}" -f $info.id, $state, $info.kind, $binary, (Format-Capabilities $info.capabilities))
+        if ($info.skipReason) { Write-Host ("  {0,-12}      skipped: {1}" -f '', $info.skipReason) }
+    }
 
     $before = if ($DryRun) { $null } else { Get-EnvironmentSnapshot }
     if (-not $DryRun) {
@@ -371,16 +451,22 @@ function Stop-MemorySampler($Sampler) {
         }
     }
 
+    # Latin-square rotation: round k starts at arm k mod N, so no arm keeps the first
+    # or the last slot. Warmup and measured rounds share the same rotation index so
+    # the pattern is continuous across the whole run.
     $roundPlan = New-Object System.Collections.Generic.List[object]
+    $rotation = 0
     for ($warm = 1; $warm -le $Warmup; $warm++) {
-        foreach ($channel in $Channels) {
+        foreach ($channel in (Get-RotatedArms -Arms $Channels -Offset $rotation)) {
             $roundPlan.Add([ordered]@{ phase = 'warmup'; channel = $channel; round = $warm })
         }
+        $rotation++
     }
     for ($round = 1; $round -le $Rounds; $round++) {
-        foreach ($channel in $Channels) {
+        foreach ($channel in (Get-RotatedArms -Arms $Channels -Offset $rotation)) {
             $roundPlan.Add([ordered]@{ phase = 'measure'; channel = $channel; round = $round })
         }
+        $rotation++
     }
 
     foreach ($plan in $roundPlan) {
@@ -393,7 +479,11 @@ function Stop-MemorySampler($Sampler) {
             '-B'
             '-nsu'
             '-pl', $suite.Module
-            '-am'
+        )
+        # -ModuleOnly drops the reactor rebuild: the per-round Maven overhead is then the
+        # test module compile only.
+        if (-not $ModuleOnly) { $mvnArgs += '-am' }
+        $mvnArgs += @(
             'test'
             "-Dtest=$($suite.Tests -join ',')"
             '-Dsurefire.failIfNoSpecifiedTests=false'
@@ -407,7 +497,16 @@ function Stop-MemorySampler($Sampler) {
         if ($CriticalMemoryThresholdMiB -gt 0) {
             $mvnArgs += "-Dcritical.memory.threshold.MiB=$CriticalMemoryThresholdMiB"
         }
-        if ($channel -eq 'moli') { $mvnArgs += '-Dmoli.block-private-networks=false' }
+        # Channel plumbing declared in engines.psd1 (e.g. moli's private-network block
+        # applies to the test JVM, not to the CLI in this shell).
+        foreach ($prop in $armInfo[$channel].mvnProps) { $mvnArgs += $prop }
+        # A WSL-backed arm reaches MockSite and the per-test fixture server through the
+        # relay, so every arm is pointed at the same host.
+        if ($MockPort -gt 0) { $mvnArgs += "-Dmock.server.port=$MockPort" }
+        if ($FixturePort -gt 0 -and $fixtureHost) {
+            $mvnArgs += "-Dbrowser4.test.fixture.port=$FixturePort"
+            $mvnArgs += "-Dbrowser4.test.fixture.host=$fixtureHost"
+        }
         if ($extraMvnArgs.Count -gt 0) { $mvnArgs += $extraMvnArgs }
 
         Write-Banner "[$channel] $label (stage=$Stage)"
@@ -429,14 +528,23 @@ function Stop-MemorySampler($Sampler) {
         $runStarted = Get-Date
         Clear-SurefireReports -ModuleDir $suite.Module
         $sampler = $null
+        $engineName = $null
         if ($phase -eq 'measure') {
-            $engineName = if ($channel -eq 'chrome') { 'chrome.exe' } else { 'moli.EXE' }
-            $sampler = Start-MemorySampler -EngineName $engineName -OutDir $Out -Label ("fair-$channel-$Stage-$round") -RootPid $PID
+            # An engine with no host process (a WSL-backed one) cannot be attributed by a
+            # Windows process sampler; record that instead of reporting a silent zero.
+            $engineName = Get-EngineProcessName -ArmInfo $armInfo -Channel $channel
+            if ($engineName) {
+                $sampler = Start-MemorySampler -EngineName $engineName -OutDir $Out -Label ("fair-$channel-$Stage-$round") -RootPid $PID
+            } else {
+                Write-Warning "[$channel] $label has no host process to sample (engine runs outside Windows); RSS is not captured for this arm."
+            }
         }
         & $mvnCmd @mvnArgs
         $exitCode = $LASTEXITCODE
         $memory = Stop-MemorySampler $sampler
-        if ($phase -eq 'measure' -and $null -ne $memory -and $memory.Samples -eq 0) {
+        if ($phase -eq 'measure' -and $null -eq $engineName) {
+            # Deliberate: the arm's RSS series is unsupported, not missing.
+        } elseif ($phase -eq 'measure' -and $null -ne $memory -and $memory.Samples -eq 0) {
             Write-Warning "[$channel] $label produced no engine memory samples; RSS for this round is missing."
         } elseif ($phase -eq 'measure' -and $null -ne $memory -and $memory.Samples -lt $minMemorySamples) {
             Write-Warning "[$channel] $label captured only $($memory.Samples) engine memory sample(s) (< $minMemorySamples); RSS for this round is likely incomplete."
@@ -484,10 +592,10 @@ function Stop-MemorySampler($Sampler) {
             $reason = if ($reportStats.Count -eq 0) { 'no Surefire reports were produced' }
             elseif ($reportStats.Executed -le 0) { "every testcase was skipped ($($reportStats.Skipped) skipped)" }
             else { "$($reportStats.Failed) failing test(s)" }
-            if ($channel -eq $Channels[0]) {
+            if ($channel -eq $Baseline) {
                 throw "Baseline ($channel) failed in $label ($reason, exit $exitCode). A failed baseline invalidates the comparison."
             }
-            Write-Warning "Candidate ($channel) failed in $label ($reason, exit $exitCode); recorded."
+            Write-Warning "Arm ($channel) failed in $label ($reason, exit $exitCode); recorded."
         }
     }
 
@@ -500,6 +608,10 @@ function Stop-MemorySampler($Sampler) {
         # series must be visible in the artifact, not just on the console).
         $memoryAttribution = @{}
         foreach ($channel in $Channels) {
+            if (-not (Get-EngineProcessName -ArmInfo $armInfo -Channel $channel)) {
+                $memoryAttribution[$channel] = 'unsupported'
+                continue
+            }
             $measuredRuns = @($runs | Where-Object { $_.phase -eq 'measure' -and $_.channel -eq $channel })
             $under = @($measuredRuns | Where-Object { [int]$_.memorySamples -lt $minMemorySamples }).Count
             $memoryAttribution[$channel] = if ($measuredRuns.Count -eq 0 -or $under -gt 0) { 'incomplete' } else { 'ok' }
@@ -510,17 +622,23 @@ function Stop-MemorySampler($Sampler) {
             finishedAt = (Get-Date).ToString('o')
             repoRoot = $RepoRoot
             commit = (git rev-parse HEAD)
-            baseline = $Channels[0]
-            candidate = $Channels[1]
+            baseline = $Baseline
+            # Two-arm shorthand kept for readers of older reports; -Arms writes arms.
+            candidate = if ($Channels.Count -eq 2) { $Channels[1] } else { $null }
+            arms = @($armOrder | ForEach-Object { $armInfo[$_] })
             repeat = $Rounds
             warmup = $Warmup
-            order = 'alternating'
+            order = 'rotated'
             stages = @($Stage)
             extraMavenArgs = @($extraMvnArgs)
+            mockPort = $MockPort
+            fixturePort = $FixturePort
+            fixtureHost = $fixtureHost
             memoryAttribution = $memoryAttribution
             environment = [ordered]@{ before = $before; after = $after }
             engine = [ordered]@{
-                moli = Get-ToolVersion -Command 'moli' -VersionArgs @('--version')
+                # Per-arm engine versions and capabilities are in arms[]; this block is
+                # the toolchain every arm shares.
                 chrome = Get-ChromeFileVersion
                 java = Get-ToolVersion -Command 'java' -VersionArgs @('-version')
                 os = [System.Runtime.InteropServices.RuntimeInformation]::OSDescription
@@ -555,7 +673,11 @@ function Stop-MemorySampler($Sampler) {
                                 if (-not [double]::TryParse($rawTime, [System.Globalization.NumberStyles]::Float,
                                         [System.Globalization.CultureInfo]::InvariantCulture, [ref]$time)) { continue }
                                 $id = "$($tc.GetAttribute('classname'))#$($tc.GetAttribute('name'))"
-                                if (-not $series.ContainsKey($id)) { $series[$id] = @{ chrome = @(); moli = @() } }
+                                if (-not $series.ContainsKey($id)) {
+                                    $empty = @{}
+                                    foreach ($arm in $Channels) { $empty[$arm] = @() }
+                                    $series[$id] = $empty
+                                }
                                 $series[$id][$channel] = @($series[$id][$channel]) + $time
                             }
                         }
@@ -565,41 +687,59 @@ function Stop-MemorySampler($Sampler) {
         }
 
         $metricCases = New-Object System.Collections.Generic.List[object]
-        $sumMedian = @{ chrome = 0.0; moli = 0.0 }
+        $sumMedian = [ordered]@{}
+        foreach ($arm in $Channels) { $sumMedian[$arm] = 0.0 }
         foreach ($id in ($series.Keys | Sort-Object)) {
-            $chromeTimes = @($series[$id].chrome)
-            $moliTimes = @($series[$id].moli)
-            $chromeMedian = Get-Median -Values $chromeTimes
-            $moliMedian = Get-Median -Values $moliTimes
-            if ($null -ne $chromeMedian) { $sumMedian.chrome += $chromeMedian }
-            if ($null -ne $moliMedian) { $sumMedian.moli += $moliMedian }
-            $ratio = if ($null -ne $chromeMedian -and $null -ne $moliMedian -and $chromeMedian -gt 0) {
-                [math]::Round($moliMedian / $chromeMedian, 3)
-            } else { $null }
+            $baselineStats = Get-CaseStats -Values @($series[$id][$Baseline])
+            if ($null -ne $baselineStats.median) { $sumMedian[$Baseline] += $baselineStats.median }
+            $armStats = [ordered]@{}
+            $ratios = [ordered]@{}
+            foreach ($arm in $Channels) {
+                if ($arm -eq $Baseline) { continue }
+                $stats = Get-CaseStats -Values @($series[$id][$arm])
+                if ($null -ne $stats.median) { $sumMedian[$arm] += $stats.median }
+                $armStats[$arm] = $stats
+                $ratios[$arm] = if ($null -ne $baselineStats.median -and $null -ne $stats.median -and $baselineStats.median -gt 0) {
+                    [math]::Round($stats.median / $baselineStats.median, 3)
+                } else { $null }
+            }
             $metricCases.Add([ordered]@{
                     id = $id
-                    chrome = [ordered]@{
-                        rounds = $chromeTimes.Count; min = Get-Percentile -Values $chromeTimes -Percentile 0
-                        median = $chromeMedian; p90 = Get-Percentile -Values $chromeTimes -Percentile 90
-                        max = Get-Percentile -Values $chromeTimes -Percentile 100
-                    }
-                    moli = [ordered]@{
-                        rounds = $moliTimes.Count; min = Get-Percentile -Values $moliTimes -Percentile 0
-                        median = $moliMedian; p90 = Get-Percentile -Values $moliTimes -Percentile 90
-                        max = Get-Percentile -Values $moliTimes -Percentile 100
-                    }
-                    ratioMedian = $ratio
+                    baseline = $baselineStats
+                    arms = $armStats
+                    ratios = $ratios
+                    # Single ratio kept for readers of the two-arm reports: the first
+                    # non-baseline arm, which is the candidate of a `-Arms chrome,moli` run.
+                    ratioMedian = if ($Channels.Count -ge 2) { $ratios[$Channels[1]] } else { $null }
                 })
         }
 
+        $byArm = [ordered]@{}
+        foreach ($arm in $Channels) {
+            $ratiosForArm = @($metricCases | ForEach-Object { $_.ratios[$arm] } | Where-Object { $null -ne $_ })
+            $byArm[$arm] = [ordered]@{
+                medianSumSeconds   = [math]::Round($sumMedian[$arm], 2)
+                ratioToBaseline    = if ($arm -eq $Baseline) { 1.0 } elseif ($sumMedian[$Baseline] -gt 0) {
+                    [math]::Round($sumMedian[$arm] / $sumMedian[$Baseline], 3)
+                } else { $null }
+                fasterThanBaseline = @($ratiosForArm | Where-Object { $_ -lt 0.9 }).Count
+                slowerThanBaseline = @($ratiosForArm | Where-Object { $_ -gt 1.1 }).Count
+                tieBand            = @($ratiosForArm | Where-Object { $_ -ge 0.9 -and $_ -le 1.1 }).Count
+            }
+        }
         $totals = [ordered]@{
-            cases = $metricCases.Count
-            chromeMedianSumSeconds = [math]::Round($sumMedian.chrome, 2)
-            moliMedianSumSeconds = [math]::Round($sumMedian.moli, 2)
-            moliOverChrome = if ($sumMedian.chrome -gt 0) { [math]::Round($sumMedian.moli / $sumMedian.chrome, 3) } else { $null }
-            fasterMoli = @($metricCases | Where-Object { $null -ne $_.ratioMedian -and $_.ratioMedian -lt 0.9 }).Count
-            fasterChrome = @($metricCases | Where-Object { $null -ne $_.ratioMedian -and $_.ratioMedian -gt 1.1 }).Count
-            tieBand = @($metricCases | Where-Object { $null -ne $_.ratioMedian -and $_.ratioMedian -ge 0.9 -and $_.ratioMedian -le 1.1 }).Count
+            cases    = $metricCases.Count
+            baseline = $Baseline
+            byArm    = $byArm
+        }
+        # Legacy two-arm keys: older experiment notes quote them by name.
+        if ($Channels.Count -eq 2 -and $Baseline -eq 'chrome' -and $Channels[1] -eq 'moli') {
+            $totals['chromeMedianSumSeconds'] = $byArm['chrome'].medianSumSeconds
+            $totals['moliMedianSumSeconds'] = $byArm['moli'].medianSumSeconds
+            $totals['moliOverChrome'] = $byArm['moli'].ratioToBaseline
+            $totals['fasterMoli'] = $byArm['moli'].fasterThanBaseline
+            $totals['fasterChrome'] = $byArm['moli'].slowerThanBaseline
+            $totals['tieBand'] = $byArm['moli'].tieBand
         }
         $memoryByChannel = @{}
         foreach ($channel in $Channels) {
@@ -641,14 +781,15 @@ function Stop-MemorySampler($Sampler) {
             stage = $Stage
             warmup = $Warmup
             rounds = $Rounds
-            order = 'alternating'
+            order = 'rotated'
+            baseline = $Baseline
+            arms = @($armOrder | ForEach-Object { $armInfo[$_] })
             extraMavenArgs = @($extraMvnArgs)
             metric = 'surefire testcase time (seconds), warmup and skipped cases excluded'
             memory = [ordered]@{
                 metric = 'summed working set of Browser4-owned engine processes (MiB), sampled every 2 s during each measured run'
                 attribution = $memoryAttribution
-                chrome = $memoryByChannel['chrome']
-                moli   = $memoryByChannel['moli']
+                byArm = $memoryByChannel
             }
             totals = $totals
             cases = $metricCases.ToArray()
@@ -659,18 +800,39 @@ function Stop-MemorySampler($Sampler) {
         $md = New-Object System.Collections.Generic.List[string]
         $md.Add('# Fair comparison metrics')
         $md.Add('')
-        $md.Add("Stage: ``$Stage`` | warmup: $Warmup (discarded) | measured rounds: $Rounds | order: alternating | skipped cases excluded")
+        $md.Add("Stage: ``$Stage`` | warmup: $Warmup (discarded) | measured rounds: $Rounds | order: rotated (baseline ``$Baseline``) | skipped cases excluded")
         $extraArgsText = if ($extraMvnArgs.Count -gt 0) { $extraMvnArgs -join ' ' } else { '(none)' }
         $md.Add("Extra Maven args (diagnostic tier): ``$extraArgsText``")
         $md.Add('')
-        $md.Add("| Cases | Chrome median sum (s) | moli median sum (s) | moli / Chrome | moli faster (<0.90) | Chrome faster (>1.10) | tie (0.90-1.10) |")
+        $md.Add('| Arm | Cases | Median sum (s) | Ratio to baseline | Faster than baseline (<0.90) | Slower than baseline (>1.10) | tie (0.90-1.10) |')
         $md.Add('|---|---|---|---|---|---|---|')
-        $md.Add("| $($totals.cases) | $($totals.chromeMedianSumSeconds) | $($totals.moliMedianSumSeconds) | $($totals.moliOverChrome) | $($totals.fasterMoli) | $($totals.fasterChrome) | $($totals.tieBand) |")
+        foreach ($arm in $Channels) {
+            $a = $byArm[$arm]
+            $md.Add("| $arm | $($totals.cases) | $($a.medianSumSeconds) | $($a.ratioToBaseline) | $($a.fasterThanBaseline) | $($a.slowerThanBaseline) | $($a.tieBand) |")
+        }
         $md.Add('')
-        $md.Add('| Test | Chrome median | Chrome P90 | moli median | moli P90 | moli / Chrome |')
-        $md.Add('|---|---|---|---|---|---|')
-        foreach ($case in @($metricCases | Sort-Object { $_.ratioMedian })) {
-            $md.Add("| ``$($case.id)`` | $($case.chrome.median) | $($case.chrome.p90) | $($case.moli.median) | $($case.moli.p90) | $($case.ratioMedian) |")
+        $caseHeader = '| Test | ' + $Baseline + ' median | ' + $Baseline + ' P90 |'
+        $caseCells = @('---', '---', '---')
+        foreach ($arm in $Channels) {
+            if ($arm -eq $Baseline) { continue }
+            $caseHeader += " $arm median | $arm P90 | $arm / $Baseline |"
+            $caseCells += @('---', '---', '---')
+        }
+        $caseSep = '|' + ($caseCells -join '|') + '|'
+        $md.Add($caseHeader)
+        $md.Add($caseSep)
+        $sortedCases = @($metricCases | Sort-Object {
+                $first = @($_.ratios.Values | Where-Object { $null -ne $_ } | Select-Object -First 1)
+                if ($first.Count -gt 0) { $first[0] } else { 1.0 }
+            })
+        foreach ($case in $sortedCases) {
+            $row = "| ``$($case.id)`` | $($case.baseline.median) | $($case.baseline.p90) |"
+            foreach ($arm in $Channels) {
+                if ($arm -eq $Baseline) { continue }
+                $stats = $case.arms[$arm]
+                $row += " $($stats.median) | $($stats.p90) | $($case.ratios[$arm]) |"
+            }
+            $md.Add($row)
         }
         $md.Add('')
         $md.Add('## Engine RSS during measured runs')
@@ -679,13 +841,17 @@ function Stop-MemorySampler($Sampler) {
         $md.Add('|---|---|---|---|---|')
         foreach ($channel in $Channels) {
             $m = $memoryByChannel[$channel]
-            if ($null -eq $m) { $md.Add("| $channel | total | - | - | - |"); continue }
+            if ($null -eq $m) {
+                $why = if ($memoryAttribution[$channel] -eq 'unsupported') { 'no host process (WSL-backed arm)' } else { '-' }
+                $md.Add("| $channel | total | $why | $why | $why |")
+                continue
+            }
             $md.Add("| $channel | total ($($m.measuredRuns) measured runs) | $($m.peakMiB) | $($m.avgMiB) | $($m.peakProcs) |")
             $md.Add("| $channel | renderer (--type=renderer) | $($m.rendererPeakMiB) | $($m.rendererAvgMiB) | $($m.rendererPeakProcs) |")
             $md.Add("| $channel | browser/UI (no --type=) | $($m.browserPeakMiB) | - | $($m.browserPeakProcs) |")
         }
         $md.Add('')
-        $md.Add('moli renders every tab inside its single per-context process, so its renderer row is 0 by design and its browser/UI row is the whole engine; compare the chrome renderer row with the moli total row for page-rendering memory.')
+        $md.Add('An engine that renders every tab inside one process (e.g. moli) reports 0 renderer processes by design and its browser/UI row is the whole engine; compare such an engine''s total row with a Chromium renderer row for page-rendering memory, and with the Chromium total for whole-engine cost.')
         $md.Add('')
         $md.Add("RSS covers only engine processes owned by this run, sampled every 2 s; unrelated browsers are excluded and warmup runs are not sampled. Ownership (union): descendants of this script; or a command line under ``.browser4`` / the run output directory; or an explicit ``--user-data-dir`` created after the round started. Rounds with fewer than $minMemorySamples samples mark the channel ``incomplete`` (attribution: $((($Channels | ForEach-Object { "$_=$($memoryAttribution[$_])" }) -join ', '))).")
         $mdPath = Join-Path $Out 'fair-metrics.md'
@@ -697,7 +863,11 @@ function Stop-MemorySampler($Sampler) {
         if (Test-Path $summarizer) { & $summarizer -Out $Out } else { Write-Warning "Summarizer not found: $summarizer" }
 
         Write-Host ''
-        Write-Host "Totals: cases=$($totals.cases) moli/chrome=$($totals.moliOverChrome) moliFaster=$($totals.fasterMoli) chromeFaster=$($totals.fasterChrome) tie=$($totals.tieBand)"
+        $totalsText = ($Channels | ForEach-Object {
+                $a = $byArm[$_]
+                "$_/baseline=$($a.ratioToBaseline) faster=$($a.fasterThanBaseline) slower=$($a.slowerThanBaseline) tie=$($a.tieBand)"
+            }) -join '; '
+        Write-Host "Totals: cases=$($totals.cases) $totalsText"
     }
 
     Write-Host "Fair comparison output: $Out"

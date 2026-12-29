@@ -20,11 +20,10 @@ WSL 上传路径（#14）已在 compat 层修复。
 | `moli-cdp.ps1` | 从 `bin/tests/moli/` 原样复制，仅用于 chrome 臂的 `cdp-tabs` 诊断（dot-source 顺序：先 `lightpanda-cdp.ps1` 再 `moli-cdp.ps1`） |
 | `probe-lightpanda-tabs.ps1` | 单进程 N=1/2/4/8 标签页并发探针；默认以 `document.body.innerText` 非空判定，传 `-ContentSelector` 时按内容选择器命中判定；默认每标签页一条 root WebSocket，大 N（如 1248）加 `-SingleConnection` 改为单连接多 target；输出 `tabs.json`/`tabs.md`（含 `connectionMode`）；Chrome 腿同构探针对应 `bin/tests/chrome/probe-chrome-tabs.ps1` |
 | `run-lightpanda-regression.ps1` | lightpanda 最小回归集（插件冒烟 + 3 个 REST 用例），强制 `-Dbrowser.channel=lightpanda` |
-| `run-channel-comparison.ps1` | 双通道逐阶段采集器：baseline(chrome) 先跑，失败即中止；candidate(lightpanda) 失败只记录 |
-| `channel-comparison-stages.psd1` | 上面的 stage 目录（smoke/core/interaction/boundary/fair/throughput） |
-| `summarize-channel-comparison.ps1` | 按 `classname#name` 对齐两通道的 Surefire 结果，输出 `comparison.json`/`comparison.md` |
-| `run-fair-comparison.ps1` | 公平计时对比：丢弃 warmup、两通道交替、只取 Surefire 用例耗时；skipped 不计入通过也不计入计时；每个被测 fork 采样引擎 RSS（total/renderer/browser 三档） |
-| `run-swarm-throughput.ps1` | 走产品路径（`swarm create`/`submit`）的吞吐对比；记录 requested 与 effective 形状、真实在飞峰值、任务跨度（任务时间戳）、三档 RSS、整机/后端 CPU、MockSite 延迟与 JVM GC（每臂一个 `jstat -gc -t <后端pid> 2000` 进程，写 `<arm>-wave-gc.txt` 并汇总到 `throughput.json` 的 `Gc*` 字段与 md GC 表）；`-Site mock\|amazon\|custom`，`custom` 用 `-Seeds` 指定真实站点 URL 文件（不启动 WSL relay、不做站点专用预热） |
+| `run-channel-comparison.ps1` | 兼容入口：转发到 `bin/tests/moli/run-channel-comparison.ps1 -Arms chrome,lightpanda`（N 臂 harness 已下沉到 `bin/tests/moli/`，WSL relay 与 fixture host 固定由 `engines.psd1` 的 `WslFixture` 触发；`-RunId`/`-Stages`/`-MockPort`/`-FixturePort` 仍可用） |
+| `summarize-channel-comparison.ps1` | 兼容入口：转发到 `bin/tests/moli/summarize-channel-comparison.ps1`（N 臂矩阵，旧的两通道输出目录仍可读） |
+| `run-fair-comparison.ps1` | 兼容入口：转发到 `bin/tests/moli/run-fair-comparison.ps1 -Arms chrome,lightpanda`（N 臂公平计时已下沉；WSL relay 与 fixture host 由 `engines.psd1` 的 `WslFixture` 触发，`-MockPort`/`-FixturePort`/`-ModuleOnly` 仍可用；lightpanda 无 Windows 宿主进程，RSS 记为 `unsupported`） |
+| `run-swarm-throughput.ps1` | 兼容入口：转发到 `bin/tests/moli/run-swarm-throughput.ps1 -Arms chrome,lightpanda`（`-Arm both\|chrome\|lightpanda` 与 `-ArmOrder` 保留；吞吐、形状、RSS/CPU/GC 采样口径与 moli 侧同一份实现；lightpanda 只走产品 swarm 路径，`cdp-tabs`/`parallel-tabs`/`processes` 诊断拓扑留在共享脚本） |
 
 ## 差异报告原则
 

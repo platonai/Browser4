@@ -3,26 +3,30 @@
 # ═══════════════════════════════════════════════════════════════════
 # CROSS-PLATFORM: Linux / macOS / Windows.
 # ═══════════════════════════════════════════════════════════════════
+# TEMPORARY HOME: kept in bin/tests/moli while open issues and external
+# references point at these paths; migration to a generic multi-engine
+# harness directory is planned - do not delete or move these scripts yet.
 <#
 .SYNOPSIS
-    Swarm throughput comparison: 160 product pages at 32-way concurrency,
-    Chrome (4 contexts x 8 tabs via swarm) vs moli (32 crawl processes).
+    Swarm throughput comparison: 160 product pages at 32-way concurrency, the
+    chrome baseline vs N engine arms through the same product path.
 
 .DESCRIPTION
-    Implements docs-dev/copilot/swarm-throughput-comparison-plan-2026-12-17.md.
+    Implements docs-dev/copilot/swarm-throughput-comparison-plan-2026-12-17.md,
+    generalized from chrome/moli to N arms (any engine engines.psd1 describes).
 
-    Topology (the product path, identical for both engines):
-      swarm create --channel <chrome|moli> --max-browser-contexts 4 --max-open-tabs 8
+    Topology (the product path, identical for every engine):
+      swarm create --channel <arm> --max-browser-contexts 4 --max-open-tabs 8
       then one `swarm submit --seed-file <wave> --load-options ... --wait` per wave.
-      Both arms request the same shape and submit the same seeds through the same
+      Every arm requests the same shape and submits the same seeds through the same
       commands; an engine that declares a lower page ceiling clamps the *effective*
       shape (moli: one page per browser process, so the contexts are kept and only
       the tabs are lowered), and the report records requested vs effective next to
       the throughput so the two are never confused.
 
       `-ChromeTopology cdp-tabs` / `-MoliTopology parallel-tabs|processes` are
-      diagnostic topologies that bypass the product path; they are kept for
-      isolating engine capacity from product behaviour.
+      diagnostic topologies that bypass the product path; they are chrome/moli only
+      and are kept for isolating engine capacity from product behaviour.
 
     Every page is opened, scrolled once (-scrollCount 1) and its HTML is persisted
     by the default storeContent behaviour. Page counts are verified by measuring the
@@ -35,8 +39,20 @@
     when the engine cannot be resolved (CrawlSessionBinder), so the arm can never
     quietly measure Chrome — no dependence on the backend's default `browser.channel`.
 
-.PARAMETER Arm
-    chrome, moli, or both. Default: both.
+.PARAMETER Arms
+    Engines to measure, baseline included, e.g. 'chrome,moli,lightpanda'. 'both' is
+    the legacy shorthand for chrome,moli and a single value runs one arm. An arm
+    whose binary is missing is skipped and recorded in the report unless -StrictArms
+    is set. Server-side -D properties come from each arm's engines.psd1 descriptor.
+
+.PARAMETER StrictArms
+    Fail when an arm's binary is missing instead of skipping that arm.
+
+.PARAMETER ArmOrder
+    Which arm runs first, written as '<arm>-first' (e.g. moli-first). Default: the
+    order of -Arms, baseline first. One invocation can only fix one order, so
+    alternating the order across two runs is what removes the OS-cache advantage of
+    the arm that runs second.
 
 .PARAMETER Site
     mock or amazon. Default: mock.
@@ -79,11 +95,16 @@
     Print the plan without touching a browser.
 
 .EXAMPLE
-    pwsh bin/tests/moli/run-swarm-throughput.ps1 -Arm both -Site mock -Pages 160 -Concurrency 32 -Waves 5
+    pwsh bin/tests/moli/run-swarm-throughput.ps1 -Arms chrome,moli -Site mock -Pages 160 -Concurrency 32 -Waves 5
+
+.EXAMPLE
+    pwsh bin/tests/moli/run-swarm-throughput.ps1 -Arms chrome,moli,lightpanda -Pages 32 -Concurrency 8 -Waves 4
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('chrome', 'moli', 'both')] [string] $Arm = 'both',
+    [Alias('Arm')]
+    [string[]] $Arms = @(),
+    [switch] $StrictArms,
     [ValidateSet('mock', 'amazon', 'custom')] [string] $Site = 'mock',
     [int] $Pages = 160,
     [int] $Concurrency = 32,
@@ -91,20 +112,19 @@ param(
     [int] $ChromeContexts = 4,
     [int] $ChromeTabs = 8,
     [int] $ChromeWarmupPages = -1,
-    # Which arm runs first. A single invocation can only fix one order, so alternating the order
-    # across two runs is what removes the OS-cache/Defender advantage of the second arm.
-    [ValidateSet('chrome-first', 'moli-first')]
-    [string] $ArmOrder = 'chrome-first',
+    # Which arm runs first, as '<arm>-first'. Empty = the order of -Arms (baseline first).
+    [string] $ArmOrder = '',
     # Server-side JVM options (e.g. '-Dbrowser4.diagnosis=true -Dbrowser4.diag.skipRpaWait=true').
     #
-    # Default: '-Dmoli.block-private-networks=false', because moli blocks private/link-local
-    # addresses unless told otherwise while the MockSite fixtures live on localhost:18080 — with
-    # the resolver default every moli page lands on chrome-error://chromewebdata and waits out the
+    # Default: the union of the running arms' engines.psd1 MvnProps. Today that is
+    # '-Dmoli.block-private-networks=false', because moli blocks private/link-local addresses
+    # unless told otherwise while the MockSite fixtures live on localhost:18080 — with the
+    # resolver default every moli page lands on chrome-error://chromewebdata and waits out the
     # script timeout. The switch is server configuration, and a dev backend started from the
     # runtime bundle inherits neither the config file nor an environment variable the caller never
-    # set, so the harness passes it itself. It is applied only when the moli arm actually runs
-    # (or when the caller binds -ServerOpts explicitly); a chrome-only run does not bounce the
-    # backend for it. Pass `-ServerOpts ''` to disable the restart entirely.
+    # set, so the harness passes it itself. It is applied only when an arm that declares it
+    # actually runs; a chrome-only run does not bounce the backend for it. Pass `-ServerOpts ''`
+    # to disable the restart entirely.
     #
     # The harness restarts the backend with them and then verifies them against the live JVM.
     # The verification reads `jcmd <pid> VM.system_properties`, NOT the process command line: the
@@ -112,7 +132,7 @@ param(
     # command line never shows the -D options (an earlier version concluded from that empty command
     # line that a source-checkout backend ignores the variable; the options were in fact reaching
     # the JVM, and that false negative blocked every diagnostic tier).
-    [string] $ServerOpts = '-Dmoli.block-private-networks=false',
+    [string] $ServerOpts = '',
     # Diagnostics only: report a batch where some seeded pages never registered instead of throwing.
     # Such a run is marked DEGRADED and its throughput counts only the pages that did register.
     [switch] $AllowMissing,
@@ -147,6 +167,8 @@ $ErrorActionPreference = 'Stop'
 $RepoRoot = git rev-parse --show-toplevel
 Push-Location $RepoRoot
 . (Join-Path $PSScriptRoot 'moli-cdp.ps1')
+# Shared arm resolution: engine descriptors, binary probe, WSL relay.
+. (Join-Path $PSScriptRoot 'engine-harness.ps1')
 
 function Write-Banner([string] $Text) {
     Write-Host ''
@@ -774,7 +796,9 @@ function Start-MemorySampler([string] $EngineName, [string] $OutDir, [string] $L
 }
 
 function Stop-MemorySampler($Sampler) {
-    if ($null -eq $Sampler) { return $null }
+    # A sampler that was never started (an engine with no host process) still has to return
+    # the empty stats shape: the report reads MemoryPeakMiB unconditionally.
+    if ($null -eq $Sampler) { return Get-MemoryStats -SamplePath '' }
     New-Item -ItemType File -Force -Path $Sampler.StopPath | Out-Null
     try { Wait-Job -Job $Sampler.Job -Timeout 30 | Out-Null } catch { }
     Receive-Job -Job $Sampler.Job -ErrorAction SilentlyContinue | Out-Null
@@ -906,10 +930,17 @@ Refusing to report a throughput number for a topology that was never verified.
         $armWatch.Restart()
     }
     # Start after the discarded warm-up so the peak belongs to the measured waves only.
-    $engineName = if ($Channel -eq 'chrome') { 'chrome.exe' } else { 'moli.EXE' }
+    # The engine's host process name comes from engines.psd1; an arm with none (a
+    # WSL-backed engine) is reported without RSS instead of a silent zero.
+    $engineName = Get-EngineProcessName -ArmInfo $armInfo -Channel $Channel
     $probeUrl = if ($Site -eq 'mock') { "$($MockBase.TrimEnd('/'))/" } else { '' }
     $backendPid = Get-BackendPid
-    $memorySampler = Start-MemorySampler -EngineName $engineName -OutDir $OutDir -Label "$Channel-wave" -ProbeUrl $probeUrl -BackendPid $backendPid
+    $memorySampler = if ($engineName) {
+        Start-MemorySampler -EngineName $engineName -OutDir $OutDir -Label "$Channel-wave" -ProbeUrl $probeUrl -BackendPid $backendPid
+    } else {
+        Write-Warning "[$Channel] no host process to sample (engine runs outside Windows); RSS/CPU are not captured for this arm."
+        $null
+    }
     $gcSampler = Start-GcSampler -BackendPid $backendPid -OutDir $OutDir -Label "$Channel-wave"
     foreach ($file in $WaveFiles) {
         $name = [System.IO.Path]::GetFileNameWithoutExtension($file)
@@ -1340,6 +1371,15 @@ function Invoke-CdpTabsArm([string] $Kind, [int] $Browsers, [int] $Tabs, [string
     }
 }
 
+function Get-ArmTopology([string] $Channel) {
+    # The product path is the default for every arm. The two diagnostic topologies are
+    # chrome/moli only: they bypass `swarm` to isolate engine capacity from product behaviour.
+    if ($Channel -eq 'chrome' -and $ChromeTopology -eq 'cdp-tabs') { return 'cdp-tabs' }
+    if ($Channel -eq 'moli' -and $MoliTopology -eq 'parallel-tabs') { return 'parallel-tabs' }
+    if ($Channel -eq 'moli' -and $MoliTopology -eq 'processes') { return 'processes' }
+    return 'swarm'
+}
+
 try {
     $script:CliPath = Resolve-Cli
     $script:MoliCdpLib = Join-Path $PSScriptRoot 'moli-cdp.ps1'
@@ -1348,6 +1388,38 @@ try {
     if (($Concurrency * $Waves) -lt $Pages) { throw "-Concurrency * -Waves ($($Concurrency * $Waves)) must cover -Pages ($Pages)" }
     if ($MoliTopology -eq 'parallel-tabs' -and ($MoliBrowsers * $MoliTabsPerBrowser) -lt $Concurrency) {
         throw "-MoliBrowsers * -MoliTabsPerBrowser ($($MoliBrowsers * $MoliTabsPerBrowser)) must cover -Concurrency ($Concurrency)"
+    }
+
+    # ---- arms -------------------------------------------------------------
+    # `pwsh -File ... -Arms chrome,moli` binds the whole text as one value, so split
+    # on commas; 'both' stays the legacy shorthand for chrome,moli.
+    $Arms = @($Arms | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -ne 'both' })
+    $Arms = @($Arms | Select-Object -Unique)
+    if ($Arms.Count -eq 0) { $Arms = @('chrome', 'moli') }
+    $enginesPath = Join-Path $PSScriptRoot 'engines.psd1'
+    if (-not (Test-Path $enginesPath)) {
+        Write-Warning "Engine descriptors not found next to this script: $enginesPath. Every arm runs as a generic Chromium channel with no server properties."
+    }
+    $engines = if (Test-Path $enginesPath) { Import-PowerShellDataFile -Path $enginesPath } else { @{} }
+    # The first requested arm is the control of this invocation: if it is missing the run
+    # has nothing to compare against, so its absence is fatal (except in -DryRun).
+    $armResolution = Resolve-ComparisonArms -Engines $engines -ArmOrder $Arms -Baseline $Arms[0] -StrictArms:$StrictArms -DryRun:$DryRun
+    $armInfo = $armResolution.ArmInfo
+    $runArms = @($armResolution.Runnable)
+    $runsOrder = @($runArms)
+    if ($ArmOrder) {
+        if ($ArmOrder -notmatch '^(?<arm>[A-Za-z0-9_-]+)-first$') {
+            throw "-ArmOrder '$ArmOrder' must be '<arm>-first', e.g. moli-first."
+        }
+        $firstArm = $matches['arm']
+        if ($runArms -notcontains $firstArm) {
+            throw "-ArmOrder names '$firstArm', which is not a runnable arm ($($runArms -join ', '))."
+        }
+        $runsOrder = @($firstArm) + @($runArms | Where-Object { $_ -ne $firstArm })
+    }
+    $nonChromeArms = @($runArms | Where-Object { $_ -ne 'chrome' })
+    if ($runArms -notcontains 'chrome') {
+        Write-Warning 'The chrome baseline is not in this run; the throughput numbers have no Chromium control.'
     }
 
     if ([string]::IsNullOrWhiteSpace($Out)) {
@@ -1359,20 +1431,22 @@ try {
     New-Item -ItemType Directory -Force -Path $Out | Out-Null
 
     Write-Host "Swarm throughput comparison -> $Out"
-    Write-Host "arm=$Arm site=$Site pages=$Pages concurrency=$Concurrency waves=$Waves"
+    Write-Host "arms=$($runArms -join ',') site=$Site pages=$Pages concurrency=$Concurrency waves=$Waves"
     Write-Host "chrome: $ChromeContexts contexts x $ChromeTabs tabs = $($ChromeContexts * $ChromeTabs) pages in flight"
-
-    if ($Arm -eq 'moli' -or $Arm -eq 'both') {
-        if (-not (Get-Command moli -ErrorAction SilentlyContinue)) {
-            throw 'moli binary not found on PATH. Install it first (bin/install-non-chromium-browsers.ps1 -Only Moli).'
-        }
+    foreach ($channel in $Arms) {
+        $info = $armInfo[$channel]
+        $state = if ($info.skipped) { 'SKIP' } else { 'run ' }
+        $binary = if ($info.binaryCommand) { $info.binaryCommand } else { 'launcher' }
+        Write-Host ("  {0,-12} {1} kind={2,-10} binary={3,-10} caps={4}" -f $info.id, $state, $info.kind, $binary, (Format-Capabilities $info.capabilities))
+        if ($info.skipReason) { Write-Host ("  {0,-12}      skipped: {1}" -f '', $info.skipReason) }
     }
+
     $freeMemMiB = if ($IsWindows -or $env:OS -eq 'Windows_NT') {
         [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1024)
     } else { $null }
     $neededMiB = if ($MoliTopology -eq 'processes') { 10240 } else { 4096 }
-    if (-not $DryRun -and $null -ne $freeMemMiB -and $freeMemMiB -lt $neededMiB -and ($Arm -eq 'moli' -or $Arm -eq 'both')) {
-        throw "Only $freeMemMiB MiB free; the moli '$MoliTopology' topology needs roughly $([math]::Round($neededMiB / 1024, 1)) GB. Free memory first."
+    if (-not $DryRun -and $null -ne $freeMemMiB -and $freeMemMiB -lt $neededMiB -and $nonChromeArms.Count -gt 0) {
+        throw "Only $freeMemMiB MiB free; the non-Chromium arm(s) $($nonChromeArms -join ', ') need roughly $([math]::Round($neededMiB / 1024, 1)) GB with this topology. Free memory first."
     }
 
     $seedUrls = @()
@@ -1400,12 +1474,17 @@ try {
     $waveFiles = New-WaveFiles -AllSeeds $seedUrls -Dir $Out -PerWave $Concurrency
     Write-Host "seeds: $($seedUrls.Count) unique, $($waveFiles.Count) wave file(s)"
 
-    # The default -ServerOpts exists for the moli arm (private-network blocking). A chrome-only
-    # run keeps its backend untouched unless the caller bound the parameter; `$PSBoundParameters`
-    # is the only way to tell an explicit `-ServerOpts ''` (no restart) from the default.
-    $moliArmRequested = $Arm -eq 'moli' -or $Arm -eq 'both'
-    $effectiveServerOpts = if ($PSBoundParameters.ContainsKey('ServerOpts') -or $moliArmRequested) {
+    # The default -ServerOpts comes from the arms' engines.psd1 descriptors (moli declares the
+    # private-network switch). A chrome-only run keeps its backend untouched unless the caller
+    # bound the parameter; `$PSBoundParameters` is the only way to tell an explicit
+    # `-ServerOpts ''` (no restart) from the computed default.
+    $armServerProps = @()
+    foreach ($channel in $runArms) { $armServerProps += $armInfo[$channel].mvnProps }
+    $armServerProps = @($armServerProps | Select-Object -Unique)
+    $effectiveServerOpts = if ($PSBoundParameters.ContainsKey('ServerOpts')) {
         $ServerOpts
+    } elseif ($armServerProps.Count -gt 0) {
+        ($armServerProps -join ' ')
     } else { '' }
 
     if ($DryRun) {
@@ -1416,18 +1495,23 @@ try {
         $i = 1
         foreach ($f in $waveFiles) { Write-Host ("  wave {0}: {1} ({2} urls)" -f $i, $f, @(Get-Content $f).Count); $i++ }
         Write-Host "load options: $LoadOptions"
-        Write-Host "moli topology: $MoliTopology"
-        if ($MoliTopology -eq 'parallel-tabs') {
-            Write-Host "moli: $MoliBrowsers browsers x $MoliTabsPerBrowser parallel tabs = $($MoliBrowsers * $MoliTabsPerBrowser) in flight (HTML goes to $Out/html-moli)"
-        } elseif ($MoliTopology -eq 'swarm') {
-            Write-Host "moli: product swarm, same request as chrome ($ChromeContexts x $ChromeTabs); effective shape is whatever the engine declares"
-        } else {
-            Write-Host "moli: $Concurrency crawl processes"
-        }
-        if ($ChromeTopology -eq 'cdp-tabs') {
-            Write-Host "chrome: $ChromeContexts browsers x $ChromeTabs parallel tabs = $($ChromeContexts * $ChromeTabs) in flight (HTML goes to $Out/html-chrome)"
-        } else {
-            Write-Host "chrome: product swarm $ChromeContexts x $ChromeTabs"
+        foreach ($channel in $runsOrder) {
+            switch (Get-ArmTopology -Channel $channel) {
+                'parallel-tabs' {
+                    $browsers = if ($channel -eq 'moli') { $MoliBrowsers } else { $ChromeContexts }
+                    $tabs = if ($channel -eq 'moli') { $MoliTabsPerBrowser } else { $ChromeTabs }
+                    Write-Host "${channel}: $browsers browsers x $tabs parallel tabs = $($browsers * $tabs) in flight (HTML goes to $Out/html-$channel)"
+                }
+                'cdp-tabs' {
+                    Write-Host "${channel}: $ChromeContexts browsers x $ChromeTabs parallel tabs = $($ChromeContexts * $ChromeTabs) in flight (HTML goes to $Out/html-$channel)"
+                }
+                'processes' {
+                    Write-Host "${channel}: $Concurrency crawl processes"
+                }
+                default {
+                    Write-Host "${channel}: product swarm $ChromeContexts x $ChromeTabs; effective shape is whatever the engine declares"
+                }
+            }
         }
         Write-Host "warmup: $(if ($SkipWarmup) { 'skipped' } else { 'enabled' })"
         Write-Host 'No browser was started.'
@@ -1467,32 +1551,68 @@ try {
         provenance = Get-Provenance
         dataDir = $dataDir
         htmlFilesBefore = $htmlBefore
+        baseline = if ($runArms -contains 'chrome') { 'chrome' } else { $runArms[0] }
+        armOrder = @($runsOrder)
+        arms = [ordered]@{}
+        # Legacy per-arm keys: older reports and notes read .chrome / .moli.
         chrome = $null
         moli = $null
     }
 
-    $runsOrder = if ($ArmOrder -eq 'moli-first') { @('moli', 'chrome') } else { @('chrome', 'moli') }
+    # What each arm is actually doing, recorded next to its numbers so requested and
+    # effective shapes are never confused in the report.
+    $armDisplay = @{}
     foreach ($currentArm in $runsOrder) {
-        if ($Arm -ne 'both' -and $Arm -ne $currentArm) { continue }
-        if ($currentArm -eq 'chrome') {
-            if ($ChromeTopology -eq 'cdp-tabs') {
+        $topology = Get-ArmTopology -Channel $currentArm
+        switch ($topology) {
+            'cdp-tabs' {
                 $script:ChromeBinary = Resolve-ChromeBinary
-                $report.chrome = Invoke-CdpTabsArm -Kind 'chrome' -Browsers $ChromeContexts -Tabs $ChromeTabs -WaveFiles $waveFiles -OutDir $Out
-            } else {
-                $report.chrome = Invoke-SwarmArm -Channel 'chrome' -WaveFiles $waveFiles -OutDir $Out
+                $armResult = Invoke-CdpTabsArm -Kind $currentArm -Browsers $ChromeContexts -Tabs $ChromeTabs -WaveFiles $waveFiles -OutDir $Out
+                $armDisplay[$currentArm] = [ordered]@{
+                    label    = "$currentArm (CDP tabs, not the product path)"
+                    shape    = "$ChromeContexts browsers x $ChromeTabs tabs"
+                    inFlight = $ChromeContexts * $ChromeTabs
+                    ok       = $armResult.Success
+                    okSuffix = '/ ' + $Pages + ' ok'
+                }
             }
-        } else {
-            if ($MoliTopology -eq 'parallel-tabs') {
-                $report.moli = Invoke-CdpTabsArm -Kind 'moli' -Browsers $MoliBrowsers -Tabs $MoliTabsPerBrowser -WaveFiles $waveFiles -OutDir $Out
-            } elseif ($MoliTopology -eq 'swarm') {
-                $report.moli = Invoke-SwarmArm -Channel 'moli' -WaveFiles $waveFiles -OutDir $Out
-            } else {
-                $report.moli = Invoke-MoliArm -Seeds $seedUrls -OutDir $Out
+            'parallel-tabs' {
+                $armResult = Invoke-CdpTabsArm -Kind $currentArm -Browsers $MoliBrowsers -Tabs $MoliTabsPerBrowser -WaveFiles $waveFiles -OutDir $Out
+                $armDisplay[$currentArm] = [ordered]@{
+                    label    = "$currentArm (CDP tabs, not the product path)"
+                    shape    = "$MoliBrowsers browsers x $MoliTabsPerBrowser tabs"
+                    inFlight = $MoliBrowsers * $MoliTabsPerBrowser
+                    ok       = $armResult.Success
+                    okSuffix = '/ ' + $Pages + ' ok'
+                }
+            }
+            'processes' {
+                $armResult = Invoke-MoliArm -Seeds $seedUrls -OutDir $Out
+                $armDisplay[$currentArm] = [ordered]@{
+                    label    = "$currentArm (crawl processes)"
+                    shape    = "$Concurrency crawl processes"
+                    inFlight = $Concurrency
+                    ok       = $armResult.Success
+                    okSuffix = '/ ' + $Pages + ' ok'
+                }
+            }
+            default {
+                $armResult = Invoke-SwarmArm -Channel $currentArm -WaveFiles $waveFiles -OutDir $Out
+                $requested = "$ChromeContexts x $ChromeTabs"
+                $armDisplay[$currentArm] = [ordered]@{
+                    label    = "$currentArm (product swarm)"
+                    shape    = "$($armResult.EffectiveContexts) contexts x $($armResult.EffectiveTabs) tabs (requested $requested)"
+                    inFlight = "$($armResult.EffectiveInFlight) / $($armResult.TimelinePeak)"
+                    ok       = $armResult.Completed
+                    okSuffix = "/ $Pages ok, $($armResult.Failed) failed, $($armResult.Pending) pending, $($armResult.Unaccounted) unaccounted"
+                }
             }
         }
-        # Reset only between the two arms, not after the last one: each arm has to start from a
+        $report.arms[$currentArm] = $armResult
+        if ($currentArm -eq 'chrome' -or $currentArm -eq 'moli') { $report[$currentArm] = $armResult }
+        # Reset only between arms, not after the last one: each arm has to start from a
         # clean browser pool, and the final cleanup happens after the report is written.
-        if ($Arm -eq 'both' -and -not $KeepStaleBrowsers -and $currentArm -ne $runsOrder[-1]) {
+        if ($runsOrder.Count -gt 1 -and -not $KeepStaleBrowsers -and $currentArm -ne $runsOrder[-1]) {
             Write-Banner 'Reset between arms'
             $closedBetween = Invoke-Cli -CliArgs @('swarm', 'close')
             Write-Host "  swarm close exit $($closedBetween.ExitCode)"
@@ -1502,9 +1622,9 @@ try {
 
     $htmlAfter = Get-HtmlFileCount -Root $dataDir
     $armHtml = @(
-        foreach ($sub in @('html-chrome', 'html-moli', 'html')) {
-            $n = Get-HtmlFileCount -Root (Join-Path $Out $sub)
-            if ($null -ne $n) { "$sub=$n" }
+        foreach ($dir in @(Get-ChildItem -Path $Out -Directory -Filter 'html*' -ErrorAction SilentlyContinue)) {
+            $n = Get-HtmlFileCount -Root $dir.FullName
+            if ($null -ne $n) { "$($dir.Name)=$n" }
         }
     ) -join ', '
     $report.htmlFilesAfter = $htmlAfter
@@ -1526,49 +1646,37 @@ try {
     $md.Add('')
     $md.Add('| Arm | Effective shape | In flight (declared / observed) | Wall clock (s) | Pages | Pages/min | Peak RSS (MiB) | Avg RSS (MiB) | Peak procs |')
     $md.Add('|---|---|---|---|---|---|---|---|---|')
-    if ($null -ne $report.chrome) {
-        $secs = $report.chrome.WallClockSeconds
-        $shape = if ($ChromeTopology -eq 'cdp-tabs') { "$ChromeContexts browsers x $ChromeTabs tabs" } else { "$($report.chrome.EffectiveContexts) contexts x $($report.chrome.EffectiveTabs) tabs" }
-        $inFlight = if ($ChromeTopology -eq 'cdp-tabs') { $ChromeContexts * $ChromeTabs } else { "$($report.chrome.EffectiveInFlight) / $($report.chrome.TimelinePeak)" }
-        $ok = if ($ChromeTopology -eq 'cdp-tabs') { $report.chrome.Success } else { $report.chrome.Completed }
-        $mem = "$($report.chrome.MemoryPeakMiB) | $($report.chrome.MemoryAvgMiB) | $($report.chrome.MemoryProcs)"
-        $md.Add("| chrome (product swarm) | $shape | $inFlight | $secs | $ok / $Pages ok | $([math]::Round($ok / ($secs / 60), 1)) | $mem |")
-    }
-    if ($null -ne $report.moli) {
-        $secs = $report.moli.WallClockSeconds
-        if ($MoliTopology -eq 'swarm') {
-            $shape = "$($report.moli.EffectiveContexts) contexts x $($report.moli.EffectiveTabs) tabs (requested $ChromeContexts x $ChromeTabs)"
-            $inFlight = "$($report.moli.EffectiveInFlight) / $($report.moli.TimelinePeak)"
-            $ok = $report.moli.Completed
-            $mem = "$($report.moli.MemoryPeakMiB) | $($report.moli.MemoryAvgMiB) | $($report.moli.MemoryProcs)"
-            $md.Add("| moli (product swarm) | $shape | $inFlight | $secs | $ok / $Pages ok, $($report.moli.Failed) failed, $($report.moli.Pending) pending, $($report.moli.Unaccounted) unaccounted | $([math]::Round($ok / ($secs / 60), 1)) | $mem |")
-        } elseif ($MoliTopology -eq 'parallel-tabs') {
-            $shape = "$MoliBrowsers browsers x $MoliTabsPerBrowser tabs"
-            $md.Add("| moli (CDP tabs, not the product path) | $shape | $($MoliBrowsers * $MoliTabsPerBrowser) | $secs | $($report.moli.Success) / $Pages ok | $([math]::Round($report.moli.Success / ($secs / 60), 1)) |")
-        } else {
-            $shape = "$Concurrency crawl processes"
-            $md.Add("| moli (crawl processes) | $shape | $Concurrency | $secs | $($report.moli.Success) / $Pages ok | $([math]::Round($report.moli.Success / ($secs / 60), 1)) |")
-        }
+    foreach ($tableArm in $runsOrder) {
+        $armReport = $report.arms[$tableArm]
+        $display = $armDisplay[$tableArm]
+        $secs = $armReport.WallClockSeconds
+        if ($null -eq $secs -or $secs -le 0) { continue }
+        $ok = $display.ok
+        $rate = if ($null -ne $ok) { [math]::Round($ok / ($secs / 60), 1) } else { '-' }
+        $mem = if ($null -ne $armReport.MemoryPeakMiB) {
+            "$($armReport.MemoryPeakMiB) | $($armReport.MemoryAvgMiB) | $($armReport.MemoryProcs)"
+        } else { '- | - | -' }
+        $md.Add("| $($display.label) | $($display.shape) | $($display.inFlight) | $secs | $ok $($display.okSuffix) | $rate | $mem |")
     }
     $md.Add('')
     $md.Add('RSS is the summed working set of the engine processes this run owns (command line under `.browser4` or the run output dir), sampled every 2 s during the measured waves. The discarded warm-up is excluded, so the peak describes steady-state loading, not cold start.')
     $md.Add('')
     $md.Add('| Arm | Scope | Peak MiB | Avg MiB | Peak procs |')
     $md.Add('|---|---|---|---|---|')
-    foreach ($memArm in @('chrome', 'moli')) {
-        $memReport = $report[$memArm]
+    foreach ($memArm in $runsOrder) {
+        $memReport = $report.arms[$memArm]
         if ($null -eq $memReport -or $null -eq $memReport.MemoryPeakMiB) { continue }
         $md.Add("| $memArm | total | $($memReport.MemoryPeakMiB) | $($memReport.MemoryAvgMiB) | $($memReport.MemoryProcs) |")
         $md.Add("| $memArm | renderer (--type=renderer) | $($memReport.RendererPeakMiB) | $($memReport.RendererAvgMiB) | $($memReport.RendererProcs) |")
         $md.Add("| $memArm | browser/UI (no --type=) | $($memReport.BrowserPeakMiB) | - | $($memReport.BrowserProcs) |")
     }
     $md.Add('')
-    $md.Add('moli renders every tab inside its single per-context process, so it has no `--type=renderer` child: its renderer row stays 0 by design and its browser/UI row is the whole engine. Contrast the chrome *renderer* row with the moli *total* row for page-rendering memory, and the totals for whole-engine cost.')
+    $md.Add('An engine that renders every tab inside one per-context process (e.g. moli) has no `--type=renderer` child: its renderer row stays 0 by design and its browser/UI row is the whole engine. Contrast a Chromium *renderer* row with such an engine''s *total* row for page-rendering memory, and the totals for whole-engine cost.')
     $md.Add('')
     $md.Add('| Arm | CPU peak % | CPU avg % | Backend CPU peak % | Backend CPU avg % | MockSite p50 ms | MockSite p95 ms | MockSite max ms |')
     $md.Add('|---|---|---|---|---|---|---|---|')
-    foreach ($sysArm in @('chrome', 'moli')) {
-        $sysReport = $report[$sysArm]
+    foreach ($sysArm in $runsOrder) {
+        $sysReport = $report.arms[$sysArm]
         if ($null -eq $sysReport -or ($null -eq $sysReport.CpuPeakPct -and $null -eq $sysReport.MockLatencyP50Ms)) { continue }
         $md.Add("| $sysArm | $($sysReport.CpuPeakPct) | $($sysReport.CpuAvgPct) | $($sysReport.BackendCpuPeakPct) | $($sysReport.BackendCpuAvgPct) | $($sysReport.MockLatencyP50Ms) | $($sysReport.MockLatencyP95Ms) | $($sysReport.MockLatencyMaxMs) |")
     }
@@ -1577,18 +1685,18 @@ try {
     $md.Add('')
     $md.Add('| Arm | jstat samples | GC window (s) | Young GC | Young GC time (s) | Full GC | Full GC time (s) | Concurrent GC | Concurrent time (s) | Total GC time (s) | GC % of arm | Heap used peak (MiB) | Old used peak (MiB) |')
     $md.Add('|---|---|---|---|---|---|---|---|---|---|---|---|---|')
-    foreach ($gcArm in @('chrome', 'moli')) {
-        $gcReport = $report[$gcArm]
+    foreach ($gcArm in $runsOrder) {
+        $gcReport = $report.arms[$gcArm]
         if ($null -eq $gcReport) { continue }
         $gcPct = if ($null -ne $gcReport.GcTotalTimeSeconds -and $gcReport.WallClockSeconds -gt 0) { [math]::Round(100 * $gcReport.GcTotalTimeSeconds / $gcReport.WallClockSeconds, 2) } else { $null }
         $md.Add("| $gcArm | $($gcReport.GcSamples) | $($gcReport.GcSpanSeconds) | $($gcReport.GcYoungCollections) | $($gcReport.GcYoungTimeSeconds) | $($gcReport.GcFullCollections) | $($gcReport.GcFullTimeSeconds) | $($gcReport.GcConcurrentCollections) | $($gcReport.GcConcurrentTimeSeconds) | $($gcReport.GcTotalTimeSeconds) | $gcPct | $($gcReport.GcHeapUsedPeakMiB) | $($gcReport.GcOldUsedPeakMiB) |")
     }
     $md.Add('')
     $md.Add('JVM GC is sampled by one `jstat -gc -t <backendPid> 2000` process per arm, started with the RSS sampler after the discarded warm-up and stopped with it; jstat reads the JVM hsperfdata counters from outside the process (no attach, no forced safepoint). Counts and times are the delta between the first and last sample; `GC % of arm` divides that delta by the arm wall clock. `jstat samples = 0` means jstat was unavailable or no backend pid could be resolved on the server port.')
-    foreach ($armName in @('chrome', 'moli')) {
+    foreach ($armName in $runsOrder) {
         # PowerShell variable names are case-insensitive, so this must NOT be `$arm`:
-        # that would rebind the `[ValidateSet]`-typed `$Arm` parameter and abort the report.
-        $armReport = $report[$armName]
+        # that would rebind an arm-list parameter and abort the report.
+        $armReport = $report.arms[$armName]
         if ($null -eq $armReport -or $null -eq $armReport.Waves) { continue }
         $md.Add('')
         $md.Add("$armName waves:")
@@ -1614,9 +1722,11 @@ try {
             $md.Add("Concurrency here is what the batch actually sustained, not what the shape declares: with a paced start each page's slot time is ``start rate x page duration``, so a wave that admits fewer driver slots than the shape reports a lower in-flight peak. Runs below $([math]::Round(100 * $MinInFlightRatio))% of the effective shape are rejected by the harness (``-MinInFlightRatio``) rather than reported as an N-way load.")
         }
     }
-    if ($null -ne $report.moli -and $MoliTopology -eq 'parallel-tabs') {
+    foreach ($rssArm in $runsOrder) {
+        $rssReport = $report.arms[$rssArm]
+        if ($null -eq $rssReport -or $null -eq $rssReport.RssMiB) { continue }
         $md.Add('')
-        $md.Add("moli per-browser RSS (MiB): $($report.moli.RssMiB -join ', ')")
+        $md.Add("$rssArm per-browser RSS (MiB): $($rssReport.RssMiB -join ', ')")
     }
     $md.Add('')
     # Informational only: the page store prunes and overwrites, so the HTML file count can move

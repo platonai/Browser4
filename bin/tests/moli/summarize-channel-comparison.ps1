@@ -5,28 +5,36 @@
 # - Use $IsWindows / $IsLinux / $IsMacOS for platform detection.
 # - Use "($IsWindows -or $env:OS -eq 'Windows_NT')" for PS 5.1 compat.
 # ═══════════════════════════════════════════════════════════════════
+# TEMPORARY HOME: kept in bin/tests/moli while open issues and external
+# references point at these paths; migration to a generic multi-engine
+# harness directory is planned - do not delete or move these scripts yet.
 <#
 .SYNOPSIS
     Turn the Surefire reports collected by run-channel-comparison.ps1 into a
-    comparison.json and a comparison.md.
+    comparison.json and a comparison.md, aligned across N arms.
 
 .DESCRIPTION
-    Reads <Out>/comparison-meta.json and <Out>/runs/<channel>/<stage>/round-*/,
+    Reads <Out>/comparison-meta.json and <Out>/runs/<arm>/<stage>/round-*/,
     aligns test cases by "classname#name", and emits:
 
-      comparison.json - machine-readable rows (status, median seconds, verdict)
-      comparison.md   - summary, differences and a per-test timing table
+      comparison.json - machine-readable rows (status per arm, median seconds, verdict)
+      comparison.md   - arm table, summary, differences and per-arm timing
 
-    The verdict is deliberately mechanical:
-      SAME-PASS        both channels passed
-      CANDIDATE-FAIL   baseline passed, candidate failed
-      CANDIDATE-SKIP   baseline passed, candidate skipped/aborted
-      BASELINE-FAIL    baseline failed, candidate passed (fix the baseline first)
-      BOTH-FAIL        both failed (usually a product bug, not an engine gap)
+    Older output directories (baseline + candidate only) are still understood:
+    when comparison-meta.json has no "arms" array the two channels are used.
+
+    The verdict is deliberately mechanical, always relative to the baseline arm:
+      SAME-PASS        every arm passed
+      CANDIDATE-FAIL   two-arm run: baseline passed, candidate failed
+      CANDIDATE-SKIP   two-arm run: baseline passed, candidate skipped
+      ARM-FAIL         N-arm run: baseline passed, at least one arm failed
+      ARM-SKIP         N-arm run: baseline passed, an arm skipped, none failed
+      BASELINE-FAIL    baseline failed but at least one other arm passed
+      BOTH-FAIL        baseline and every other arm failed the case (usually a
+                       product bug, not an engine gap)
       BASELINE-SKIP    the baseline itself did not run the case
-      UNKNOWN          anything else
 
-    CANDIDATE-FAIL / BOTH-FAIL are inputs to the human attribution step in
+    The verdicts are inputs to the human attribution step in
     docs-dev/copilot/moli/moli-vs-chrome-comparison-test-plan-2026-12-11.md
     (DIFF-EXPECTED / ENGINE-GAP / PRODUCT-BUG), not final conclusions. The
     markdown report keeps an empty "Attribution" column for that step.
@@ -39,6 +47,9 @@
 
 .EXAMPLE
     ./summarize-channel-comparison.ps1 -Out target/comparison/20261211-101500
+
+.EXAMPLE
+    ./summarize-channel-comparison.ps1 -Out target/comparison/three-arms
 #>
 [CmdletBinding()]
 param(
@@ -66,14 +77,40 @@ function Get-AggregateStatus([string[]] $Statuses) {
     return 'PASS'
 }
 
-function Get-Verdict([string] $Baseline, [string] $Candidate) {
-    if ($Baseline -eq 'PASS' -and $Candidate -eq 'PASS') { return 'SAME-PASS' }
-    if ($Baseline -eq 'PASS' -and $Candidate -eq 'FAIL') { return 'CANDIDATE-FAIL' }
-    if ($Baseline -eq 'PASS' -and $Candidate -eq 'SKIP') { return 'CANDIDATE-SKIP' }
-    if ($Baseline -eq 'FAIL' -and $Candidate -eq 'PASS') { return 'BASELINE-FAIL' }
-    if ($Baseline -eq 'FAIL' -and $Candidate -eq 'FAIL') { return 'BOTH-FAIL' }
-    if ($Baseline -eq 'SKIP') { return 'BASELINE-SKIP' }
-    return 'UNKNOWN'
+function Get-ArmVerdict([string] $BaselineStatus, [hashtable] $ArmStatuses, [string[]] $OtherArms) {
+    $others = @($OtherArms)
+    $failed = @($others | Where-Object { $ArmStatuses[$_] -eq 'FAIL' })
+    $skipped = @($others | Where-Object { $ArmStatuses[$_] -in @('SKIP', 'MISSING') })
+
+    if ($BaselineStatus -eq 'FAIL') {
+        # Every arm failing the same case is a product bug, not an engine difference.
+        if ($others.Count -gt 0 -and $failed.Count -eq $others.Count) { return 'BOTH-FAIL' }
+        return 'BASELINE-FAIL'
+    }
+    if ($BaselineStatus -ne 'PASS') { return 'BASELINE-SKIP' }
+
+    if ($failed.Count -eq 0 -and $skipped.Count -eq 0) { return 'SAME-PASS' }
+    if ($others.Count -eq 1) {
+        if ($failed.Count -gt 0) { return 'CANDIDATE-FAIL' }
+        return 'CANDIDATE-SKIP'
+    }
+    if ($failed.Count -gt 0) { return 'ARM-FAIL' }
+    return 'ARM-SKIP'
+}
+
+function Format-CapabilitiesCell($Capabilities) {
+    if (-not $Capabilities) { return '' }
+    $pairs = @()
+    if ($Capabilities -is [System.Collections.IDictionary]) {
+        foreach ($key in ($Capabilities.Keys | Sort-Object)) {
+            $pairs += "$key=$($Capabilities[$key])"
+        }
+    } else {
+        foreach ($prop in $Capabilities.PSObject.Properties) {
+            $pairs += "$($prop.Name)=$($prop.Value)"
+        }
+    }
+    return ($pairs -join ', ')
 }
 
 function Read-SurefireReport([string] $Path, [string] $Channel, [string] $Stage, [hashtable] $Target) {
@@ -134,29 +171,68 @@ try {
     $meta = Get-Content -Path $metaPath -Raw -Encoding UTF8 | ConvertFrom-Json
 
     $baseline = [string]$meta.baseline
-    $candidate = [string]$meta.candidate
     $stages = @($meta.stages)
 
-    $perChannel = @{
-        $baseline  = @{}
-        $candidate = @{}
+    # Arms: newer runs write an "arms" array enriched from engines.psd1; older runs
+    # only have baseline + candidate.
+    $armIds = @()
+    if ($meta.PSObject.Properties.Name -contains 'arms' -and $meta.arms) {
+        $armIds = @($meta.arms | ForEach-Object { [string]$_.id })
     }
+    if ($armIds.Count -eq 0) {
+        $armIds = @($baseline)
+        if ($meta.PSObject.Properties.Name -contains 'candidate' -and $meta.candidate) {
+            $armIds += [string]$meta.candidate
+        }
+    }
+    $armIds = @($armIds | Select-Object -Unique)
+    $otherArms = @($armIds | Where-Object { $_ -ne $baseline })
+    if ($otherArms.Count -eq 0) {
+        throw "comparison-meta.json names no arm besides the baseline ('$baseline')."
+    }
+
+    $armMeta = @{}
+    foreach ($id in $armIds) {
+        $entry = $null
+        if ($meta.PSObject.Properties.Name -contains 'arms' -and $meta.arms) {
+            $entry = @($meta.arms | Where-Object { [string]$_.id -eq $id }) | Select-Object -First 1
+        }
+        $version = ''
+        if ($entry -and $entry.version) { $version = [string]$entry.version }
+        if (-not $version -and ($meta.PSObject.Properties.Name -contains 'engine') -and $meta.engine) {
+            # Older output directories only recorded versions under meta.engine.<channel>.
+            if (@($meta.engine.PSObject.Properties.Name) -contains $id) {
+                $version = [string]$meta.engine.$id
+            }
+        }
+        $armMeta[$id] = [ordered]@{
+            id           = $id
+            kind         = if ($entry) { [string]$entry.kind } else { '' }
+            capabilities = if ($entry) { $entry.capabilities } else { $null }
+            version      = $version
+            skipped      = if ($entry) { [bool]$entry.skipped } else { $false }
+            skipReason   = if ($entry) { [string]$entry.skipReason } else { '' }
+        }
+    }
+
+    $perArm = @{}
+    foreach ($id in $armIds) { $perArm[$id] = @{} }
 
     $runsRoot = Join-Path $outDir 'runs'
     if (-not (Test-Path $runsRoot)) {
         throw "runs/ not found in $outDir; no Surefire reports were collected."
     }
 
-    foreach ($channel in @($baseline, $candidate)) {
-        $channelDir = Join-Path $runsRoot $channel
-        if (-not (Test-Path $channelDir)) { continue }
-        foreach ($stageDir in Get-ChildItem -Path $channelDir -Directory) {
+    foreach ($id in $armIds) {
+        $armDir = Join-Path $runsRoot $id
+        if (-not (Test-Path $armDir)) { continue }
+        foreach ($stageDir in Get-ChildItem -Path $armDir -Directory) {
             $stage = $stageDir.Name
             foreach ($roundDir in Get-ChildItem -Path $stageDir.FullName -Directory -Filter 'round-*') {
                 foreach ($moduleDir in Get-ChildItem -Path $roundDir.FullName -Directory) {
                     $reports = @(Get-ChildItem -Path $moduleDir.FullName -Filter 'TEST-*.xml' -ErrorAction SilentlyContinue)
                     foreach ($report in $reports) {
-                        Read-SurefireReport -Path $report.FullName -Channel $channel -Stage $stage -Target $perChannel[$channel]
+                        Read-SurefireReport -Path $report.FullName -Channel $id -Stage $stage -Target $perArm[$id]
                     }
                 }
             }
@@ -164,74 +240,73 @@ try {
     }
 
     $rows = New-Object System.Collections.Generic.List[object]
-    $summary = [ordered]@{
-        total          = 0
-        samePass       = 0
-        candidateFail  = 0
-        candidateSkip  = 0
-        baselineFail   = 0
-        bothFail       = 0
-        baselineSkip   = 0
-        unknown        = 0
-    }
+    $verdictNames = @(
+        'SAME-PASS', 'CANDIDATE-FAIL', 'CANDIDATE-SKIP', 'ARM-FAIL', 'ARM-SKIP',
+        'BASELINE-FAIL', 'BOTH-FAIL', 'BASELINE-SKIP', 'UNKNOWN'
+    )
+    $counts = @{}
+    foreach ($name in $verdictNames) { $counts[$name] = 0 }
+    $counts['total'] = 0
 
     foreach ($stage in $stages) {
         $keys = @()
-        $keys += $perChannel[$baseline].Keys
-        $keys += $perChannel[$candidate].Keys
+        foreach ($id in $armIds) { $keys += $perArm[$id].Keys }
         $stageKeys = @($keys | Where-Object { $_ -like "$stage|*" } | Sort-Object -Unique)
 
         foreach ($key in $stageKeys) {
-            $baseEntry = $perChannel[$baseline][$key]
-            $candEntry = $perChannel[$candidate][$key]
-
-            $baseStatus = if ($baseEntry) { Get-AggregateStatus -Statuses $baseEntry.statuses.ToArray() } else { 'MISSING' }
-            $candStatus = if ($candEntry) { Get-AggregateStatus -Statuses $candEntry.statuses.ToArray() } else { 'MISSING' }
-
-            $sample = if ($baseEntry) { $baseEntry } else { $candEntry }
-            $baseMedian = if ($baseEntry) { Get-Median -Values $baseEntry.times.ToArray() } else { $null }
-            $candMedian = if ($candEntry) { Get-Median -Values $candEntry.times.ToArray() } else { $null }
-            $ratio = $null
-            if ($null -ne $baseMedian -and $null -ne $candMedian -and $baseMedian -gt 0) {
-                $ratio = [math]::Round($candMedian / $baseMedian, 2)
-            }
-
-            $verdict = Get-Verdict -Baseline $baseStatus -Candidate $candStatus
-            switch ($verdict) {
-                'SAME-PASS' { $summary.samePass++ }
-                'CANDIDATE-FAIL' { $summary.candidateFail++ }
-                'CANDIDATE-SKIP' { $summary.candidateSkip++ }
-                'BASELINE-FAIL' { $summary.baselineFail++ }
-                'BOTH-FAIL' { $summary.bothFail++ }
-                'BASELINE-SKIP' { $summary.baselineSkip++ }
-                default { $summary.unknown++ }
-            }
-            $summary.total++
-
+            $sample = $null
+            $statuses = @{}
+            $armRows = [ordered]@{}
             $evidence = @()
-            if ($baseEntry) { $evidence += @($baseEntry.evidence | Select-Object -Unique) }
-            if ($candEntry) { $evidence += @($candEntry.evidence | Select-Object -Unique) }
 
+            foreach ($id in $armIds) {
+                $entry = $perArm[$id][$key]
+                $status = if ($entry) { Get-AggregateStatus -Statuses $entry.statuses.ToArray() } else { 'MISSING' }
+                $statuses[$id] = $status
+                if (-not $sample -and $entry) { $sample = $entry }
+                if ($entry) { $evidence += @($entry.evidence | Select-Object -Unique) }
+                $armRows[$id] = [ordered]@{
+                    status  = $status
+                    seconds = if ($entry) { Get-Median -Values $entry.times.ToArray() } else { $null }
+                    ratio   = $null
+                }
+            }
+
+            $baseSeconds = $armRows[$baseline].seconds
+            foreach ($id in $otherArms) {
+                $seconds = $armRows[$id].seconds
+                if ($null -ne $baseSeconds -and $baseSeconds -gt 0 -and $null -ne $seconds) {
+                    $armRows[$id].ratio = [math]::Round($seconds / $baseSeconds, 2)
+                }
+            }
+
+            $verdict = Get-ArmVerdict -BaselineStatus $statuses[$baseline] -ArmStatuses $statuses -OtherArms $otherArms
+            $counts[$verdict]++
+            $counts['total']++
+
+            # Two-arm compatibility fields: the first non-baseline arm.
+            $legacyArm = $otherArms[0]
             $rows.Add([ordered]@{
-                    stage           = $stage
-                    id              = $sample.id
-                    classname       = $sample.classname
-                    name            = $sample.name
-                    baselineStatus  = $baseStatus
-                    candidateStatus = $candStatus
-                    baselineSeconds = $baseMedian
-                    candidateSeconds = $candMedian
-                    ratio           = $ratio
-                    verdict         = $verdict
-                    attribution     = 'pending'
-                    evidence        = @($evidence | ForEach-Object { $_.Substring($outDir.Length).TrimStart('\', '/') })
+                    stage            = $stage
+                    id               = $sample.id
+                    classname        = $sample.classname
+                    name             = $sample.name
+                    arms             = $armRows
+                    baselineStatus   = $statuses[$baseline]
+                    candidateStatus  = $statuses[$legacyArm]
+                    baselineSeconds  = $baseSeconds
+                    candidateSeconds = $armRows[$legacyArm].seconds
+                    ratio            = $armRows[$legacyArm].ratio
+                    verdict          = $verdict
+                    attribution      = 'pending'
+                    evidence         = @($evidence | ForEach-Object { $_.Substring($outDir.Length).TrimStart('\', '/') })
                 })
         }
     }
 
     $json = [ordered]@{
         meta    = $meta
-        summary = $summary
+        summary = $counts
         cases   = $rows.ToArray()
     }
     $jsonPath = Join-Path $outDir 'comparison.json'
@@ -245,56 +320,75 @@ try {
     $md.Add('|---|---|')
     $md.Add("| Run | $($meta.runId) |")
     $md.Add("| Baseline | $baseline |")
-    $md.Add("| Candidate | $candidate |")
+    $md.Add("| Arms | $($armIds -join ', ') |")
     $md.Add("| Stages | $($stages -join ', ') |")
     $md.Add("| Repeats | $($meta.repeat) |")
     $md.Add("| Commit | $($meta.commit) |")
-    $md.Add("| moli | $($meta.engine.moli) |")
-    $md.Add("| Chrome | $($meta.engine.chrome) |")
     $md.Add("| Started | $($meta.startedAt) |")
+    if ($meta.PSObject.Properties.Name -contains 'engine' -and $meta.engine -and $meta.engine.java) {
+        $md.Add("| Java | $($meta.engine.java) |")
+    }
     $md.Add('')
+
+    $md.Add('## Arms')
+    $md.Add('')
+    $md.Add('| Arm | Kind | Version | Skipped | Capabilities |')
+    $md.Add('|---|---|---|---|---|')
+    foreach ($id in $armIds) {
+        $info = $armMeta[$id]
+        $skipped = if ($info.skipped) { "yes: $($info.skipReason)" } else { 'no' }
+        $md.Add("| $id | $($info.kind) | $($info.version) | $skipped | $(Format-CapabilitiesCell $info.capabilities) |")
+    }
+    $md.Add('')
+
     $md.Add('## Summary')
     $md.Add('')
     $md.Add('| Verdict | Count |')
     $md.Add('|---|---|')
-    $md.Add("| total | $($summary.total) |")
-    $md.Add("| SAME-PASS | $($summary.samePass) |")
-    $md.Add("| CANDIDATE-FAIL | $($summary.candidateFail) |")
-    $md.Add("| CANDIDATE-SKIP | $($summary.candidateSkip) |")
-    $md.Add("| BASELINE-FAIL | $($summary.baselineFail) |")
-    $md.Add("| BOTH-FAIL | $($summary.bothFail) |")
-    $md.Add("| BASELINE-SKIP | $($summary.baselineSkip) |")
-    $md.Add("| UNKNOWN | $($summary.unknown) |")
+    foreach ($name in @('total') + $verdictNames) {
+        $md.Add("| $name | $($counts[$name]) |")
+    }
     $md.Add('')
 
     $differences = @($rows | Where-Object { $_.verdict -ne 'SAME-PASS' })
     $md.Add('## Differences')
     $md.Add('')
     if ($differences.Count -eq 0) {
-        $md.Add('None: every aligned test case passed on both channels.')
+        $md.Add('None: every aligned test case passed on every arm.')
     } else {
-        $md.Add('| Stage | Test | Baseline | Candidate | Baseline s | Candidate s | Ratio | Verdict | Attribution | Evidence |')
-        $md.Add('|---|---|---|---|---|---|---|---|---|---|')
+        $headerCells = @('Stage', 'Test') + @($armIds) + @('Verdict', 'Attribution')
+        $md.Add('| ' + ($headerCells -join ' | ') + ' |')
+        $md.Add('|---|---|' + ((1..$armIds.Count | ForEach-Object { '---|' }) -join '') + '---|---|')
         foreach ($row in $differences) {
-            $md.Add("| $($row.stage) | ``$($row.id)`` | $($row.baselineStatus) | $($row.candidateStatus) | $($row.baselineSeconds) | $($row.candidateSeconds) | $($row.ratio) | $($row.verdict) | $($row.attribution) | $(@($row.evidence) -join '<br>') |")
+            $cells = @($row.stage, "``$($row.id)``")
+            foreach ($id in $armIds) { $cells += $row.arms[$id].status }
+            $cells += @($row.verdict, $row.attribution)
+            $md.Add('| ' + ($cells -join ' | ') + ' |')
         }
     }
     $md.Add('')
 
     $md.Add('## Timing')
     $md.Add('')
-    $md.Add('Median seconds per test case (all rounds). Ratio = candidate / baseline; below 1 means the candidate is faster.')
+    $md.Add('Median seconds per test case (all rounds). Ratio = arm / baseline; below 1 means the arm is faster than the baseline.')
     $md.Add('')
-    $md.Add('| Stage | Test | Baseline s | Candidate s | Ratio |')
-    $md.Add('|---|---|---|---|---|')
+    $timingHeader = @('Stage', 'Test', $baseline) + @($otherArms)
+    $md.Add('| ' + ($timingHeader -join ' | ') + ' |')
+    $md.Add('|---|---|' + ((1..($timingHeader.Count - 2) | ForEach-Object { '---|' }) -join ''))
     foreach ($row in @($rows | Sort-Object stage, classname, name)) {
-        $md.Add("| $($row.stage) | ``$($row.id)`` | $($row.baselineSeconds) | $($row.candidateSeconds) | $($row.ratio) |")
+        $cells = @($row.stage, "``$($row.id)``", $row.arms[$baseline].seconds)
+        foreach ($id in $otherArms) {
+            $seconds = $row.arms[$id].seconds
+            $ratio = $row.arms[$id].ratio
+            $cells += if ($null -eq $seconds) { 'n/a' } elseif ($null -eq $ratio) { "$seconds" } else { "$seconds (x$ratio)" }
+        }
+        $md.Add('| ' + ($cells -join ' | ') + ' |')
     }
     $md.Add('')
 
     $md.Add('## Runs')
     $md.Add('')
-    $md.Add('| Channel | Stage | Round | Module | Exit | Seconds | Reports |')
+    $md.Add('| Arm | Stage | Round | Module | Exit | Seconds | Reports |')
     $md.Add('|---|---|---|---|---|---|---|')
     foreach ($run in @($meta.runs)) {
         $md.Add("| $($run.channel) | $($run.stage) | $($run.round) | $($run.module) | $($run.exitCode) | $($run.durationSeconds) | $($run.reportCount) |")
@@ -306,7 +400,9 @@ try {
 
     if (-not $Quiet) {
         Write-Host ''
-        Write-Host "Comparison summary: total=$($summary.total) same-pass=$($summary.samePass) candidate-fail=$($summary.candidateFail) candidate-skip=$($summary.candidateSkip) baseline-fail=$($summary.baselineFail) both-fail=$($summary.bothFail)"
+        Write-Host ("Comparison summary: total={0} same-pass={1} arm-fail={2} arm-skip={3} candidate-fail={4} candidate-skip={5} baseline-fail={6} both-fail={7}" -f `
+                $counts['total'], $counts['SAME-PASS'], $counts['ARM-FAIL'], $counts['ARM-SKIP'], `
+                $counts['CANDIDATE-FAIL'], $counts['CANDIDATE-SKIP'], $counts['BASELINE-FAIL'], $counts['BOTH-FAIL'])
         Write-Host "Wrote $jsonPath"
         Write-Host "Wrote $mdPath"
     }
