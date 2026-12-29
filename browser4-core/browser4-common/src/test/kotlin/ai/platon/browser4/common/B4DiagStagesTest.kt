@@ -32,7 +32,10 @@ class B4DiagStagesTest {
             B4DiagStages.REQUEST_START, B4DiagStages.DRIVER_ACQUIRED,
             B4DiagStages.WILL_FETCH_START, B4DiagStages.WILL_FETCH_END,
             B4DiagStages.NAVIGATE_START, B4DiagStages.NAVIGATE_END,
-            B4DiagStages.SETTLE_END, B4DiagStages.FIXED_WAIT_END, B4DiagStages.VISIT_END,
+            B4DiagStages.SETTLE_END, B4DiagStages.FIXED_WAIT_END,
+            B4DiagStages.CAPTURE_READY, B4DiagStages.CAPTURE_STEADY_END,
+            B4DiagStages.CAPTURE_LENGTH_END, B4DiagStages.CAPTURE_FEATURES_END,
+            B4DiagStages.VISIT_END,
             B4DiagStages.FETCH_DONE, B4DiagStages.POST_PROCESS_END, B4DiagStages.PERSIST_END
         )
         order.forEach {
@@ -43,7 +46,8 @@ class B4DiagStagesTest {
         assertTrue(line.startsWith("[B4-DIAG] stage=page url=http://example.com/p"), line)
         listOf(
             "totalMs", "poolWaitMs", "preFetchMs", "navigateMs", "settleMs",
-            "fixedWaitMs", "captureMs", "visitMs", "postProcessMs", "persistMs"
+            "fixedWaitMs", "captureMs", "runtimeMs", "steadyMs", "lenMs",
+            "featuresMs", "visitMs", "postProcessMs", "persistMs"
         ).forEach { field ->
             assertTrue(line.contains("$field="), "missing $field in $line")
         }
