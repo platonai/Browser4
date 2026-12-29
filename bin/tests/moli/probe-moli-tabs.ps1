@@ -33,7 +33,10 @@ param(
     [int] $TimeoutSeconds = 45,
     [string] $Out = '',
     [string] $MoliPath = '',
-    [string] $ContentSelector = ''
+    [string] $ContentSelector = '',
+    # Extra `moli serve` flags, e.g. -MoliArgs '--http-max-host-connections','32' for the
+    # E1 discriminative experiment (default 6 connections/host vs an enlarged pool).
+    [string[]] $MoliArgs = @()
 )
 
 $ErrorActionPreference = 'Stop'
@@ -261,7 +264,9 @@ try {
     Write-Host "profile: $profile"
     Write-Host "page   : $urlSource"
 
-    $moliArgs = @('serve', '--host', '127.0.0.1', '--port', "$port", '--profile-dir', $profile)
+    $moliArgs = @('serve', '--host', '127.0.0.1', '--port', "$port", '--profile-dir', $profile) + $MoliArgs
+    Write-Host ("args   : {0}" -f ($moliArgs -join ' '))
+    Write-Host ("version: {0}" -f ((& $moli --version 2>&1) -join ' '))
     # moli blocks private addresses by default and only exposes the switch as a flag,
     # so loosen it through its env var instead of faking a value for the flag.
     $previousBlock = $env:MOLI_BLOCK_PRIVATE_NETWORKS

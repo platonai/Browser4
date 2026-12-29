@@ -63,6 +63,32 @@ bisect 验证**，归属仍为「待区分」。`MoliRuntimeInjectionTransport` 
 已知但尚未验证的怀疑项（未列入上表，验证后再补）：HTTP 状态码（`mainResponseStatus`）可用性、
 `Page.addScriptToEvaluateOnNewDocument` 是否真正生效、`Page.createIsolatedWorld` 的 world 复用语义。
 
+### E1 判别实验：`--http-max-host-connections` 6 vs 32（2026-12-28，moli 1.1.37 / Windows）
+
+moli 团队在 [lexmount/moli#7174](https://github.com/lexmount/moli/issues/7174) 的受控实验（200 ms
+服务端延迟、4 进程 × 8 tab）证明连接池会把同主机 8 个请求压成两波，因此这里按他们请求的形状
+重跑：Windows 11、moli 1.1.37、MockSite、B 档（`-Dbrowser4.diagnosis=true -Dbrowser4.diag.skipRpaWait=true`
++ `-LoadOptions '-scrollCount 0 -requireNotBlank'`）、4 上下文 × 8 tab、160 页单波、实测在飞 32/32、ABBA 换序。
+引擎侧通过新增的 `moli.http-max-host-connections` 配置键透传（`MoliBinaryResolverStartCommandTest` 锁定）。
+
+| 臂 | 任务跨度 | 单页中位 | `navigate` p50 | `totalMs` p50 | 起跑速率 | 峰值 RSS / 进程 |
+|---|---|---|---|---|---|---|
+| moli 默认（6/主机）r1 | 28 s | 5 s | 603 ms | 4 631 ms | 5.7 页/s | 609 MiB / 4 |
+| moli `32`/主机 r1 | 27 s | 5 s | 680 ms | 4 830 ms | 5.9 页/s | 598 MiB / 4 |
+| moli `32`/主机 r2 | 27 s | 5 s | 623 ms | 4 637 ms | 5.9 页/s | — |
+| moli 默认（6/主机）r2 | 26 s | 4 s | 463 ms | 4 326 ms | 6.2 页/s | — |
+| Chrome 159（对照） | 27 s | 4 s | 150 ms | 4 605 ms | 5.9 页/s | 17 067 MiB / 248 |
+
+结论（归属）：**`6` → `32` 对 `navigate`、跨度、起跑速率均无改善（`navigate` 反而略高）**，
+与 moli 在 macOS 产品路径上的结论一致；连接池不是「同 profile 多 tab」成本的决定项。
+`navigate` 仍是 Chrome 的 3–4.5 倍（463–680 ms vs 150 ms），但它只占单页成本约 10–15%，
+端到端吞吐已无差距（26–28 s vs 27 s），故 1.1.32 时期「起跑速率低 27–31%」在 1.1.37 上未复现。
+C 档（`-MoliTopology parallel-tabs`，4 进程 × 8 tab、160 页）为 28.5 s / 336.8 页/分；逐页 `seconds`
+p50 1.94 s，但这个值包含脚本单客户端每 150 ms 一轮、对 32 个页面串行 `Runtime.evaluate` 的检测延迟，
+**不能当作引擎加载延迟**。直接量引擎的是 `probe-moli-tabs.ps1`：同一 profile 内 1 tab p50 0.04 s、
+8 tab p50 0.06 s（「内容就绪」口径），即 8 tab 时看不到串行化；但它与产品路径的 `navigate`（stop watch
+到 load 事件）不是同一口径，两者不可互换。
+
 ### B 档 3 个批量交互用例的失败链（已修，2026-12-23）
 
 `testCommandBatchFormSubmission` / `testCommandBatchStatefulFocusAndMouseFlow` /

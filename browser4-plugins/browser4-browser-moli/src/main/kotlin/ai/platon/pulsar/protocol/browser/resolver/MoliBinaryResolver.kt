@@ -164,6 +164,7 @@ class MoliBinaryResolver : BrowserBinaryResolver {
      * - `--http-proxy`：HTTP 代理
      * - `--user-agent`：自定义 UA
      * - `--profile-dir`：把 browser context 的存储持久化到该目录（cookie/localStorage/IndexedDB 等）
+     * - `--http-max-host-connections`：每主机连接上限（引擎默认 6，可用配置项 `moli.http-max-host-connections` 覆盖）
      * - `--host` / `--port`：CDP 监听地址
      *
      * 工厂会分配好 cdpHost/cdpPort 后调用本方法。如果参数名不对，用户可用配置
@@ -212,6 +213,11 @@ class MoliBinaryResolver : BrowserBinaryResolver {
             }
             config?.get("moli.user-agent")?.trim()?.takeIf { it.isNotEmpty() }?.let {
                 add("--user-agent"); add(it)
+            }
+            // moli 默认 6 连接/主机（对齐 Chromium 的 HTTP/1 socket 池），同一 profile 下 8 个
+            // tab 访问同一主机时分两波完成。该键只用于诊断与吞吐调优，默认不覆盖引擎默认值。
+            config?.getInt("moli.http-max-host-connections", 0)?.takeIf { it > 0 }?.let {
+                add("--http-max-host-connections"); add(it.toString())
             }
         }
 
