@@ -25,8 +25,10 @@ class AgentSessionIndexTest {
         taskCount: Int = 0,
         compressed: String? = null,
     ) {
+        // A row without a `kind` is a legacy whole-session snapshot: the index must keep
+        // reading the files an older build left behind.
         SessionConversationStore.shared(file(dir)).append(
-            SessionSnapshot(
+            SessionLogRow(
                 sessionId = sessionId,
                 updatedAt = updatedAt,
                 taskCount = taskCount,
