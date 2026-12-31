@@ -1,5 +1,6 @@
 package ai.platon.pulsar.boot.plugin
 
+import ai.platon.pulsar.agentic.tools.CustomToolRegistry
 import ai.platon.pulsar.agentic.tools.ToolMount
 import ai.platon.pulsar.agentic.tools.builtin.ToolExecutor
 import ai.platon.pulsar.skeleton.plugin.Browser4Plugin
@@ -140,6 +141,48 @@ class PluginManagerTest {
         PluginManager(context).run(Mockito.mock(ApplicationArguments::class.java))
 
         assertEquals(listOf("readiness", "expensive"), wired)
+    }
+
+    @Test
+    @DisplayName("a tool domain registered by an earlier context is taken over by the current one")
+    fun replacesToolExecutorRegisteredByAnEarlierContext() {
+        // The registry is process-wide, so a JVM hosting two contexts (Spring's test
+        // context cache, a second Boot app inside a test) used to keep the FIRST context's
+        // executor forever — and that context's ApplicationContext is closed by then, so
+        // every X-SQL read through it died with "has been closed already" (nightlies
+        // 2026-12-29..31).  The newest context must own the domain.
+        val domain = "pluginmanager-test-takeover"
+        val stale = Mockito.mock(ToolExecutor::class.java)
+        Mockito.`when`(stale.domain).thenReturn(domain)
+        val fresh = Mockito.mock(ToolExecutor::class.java)
+        Mockito.`when`(fresh.domain).thenReturn(domain)
+        val mount = object : ToolMount {
+            override fun getToolExecutors(): List<ToolExecutor> = listOf(fresh)
+        }
+
+        val environment = Mockito.mock(Environment::class.java)
+        Mockito.`when`(environment.getProperty("browser4.plugins.enable-all", Boolean::class.java, false))
+            .thenReturn(false)
+
+        val context = Mockito.mock(ApplicationContext::class.java)
+        Mockito.`when`(context.environment).thenReturn(environment)
+        Mockito.`when`(context.getBeansOfType(PluginMount::class.java))
+            .thenReturn(linkedMapOf<String, PluginMount>("toolMount" to mount))
+        Mockito.`when`(context.getBeansOfType(Browser4Plugin::class.java)).thenReturn(emptyMap())
+
+        try {
+            CustomToolRegistry.instance.register(stale)
+
+            PluginManager(context).run(Mockito.mock(ApplicationArguments::class.java))
+
+            assertSame(
+                fresh,
+                CustomToolRegistry.instance.get(domain),
+                "the executor of the newest context must replace the one left by an earlier context",
+            )
+        } finally {
+            CustomToolRegistry.instance.unregister(domain)
+        }
     }
 
     @Test
