@@ -22,6 +22,8 @@ import ai.platon.pulsar.rest.session.SessionKind
 import ai.platon.pulsar.rest.session.SessionStatus
 import ai.platon.pulsar.rest.session.ManagedSession
 import ai.platon.pulsar.rest.session.BrowserIdentity
+import ai.platon.pulsar.rest.session.unserviceableSwarmSessionReason
+import ai.platon.pulsar.skeleton.context.support.GenericPulsarContext
 import ai.platon.pulsar.common.config.VolatileConfig
 import ai.platon.pulsar.api.Browser
 import ai.platon.pulsar.api.WebDriver
@@ -469,6 +471,41 @@ class PulsarSessionManagerTest {
         val sessions = sessionManager.getAllSessions()
 
         assertEquals(0, sessions.size)
+    }
+
+    @Test
+    @DisplayName("a swarm session whose owning Spring context is closed is reported unserviceable")
+    fun aSwarmSessionOnAClosedContextIsUnserviceable() {
+        // The 2026-12-30 nightly: the static PulsarContexts registry outlived the test's Spring
+        // context, and `submit()` on the SWARM session died inside getBean with "has been closed
+        // already" — every X-SQL read then came back as an empty result set.
+        val closedContext = GenericApplicationContext().apply {
+            refresh()
+            close()
+        }
+        // A concrete session mock, not an interface proxy: the guard reads the owning
+        // `PulsarContext`, which only exists on `AbstractPulsarSession` implementations.
+        val session = Mockito.mock(GenericAgenticSession::class.java)
+        Mockito.`when`(session.context).thenReturn(GenericPulsarContext(closedContext))
+
+        assertNotNull(
+            unserviceableSwarmSessionReason(ManagedSession(SWARM_SESSION_ID, session, null)),
+            "a session that resolves its beans through a closed context cannot serve a task",
+        )
+    }
+
+    @Test
+    @DisplayName("a swarm session on a live Spring context stays reusable")
+    fun aSwarmSessionOnALiveContextIsServiceable() {
+        val liveContext = GenericApplicationContext().apply { refresh() }
+        try {
+            val session = Mockito.mock(GenericAgenticSession::class.java)
+            Mockito.`when`(session.context).thenReturn(GenericPulsarContext(liveContext))
+
+            assertNull(unserviceableSwarmSessionReason(ManagedSession(SWARM_SESSION_ID, session, null)))
+        } finally {
+            liveContext.close()
+        }
     }
 
     @Test

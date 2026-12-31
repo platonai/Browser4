@@ -44,9 +44,11 @@ import ai.platon.pulsar.core.api.PulsarSettings
 import ai.platon.pulsar.protocol.browser.ChannelAwareBrowserFetcher
 import ai.platon.pulsar.protocol.browser.attach.CdpBrowserConnectorRegistry
 import ai.platon.pulsar.protocol.browser.resolver.BrowserBinaryResolverRegistry
+import ai.platon.pulsar.skeleton.session.AbstractPulsarSession
 import ai.platon.pulsar.skeleton.session.choosePageTab
 import kotlinx.coroutines.runBlocking
 import org.slf4j.LoggerFactory
+import org.springframework.context.ConfigurableApplicationContext
 import java.io.Closeable
 import java.net.URI
 import java.net.http.HttpClient
@@ -311,17 +313,30 @@ class PulsarSessionManager(
      * Why a live swarm session must be replaced instead of reused by [ensureSwarmSession],
      * or null when it can be reused as-is.
      *
-     * Only a caller that explicitly names a shape (`channel`, `maxOpenTabs`,
-     * `maxBrowserContexts`) is compared: the submit path ensures the session with no
-     * capabilities and must never rebuild — and thereby abort — a batch in flight. Missing
-     * keys on the live session fall back to the same defaults a bare `swarm create` gets, so
-     * "create with 4x8 after a bare create" is a real shape change, not a silent reuse.
+     * A session whose owning Spring context is closed is always replaced, whatever the caller
+     * asked for — it cannot serve a task at all.  `submit()` resolves the session's beans through
+     * its `PulsarContext`, so once the `ApplicationContext` behind that context is closed the
+     * call dies with `IllegalStateException("... has been closed already")` and the task is
+     * never consumed (nightly 2026-12-30: every X-SQL read in `HtmlSnapshotScenariosE2ETest`
+     * came back as an empty result set for exactly this reason).
+     *
+     * The closed flag is read off the Spring context itself rather than the session's
+     * `isActive`: the session flag also folds in a context that is merely not refreshed yet,
+     * which is the normal state of the fixtures this is unit-tested with.
+     *
+     * Shape is only compared when the caller explicitly names one (`channel`, `maxOpenTabs`,
+     * `maxBrowserContexts`): the submit path ensures the session with no capabilities and must
+     * never rebuild — and thereby abort — a batch in flight. Missing keys on the live session
+     * fall back to the same defaults a bare `swarm create` gets, so "create with 4x8 after a
+     * bare create" is a real shape change, not a silent reuse.
      */
     private fun swarmSessionRebuildReason(
         session: ManagedSession,
         requested: Map<String, String?>,
         explicit: Map<String, String?>?,
     ): String? {
+        unserviceableSwarmSessionReason(session)?.let { return it }
+
         val shapeKeys = listOf(
             CHANNEL_CAPABILITY,
             MAX_OPEN_TABS_CAPABILITY,
@@ -3554,4 +3569,24 @@ data class SessionCloseReport(
 
     /** One honest line about the profile directory. */
     val profileSummary: String get() = profile?.summary ?: "no profile directory"
+}
+
+/**
+ * Why [session] can no longer serve a task, or null when it still can.
+ *
+ * The only unserviceable state a live session can be in without being closed itself is a
+ * **closed owning Spring context**: `PulsarSession.submit()` resolves its beans through the
+ * session's `PulsarContext`, and a closed `ApplicationContext` makes every `getBean` throw
+ * `IllegalStateException("... has been closed already")`, so the task is never consumed. That
+ * is how eleven X-SQL reads in `HtmlSnapshotScenariosE2ETest` came back as empty result sets
+ * in the 2026-12-30 nightly: the static `PulsarContexts` registry outlived the test's Spring
+ * context, and the SWARM session went on pointing at the closed one.
+ */
+internal fun unserviceableSwarmSessionReason(session: ManagedSession): String? {
+    val pulsarSession = session.agenticSession as? AbstractPulsarSession ?: return null
+    // Tolerate a fixture whose session carries no context: only a *closed* Spring context is a
+    // verdict here, "unknown" must keep the session reusable.
+    val applicationContext = runCatching { pulsarSession.context.applicationContext }.getOrNull()
+    val configurable = applicationContext as? ConfigurableApplicationContext ?: return null
+    return if (configurable.isClosed) "its owning Spring context is closed" else null
 }
