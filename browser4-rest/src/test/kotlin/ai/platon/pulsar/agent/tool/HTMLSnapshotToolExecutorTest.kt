@@ -333,6 +333,48 @@ class HTMLSnapshotToolExecutorTest {
     }
 
     @Test
+    @DisplayName("a server-side X-SQL failure surfaces its cause instead of an empty row set")
+    fun aServerSideQueryFailureSurfacesTheCause() = runBlocking<Unit> {
+        // The engine never ran the statement, so there is no row set to report: answering with
+        // an empty envelope let eleven nightly failures read as "the page has no such element"
+        // while the cause was a closed session context (2026-12-30).
+        val address = "https://example.com/article"
+        val driver = tab(address)
+        val captured = page(address)
+        val session = sessionShowing(driver) {
+            onBlocking { capture(driver, "$address -expires 0s") } doReturn captured
+        }
+        val failure = ScrapeResponse(
+            id = "task-1",
+            statusCode = 500,
+            isDone = true,
+            resultSet = emptyList(),
+            message = "org.springframework.web.context.support.GenericWebApplicationContext@1 has been closed already",
+            event = "failed",
+        )
+        val scrapeService = mock<ScrapeService> { on { executeQuery(any()) } doReturn failure }
+        val executor = HTMLSnapshotToolExecutor(mock<PulsarSessionManager>(), scrapeService)
+
+        val exception = assertThrows<IllegalStateException> {
+            runBlocking {
+                executor.call(
+                    "query",
+                    mapOf(
+                        "sessionId" to "s",
+                        "sql" to "SELECT COUNT(*) AS cnt FROM load_and_select(@url, '*')",
+                    ),
+                    ManagedSession("s", session, null),
+                )
+            }
+        }
+
+        assertTrue(
+            exception.message!!.contains("has been closed already"),
+            "the real cause must reach the caller, got: ${exception.message}",
+        )
+    }
+
+    @Test
     @DisplayName("a read on a tab with nothing archivable is refused by name, without capturing")
     fun aReadOnAnUnarchivableTabIsRefusedByName() = runBlocking<Unit> {
         val bound = sessionShowing(tab("about:blank"))
