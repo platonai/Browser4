@@ -63,6 +63,7 @@ class AgentToolExecutor : AbstractToolExecutor() {
             ?: System.getenv("OPENROUTER_API_KEY")
             ?: System.getenv("VOLCENGINE_API_KEY")
             ?: System.getenv("OPENAI_API_KEY")
+            ?: System.getenv("TRUSTEDROUTER_API_KEY")
 
         if (!apiKey.isNullOrBlank()) {
             logger.warn("ChatModelFactory.isModelConfigured returned false but an API key was found " +
@@ -76,6 +77,7 @@ class AgentToolExecutor : AbstractToolExecutor() {
             "  - Environment variable: OPENROUTER_API_KEY=...\n" +
             "  - Environment variable: VOLCENGINE_API_KEY=...\n" +
             "  - Environment variable: OPENAI_API_KEY=sk-...\n" +
+            "  - Environment variable: TRUSTEDROUTER_API_KEY=...\n" +
             "  - Or set LLM_PROVIDER, LLM_NAME, LLM_API_KEY system properties\n" +
             "See skills/browser4-cli/references/agent.md for full configuration details."
         )

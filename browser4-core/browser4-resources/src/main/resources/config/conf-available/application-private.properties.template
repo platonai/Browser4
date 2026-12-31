@@ -34,6 +34,11 @@
 # openrouter.model.name=openai/gpt-6.1-sol
 # openrouter.base.url=https://openrouter.ai/api/v1
 
+## TrustedRouter
+# trustedrouter.api.key=...
+# trustedrouter.model.name=openai/gpt-6.1-sol
+# trustedrouter.base.url=https://api.trustedrouter.com/v1
+
 ## DeepSeek
 # deepseek.api.key=sk-...
 # deepseek.model.name=deepseek-flash

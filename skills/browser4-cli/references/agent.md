@@ -16,11 +16,12 @@ Agent commands require an LLM API key, which must be visible to the **Browser4 b
 |---|---|
 | DeepSeek | `DEEPSEEK_API_KEY` |
 | OpenRouter | `OPENROUTER_API_KEY`, `OPENROUTER_MODEL_NAME`, `OPENROUTER_BASE_URL` |
+| TrustedRouter | `TRUSTEDROUTER_API_KEY`, `TRUSTEDROUTER_MODEL_NAME`, `TRUSTEDROUTER_BASE_URL` |
 | Volcengine (ByteDance) | `VOLCENGINE_API_KEY`, `VOLCENGINE_MODEL_NAME`, `VOLCENGINE_BASE_URL` |
 | OpenAI-compatible | `OPENAI_API_KEY`, `OPENAI_MODEL_NAME`, `OPENAI_BASE_URL` |
 | Aliyun Qwen (DashScope) | `OPENAI_API_KEY`, `OPENAI_MODEL_NAME`, `OPENAI_BASE_URL` |
 
-The table covers the common entries. The bundled catalog has 21 providers — adding Anthropic,
+The table covers the common entries. The bundled catalog has 22 providers — adding Anthropic,
 Gemini, Groq, Moonshot, Zhipu, MiniMax, Tencent Hunyuan, Baidu Qianfan, Together, Mistral,
 xAI, Perplexity, Fireworks, Baichuan, Yi and StepFun — with their exact variable names,
 default model and base URL in [Providers](../../../docs/config.md#providers).

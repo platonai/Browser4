@@ -224,6 +224,7 @@ const boot = () => {
       'ui.theme.dark': '外观：深色',
       'ui.theme.auto': '外观：跟随系统',
       'provider.openrouter': 'OpenRouter（聚合）',
+      'provider.trustedrouter': 'TrustedRouter（聚合）',
       'provider.moonshot': '月之暗面（Kimi）',
       'provider.volcengine': '火山引擎（豆包）',
       'provider.bailian': '阿里云百炼（通义）',
@@ -667,6 +668,7 @@ const boot = () => {
       'ui.theme.dark': 'Appearance: dark',
       'ui.theme.auto': 'Appearance: follow system',
       'provider.openrouter': 'OpenRouter (aggregator)',
+      'provider.trustedrouter': 'TrustedRouter (aggregator)',
       'provider.moonshot': 'Moonshot (Kimi)',
       'provider.volcengine': 'Volcengine (Doubao)',
       'provider.bailian': 'Alibaba Bailian (Tongyi)',
@@ -1019,6 +1021,9 @@ const boot = () => {
     mistral:    ['mistral-large-4', 'mistral-small-2603'],
     xai:        ['grok-4.5', 'grok-4.7'],
     groq:       ['openai/gpt-oss-120b', 'openai/gpt-oss-20b'],
+    trustedrouter: ['openai/gpt-6.1-sol', 'openai/gpt-6-astra', 'anthropic/claude-sonnet-5.5', 'anthropic/claude-opus-5.5',
+                    'google/gemini-3.8-flash', 'deepseek/deepseek-flash', 'moonshotai/kimi-k3.1-pro', 'x-ai/grok-4.7',
+                    'qwen/qwen3.8-max', 'z-ai/glm-5.3', 'mistralai/mistral-large-4', 'minimax/minimax-m4', 'meta-llama/llama-4-maverick'],
   };
 
   /**
@@ -1038,6 +1043,7 @@ const boot = () => {
     mistral:    'Mistral',
     xai:        'xAI',
     groq:       'Groq',
+    trustedrouter: 'TrustedRouter',
   };
   function providerLabel(name) {
     const key = 'provider.' + name;

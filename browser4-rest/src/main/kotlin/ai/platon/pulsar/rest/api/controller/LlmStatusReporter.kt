@@ -206,7 +206,7 @@ object LlmStatusReporter {
             "activeModel" to if (configured) activeModel(conf) else null,
             "providers" to providers(conf),
             "configFile" to configFile(),
-            "keyPrefixes" to listOf("OPENROUTER", "DEEPSEEK", "VOLCENGINE", "OPENAI"),
+            "keyPrefixes" to listOf("OPENROUTER", "DEEPSEEK", "VOLCENGINE", "OPENAI", "TRUSTEDROUTER"),
             "message" to message,
         )
     }

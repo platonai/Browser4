@@ -5970,19 +5970,20 @@ impl Repl {
     // Task-scoped LLM overrides (/provider, /model, /effort, /llm)
     // -----------------------------------------------------------------------
 
-    /// The 12 most-used providers in providers.json, as canonical lower-case names.
+    /// The 13 most-used providers in providers.json, as canonical lower-case names.
     /// `/provider` without arguments prints this list with numbers so the user can
     /// pick `3` instead of typing the name.  Order matches the dropdown on the web UI.
     ///
     /// Selection rationale: 5 China domestic leaders (deepseek, moonshot, volcengine,
     /// bailian, zhipu), 4 international leaders (openai, anthropic, gemini, mistral),
-    /// 2 routing/aggregators (openrouter, groq), 1 niche but distinct (xai).
+    /// 3 routing/aggregators (openrouter, groq, trustedrouter), 1 niche but distinct (xai).
     /// The remaining 9 providers in providers.json (minimax, hunyuan, qianfan,
     /// together, perplexity, fireworks, baichuan, yi, stepfun) are available via
     /// free-text input — type them directly.
     const TOP_PROVIDERS: &[&'static str] = &[
         "deepseek", "openrouter", "openai", "anthropic", "moonshot",
         "volcengine", "bailian", "zhipu", "gemini", "mistral", "xai", "groq",
+        "trustedrouter",
     ];
 
     /// Aliases → canonical providerName (mirrors providers.json's
@@ -6008,7 +6009,7 @@ impl Repl {
         lower
     }
 
-    /// Each top-12 provider → curated list of well-known model names users can pick.
+    /// Each top-13 provider → curated list of well-known model names users can pick.
     /// First entry is providers.json's defaultModel; the rest are popular alternatives.
     /// `/model` (no args, provider set) lists them with numbers.
     fn provider_models(provider: &str) -> &'static [&'static str] {
@@ -6026,6 +6027,9 @@ impl Repl {
             "mistral"     => &["mistral-large-4", "mistral-small-2603"],
             "xai"         => &["grok-4.5", "grok-4.7"],
             "groq"        => &["openai/gpt-oss-120b", "openai/gpt-oss-20b"],
+            "trustedrouter" => &["openai/gpt-6.1-sol", "openai/gpt-6-astra", "anthropic/claude-sonnet-5.5", "anthropic/claude-opus-5.5",
+                                 "google/gemini-3.8-flash", "deepseek/deepseek-flash", "moonshotai/kimi-k3.1-pro", "x-ai/grok-4.7",
+                                 "qwen/qwen3.8-max", "z-ai/glm-5.3", "mistralai/mistral-large-4", "minimax/minimax-m4", "meta-llama/llama-4-maverick"],
             _             => &[],
         }
     }
@@ -9905,6 +9909,7 @@ mod tests {
             ("mistral", "mistral-large-4"),
             ("xai", "grok-4.5"),
             ("groq", "openai/gpt-oss-120b"),
+            ("trustedrouter", "openai/gpt-6.1-sol"),
         ] {
             let models = Repl::provider_models(provider);
             assert!(!models.is_empty(), "{provider} needs at least one model");
@@ -9921,7 +9926,7 @@ mod tests {
         ];
         for provider in [
             "deepseek", "openrouter", "openai", "anthropic", "moonshot", "volcengine",
-            "bailian", "zhipu", "gemini", "mistral", "xai", "groq",
+            "bailian", "zhipu", "gemini", "mistral", "xai", "groq", "trustedrouter",
         ] {
             for model in Repl::provider_models(provider) {
                 for legacy in retired {

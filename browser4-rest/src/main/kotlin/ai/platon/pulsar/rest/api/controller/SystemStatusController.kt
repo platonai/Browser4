@@ -125,8 +125,8 @@ class SystemStatusController(
     }
 
     private fun llmInfo(): Map<String, Any?> {
-        val envVars = LLM_ENV_VARS.filter { System.getenv(it) != null }
-        val properties = LLM_PROPERTIES.filter { System.getProperty(it) != null }
+        val envVars = LLM_ENV_VARS.filter { !System.getenv(it).isNullOrBlank() }
+        val properties = LLM_PROPERTIES.filter { !System.getProperty(it).isNullOrBlank() }
         val testLlmEnabled = TestChatModelFactory.isEnabled()
 
         // Primary check: same path used by DoctorController and the standalone app —
@@ -603,6 +603,7 @@ class SystemStatusController(
             "DEEPSEEK_API_KEY",
             "VOLCENGINE_API_KEY",
             "OPENAI_API_KEY",
+            "TRUSTEDROUTER_API_KEY",
             "LLM_API_KEY",
         )
         private val LLM_PROPERTIES = listOf(
@@ -611,6 +612,7 @@ class SystemStatusController(
             "volcengine.api.key",
             "deepseek.api.key",
             "openai.api.key",
+            "trustedrouter.api.key",
         )
         private const val MAX_LOG_FILES = 20
         private const val TABS_QUERY_TIMEOUT_MS = 3000L
