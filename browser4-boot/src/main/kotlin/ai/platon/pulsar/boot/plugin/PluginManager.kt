@@ -265,12 +265,24 @@ class PluginManager(
     private fun wireToolMount(mount: ToolMount) {
         mount.getToolExecutors().forEach { executor ->
             try {
-                if (!CustomToolRegistry.instance.contains(executor.domain)) {
-                    CustomToolRegistry.instance.register(executor)
-                    logger.info("  + Registered tool executor for domain '{}'", executor.domain)
-                } else {
-                    logger.info("  - Tool executor already registered for domain '{}'", executor.domain)
+                if (CustomToolRegistry.instance.contains(executor.domain)) {
+                    // The registry is process-wide, but a JVM can host more than one
+                    // application context over its lifetime (Spring's test context cache, a
+                    // second Boot application started inside a test).  Keeping the first
+                    // executor means every later context keeps calling the services of a
+                    // context that has already been closed: the 2026-12-29..31 nightlies had
+                    // the htmlsnapshot executor built on the first test context answering
+                    // every X-SQL read with "GenericWebApplicationContext@... has been closed
+                    // already", while driver-only calls through the same executor still
+                    // worked.  The newest context owns the domain.
+                    CustomToolRegistry.instance.unregister(executor.domain)
+                    logger.info(
+                        "  ~ Replacing tool executor for domain '{}' (registered by an earlier context)",
+                        executor.domain
+                    )
                 }
+                CustomToolRegistry.instance.register(executor)
+                logger.info("  + Registered tool executor for domain '{}'", executor.domain)
             } catch (e: Exception) {
                 logger.warn("  ! Failed to register tool executor for domain '{}': {}",
                     executor.domain, e.message)
