@@ -243,11 +243,13 @@ Exit codes (for scripts — don't parse stdout to detect errors):
   is still exit `0`: "no rows matched" is not an error.
 - Nonzero — the server returned an **error envelope** with `statusCode >= 400`:
   `400 Bad Request` (X-SQL syntax error — the server `message` carries the H2
-  parser detail), `417 Expectation Failed` (a query/SQL error or the scrape
+  parser detail), or `417 Expectation Failed` (a query/SQL error or the scrape
   session closed before the query executed — re-run, or use `htmlsnapshot get`
-  / `eval` for simple extractions), or any `5xx` with an empty resultSet
-  (backend scrape engine error). The envelope still prints to stdout (or
-  `--output-file`) so you can inspect it; key off the exit code.
+  / `eval` for simple extractions). Such an envelope still prints to stdout (or
+  `--output-file`) so you can inspect it; key off the exit code. A `5xx` is not
+  an envelope: the backend failed before a result set existed, so the command
+  fails with `ERROR: [INTERNAL] … X-SQL query failed (500): <cause>` and prints
+  no result set — an empty resultSet therefore only ever means "no rows matched".
 
 To control caching or rendering, append load options to the URL (e.g. `https://example.com/page -i 1d -njr 3`).
 
@@ -260,7 +262,7 @@ The analysis, archival and search commands — `summary` (and `algorithms`), `ex
 
 - `htmlsnapshot` capture fails if backend is unreachable or page cannot be loaded.
 - `htmlsnapshot get` / `get all` print a diagnostic ("No elements matched …") and exit `0` when the CSS selector matches nothing — consistent with `query`'s "no rows matched is not an error". A non-zero exit means the backend call failed: an element ref like `e5` (which `get` does not accept), a field outside `text`/`textcontent`/`html`/`attr`, or a **selector the CSS engine cannot parse** — `Invalid CSS selector "article[[" …`. A malformed selector is a syntax error, never an empty match: only a selector that parses can report "No elements matched".
-- `htmlsnapshot query` exits nonzero on invalid X-SQL syntax (`400 Bad Request`), a missing `--sql`, or a server error envelope (any `4xx`, including `417 Expectation Failed`, or a `5xx` with an empty resultSet). A `200` envelope with an empty resultSet ("no rows matched") is exit 0.
+- `htmlsnapshot query` exits nonzero on invalid X-SQL syntax (`400 Bad Request`), a missing `--sql`, or a server error envelope (any `4xx`, including `417 Expectation Failed`), or a `5xx` (the message carries the cause, e.g. `X-SQL query failed (500): …`). A `200` envelope with an empty resultSet ("no rows matched") is exit 0.
 - `htmlsnapshot export` / `summary` / `inspect` / `readability` / `get` / `query` capture the active page first and then serve that snapshot (another URL's command serves that URL's stored copy, or an independent read-only load when the store has nothing). They fail only when the tab shows nothing archivable (about:blank, a non-http(s) document, a browser error page, or a dead session) or when there is no loaded page to resolve an explicit URL against. An unparsable `--expires` value fails the read by name (`Invalid expires value '5' for scrape …`) rather than being ignored.
 
 ## Notes
