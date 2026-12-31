@@ -857,6 +857,18 @@ class HTMLSnapshotToolExecutor(
                 "STR_FIRST_FLOAT(DOM_FIRST_TEXT(DOM, '.price'), 0.0)."
         }
 
+        // A 5xx is not a statement problem: the engine never ran the statement (its session or
+        // the Spring context behind it is gone, the scrape session died).  Returning that body
+        // would let the caller read an empty result set as "the page has no such element" —
+        // nightly 2026-12-30 reported eleven `Expected 1 body row, got 0` failures whose real
+        // cause was `...GenericWebApplicationContext has been closed already`.  4xx stays a
+        // body on purpose (417 and the H2 diagnostics above are the caller's own statement).
+        if (response.statusCode >= 500) {
+            throw IllegalStateException(
+                "X-SQL query failed (${response.statusCode}): ${response.message ?: "no detail"}"
+            )
+        }
+
         return pulsarObjectMapper().copy()
             .setSerializationInclusion(JsonInclude.Include.ALWAYS)
             .writeValueAsString(response)
