@@ -7,7 +7,8 @@ tier: procedure
 # blood — capability notes
 
 > **Verification status: managed launch and WebSocket attach functional flow verified on
-> Blood 0.1.14.** See [Limits](#limits).
+> Blood 0.1.14 on Linux.** The native Windows build is CLI-only and cannot serve CDP; see
+> [Limits](#limits).
 
 Blood is a native, non-Chromium headless browser written in Blood, with its own engine and
 CDP server. It intentionally rejects `Security.enable` with `-32601`.
@@ -18,8 +19,9 @@ CDP server. It intentionally rejects `Security.enable` with `-32601`.
   `blood browser`). The resolver starts
   `blood-browser serve --cdp --host … --port …`.
 - Binary lookup: `blood.path` first, then `blood-browser` on `PATH`, then common install
-  locations (`~/.local/bin/blood-browser`, `/usr/local/bin/blood-browser`, and the Windows
-  installer path).
+  locations (`~/.local/bin/blood-browser`, `/usr/local/bin/blood-browser`; on Windows,
+  `%LOCALAPPDATA%\Programs\Blood Browser`, `%USERPROFILE%\.local\bin` and
+  `%USERPROFILE%\bin`, where the native build is CLI-only — see Limits).
 - Attach to a running Blood over its browser-level WebSocket URL from `GET /json/version`:
 
 ```bash
@@ -66,6 +68,14 @@ URL from `/json/version` on the configured `cdpHost:cdpPort`.
 
 ## Limits
 
+- **Native Windows build is CLI-only.** The experimental Windows x64 binary (0.1.14) rejects
+  `serve --cdp` and `serve --webdriver` with `CDP and WebDriver servers are not available in
+  the experimental Windows build. Use WSL`; its page commands (`html`, `text`, `screenshot`,
+  etc.) work. The Windows installer installs this CLI-only binary. Browser4 managed launch
+  needs Browser4 itself running on Linux or macOS with the Linux/macOS Blood binary;
+  `blood.path` is a binary path, so a Windows Browser4 backend cannot launch a Linux binary
+  from WSL. Attaching a Windows Browser4 backend to the browser-level WebSocket address of a
+  Blood server running in WSL is a possible route, but it is untested.
 - **HTTP-port-only attach is not covered.** `attach --cdp http://127.0.0.1:9222` or
   `--cdp 9222` takes the local HTTP path in `PulsarSessionManager`, constructs
   `PulsarBrowser(port = port)` directly, and bypasses `CdpBrowserConnector`; navigation fails

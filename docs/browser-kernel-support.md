@@ -90,11 +90,12 @@ browser4-cli open --channel cloakbrowser https://example.com
 | **Lightpanda** | AI 原生无头浏览器 | ✅ | `lightpanda serve --host X --port Y --obey-robots` | 中等 | 快 |
 | **Moli Engine** | Lexmount | ✅ | `moli serve --host X --port Y --layout` | 较低 | 快 |
 | **Obscura** | h4ckf0r0day (36k★) | ❌ | `obscura serve --host X --port Y --allow-private-network --allow-file-access` | ~30MB | 瞬时 |
-| **Blood** | context-dot-dev | ✅ | `blood-browser serve --cdp --host X --port Y` | — | — |
+| **Blood** | context-dot-dev | ✅ | `blood-browser serve --cdp --host X --port Y`（托管启动需要 Browser4 在 Linux/macOS；原生 Windows 构建仅 CLI，无 `serve`/CDP） | — | — |
 
 ### 关键区别
 
 - **Obscura 不注入 stealth**：它自己内置了反检测（`--stealth` 开关 → 随机 UA、拦截 tracker、隐藏 webdriver），Browser4 再注入会造成双层冲突
+- **Blood 原生 Windows 构建仅 CLI**：上游 0.1.14 Windows x64 版运行 `serve --cdp` 会提示 `CDP and WebDriver servers are not available in the experimental Windows build. Use WSL`；`html`/`text`/`screenshot` 等页面命令可用。Browser4 托管启动需要 Browser4 本身运行在 Linux 或 macOS 并使用对应平台的 Blood 二进制；`blood.path` 是二进制路径，Windows 后端无法启动 WSL 中的 Linux 二进制。Windows 后端连接到 WSL 中 Blood 的浏览器级 WebSocket 地址是可能路径，但未测试。
 - **Lightpanda / Moli / Blood 注入 stealth.js**：它们无内建 stealth 层，由 Browser4 注入 `js/stealth.js`；UA 重写只作用于 Chromium 启动选项，非 Chromium 引擎（含 Blood）保留自己的 User-Agent，例如 Blood 的 `… blood-browser/0.1`（Blood 上游说明自己不隐藏）
 
 ### Lightpanda / Moli 在 Browser4 中的定位（轻量采集内核）

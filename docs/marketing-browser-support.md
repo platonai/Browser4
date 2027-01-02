@@ -57,7 +57,7 @@ Browser4 从一开始就没打算只支持 Chrome。我们做了一层可插拔�
 | **Lightpanda** | 中等 | 快 | 无（Browser4 注入） | `crawl` / `swarm` 规模化采集（轻量、部署小、单页成本低），也适合 AI Agent / CI |
 | **Moli Engine** | 较低 | 快 | 无（Browser4 注入） | `crawl` / `swarm` 规模化采集：轻量、省资源、单页成本低 |
 | **Obscura** | ~30MB | 瞬时 | 有（`--stealth` 开关） | 轻量自动化、资源受限环境、对反检测有额外要求的场景 |
-| **Blood** | — | — | 无（Browser4 注入 stealth.js；不改写 UA） | 原生非 Chromium 引擎；核心 launch/attach 流程已测，其他能力需探测 |
+| **Blood** | — | — | 无（Browser4 注入 stealth.js；不改写 UA） | 原生非 Chromium 引擎；核心 launch/attach 流程已在 Linux 测试；原生 Windows 构建仅 CLI（托管启动需 Browser4 在 Linux/macOS；Windows 连接 WSL Blood WebSocket 未测试），其他能力需探测 |
 
 > **Lightpanda / Moli 的定位**：两者都是轻量采集内核，在 Browser4 中主要服务于 `crawl` / `swarm` 的规模化数据采集——没有 Chromium/V8 包袱，单二进制、快启动，用更低的部署与运行成本换取采集吞吐，降低资源消耗和成本。
 >

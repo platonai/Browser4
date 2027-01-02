@@ -54,7 +54,7 @@ confirms it.
 | **lightpanda** | `browser.channel=lightpanda`; attach `--cdp-format browser` | [browser-lightpanda.md](browser-lightpanda.md) | **E2E verified** in Browser4 (2026-12-10). Its limits are measured, not assumed. |
 | **moli** | `browser.channel=moli` (`moli`, `moli-engine`, `lexmount`, `moli browser`) | [browser-moli.md](browser-moli.md) | **Core E2E verified** (launch, crawl/X-SQL, HTML snapshot, interaction, 4×8 swarm, 3,680-page soak on 1.1.32); HTTP status / ARIA refs / downloads still probe-gated. |
 | **obscura** | `browser.channel=obscura` (`obscura-browser`, `obscura-headless`) | [browser-obscura.md](browser-obscura.md) | **Resolver integrated, not E2E verified** in Browser4. Capabilities must be probed. |
-| **blood** | `browser.channel=blood` (`blood-browser`, `blood browser`); attach its WebSocket URL | [browser-blood.md](browser-blood.md) | **Managed launch and WebSocket attach verified** on 0.1.14; HTTP port-only attach is not covered (use the WebSocket URL). Other engine edges still need probing. |
+| **blood** | `browser.channel=blood` (`blood-browser`, `blood browser`); attach its WebSocket URL | [browser-blood.md](browser-blood.md) | **Managed launch and WebSocket attach verified** on 0.1.14 (Linux); HTTP port-only attach is not covered (use the WebSocket URL). Native Windows build is CLI-only (no CDP/WebDriver); managed launch needs Browser4 on Linux/macOS, and attaching from Windows to a Blood WebSocket in WSL is untested. Other engine edges still need probing. |
 
 ## Patterns
 

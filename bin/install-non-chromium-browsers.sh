@@ -6,7 +6,7 @@
 #       供 Browser4 的 NonChromiumBrowserSmokeTest 和日常使用。
 #
 # 支持平台：Linux (x86_64 / aarch64)、macOS (x86_64 / arm64；Blood 仅 arm64)
-# 依赖：curl, tar/unzip/gzip, bash >= 4.x
+# 依赖：curl, tar/unzip/gzip, bash >= 3.2
 #
 # 用法：
 #   ./install-non-chromium-browsers.sh                          # 装全部四款
@@ -329,48 +329,88 @@ install_blood() {
     fi
 
     local tmpdir
-    if ! tmpdir="$(mktemp -d)"; then
-        err "Could not create temporary directory"
+    if ! tmpdir="$(mktemp -d "$INSTALL_BIN_DIR/.blood-browser-install.XXXXXX")"; then
+        err "Could not create staging directory in $INSTALL_BIN_DIR"
         return 1
     fi
+    trap 'if [[ -n "${tmpdir:-}" ]]; then rm -rf -- "$tmpdir" || true; fi' EXIT
+    trap 'if [[ -n "${tmpdir:-}" ]]; then rm -rf -- "$tmpdir" || true; fi; exit 130' INT
+    trap 'if [[ -n "${tmpdir:-}" ]]; then rm -rf -- "$tmpdir" || true; fi; exit 143' TERM
     local url="https://github.com/context-dot-dev/blood-browser/releases/latest/download/$asset"
     step "Downloading $asset"
     if ! curl -fsSL -o "$tmpdir/$asset" "$url"; then
         err "Could not download Blood. Check https://github.com/context-dot-dev/blood-browser/releases"
-        rm -rf -- "$tmpdir" || true; return 1
+        rm -rf -- "$tmpdir" || true; trap - INT TERM EXIT; return 1
     fi
     if [[ ! -s "$tmpdir/$asset" ]]; then
         err "Downloaded Blood archive is missing or empty"
-        rm -rf -- "$tmpdir" || true; return 1
+        rm -rf -- "$tmpdir" || true; trap - INT TERM EXIT; return 1
+    fi
+    local sums="$tmpdir/SHA256SUMS"
+    if ! curl -fsSL -o "$sums" "${url%/*}/SHA256SUMS"; then
+        err "Could not download Blood SHA256SUMS"
+        rm -rf -- "$tmpdir" || true; trap - INT TERM EXIT; return 1
+    fi
+    if [[ ! -s "$sums" ]]; then
+        err "Downloaded Blood SHA256SUMS is missing or empty"
+        rm -rf -- "$tmpdir" || true; trap - INT TERM EXIT; return 1
+    fi
+    local expected_hash
+    expected_hash="$(awk -v f="$asset" '$2 == f { print $1; exit }' "$sums" || true)"
+    if [[ -z "$expected_hash" ]]; then
+        err "No SHA-256 entry for $asset in SHA256SUMS"
+        rm -rf -- "$tmpdir" || true; trap - INT TERM EXIT; return 1
+    fi
+    local actual_hash=""
+    if command -v sha256sum >/dev/null 2>&1; then
+        if ! actual_hash="$(sha256sum "$tmpdir/$asset" | awk '{print $1}')"; then
+            err "Could not compute SHA-256 for $asset"
+            rm -rf -- "$tmpdir" || true; trap - INT TERM EXIT; return 1
+        fi
+    elif command -v shasum >/dev/null 2>&1; then
+        if ! actual_hash="$(shasum -a 256 "$tmpdir/$asset" | awk '{print $1}')"; then
+            err "Could not compute SHA-256 for $asset"
+            rm -rf -- "$tmpdir" || true; trap - INT TERM EXIT; return 1
+        fi
+    else
+        err "No SHA-256 tool found (sha256sum or shasum)"
+        rm -rf -- "$tmpdir" || true; trap - INT TERM EXIT; return 1
+    fi
+    actual_hash="$(printf '%s' "$actual_hash" | tr '[:upper:]' '[:lower:]')"
+    expected_hash="$(printf '%s' "$expected_hash" | tr '[:upper:]' '[:lower:]')"
+    if [[ "$actual_hash" != "$expected_hash" ]]; then
+        err "SHA-256 checksum mismatch for $asset"
+        rm -rf -- "$tmpdir" || true; trap - INT TERM EXIT; return 1
     fi
     local staged="$tmpdir/$binary"
     if ! gzip -dc "$tmpdir/$asset" > "$staged"; then
         err "Failed to decompress $asset"
-        rm -rf -- "$tmpdir" || true; return 1
+        rm -rf -- "$tmpdir" || true; trap - INT TERM EXIT; return 1
     fi
     if [[ ! -s "$staged" ]]; then
         err "Downloaded Blood binary is missing or empty"
-        rm -rf -- "$tmpdir" || true; return 1
+        rm -rf -- "$tmpdir" || true; trap - INT TERM EXIT; return 1
     fi
     if ! chmod +x "$staged"; then
         err "Failed to make Blood executable"
-        rm -rf -- "$tmpdir" || true; return 1
+        rm -rf -- "$tmpdir" || true; trap - INT TERM EXIT; return 1
     fi
     local version=""
     if ! version="$("$staged" --version 2>&1)"; then
         err "Downloaded Blood binary failed to run"
-        rm -rf -- "$tmpdir" || true; return 1
+        rm -rf -- "$tmpdir" || true; trap - INT TERM EXIT; return 1
     fi
     version="${version%%$'\n'*}"
     if [[ -z "$version" ]]; then
         err "Downloaded Blood binary reported no version"
-        rm -rf -- "$tmpdir" || true; return 1
+        rm -rf -- "$tmpdir" || true; trap - INT TERM EXIT; return 1
     fi
     if ! mv -f "$staged" "$target"; then
         err "Failed to replace $binary at $target"
-        rm -rf -- "$tmpdir" || true; return 1
+        rm -rf -- "$tmpdir" || true; trap - INT TERM EXIT; return 1
     fi
     rm -rf -- "$tmpdir" || true
+    trap - INT TERM EXIT
 
     if [[ -x "$target" && -s "$target" ]]; then
         ok "installed at $target ($version)"
@@ -396,7 +436,8 @@ show_status() {
     echo "============================================================"
 
     for name in Lightpanda Moli Obscura Blood; do
-        local bin="${name,,}"
+        local bin
+        bin="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')"
         [[ "$name" == "Blood" ]] && bin="blood-browser"
         if cmd_exists "$bin"; then
             echo -e "  ${OK}✅${NC} $name : $($bin --version 2>&1 | head -1)"
@@ -414,26 +455,33 @@ show_status
 [[ "$VERIFY_ONLY" == "true" ]] && exit 0
 
 PASS=0; TOTAL=${#TARGETS[@]}
+RESULTS=()
 for t in "${TARGETS[@]}"; do
+    rc=0
     case "$t" in
-        Lightpanda|lightpanda) install_lightpanda && PASS=$((PASS+1)) ;;
-        Moli|moli)             install_moli       && PASS=$((PASS+1)) ;;
-        Obscura|obscura)       install_obscura    && PASS=$((PASS+1)) ;;
-        Blood|blood)           install_blood      && PASS=$((PASS+1)) ;;
-        *) echo "Unknown target: $t" ;;
+        Lightpanda|lightpanda) install_lightpanda || rc=$? ;;
+        Moli|moli)             install_moli       || rc=$? ;;
+        Obscura|obscura)       install_obscura    || rc=$? ;;
+        Blood|blood)           install_blood      || rc=$? ;;
+        *) echo "Unknown target: $t"; rc=1 ;;
     esac
+    RESULTS+=("$rc")
+    if [[ $rc -eq 0 ]]; then PASS=$((PASS+1)); fi
 done
 
 echo ""
 echo "============================================================"
 echo -e "  ${MAGENTA}Installation Summary${NC}"
 echo "============================================================"
+idx=0
 for t in "${TARGETS[@]}"; do
+    result="${RESULTS[$idx]:-1}"
+    idx=$((idx+1))
     case "$t" in
         Lightpanda|lightpanda) cmd_exists lightpanda && echo -e "  ${OK}✅${NC} Lightpanda" || echo -e "  ${ERR}❌${NC} Lightpanda" ;;
         Moli|moli)             cmd_exists moli       && echo -e "  ${OK}✅${NC} Moli"       || echo -e "  ${ERR}❌${NC} Moli"       ;;
         Obscura|obscura)       cmd_exists obscura    && echo -e "  ${OK}✅${NC} Obscura"    || echo -e "  ${ERR}❌${NC} Obscura"    ;;
-        Blood|blood)           cmd_exists blood-browser && echo -e "  ${OK}✅${NC} Blood"  || echo -e "  ${ERR}❌${NC} Blood"      ;;
+        Blood|blood)           if [[ "$result" -eq 0 ]]; then echo -e "  ${OK}✅${NC} Blood"; else echo -e "  ${ERR}❌${NC} Blood"; fi ;;
     esac
 done
 echo "------------------------------------------------------------"

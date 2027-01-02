@@ -1,4 +1,4 @@
-#!/usr/bin/env pwsh
+﻿#!/usr/bin/env pwsh
 # =============================================================================
 # 非 Chromium 浏览器一键安装脚本
 #
@@ -80,7 +80,7 @@ function Get-Platform {
 $platform = Get-Platform
 
 # 安装位置：优先 ~/.local/bin（Linux/macOS 惯例）、~/.local/bin 在 PATH 里（Windows Git Bash 也认）
-$installBinDir = Join-Path $platform.HomeDir ".local" "bin"
+$installBinDir = Join-Path (Join-Path $platform.HomeDir ".local") "bin"
 if ($platform.IsWindows) {
     # Windows 放 ~/bin 更直观，而且 PATH 里有 UserProfile
     $installBinDir = Join-Path $platform.HomeDir "bin"
@@ -455,8 +455,8 @@ function Install-Obscura {
 # =============================================================================
 # Blood Browser 安装（context-dot-dev 出品）
 #
-# Direct GitHub release binary:
-#   Windows x64: blood-browser-windows-x64.exe
+# Direct GitHub release binary (SHA-256 verified against the release SHA256SUMS):
+#   Windows x64: blood-browser-windows-x64.exe (upstream experimental CLI-only build; no serve/CDP)
 #   Linux: blood-browser-linux-x64.gz / blood-browser-linux-arm64.gz
 #   macOS arm64: blood-browser-macos-arm64.gz
 # =============================================================================
@@ -499,15 +499,34 @@ function Install-Blood {
     }
 
     $url = "https://github.com/context-dot-dev/blood-browser/releases/latest/download/$asset"
-    $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("blood-browser-install-" + [guid]::NewGuid().ToString("N"))
+    $tmpDir = $null
     try {
+        New-InstallDir
+        $tmpDir = Join-Path $installBinDir (".blood-browser-install-" + [guid]::NewGuid().ToString("N"))
         New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
         $download = Join-Path $tmpDir $asset
         Write-Step "Downloading $asset"
         Invoke-WebRequest -Uri $url -OutFile $download -UseBasicParsing
-        if (-not (Test-Path $download) -or (Get-Item $download).Length -le 0) {
+        if (-not (Test-Path -LiteralPath $download) -or (Get-Item -LiteralPath $download).Length -le 0) {
             throw "Downloaded $asset is missing or empty"
         }
+        $sumsUrl = $url.Substring(0, $url.LastIndexOf('/') + 1) + "SHA256SUMS"
+        $sumsPath = Join-Path $tmpDir "SHA256SUMS"
+        Write-Step "Verifying SHA-256 of $asset"
+        Invoke-WebRequest -Uri $sumsUrl -OutFile $sumsPath -UseBasicParsing
+        if (-not (Test-Path -LiteralPath $sumsPath) -or (Get-Item -LiteralPath $sumsPath).Length -le 0) {
+            throw "Downloaded SHA256SUMS is missing or empty"
+        }
+        $actualHash = (Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash.ToLowerInvariant()
+        $expectedHash = $null
+        foreach ($line in @(Get-Content -LiteralPath $sumsPath)) {
+            if ($line -match '^([0-9A-Fa-f]{64})[ \t]+\*?(.+?)\s*$' -and $Matches[2] -eq $asset) {
+                $expectedHash = $Matches[1].ToLowerInvariant()
+                break
+            }
+        }
+        if (-not $expectedHash) { throw "No SHA-256 entry for $asset in SHA256SUMS" }
+        if ($actualHash -ne $expectedHash) { throw "SHA-256 checksum mismatch for $asset" }
         $staged = $download
         if ($asset.EndsWith(".gz")) {
             $staged = Join-Path $tmpDir $binaryName
@@ -520,7 +539,7 @@ function Install-Blood {
                 } finally { $out.Dispose() }
             } finally { $in.Dispose() }
         }
-        if (-not (Test-Path $staged) -or (Get-Item $staged).Length -le 0) {
+        if (-not (Test-Path -LiteralPath $staged) -or (Get-Item -LiteralPath $staged).Length -le 0) {
             throw "$name binary is missing or empty after extraction"
         }
         if ($platform.IsLinux -or $platform.IsMacOS) {
@@ -531,14 +550,15 @@ function Install-Blood {
         if ($LASTEXITCODE -ne 0) { throw "Downloaded $name binary failed to run (exit $LASTEXITCODE)" }
         $stagedVersion = ([string](@($stagedOutput) | Select-Object -First 1)).Trim()
         if ([string]::IsNullOrWhiteSpace($stagedVersion)) { throw "Downloaded $name binary reported no version" }
-        New-InstallDir
         Ensure-InstallBinDirOnPath
-        Move-Item -Path $staged -Destination $targetPath -Force
+        Move-Item -LiteralPath $staged -Destination $targetPath -Force
     } catch {
         Write-Err "$name install failed: $($_.Exception.Message)"
         return $false
     } finally {
-        if (Test-Path $tmpDir) { Remove-Item $tmpDir -Recurse -Force -ErrorAction SilentlyContinue }
+        if ($tmpDir -and (Test-Path -LiteralPath $tmpDir)) {
+            Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
 
     if ((Test-Path $targetPath) -and ((Get-Item $targetPath).Length -gt 0)) {
@@ -601,7 +621,7 @@ Write-Host ""
 Write-Host "============================================================"
 Write-Host "  Installation Summary" -ForegroundColor Magenta
 Write-Host "============================================================"
-$pass = ($results | Where-Object { $_.result -eq $true }).Count
+$pass = @($results | Where-Object { $_.result -eq $true }).Count
 $total = $results.Count
 foreach ($r in $results) {
     $icon = if ($r.result) { "✅" } else { "❌" }
