@@ -58,9 +58,10 @@ The snapshot file path is printed to stderr after capture. Snapshot files can be
 > builds answer the accessibility query with no nodes and `snapshot` fails with `the browser
 > returned no accessibility tree`; on those, use CSS selectors with `htmlsnapshot`, `eval`,
 > `click '#css'`, and `wait '<css>'`. Its HTTP status is also always `200`, so gate on page
-> content rather than `statusCode`. **Do not assume moli/obscura behave the same.** moli's core
+> content rather than `statusCode`. **Do not assume moli/obscura/blood behave the same.** moli's core
 > workflows are E2E verified, but its ARIA refs are still probe-gated; obscura is not E2E
-> verified. Read their engine docs ([moli](browser-moli.md), [obscura](browser-obscura.md)) and
+> verified; blood's core launch/attach flow is verified but its ARIA refs are probe-gated. Read
+> their engine docs ([moli](browser-moli.md), [obscura](browser-obscura.md), [blood](browser-blood.md)) and
 > run `snapshot --stdout` before using refs. Index: [non-standard-browsers.md](non-standard-browsers.md).
 
 ### Node line shape

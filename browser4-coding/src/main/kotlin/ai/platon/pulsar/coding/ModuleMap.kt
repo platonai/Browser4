@@ -45,6 +45,7 @@ object ModuleMap {
         "browser4-pdk/browser4-pdk-test-plugin",
         "browser4-pdk/browser4-plugin-archetype",
         "browser4-plugins",
+        "browser4-plugins/browser4-browser-blood",
         "browser4-plugins/browser4-browser-brave",
         "browser4-plugins/browser4-browser-cloakbrowser",
         "browser4-plugins/browser4-browser-egolite",
@@ -133,6 +134,7 @@ object ModuleMap {
             "browser4-agentic",
             "browser4-apps/browser4-bundle", "browser4-apps/browser4-standalone",
             "browser4-boot", "browser4-pdk/browser4-pdk-test-plugin",
+            "browser4-plugins/browser4-browser-blood",
             "browser4-plugins/browser4-browser-brave",
             "browser4-plugins/browser4-browser-cloakbrowser",
             "browser4-plugins/browser4-browser-egolite",
@@ -168,6 +170,7 @@ object ModuleMap {
         "browser4-pdk" to listOf(
             "browser4-pdk/browser4-pdk-test-plugin", "browser4-pdk/browser4-plugin-archetype",
             "browser4-plugins/browser4-behavior-ghostcursor",
+            "browser4-plugins/browser4-browser-blood",
             "browser4-plugins/browser4-browser-brave",
             "browser4-plugins/browser4-browser-cloakbrowser",
             "browser4-plugins/browser4-browser-egolite",
@@ -182,6 +185,9 @@ object ModuleMap {
             "browser4-plugins/browser4-swarm",
             "browser4-plugins/browser4-profile-import",
             "browser4-plugins/browser4-summary-demo",
+        ),
+        "browser4-plugins/browser4-browser-blood" to listOf(
+            "browser4-plugins/browser4-browser-moli",
         ),
         "browser4-plugins/browser4-browser-lightpanda" to listOf(
             "browser4-plugins/browser4-browser-moli",

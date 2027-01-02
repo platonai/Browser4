@@ -12,13 +12,14 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import org.opentest4j.TestAbortedException
 import java.nio.file.Path
 
 /**
- * 三款非 Chromium 浏览器的端到端冒烟测试。
+ * 四款非 Chromium 浏览器的端到端冒烟测试。
  *
  * 每款浏览器验证三件事：
  * 1. resolver 能发现可执行二进制（resolveBinary 返回非 null）
@@ -31,11 +32,11 @@ import java.nio.file.Path
  * ServiceLoader 从各自独立的插件 jar 发现，而插件依赖 browser4-protocol，
  * 因此 browser4-protocol 无法反向依赖插件（Maven 循环依赖）——放在那里时
  * ServiceLoader 找不到任何 resolver，所有用例只能绿色 Abort。本类所在的
- * moli 插件模块把 lightpanda / obscura 插件声明为 test 依赖，三个引擎都能被发现。
+ * moli 插件模块把 blood / lightpanda / obscura 插件声明为 test 依赖，四个引擎都能被发现。
  *
  * **Graceful skip**：任何一款浏览器在当前机器上找不到二进制，
  * 对应的测试直接 Abort（绿色）。这样 nightly CI 上即使 runner 没装
- * Lightpanda / Moli / Obscura，这个类也保持全绿。
+ * Blood / Lightpanda / Moli / Obscura，这个类也保持全绿。
  *
  * **每个 case 用 System.setProperty 切 channel**，并 new 一个独立 factory ——
  * 因为 ImmutableConfig + DefaultBrowserFactory 在构造时会缓存 channel 值，
@@ -71,7 +72,14 @@ class NonChromiumBrowserSmokeTest {
         openedBrowsers.clear()
     }
 
-    // ====== 三款浏览器的 launch + close =======================
+    // ====== 四款浏览器的 launch + close =======================
+
+    @Test
+    @DisplayName("Blood launch + close via factory non-Chromium branch")
+    fun bloodLaunchCloseViaFactoryNonChromiumBranch() {
+        val resolver = selectOrSkip("blood")
+        runSmokeCase("blood", resolver)
+    }
 
     @Test
     fun `Lightpanda launch + close via factory non-Chromium branch`() {
@@ -91,32 +99,34 @@ class NonChromiumBrowserSmokeTest {
         runSmokeCase("obscura", resolver)
     }
 
-    // ====== 三款浏览器的 resolver 契约断言 =====================
+    // ====== 四款浏览器的 resolver 契约断言 =====================
 
     @Test
-    fun `All three resolvers declare isChromiumBased = false`() {
+    fun `All four resolvers declare isChromiumBased = false`() {
         val lp = selectOrSkip("lightpanda")
         val moli = selectOrSkip("moli")
         val ob = selectOrSkip("obscura")
+        val blood = selectOrSkip("blood")
         assertEquals(false, lp.isChromiumBased)
         assertEquals(false, moli.isChromiumBased)
         assertEquals(false, ob.isChromiumBased)
+        assertEquals(false, blood.isChromiumBased)
     }
 
     @Test
-    fun `All three resolvers provide non-null native CDP start commands`() {
+    fun `All four resolvers provide non-null native CDP start commands`() {
         val conf = ImmutableConfig(loadDefaults = true)
         val host = "127.0.0.1"
         val port = 19222 // 假端口，只用来验证命令构造不抛异常
 
-        val resolvers = listOf("lightpanda", "moli", "obscura")
+        val resolvers = listOf("lightpanda", "moli", "obscura", "blood")
             .mapNotNull { name ->
                 runCatching { BrowserBinaryResolverRegistry.select(name) }.getOrNull()
             }
 
         if (resolvers.isEmpty()) {
             throw TestAbortedException(
-                "lightpanda/moli/obscura 三个 resolver 都不在 classpath 上 —— 各自的 ServiceLoader jar 未启用，跳过契约测试"
+                "lightpanda/moli/obscura/blood 四个 resolver 都不在 classpath 上 —— 各自的 ServiceLoader jar 未启用，跳过契约测试"
             )
         }
 
@@ -132,7 +142,7 @@ class NonChromiumBrowserSmokeTest {
             println("[$name] cmd=${cmd.joinToString(" ")}")
         }
 
-        assert(cmds.size <= 3) { "Unexpected number of resolvers with commands" }
+        assert(cmds.size <= 4) { "Unexpected number of resolvers with commands" }
     }
 
     // ====== 辅助方法 ===========================================

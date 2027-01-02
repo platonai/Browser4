@@ -97,8 +97,9 @@ browser4-cli crawl --seed-file urls.txt -d 0 -a @loadopts.txt   # or: --args-std
 > the content that only a real page has, e.g. `-a "-requireNotBlank '.product-title'"`. ARIA refs on
 > lightpanda depend on the build: only builds that expose the AX tree (`snapshot --stdout` returns
 > nodes) accept refs in `-ol`, otherwise `-ol` must be a CSS selector. **moli**: core crawl/X-SQL flows are E2E verified
-> on 1.1.32 but its HTTP-status reporting is still probe-gated; **obscura is not E2E verified** — read
-> [browser-moli.md](browser-moli.md) / [browser-obscura.md](browser-obscura.md). Index: [non-standard-browsers.md](non-standard-browsers.md).
+> on 1.1.32 but its HTTP-status reporting is still probe-gated; **obscura is not E2E verified**; **blood**'s core
+> launch/attach flow is verified but its HTTP-status and crawl support still need probing — read
+> [browser-moli.md](browser-moli.md) / [browser-obscura.md](browser-obscura.md) / [browser-blood.md](browser-blood.md). Index: [non-standard-browsers.md](non-standard-browsers.md).
 
 ### X-SQL from stdin or a file
 

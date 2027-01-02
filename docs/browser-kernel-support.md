@@ -81,20 +81,22 @@ browser4-cli open --channel cloakbrowser https://example.com
 
 ---
 
-## 二、非 Chromium 内核浏览器（3 款）
+## 二、非 Chromium 内核浏览器（4 款）
 
-这三款都是用 **Rust 从零构建**的原生 CDP 浏览器，不依赖 Chromium/V8 内核，但 **原生支持 CDP 协议**，Browser4 可以直接连接。
+这四款都是从零构建的原生 CDP 浏览器，不依赖 Chromium/V8 内核，但 **原生支持 CDP 协议**，Browser4 可以直接连接。
 
 | 浏览器 | 出品方 | stealthInjectable | CDP 启动命令 | 内存占用 | 启动速度 |
 |---|---|---|---|---|---|
 | **Lightpanda** | AI 原生无头浏览器 | ✅ | `lightpanda serve --host X --port Y --obey-robots` | 中等 | 快 |
 | **Moli Engine** | Lexmount | ✅ | `moli serve --host X --port Y --layout` | 较低 | 快 |
 | **Obscura** | h4ckf0r0day (36k★) | ❌ | `obscura serve --host X --port Y --allow-private-network --allow-file-access` | ~30MB | 瞬时 |
+| **Blood** | context-dot-dev | ✅ | `blood-browser serve --cdp --host X --port Y`（托管启动需要 Browser4 在 Linux/macOS；原生 Windows 构建仅 CLI，无 `serve`/CDP） | — | — |
 
 ### 关键区别
 
 - **Obscura 不注入 stealth**：它自己内置了反检测（`--stealth` 开关 → 随机 UA、拦截 tracker、隐藏 webdriver），Browser4 再注入会造成双层冲突
-- **Lightpanda / Moli 注入 stealth**：它们不带自己的 stealth 层，让 Browser4 的 stealth.js 和 UA 重写正常工作
+- **Blood 原生 Windows 构建仅 CLI**：上游 0.1.14 Windows x64 版运行 `serve --cdp` 会提示 `CDP and WebDriver servers are not available in the experimental Windows build. Use WSL`；`html`/`text`/`screenshot` 等页面命令可用。Browser4 托管启动需要 Browser4 本身运行在 Linux 或 macOS 并使用对应平台的 Blood 二进制；`blood.path` 是二进制路径，Windows 后端无法启动 WSL 中的 Linux 二进制。Windows 后端连接到 WSL 中 Blood 的浏览器级 WebSocket 地址是可能路径，但未测试。
+- **Lightpanda / Moli / Blood 注入 stealth.js**：它们无内建 stealth 层，由 Browser4 注入 `js/stealth.js`；UA 重写只作用于 Chromium 启动选项，非 Chromium 引擎（含 Blood）保留自己的 User-Agent，例如 Blood 的 `… blood-browser/0.1`（Blood 上游说明自己不隐藏）
 
 ### Lightpanda / Moli 在 Browser4 中的定位（轻量采集内核）
 
@@ -115,6 +117,7 @@ Lightpanda 与 Moli 都是这组非 Chromium 通道里的**轻量级采集内核
 - `browser4-plugins/browser4-browser-lightpanda/` → `LightpandaBinaryResolver.kt` — `isChromiumBased = false`，实现 `buildCdpStartCommand()`，支持 `--obey-robots`、`--log-level`、`--http-proxy` 等可选参数
 - `browser4-plugins/browser4-browser-moli/` → `MoliBinaryResolver.kt` — 同样 override `isChromiumBased = false`，默认开启 `--layout` 让 Browser4 的点击/截图/坐标输入正常工作
 - `browser4-plugins/browser4-browser-obscura/` → `ObscuraBinaryResolver.kt` — `stealthInjectable = false`（内建 stealth），默认开启 `--allow-private-network`（Browser4 自己通过 127.0.0.1 连 CDP，关了会把自己也拦掉）
+- `browser4-plugins/browser4-browser-blood/` → `BloodBinaryResolver.kt` — `isChromiumBased = false`、`stealthInjectable = true`（无内建 stealth）；`BloodCdpTransport` 仅本地应答 `Security.enable`，WebSocket attach 由 `BloodCdpConnector` 认领
 
 ### CDP 事件容错（base ≥ 4.11.36）
 
@@ -298,7 +301,7 @@ Browser4 的 stealth 层包含 page-world stealth.js 和 launch-time UA 重写�
 | 指纹浏览器 | ❌ false | 自带反检测，Browser4 再注入会冲突 | Ego Lite |
 | 源码级指纹补丁的 stealth Chromium | ❌ false | 指纹补丁编译进二进制（启动时生成随机指纹种子），再注入 stealth.js / 重写 UA 会破坏指纹一致性 | CloakBrowser |
 | 内建 stealth 的非 Chromium 浏览器 | ❌ false | 自己有 `--stealth` 开关控制反检测 | Obscura |
-| 无内建 stealth 的非 Chromium 浏览器 | ✅ true | 让 Browser4 补充 stealth 层 | Lightpanda、Moli |
+| 无内建 stealth 的非 Chromium 浏览器 | ✅ true | 让 Browser4 注入 `js/stealth.js`（UA 重写仅作用于 Chromium 启动选项） | Lightpanda、Moli、Blood |
 
 ---
 
@@ -320,7 +323,7 @@ Browser4 的 stealth 层包含 page-world stealth.js 和 launch-time UA 重写�
 
 ## 九、测试覆盖
 
-`NonChromiumBrowserSmokeTest` 覆盖三款非 Chromium 浏览器的端到端冒烟（测试位于 `browser4-browser-moli` 模块：resolver 只能从插件 jar 通过 ServiceLoader 发现，而插件依赖 `browser4-protocol`，所以 protocol 不能反向依赖插件；moli 模块把 lightpanda / obscura 插件声明为 test 依赖）：
+`NonChromiumBrowserSmokeTest` 覆盖四款非 Chromium 浏览器的端到端冒烟（测试位于 `browser4-browser-moli` 模块：resolver 只能从插件 jar 通过 ServiceLoader 发现，而插件依赖 `browser4-protocol`，所以 protocol 不能反向依赖插件；moli 模块把 blood / lightpanda / obscura 插件声明为 test 依赖）：
 
 | 验证项 | 说明 |
 |---|---|
@@ -365,5 +368,6 @@ Browser4 的 stealth 层包含 page-world stealth.js 和 launch-time UA 重写�
 | `brave` | BraveBinaryResolver | ✅ | ✅ |
 | `cloakbrowser` | CloakBrowserBinaryResolver | ✅ | ❌ |
 | `obscura` | ObscuraBinaryResolver | ❌ | ❌ |
+| `blood` | BloodBinaryResolver | ❌ | ✅ |
 
 外加运行时通过 `browser.channels` 配置动态发现的 ConfigDrivenBrowserResolver 实例。

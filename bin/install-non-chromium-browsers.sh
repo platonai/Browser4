@@ -2,16 +2,16 @@
 # =============================================================================
 # 非 Chromium 浏览器一键安装脚本（Linux / macOS）
 #
-# 目标：安装 Lightpanda / Moli / Obscura 三款非 Chromium 内核浏览器，
+# 目标：安装 Lightpanda / Moli / Obscura / Blood 四款非 Chromium 内核浏览器，
 #       供 Browser4 的 NonChromiumBrowserSmokeTest 和日常使用。
 #
-# 支持平台：Linux (x86_64 / aarch64)、macOS (x86_64 / arm64)
-# 依赖：curl, tar/unzip, bash >= 4.x
+# 支持平台：Linux (x86_64 / aarch64)、macOS (x86_64 / arm64；Blood 仅 arm64)
+# 依赖：curl, tar/unzip/gzip, bash >= 3.2
 #
 # 用法：
-#   ./install-non-chromium-browsers.sh                          # 装全部三款
+#   ./install-non-chromium-browsers.sh                          # 装全部四款
 #   ./install-non-chromium-browsers.sh --only Lightpanda        # 只装 Lightpanda
-#   ./install-non-chromium-browsers.sh --only Moli,Obscura
+#   ./install-non-chromium-browsers.sh --only Moli,Obscura,Blood
 #   ./install-non-chromium-browsers.sh --dry-run                # 只打印要做什么
 #   ./install-non-chromium-browsers.sh --verify-only            # 只检查版本，不装
 #   ./install-non-chromium-browsers.sh --force                  # 强制重装
@@ -22,7 +22,7 @@ set -euo pipefail
 # ---------------------------------------------------------------------------
 # 参数解析
 # ---------------------------------------------------------------------------
-ONLY="Lightpanda,Moli,Obscura"
+ONLY="Lightpanda,Moli,Obscura,Blood"
 DRY_RUN=false
 VERIFY_ONLY=false
 FORCE=false
@@ -290,6 +290,150 @@ install_obscura() {
 }
 
 # ---------------------------------------------------------------------------
+# Blood 安装（context-dot-dev 出品）—— 直接下 GitHub release 单文件 gzip
+#   Linux: x64 / arm64；macOS: arm64
+# ---------------------------------------------------------------------------
+install_blood() {
+    echo -e "\n${MAGENTA}== Blood Browser ==${NC}"
+    local binary="blood-browser" target="$INSTALL_BIN_DIR/blood-browser"
+    local blood_only=false
+    if [[ ${#TARGETS[@]} -eq 1 && ( "${TARGETS[0]}" == "Blood" || "${TARGETS[0]}" == "blood" ) ]]; then
+        blood_only=true
+    fi
+
+    if [[ "$FORCE" != "true" ]] && cmd_exists "$binary"; then
+        local resolved version
+        resolved="$(command -v "$binary")"
+        if ! version="$("$resolved" --version 2>&1)"; then
+            err "$binary at $resolved failed to run: $(printf '%s' "$version" | head -1)"
+            return 1
+        fi
+        version="${version%%$'\n'*}"
+        skip "already installed at $resolved ($version)"
+        return 0
+    fi
+
+    local asset=""
+    case "$PLATFORM:$ARCH_TAG" in
+        linux:x86_64)  asset="blood-browser-linux-x64.gz" ;;
+        linux:aarch64) asset="blood-browser-linux-arm64.gz" ;;
+        macos:aarch64) asset="blood-browser-macos-arm64.gz" ;;
+        *)
+            if [[ "$blood_only" == "true" ]]; then
+                err "Blood has no release for $PLATFORM/$ARCH_TAG (supported: Linux x86_64/aarch64, macOS arm64)"
+                return 1
+            fi
+            warn "Blood has no release for $PLATFORM/$ARCH_TAG; skipping Blood"
+            return 0
+            ;;
+    esac
+
+    ensure_bin_dir
+    if [[ "$DRY_RUN" == "true" ]]; then
+        if [[ "$FORCE" == "true" && -f "$target" ]]; then step "Would replace existing $binary (Force)"; fi
+        step "Would download Blood $asset from GitHub release"
+        return 0
+    fi
+
+    if [[ -d "$target" ]]; then
+        err "Target path $target is a directory, not a file"
+        return 1
+    fi
+
+    local tmpdir
+    if ! tmpdir="$(mktemp -d "$INSTALL_BIN_DIR/.blood-browser-install.XXXXXX")"; then
+        err "Could not create staging directory in $INSTALL_BIN_DIR"
+        return 1
+    fi
+    trap 'if [[ -n "${tmpdir:-}" ]]; then rm -rf -- "$tmpdir" || true; fi' EXIT
+    trap 'if [[ -n "${tmpdir:-}" ]]; then rm -rf -- "$tmpdir" || true; fi; exit 130' INT
+    trap 'if [[ -n "${tmpdir:-}" ]]; then rm -rf -- "$tmpdir" || true; fi; exit 143' TERM
+    local url="https://github.com/context-dot-dev/blood-browser/releases/latest/download/$asset"
+    step "Downloading $asset"
+    if ! curl -fsSL -o "$tmpdir/$asset" "$url"; then
+        err "Could not download Blood. Check https://github.com/context-dot-dev/blood-browser/releases"
+        rm -rf -- "$tmpdir" || true; trap - INT TERM EXIT; return 1
+    fi
+    if [[ ! -s "$tmpdir/$asset" ]]; then
+        err "Downloaded Blood archive is missing or empty"
+        rm -rf -- "$tmpdir" || true; trap - INT TERM EXIT; return 1
+    fi
+    local sums="$tmpdir/SHA256SUMS"
+    if ! curl -fsSL -o "$sums" "${url%/*}/SHA256SUMS"; then
+        err "Could not download Blood SHA256SUMS"
+        rm -rf -- "$tmpdir" || true; trap - INT TERM EXIT; return 1
+    fi
+    if [[ ! -s "$sums" ]]; then
+        err "Downloaded Blood SHA256SUMS is missing or empty"
+        rm -rf -- "$tmpdir" || true; trap - INT TERM EXIT; return 1
+    fi
+    local expected_hash
+    expected_hash="$(awk -v f="$asset" '$2 == f { print $1; exit }' "$sums" || true)"
+    if [[ -z "$expected_hash" ]]; then
+        err "No SHA-256 entry for $asset in SHA256SUMS"
+        rm -rf -- "$tmpdir" || true; trap - INT TERM EXIT; return 1
+    fi
+    local actual_hash=""
+    if command -v sha256sum >/dev/null 2>&1; then
+        if ! actual_hash="$(sha256sum "$tmpdir/$asset" | awk '{print $1}')"; then
+            err "Could not compute SHA-256 for $asset"
+            rm -rf -- "$tmpdir" || true; trap - INT TERM EXIT; return 1
+        fi
+    elif command -v shasum >/dev/null 2>&1; then
+        if ! actual_hash="$(shasum -a 256 "$tmpdir/$asset" | awk '{print $1}')"; then
+            err "Could not compute SHA-256 for $asset"
+            rm -rf -- "$tmpdir" || true; trap - INT TERM EXIT; return 1
+        fi
+    else
+        err "No SHA-256 tool found (sha256sum or shasum)"
+        rm -rf -- "$tmpdir" || true; trap - INT TERM EXIT; return 1
+    fi
+    actual_hash="$(printf '%s' "$actual_hash" | tr '[:upper:]' '[:lower:]')"
+    expected_hash="$(printf '%s' "$expected_hash" | tr '[:upper:]' '[:lower:]')"
+    if [[ "$actual_hash" != "$expected_hash" ]]; then
+        err "SHA-256 checksum mismatch for $asset"
+        rm -rf -- "$tmpdir" || true; trap - INT TERM EXIT; return 1
+    fi
+    local staged="$tmpdir/$binary"
+    if ! gzip -dc "$tmpdir/$asset" > "$staged"; then
+        err "Failed to decompress $asset"
+        rm -rf -- "$tmpdir" || true; trap - INT TERM EXIT; return 1
+    fi
+    if [[ ! -s "$staged" ]]; then
+        err "Downloaded Blood binary is missing or empty"
+        rm -rf -- "$tmpdir" || true; trap - INT TERM EXIT; return 1
+    fi
+    if ! chmod +x "$staged"; then
+        err "Failed to make Blood executable"
+        rm -rf -- "$tmpdir" || true; trap - INT TERM EXIT; return 1
+    fi
+    local version=""
+    if ! version="$("$staged" --version 2>&1)"; then
+        err "Downloaded Blood binary failed to run"
+        rm -rf -- "$tmpdir" || true; trap - INT TERM EXIT; return 1
+    fi
+    version="${version%%$'\n'*}"
+    if [[ -z "$version" ]]; then
+        err "Downloaded Blood binary reported no version"
+        rm -rf -- "$tmpdir" || true; trap - INT TERM EXIT; return 1
+    fi
+    if ! mv -f "$staged" "$target"; then
+        err "Failed to replace $binary at $target"
+        rm -rf -- "$tmpdir" || true; trap - INT TERM EXIT; return 1
+    fi
+    rm -rf -- "$tmpdir" || true
+    trap - INT TERM EXIT
+
+    if [[ -f "$target" && -x "$target" && -s "$target" ]]; then
+        ok "installed at $target ($version)"
+        return 0
+    else
+        err "install failed — binary missing or empty at $target"
+        return 1
+    fi
+}
+
+# ---------------------------------------------------------------------------
 # VerifyOnly 模式：只打印状态
 # ---------------------------------------------------------------------------
 show_status() {
@@ -303,8 +447,10 @@ show_status() {
     echo "  DryRun:    $DRY_RUN"
     echo "============================================================"
 
-    for name in Lightpanda Moli Obscura; do
-        local bin="${name,,}"
+    for name in Lightpanda Moli Obscura Blood; do
+        local bin
+        bin="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')"
+        [[ "$name" == "Blood" ]] && bin="blood-browser"
         if cmd_exists "$bin"; then
             echo -e "  ${OK}✅${NC} $name : $($bin --version 2>&1 | head -1)"
         else
@@ -321,24 +467,33 @@ show_status
 [[ "$VERIFY_ONLY" == "true" ]] && exit 0
 
 PASS=0; TOTAL=${#TARGETS[@]}
+RESULTS=()
 for t in "${TARGETS[@]}"; do
+    rc=0
     case "$t" in
-        Lightpanda|lightpanda) install_lightpanda && PASS=$((PASS+1)) ;;
-        Moli|moli)             install_moli       && PASS=$((PASS+1)) ;;
-        Obscura|obscura)       install_obscura    && PASS=$((PASS+1)) ;;
-        *) echo "Unknown target: $t" ;;
+        Lightpanda|lightpanda) install_lightpanda || rc=$? ;;
+        Moli|moli)             install_moli       || rc=$? ;;
+        Obscura|obscura)       install_obscura    || rc=$? ;;
+        Blood|blood)           install_blood      || rc=$? ;;
+        *) echo "Unknown target: $t"; rc=1 ;;
     esac
+    RESULTS+=("$rc")
+    if [[ $rc -eq 0 ]]; then PASS=$((PASS+1)); fi
 done
 
 echo ""
 echo "============================================================"
 echo -e "  ${MAGENTA}Installation Summary${NC}"
 echo "============================================================"
+idx=0
 for t in "${TARGETS[@]}"; do
+    result="${RESULTS[$idx]:-1}"
+    idx=$((idx+1))
     case "$t" in
         Lightpanda|lightpanda) cmd_exists lightpanda && echo -e "  ${OK}✅${NC} Lightpanda" || echo -e "  ${ERR}❌${NC} Lightpanda" ;;
         Moli|moli)             cmd_exists moli       && echo -e "  ${OK}✅${NC} Moli"       || echo -e "  ${ERR}❌${NC} Moli"       ;;
         Obscura|obscura)       cmd_exists obscura    && echo -e "  ${OK}✅${NC} Obscura"    || echo -e "  ${ERR}❌${NC} Obscura"    ;;
+        Blood|blood)           if [[ "$result" -eq 0 ]]; then echo -e "  ${OK}✅${NC} Blood"; else echo -e "  ${ERR}❌${NC} Blood"; fi ;;
     esac
 done
 echo "------------------------------------------------------------"

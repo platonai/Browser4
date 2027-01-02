@@ -7,7 +7,7 @@ tier: procedure
 # Non-standard browser engines — required reading and engine index
 
 **Standard** means a Chromium-based engine (Chrome, Edge, Brave, ego-lite,
-cloakbrowser). Every other engine — **lightpanda**, **moli**, **obscura** — is
+cloakbrowser). Every other engine — **lightpanda**, **moli**, **obscura**, **blood** — is
 **non-standard**: it speaks CDP, but its CDP coverage, HTTP-status reporting and
 accessibility-tree support are **engine-specific**.
 
@@ -37,9 +37,11 @@ checked on that engine before it is used in a task.
 ## How It Works
 
 Selection is a **backend** decision: `browser.channel=<engine>` for a managed
-launch, or `attach --cdp '<ws-url>' --cdp-format browser --create-tab` for an
-already-running server. `open --channel <name>` only accepts the managed
-Chromium channels; a non-standard engine is attach-only in the CLI.
+launch, `open --channel blood` to select Blood for a new named session (also
+when a backend is already running), or `attach --cdp '<ws-url>' --cdp-format
+browser --create-tab` for an already-running server. Check each engine's
+reference before assuming `open --channel` applies to another non-standard
+engine.
 
 All of them are **headless-first**. Do not assume window activation, visual
 layout, or the full `Target`/`Page` domain until the engine's doc or a probe
@@ -52,6 +54,7 @@ confirms it.
 | **lightpanda** | `browser.channel=lightpanda`; attach `--cdp-format browser` | [browser-lightpanda.md](browser-lightpanda.md) | **E2E verified** in Browser4 (2026-12-10). Its limits are measured, not assumed. |
 | **moli** | `browser.channel=moli` (`moli`, `moli-engine`, `lexmount`, `moli browser`) | [browser-moli.md](browser-moli.md) | **Core E2E verified** (launch, crawl/X-SQL, HTML snapshot, interaction, 4×8 swarm, 3,680-page soak on 1.1.32); HTTP status / ARIA refs / downloads still probe-gated. |
 | **obscura** | `browser.channel=obscura` (`obscura-browser`, `obscura-headless`) | [browser-obscura.md](browser-obscura.md) | **Resolver integrated, not E2E verified** in Browser4. Capabilities must be probed. |
+| **blood** | `browser.channel=blood` (`blood-browser`, `blood browser`); attach its WebSocket URL | [browser-blood.md](browser-blood.md) | **Managed launch and WebSocket attach verified** on 0.1.14 (Linux); HTTP port-only attach is not covered (use the WebSocket URL). Native Windows build is CLI-only (no CDP/WebDriver); managed launch needs Browser4 on Linux/macOS, and attaching from Windows to a Blood WebSocket in WSL is untested. Other engine edges still need probing. |
 
 ## Patterns
 
@@ -82,7 +85,7 @@ gates over emulating Chromium behaviour.
 | `attach --cdp '<ws-url>'` | Attach to an engine server that is already running. |
 | `--cdp-format browser` | The endpoint is the engine's browser-level socket, not a page socket. |
 | `--create-tab` | Open the first target when the endpoint starts with zero pages. |
-| `open --channel <name>` | Chromium channels only — non-standard engines are attach-only in the CLI. |
+| `open --channel blood` | Select Blood for a new named session; works when a backend is already running. |
 
 ## Errors & Recovery
 

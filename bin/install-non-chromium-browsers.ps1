@@ -1,25 +1,25 @@
-#!/usr/bin/env pwsh
+﻿#!/usr/bin/env pwsh
 # =============================================================================
 # 非 Chromium 浏览器一键安装脚本
 #
-# 目标：安装 Lightpanda / Moli / Obscura 三款非 Chromium 内核浏览器，
+# 目标：安装 Lightpanda / Moli / Obscura / Blood 四款非 Chromium 内核浏览器，
 #       供 Browser4 的 NonChromiumBrowserSmokeTest 和日常使用。
 #
 # 支持平台：Windows（PowerShell 5.1+）、macOS（brew 安装）、Linux（curl 下载）
 # 依赖：curl 或 Invoke-WebRequest
 #
 # 用法：
-#   pwsh ./install-non-chromium-browsers.ps1                  # 装全部三款
+#   pwsh ./install-non-chromium-browsers.ps1                  # 装全部四款
 #   pwsh ./install-non-chromium-browsers.ps1 -Only Lightpanda  # 只装 Lightpanda
-#   pwsh ./install-non-chromium-browsers.ps1 -Only Moli,Obscura
+#   pwsh ./install-non-chromium-browsers.ps1 -Only Moli,Obscura,Blood
 #   pwsh ./install-non-chromium-browsers.ps1 -DryRun           # 只打印要做什么，不实际安装
 #   pwsh ./install-non-chromium-browsers.ps1 -VerifyOnly       # 只检查 + 打印版本，不装
 # =============================================================================
 
 param(
-    # 只装指定的浏览器：Lightpanda / Moli / Obscura，逗号分隔或多次指定
-    [ValidateSet("Lightpanda", "Moli", "Obscura")]
-    [string[]]$Only = @("Lightpanda", "Moli", "Obscura"),
+    # 只装指定的浏览器：Lightpanda / Moli / Obscura / Blood，逗号分隔或多次指定
+    [ValidateSet("Lightpanda", "Moli", "Obscura", "Blood")]
+    [string[]]$Only = @("Lightpanda", "Moli", "Obscura", "Blood"),
 
     # 打印操作但不实际执行
     [switch]$DryRun,
@@ -38,30 +38,49 @@ $ErrorActionPreference = if ($DryRun) { "Continue" } else { "Stop" }
 # =============================================================================
 
 function Get-Platform {
-    $osName = [System.Environment]::OSVersion.Platform.ToString()
-    $arch   = if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture) {
-        [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLower()
+    $isWindowsPlatform = $false
+    $isMacPlatform = $false
+    $isLinuxPlatform = $false
+    try {
+        $isWindowsPlatform = [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::Windows)
+        $isMacPlatform = [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::OSX)
+        $isLinuxPlatform = [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::Linux)
+    } catch {
+        # Fallback for hosts without RuntimeInformation (PlatformID has no Darwin value)
+        $osName = [System.Environment]::OSVersion.Platform.ToString()
+        $isWindowsPlatform = $osName -like "*Win32*"
+        $isLinuxPlatform = $osName -like "*Unix*"
+    }
+    try {
+        $arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLower()
+    } catch {
+        # Fallback for PowerShell 5.1 / older .NET where RuntimeInformation is unavailable
+        if ([System.Environment]::Is64BitOperatingSystem) { $arch = "x64" } else { $arch = "x86" }
+    }
+    $homeDir = if ($env:HOME) {
+        $env:HOME
+    } elseif ($env:USERPROFILE) {
+        $env:USERPROFILE
     } else {
-        # Fallback（PowerShell 5.1 on Windows Server 可能没 RuntimeInformation）
-        if ([System.Environment]::Is64BitOperatingSystem) { "x64" } else { "x86" }
+        [System.Environment]::GetFolderPath("UserProfile")
     }
 
     return [pscustomobject]@{
-        IsWindows = $osName -like "*Win32*"
-        IsMacOS   = $osName -like "*Darwin*"
-        IsLinux   = $osName -like "*Unix*" -and -not ($osName -like "*Darwin*")
+        IsWindows = $isWindowsPlatform
+        IsMacOS   = $isMacPlatform
+        IsLinux   = $isLinuxPlatform
         Arch      = $arch
         IsArm64   = $arch -like "*arm*" -or $arch -eq "aarch64"
         IsX64     = $arch -like "*x64*" -or $arch -eq "amd64"
         IsX86     = $arch -eq "x86"
-        HomeDir   = $env:HOME ?? $env:USERPROFILE ?? [System.Environment]::GetFolderPath("UserProfile")
+        HomeDir   = $homeDir
     }
 }
 
 $platform = Get-Platform
 
 # 安装位置：优先 ~/.local/bin（Linux/macOS 惯例）、~/.local/bin 在 PATH 里（Windows Git Bash 也认）
-$installBinDir = Join-Path $platform.HomeDir ".local" "bin"
+$installBinDir = Join-Path (Join-Path $platform.HomeDir ".local") "bin"
 if ($platform.IsWindows) {
     # Windows 放 ~/bin 更直观，而且 PATH 里有 UserProfile
     $installBinDir = Join-Path $platform.HomeDir "bin"
@@ -434,6 +453,135 @@ function Install-Obscura {
 }
 
 # =============================================================================
+# Blood Browser 安装（context-dot-dev 出品）
+#
+# Direct GitHub release binary (SHA-256 verified against the release SHA256SUMS):
+#   Windows x64: blood-browser-windows-x64.exe (upstream experimental CLI-only build; no serve/CDP)
+#   Linux: blood-browser-linux-x64.gz / blood-browser-linux-arm64.gz
+#   macOS arm64: blood-browser-macos-arm64.gz
+# =============================================================================
+
+function Install-Blood {
+    $name = "Blood"
+    $binaryName = "blood-browser"
+    $bloodOnly = ($Only.Count -eq 1 -and $Only[0] -eq "Blood")
+    if ($platform.IsWindows) { $binaryName += ".exe" }
+    $targetPath = Join-Path $installBinDir $binaryName
+
+    Write-Host ""
+    Write-Host "== $name ==" -ForegroundColor Magenta
+
+    if (-not $Force) {
+        $pathCommand = Get-Command $binaryName.Replace(".exe", "") -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($pathCommand) {
+            $resolvedPath = if ($pathCommand.Source) { $pathCommand.Source } else { $pathCommand.Path }
+            if (-not (Test-BinaryExecutable $resolvedPath)) {
+                Write-Err "$name found on PATH at $resolvedPath but it failed to run"
+                return $false
+            }
+            Write-Skip "$name already installed at $resolvedPath ($(Get-BinaryVersion $resolvedPath))"
+            return $true
+        }
+    }
+
+    $asset = if ($platform.IsWindows -and $platform.IsX64) {
+        "blood-browser-windows-x64.exe"
+    } elseif ($platform.IsMacOS -and $platform.IsArm64) {
+        "blood-browser-macos-arm64.gz"
+    } elseif ($platform.IsLinux -and $platform.IsArm64) {
+        "blood-browser-linux-arm64.gz"
+    } elseif ($platform.IsLinux -and $platform.IsX64) {
+        "blood-browser-linux-x64.gz"
+    } else {
+        if ($bloodOnly) {
+            Write-Err "Blood has no release for this platform/architecture"
+            return $false
+        }
+        Write-Warn "Blood has no release for this platform/architecture; skipping Blood"
+        return $true
+    }
+    if ($DryRun) {
+        if ($Force -and (Test-Path $targetPath)) { Write-Step "Would replace existing $name at $targetPath (Force mode)" }
+        Write-Step "Would download Blood $asset from GitHub release"
+        return $true
+    }
+
+    $url = "https://github.com/context-dot-dev/blood-browser/releases/latest/download/$asset"
+    $tmpDir = $null
+    try {
+        New-InstallDir
+        if (Test-Path -LiteralPath $targetPath -PathType Container) {
+            throw "$targetPath is a directory, not a file"
+        }
+        $tmpDir = Join-Path $installBinDir (".blood-browser-install-" + [guid]::NewGuid().ToString("N"))
+        New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
+        $download = Join-Path $tmpDir $asset
+        Write-Step "Downloading $asset"
+        Invoke-WebRequest -Uri $url -OutFile $download -UseBasicParsing
+        if (-not (Test-Path -LiteralPath $download) -or (Get-Item -LiteralPath $download).Length -le 0) {
+            throw "Downloaded $asset is missing or empty"
+        }
+        $sumsUrl = $url.Substring(0, $url.LastIndexOf('/') + 1) + "SHA256SUMS"
+        $sumsPath = Join-Path $tmpDir "SHA256SUMS"
+        Write-Step "Verifying SHA-256 of $asset"
+        Invoke-WebRequest -Uri $sumsUrl -OutFile $sumsPath -UseBasicParsing
+        if (-not (Test-Path -LiteralPath $sumsPath) -or (Get-Item -LiteralPath $sumsPath).Length -le 0) {
+            throw "Downloaded SHA256SUMS is missing or empty"
+        }
+        $actualHash = (Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash.ToLowerInvariant()
+        $expectedHash = $null
+        foreach ($line in @(Get-Content -LiteralPath $sumsPath)) {
+            if ($line -match '^([0-9A-Fa-f]{64})[ \t]+\*?(.+?)\s*$' -and $Matches[2] -eq $asset) {
+                $expectedHash = $Matches[1].ToLowerInvariant()
+                break
+            }
+        }
+        if (-not $expectedHash) { throw "No SHA-256 entry for $asset in SHA256SUMS" }
+        if ($actualHash -ne $expectedHash) { throw "SHA-256 checksum mismatch for $asset" }
+        $staged = $download
+        if ($asset.EndsWith(".gz")) {
+            $staged = Join-Path $tmpDir $binaryName
+            $in = [System.IO.File]::OpenRead($download)
+            try {
+                $out = [System.IO.File]::Create($staged)
+                try {
+                    $gzip = New-Object System.IO.Compression.GZipStream($in, [System.IO.Compression.CompressionMode]::Decompress)
+                    try { $gzip.CopyTo($out) } finally { $gzip.Dispose() }
+                } finally { $out.Dispose() }
+            } finally { $in.Dispose() }
+        }
+        if (-not (Test-Path -LiteralPath $staged) -or (Get-Item -LiteralPath $staged).Length -le 0) {
+            throw "$name binary is missing or empty after extraction"
+        }
+        if ($platform.IsLinux -or $platform.IsMacOS) {
+            chmod +x $staged
+            if ($LASTEXITCODE -ne 0) { throw "Failed to make $staged executable" }
+        }
+        $stagedOutput = & $staged --version 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "Downloaded $name binary failed to run (exit $LASTEXITCODE)" }
+        $stagedVersion = ([string](@($stagedOutput) | Select-Object -First 1)).Trim()
+        if ([string]::IsNullOrWhiteSpace($stagedVersion)) { throw "Downloaded $name binary reported no version" }
+        Ensure-InstallBinDirOnPath
+        Move-Item -LiteralPath $staged -Destination $targetPath -Force
+    } catch {
+        Write-Err "$name install failed: $($_.Exception.Message)"
+        return $false
+    } finally {
+        if ($tmpDir -and (Test-Path -LiteralPath $tmpDir)) {
+            Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    if ((Test-Path -LiteralPath $targetPath -PathType Leaf) -and ((Get-Item -LiteralPath $targetPath).Length -gt 0)) {
+        Write-Ok "$name installed at $targetPath ($stagedVersion)"
+        return $true
+    } else {
+        Write-Err "$name install failed — binary missing or empty at $targetPath"
+        return $false
+    }
+}
+
+# =============================================================================
 # VerifyOnly 模式：只检查 + 打印版本
 # =============================================================================
 
@@ -449,8 +597,9 @@ function Show-Status {
     Write-Host "  DryRun:    $DryRun"
     Write-Host "============================================================"
 
-    foreach ($name in @("Lightpanda", "Moli", "Obscura")) {
-        $bin = if ($platform.IsWindows) { "$($name.ToLower()).exe" } else { $name.ToLower() }
+    foreach ($name in @("Lightpanda", "Moli", "Obscura", "Blood")) {
+        $binName = if ($name -eq "Blood") { "blood-browser" } else { $name.ToLower() }
+        $bin = if ($platform.IsWindows) { "$binName.exe" } else { $binName }
         if (Test-Command $bin.Replace(".exe","")) {
             Write-Host "  ✅ $name : $(Get-BinaryVersion $bin.Replace('.exe',''))" -ForegroundColor Green
         } else {
@@ -474,6 +623,7 @@ foreach ($target in $Only) {
         "Lightpanda" { $results += [pscustomobject]@{ name = "Lightpanda"; result = Install-Lightpanda } }
         "Moli"       { $results += [pscustomobject]@{ name = "Moli";       result = Install-Moli } }
         "Obscura"    { $results += [pscustomobject]@{ name = "Obscura";    result = Install-Obscura } }
+        "Blood"      { $results += [pscustomobject]@{ name = "Blood";      result = Install-Blood } }
     }
 }
 
@@ -482,7 +632,7 @@ Write-Host ""
 Write-Host "============================================================"
 Write-Host "  Installation Summary" -ForegroundColor Magenta
 Write-Host "============================================================"
-$pass = ($results | Where-Object { $_.result -eq $true }).Count
+$pass = @($results | Where-Object { $_.result -eq $true }).Count
 $total = $results.Count
 foreach ($r in $results) {
     $icon = if ($r.result) { "✅" } else { "❌" }

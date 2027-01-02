@@ -1,0 +1,7 @@
+{
+  "name": "browser4-browser-blood",
+  "version": "1.0.0",
+  "sdkVersion": "${parent.version}",
+  "description": "Blood resolver and Security.enable bridge - a non-Chromium engine. ServiceLoader-registered; enables the blood channel and claims Blood CDP attach endpoints.",
+  "dependsOn": ["browser4-protocol"]
+}

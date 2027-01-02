@@ -48,15 +48,16 @@ Browser4 从一开始就没打算只支持 Chrome。我们做了一层可插拔�
 | **Vivaldi / 其他 Chromium fork** | 任何需要自定义 Chromium 构建的场景 | 纯配置驱动，无需写代码 |
 | **配置驱动通用通道** | 未来出现新的 Chromium 衍生浏览器 | 在配置里加 `browser.channel.<name>.*` 即可 |
 
-### 非 Chromium 内核（3 款）
+### 非 Chromium 内核（4 款）
 
-这三款用 Rust 从零构建，不依赖 Chromium/V8，但**原生支持 CDP 协议**——Browser4 连接它们的方式和连接 Chrome 完全一样。
+这四款都是从零构建的原生 CDP 浏览器，不依赖 Chromium/V8，但**原生支持 CDP 协议**——Browser4 连接它们的方式和连接 Chrome 完全一样。
 
 | 浏览器 | 内存 | 启动速度 | 内建 stealth | 适用场景 |
 |---|---|---|---|---|
 | **Lightpanda** | 中等 | 快 | 无（Browser4 注入） | `crawl` / `swarm` 规模化采集（轻量、部署小、单页成本低），也适合 AI Agent / CI |
 | **Moli Engine** | 较低 | 快 | 无（Browser4 注入） | `crawl` / `swarm` 规模化采集：轻量、省资源、单页成本低 |
 | **Obscura** | ~30MB | 瞬时 | 有（`--stealth` 开关） | 轻量自动化、资源受限环境、对反检测有额外要求的场景 |
+| **Blood** | — | — | 无（Browser4 注入 stealth.js；不改写 UA） | 原生非 Chromium 引擎；核心 launch/attach 流程已在 Linux 测试；原生 Windows 构建仅 CLI（托管启动需 Browser4 在 Linux/macOS；Windows 连接 WSL Blood WebSocket 未测试），其他能力需探测 |
 
 > **Lightpanda / Moli 的定位**：两者都是轻量采集内核，在 Browser4 中主要服务于 `crawl` / `swarm` 的规模化数据采集——没有 Chromium/V8 包袱，单二进制、快启动，用更低的部署与运行成本换取采集吞吐，降低资源消耗和成本。
 >
@@ -166,7 +167,7 @@ browser4-cli open --channel=obscura "https://example.com" --headless
 browser4-cli snapshot
 ```
 
-就这两步。Browser4 后端启动时会自动发现 Obscura（`lightpanda`、`moli`、`obscura` 三个非 Chromium resolver 已经内建注册，不需要额外配置）。
+就这两步。Browser4 后端启动时会自动发现 Obscura（`lightpanda`、`moli`、`obscura`、`blood` 四个非 Chromium resolver 已经内建注册，不需要额外配置）。
 
 ### 想加自己的浏览器？
 
