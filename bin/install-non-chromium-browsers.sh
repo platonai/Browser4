@@ -302,7 +302,14 @@ install_blood() {
     fi
 
     if [[ "$FORCE" != "true" ]] && cmd_exists "$binary"; then
-        skip "already installed ($($binary --version 2>&1 | head -1))"
+        local resolved version
+        resolved="$(command -v "$binary")"
+        if ! version="$("$resolved" --version 2>&1)"; then
+            err "$binary at $resolved failed to run: $(printf '%s' "$version" | head -1)"
+            return 1
+        fi
+        version="${version%%$'\n'*}"
+        skip "already installed at $resolved ($version)"
         return 0
     fi
 
@@ -326,6 +333,11 @@ install_blood() {
         if [[ "$FORCE" == "true" && -f "$target" ]]; then step "Would replace existing $binary (Force)"; fi
         step "Would download Blood $asset from GitHub release"
         return 0
+    fi
+
+    if [[ -d "$target" ]]; then
+        err "Target path $target is a directory, not a file"
+        return 1
     fi
 
     local tmpdir
@@ -412,7 +424,7 @@ install_blood() {
     rm -rf -- "$tmpdir" || true
     trap - INT TERM EXIT
 
-    if [[ -x "$target" && -s "$target" ]]; then
+    if [[ -f "$target" && -x "$target" && -s "$target" ]]; then
         ok "installed at $target ($version)"
         return 0
     else

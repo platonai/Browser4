@@ -471,9 +471,17 @@ function Install-Blood {
     Write-Host ""
     Write-Host "== $name ==" -ForegroundColor Magenta
 
-    if (-not $Force -and (Test-Command $binaryName.Replace(".exe", "")) -and (Test-BinaryExecutable $targetPath)) {
-        Write-Skip "$name already installed at $targetPath ($(Get-BinaryVersion $binaryName.Replace('.exe','')))"
-        return $true
+    if (-not $Force) {
+        $pathCommand = Get-Command $binaryName.Replace(".exe", "") -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($pathCommand) {
+            $resolvedPath = if ($pathCommand.Source) { $pathCommand.Source } else { $pathCommand.Path }
+            if (-not (Test-BinaryExecutable $resolvedPath)) {
+                Write-Err "$name found on PATH at $resolvedPath but it failed to run"
+                return $false
+            }
+            Write-Skip "$name already installed at $resolvedPath ($(Get-BinaryVersion $resolvedPath))"
+            return $true
+        }
     }
 
     $asset = if ($platform.IsWindows -and $platform.IsX64) {
@@ -502,6 +510,9 @@ function Install-Blood {
     $tmpDir = $null
     try {
         New-InstallDir
+        if (Test-Path -LiteralPath $targetPath -PathType Container) {
+            throw "$targetPath is a directory, not a file"
+        }
         $tmpDir = Join-Path $installBinDir (".blood-browser-install-" + [guid]::NewGuid().ToString("N"))
         New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
         $download = Join-Path $tmpDir $asset
@@ -561,7 +572,7 @@ function Install-Blood {
         }
     }
 
-    if ((Test-Path $targetPath) -and ((Get-Item $targetPath).Length -gt 0)) {
+    if ((Test-Path -LiteralPath $targetPath -PathType Leaf) -and ((Get-Item -LiteralPath $targetPath).Length -gt 0)) {
         Write-Ok "$name installed at $targetPath ($stagedVersion)"
         return $true
     } else {
