@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DisplayName
+import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import java.net.InetSocketAddress
 
@@ -19,6 +20,8 @@ import java.net.InetSocketAddress
  * Claiming is gated on identity: Chrome also publishes `/devtools/browser/<uuid>` URLs and
  * must keep the default transport.
  */
+@Tag("Unit")
+@Tag("Fast")
 class BloodCdpConnectorTest {
 
     private fun connectorClaiming(isBlood: Boolean) = BloodCdpConnector { isBlood }

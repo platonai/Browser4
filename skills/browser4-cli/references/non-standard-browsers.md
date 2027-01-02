@@ -37,9 +37,11 @@ checked on that engine before it is used in a task.
 ## How It Works
 
 Selection is a **backend** decision: `browser.channel=<engine>` for a managed
-launch, or `attach --cdp '<ws-url>' --cdp-format browser --create-tab` for an
-already-running server. `open --channel <name>` only accepts the managed
-Chromium channels; a non-standard engine is attach-only in the CLI.
+launch, `open --channel blood` to select Blood for a new named session (also
+when a backend is already running), or `attach --cdp '<ws-url>' --cdp-format
+browser --create-tab` for an already-running server. Check each engine's
+reference before assuming `open --channel` applies to another non-standard
+engine.
 
 All of them are **headless-first**. Do not assume window activation, visual
 layout, or the full `Target`/`Page` domain until the engine's doc or a probe
@@ -83,7 +85,7 @@ gates over emulating Chromium behaviour.
 | `attach --cdp '<ws-url>'` | Attach to an engine server that is already running. |
 | `--cdp-format browser` | The endpoint is the engine's browser-level socket, not a page socket. |
 | `--create-tab` | Open the first target when the endpoint starts with zero pages. |
-| `open --channel <name>` | Chromium channels only — non-standard engines are attach-only in the CLI. |
+| `open --channel blood` | Select Blood for a new named session; works when a backend is already running. |
 
 ## Errors & Recovery
 

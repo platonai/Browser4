@@ -11,10 +11,13 @@ import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DisplayName
+import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import java.net.URI
 import java.util.function.Consumer
 
+@Tag("Unit")
+@Tag("Fast")
 class BloodCdpTransportTest {
 
     private class RecordingTransport(

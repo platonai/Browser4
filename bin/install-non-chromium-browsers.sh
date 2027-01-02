@@ -301,13 +301,9 @@ install_blood() {
         blood_only=true
     fi
 
-    if cmd_exists "$binary"; then
+    if [[ "$FORCE" != "true" ]] && cmd_exists "$binary"; then
         skip "already installed ($($binary --version 2>&1 | head -1))"
         return 0
-    fi
-    if [[ "$FORCE" == "true" && -f "$target" ]]; then
-        step "Removing existing $binary (Force)"
-        rm -f "$target"
     fi
 
     local asset=""
@@ -326,7 +322,15 @@ install_blood() {
     esac
 
     ensure_bin_dir
-    if [[ "$DRY_RUN" == "true" ]]; then step "Would download Blood $asset from GitHub release"; return 0; fi
+    if [[ "$DRY_RUN" == "true" ]]; then
+        if [[ "$FORCE" == "true" && -f "$target" ]]; then step "Would remove existing $binary (Force)"; fi
+        step "Would download Blood $asset from GitHub release"
+        return 0
+    fi
+    if [[ "$FORCE" == "true" && -f "$target" ]]; then
+        step "Removing existing $binary (Force)"
+        rm -f "$target"
+    fi
 
     local tmpdir="$(mktemp -d)"
     local url="https://github.com/context-dot-dev/blood-browser/releases/latest/download/$asset"

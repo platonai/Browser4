@@ -144,7 +144,7 @@ Selection is a **backend** decision (`browser.channel=<engine>`), a per-session 
 Anti-detection → `open --channel ego-lite` or `open --channel cloakbrowser`; a one-shot clean profile → `open --profile-mode TEMPORARY`.
 
 **Key rules (hard constraints):**
-- **Managed launches:** `open` (Chrome) or `open --channel ego-lite|brave|cloakbrowser`; any other channel (`msedge`, `chrome-canary`, Electron, cloud) is attach-only — `open` rejects it with a hint to `attach --cdp`. SWARM always launches its own browsers.
+- **Managed launches:** `open` (Chrome) or `open --channel ego-lite|brave|cloakbrowser|blood`; any other channel (`msedge`, `chrome-canary`, Electron, cloud) is attach-only — `open` rejects it with a hint to `attach --cdp`. SWARM always launches its own browsers.
 - **`attach` never launches a browser or opens a tab on its own.** A missing browser fails loudly; a page-less CDP endpoint fails with `ENDPOINT_NO_PAGE_TARGETS` — rerun the SAME attach with `--create-tab` (CDP only) for one blank tab; a browser with a page never gets another.
 - **ego-lite and cloakbrowser own their anti-detection** — Browser4 never injects stealth.js, but human-like input still applies. ego-lite is CDP-only; cloakbrowser is a user-installed stealth Chromium (`~/.cloakbrowser/chromium-*` or `-Dcloakbrowser.path`).
 - **`close` semantics differ:** `open` sessions terminate the browser process; attach sessions disconnect and close only the tab they drove. Mode is fixed at creation — `close` first to change it.

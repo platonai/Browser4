@@ -85,13 +85,19 @@ URL from `/json/version` on the configured `cdpHost:cdpPort`.
 
 ## Patterns
 
-### Managed backend with Blood
+### Managed session with Blood
+
+Use a new named session with `open --channel blood`; this selects Blood even
+when a backend is already running (`BROWSER4_SERVER_OPTS` only affects a newly
+started backend, and `goto` can reuse an existing session).
 
 ```bash
-BROWSER4_SERVER_OPTS="-Dbrowser.channel=blood" \
-  browser4-cli goto "https://example.com"
-browser4-cli eval "() => document.title"
+browser4-cli -s blood-managed open --channel blood "https://example.com"
+browser4-cli -s blood-managed eval "() => navigator.userAgent"
 ```
+
+The User-Agent output includes `blood-browser/0.1` when the session is running
+Blood.
 
 ### Read the page after an attached session
 
@@ -105,6 +111,7 @@ browser4-cli -s blood-ws eval "() => document.title"
 |---|---|---|
 | `blood.path` | — | Explicit path to the `blood-browser` executable (takes precedence over `PATH`). |
 | `browser.channel=blood` | — | Selects the Blood resolver for a managed backend launch; aliases are `blood-browser` and `blood browser`. |
+| `open --channel blood` | — | Selects Blood for a new named session, including when a backend is already running. |
 | `-s blood-ws` | — | Names the attach session; `-s` is a global flag and must come before the command. |
 | `--cdp '<ws-url>'` | — | Attach to a running Blood over its browser-level WebSocket URL. |
 | `--create-tab` | off | Create the first page when the attached endpoint has no page target. |

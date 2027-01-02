@@ -13,14 +13,21 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.DisplayName
+import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.ServiceLoader
 
 /** Verifies the Blood resolver jar is discoverable through ServiceLoader. */
+@Tag("Unit")
+@Tag("Fast")
 class BloodServiceLoaderTest {
 
     @Test
@@ -77,6 +84,9 @@ class BloodServiceLoaderTest {
     @Test
     @DisplayName("connectCdp reads /json/version from cdpHost and wraps its advertised WebSocket service")
     fun connectCdpUsesConfiguredHost() {
+        if (!isLinuxHost()) {
+            assumeTrue(canBindLoopbackAlias(), "127.0.0.2 cannot be bound on this non-Linux host")
+        }
         withVersionServer("127.0.0.2", body = { port -> bloodVersionJson(port, host = "127.0.0.2") }) { port ->
             val browser = BloodBinaryResolver().connectCdp(
                 BrowserId.external("blood-resolver-test"),
@@ -98,6 +108,16 @@ class BloodServiceLoaderTest {
             }
         }
     }
+
+    private fun isLinuxHost(): Boolean =
+        System.getProperty("os.name").orEmpty().contains("Linux", ignoreCase = true)
+
+    private fun canBindLoopbackAlias(): Boolean =
+        try {
+            ServerSocket(0, 0, InetAddress.getByName("127.0.0.2")).use { true }
+        } catch (_: IOException) {
+            false
+        }
 
     @Test
     @DisplayName("connectCdp fails instead of falling back to localhost when cdpHost has no endpoint")

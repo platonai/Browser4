@@ -38,23 +38,42 @@ $ErrorActionPreference = if ($DryRun) { "Continue" } else { "Stop" }
 # =============================================================================
 
 function Get-Platform {
-    $osName = [System.Environment]::OSVersion.Platform.ToString()
-    $arch   = if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture) {
-        [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLower()
+    $isWindowsPlatform = $false
+    $isMacPlatform = $false
+    $isLinuxPlatform = $false
+    try {
+        $isWindowsPlatform = [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::Windows)
+        $isMacPlatform = [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::OSX)
+        $isLinuxPlatform = [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::Linux)
+    } catch {
+        # Fallback for hosts without RuntimeInformation (PlatformID has no Darwin value)
+        $osName = [System.Environment]::OSVersion.Platform.ToString()
+        $isWindowsPlatform = $osName -like "*Win32*"
+        $isLinuxPlatform = $osName -like "*Unix*"
+    }
+    try {
+        $arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLower()
+    } catch {
+        # Fallback for PowerShell 5.1 / older .NET where RuntimeInformation is unavailable
+        if ([System.Environment]::Is64BitOperatingSystem) { $arch = "x64" } else { $arch = "x86" }
+    }
+    $homeDir = if ($env:HOME) {
+        $env:HOME
+    } elseif ($env:USERPROFILE) {
+        $env:USERPROFILE
     } else {
-        # Fallback（PowerShell 5.1 on Windows Server 可能没 RuntimeInformation）
-        if ([System.Environment]::Is64BitOperatingSystem) { "x64" } else { "x86" }
+        [System.Environment]::GetFolderPath("UserProfile")
     }
 
     return [pscustomobject]@{
-        IsWindows = $osName -like "*Win32*"
-        IsMacOS   = $osName -like "*Darwin*"
-        IsLinux   = $osName -like "*Unix*" -and -not ($osName -like "*Darwin*")
+        IsWindows = $isWindowsPlatform
+        IsMacOS   = $isMacPlatform
+        IsLinux   = $isLinuxPlatform
         Arch      = $arch
         IsArm64   = $arch -like "*arm*" -or $arch -eq "aarch64"
         IsX64     = $arch -like "*x64*" -or $arch -eq "amd64"
         IsX86     = $arch -eq "x86"
-        HomeDir   = $env:HOME ?? $env:USERPROFILE ?? [System.Environment]::GetFolderPath("UserProfile")
+        HomeDir   = $homeDir
     }
 }
 
@@ -452,13 +471,9 @@ function Install-Blood {
     Write-Host ""
     Write-Host "== $name ==" -ForegroundColor Magenta
 
-    if ((Test-Command $binaryName.Replace(".exe", "")) -and (Test-BinaryExecutable $targetPath)) {
+    if (-not $Force -and (Test-Command $binaryName.Replace(".exe", "")) -and (Test-BinaryExecutable $targetPath)) {
         Write-Skip "$name already installed at $targetPath ($(Get-BinaryVersion $binaryName.Replace('.exe','')))"
         return $true
-    }
-    if ($Force -and (Test-Path $targetPath)) {
-        Write-Step "Removing existing $name at $targetPath (Force mode)"
-        Remove-Item $targetPath -Force
     }
 
     $asset = if ($platform.IsWindows -and $platform.IsX64) {
@@ -477,7 +492,15 @@ function Install-Blood {
         Write-Warn "Blood has no release for this platform/architecture; skipping Blood"
         return $true
     }
-    if ($DryRun) { Write-Step "Would download Blood $asset from GitHub release"; return $true }
+    if ($DryRun) {
+        if ($Force -and (Test-Path $targetPath)) { Write-Step "Would remove existing $name at $targetPath (Force mode)" }
+        Write-Step "Would download Blood $asset from GitHub release"
+        return $true
+    }
+    if ($Force -and (Test-Path $targetPath)) {
+        Write-Step "Removing existing $name at $targetPath (Force mode)"
+        Remove-Item $targetPath -Force
+    }
 
     New-InstallDir
     Ensure-InstallBinDirOnPath

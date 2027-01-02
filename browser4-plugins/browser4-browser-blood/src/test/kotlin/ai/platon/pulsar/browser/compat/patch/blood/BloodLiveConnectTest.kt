@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.DisplayName
+import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 
 /**
@@ -21,12 +22,15 @@ import org.junit.jupiter.api.Test
  * ```
  * blood-browser serve --cdp --port 9222 &
  * ./mvnw test -pl browser4-plugins/browser4-browser-blood \
- *     -Dtest=BloodLiveConnectTest \
+ *     -Dtest=BloodLiveConnectTest -Dsurefire.excludedGroups= \
  *     -Dblood.cdp.url=ws://127.0.0.1:9222/devtools/browser/<uuid>
  * ```
  *
  * Without `-Dblood.cdp.url` the test is skipped.
  */
+@Tag("Integration")
+@Tag("Fast")
+@Tag("RequiresBrowser")
 class BloodLiveConnectTest {
 
     @Test
