@@ -42,6 +42,7 @@
         <module>browser4-browser-brave</module>
         <module>browser4-browser-cloakbrowser</module>
         <module>browser4-browser-egolite</module>
+        <module>browser4-browser-blood</module>
         <module>browser4-browser-lightpanda</module>
         <module>browser4-browser-moli</module>
         <module>browser4-browser-obscura</module>

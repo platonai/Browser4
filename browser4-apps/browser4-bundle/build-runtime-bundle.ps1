@@ -1536,6 +1536,7 @@ $defaultBundledPlugins = @(
     'browser4-browser-brave',
     'browser4-browser-cloakbrowser',
     'browser4-browser-egolite',
+    'browser4-browser-blood',
     'browser4-browser-lightpanda',
     'browser4-browser-moli',
     'browser4-browser-obscura',

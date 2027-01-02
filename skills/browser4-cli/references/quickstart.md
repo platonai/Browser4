@@ -35,9 +35,9 @@ source: ../SKILL.md
                   ├─ named managed session was logged in here before → -s <name> goto <url>
                   ├─ login lives in user's daily browser ONLY → attach --extension [channel]
                   └─ ✗ no login anywhere → open --headed, let human log in once, persist it
-              ⚠ If the named/discovered engine is non-standard (lightpanda / moli / obscura),
-                STOP and read its reference first: browser-lightpanda.md and browser-moli.md
-                (core workflows verified), browser-obscura.md (not E2E verified).
+              ⚠ If the named/discovered engine is non-standard (lightpanda / moli / obscura / blood),
+                STOP and read its reference first: browser-lightpanda.md, browser-moli.md and
+                browser-blood.md (launch/attach verified), browser-obscura.md (not E2E verified).
                 Do not assume Chrome or another engine's behavior.
 2. SNAPSHOT    browser4-cli snapshot -v 0           # read the page, get refs (e5/e12...)
 3. INTERACT    browser4-cli click <ref> | fill <ref> "<value>" | press Enter

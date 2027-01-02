@@ -2,24 +2,24 @@
 # =============================================================================
 # 非 Chromium 浏览器一键安装脚本
 #
-# 目标：安装 Lightpanda / Moli / Obscura 三款非 Chromium 内核浏览器，
+# 目标：安装 Lightpanda / Moli / Obscura / Blood 四款非 Chromium 内核浏览器，
 #       供 Browser4 的 NonChromiumBrowserSmokeTest 和日常使用。
 #
 # 支持平台：Windows（PowerShell 5.1+）、macOS（brew 安装）、Linux（curl 下载）
 # 依赖：curl 或 Invoke-WebRequest
 #
 # 用法：
-#   pwsh ./install-non-chromium-browsers.ps1                  # 装全部三款
+#   pwsh ./install-non-chromium-browsers.ps1                  # 装全部四款
 #   pwsh ./install-non-chromium-browsers.ps1 -Only Lightpanda  # 只装 Lightpanda
-#   pwsh ./install-non-chromium-browsers.ps1 -Only Moli,Obscura
+#   pwsh ./install-non-chromium-browsers.ps1 -Only Moli,Obscura,Blood
 #   pwsh ./install-non-chromium-browsers.ps1 -DryRun           # 只打印要做什么，不实际安装
 #   pwsh ./install-non-chromium-browsers.ps1 -VerifyOnly       # 只检查 + 打印版本，不装
 # =============================================================================
 
 param(
-    # 只装指定的浏览器：Lightpanda / Moli / Obscura，逗号分隔或多次指定
-    [ValidateSet("Lightpanda", "Moli", "Obscura")]
-    [string[]]$Only = @("Lightpanda", "Moli", "Obscura"),
+    # 只装指定的浏览器：Lightpanda / Moli / Obscura / Blood，逗号分隔或多次指定
+    [ValidateSet("Lightpanda", "Moli", "Obscura", "Blood")]
+    [string[]]$Only = @("Lightpanda", "Moli", "Obscura", "Blood"),
 
     # 打印操作但不实际执行
     [switch]$DryRun,
@@ -434,6 +434,92 @@ function Install-Obscura {
 }
 
 # =============================================================================
+# Blood Browser 安装（context-dot-dev 出品）
+#
+# Direct GitHub release binary:
+#   Windows x64: blood-browser-windows-x64.exe
+#   Linux: blood-browser-linux-x64.gz / blood-browser-linux-arm64.gz
+#   macOS arm64: blood-browser-macos-arm64.gz
+# =============================================================================
+
+function Install-Blood {
+    $name = "Blood"
+    $binaryName = "blood-browser"
+    $bloodOnly = ($Only.Count -eq 1 -and $Only[0] -eq "Blood")
+    if ($platform.IsWindows) { $binaryName += ".exe" }
+    $targetPath = Join-Path $installBinDir $binaryName
+
+    Write-Host ""
+    Write-Host "== $name ==" -ForegroundColor Magenta
+
+    if ((Test-Command $binaryName.Replace(".exe", "")) -and (Test-BinaryExecutable $targetPath)) {
+        Write-Skip "$name already installed at $targetPath ($(Get-BinaryVersion $binaryName.Replace('.exe','')))"
+        return $true
+    }
+    if ($Force -and (Test-Path $targetPath)) {
+        Write-Step "Removing existing $name at $targetPath (Force mode)"
+        Remove-Item $targetPath -Force
+    }
+
+    $asset = if ($platform.IsWindows -and $platform.IsX64) {
+        "blood-browser-windows-x64.exe"
+    } elseif ($platform.IsMacOS -and $platform.IsArm64) {
+        "blood-browser-macos-arm64.gz"
+    } elseif ($platform.IsLinux -and $platform.IsArm64) {
+        "blood-browser-linux-arm64.gz"
+    } elseif ($platform.IsLinux -and $platform.IsX64) {
+        "blood-browser-linux-x64.gz"
+    } else {
+        if ($bloodOnly) {
+            Write-Err "Blood has no release for this platform/architecture"
+            return $false
+        }
+        Write-Warn "Blood has no release for this platform/architecture; skipping Blood"
+        return $true
+    }
+    if ($DryRun) { Write-Step "Would download Blood $asset from GitHub release"; return $true }
+
+    New-InstallDir
+    Ensure-InstallBinDirOnPath
+    $url = "https://github.com/context-dot-dev/blood-browser/releases/latest/download/$asset"
+    $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) "blood-browser-install"
+    New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
+    try {
+        $download = Join-Path $tmpDir $asset
+        Write-Step "Downloading $asset"
+        Invoke-WebRequest -Uri $url -OutFile $download -UseBasicParsing
+        if ($asset.EndsWith(".gz")) {
+            $decompressed = Join-Path $tmpDir $binaryName
+            $in = [System.IO.File]::OpenRead($download)
+            try {
+                $out = [System.IO.File]::Create($decompressed)
+                try {
+                    $gzip = New-Object System.IO.Compression.GZipStream($in, [System.IO.Compression.CompressionMode]::Decompress)
+                    try { $gzip.CopyTo($out) } finally { $gzip.Dispose() }
+                } finally { $out.Dispose() }
+            } finally { $in.Dispose() }
+            Copy-Item $decompressed $targetPath -Force
+        } else {
+            Copy-Item $download $targetPath -Force
+        }
+        if ($platform.IsLinux -or $platform.IsMacOS) { chmod +x $targetPath }
+    } catch {
+        Write-Err "$name download failed: $($_.Exception.Message)"
+        return $false
+    } finally {
+        Remove-Item $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    if (Test-Path $targetPath) {
+        Write-Ok "$name installed at $targetPath ($(Get-BinaryVersion $binaryName.Replace('.exe','')))"
+        return $true
+    } else {
+        Write-Err "$name install failed — binary not found at $targetPath"
+        return $false
+    }
+}
+
+# =============================================================================
 # VerifyOnly 模式：只检查 + 打印版本
 # =============================================================================
 
@@ -449,8 +535,9 @@ function Show-Status {
     Write-Host "  DryRun:    $DryRun"
     Write-Host "============================================================"
 
-    foreach ($name in @("Lightpanda", "Moli", "Obscura")) {
-        $bin = if ($platform.IsWindows) { "$($name.ToLower()).exe" } else { $name.ToLower() }
+    foreach ($name in @("Lightpanda", "Moli", "Obscura", "Blood")) {
+        $binName = if ($name -eq "Blood") { "blood-browser" } else { $name.ToLower() }
+        $bin = if ($platform.IsWindows) { "$binName.exe" } else { $binName }
         if (Test-Command $bin.Replace(".exe","")) {
             Write-Host "  ✅ $name : $(Get-BinaryVersion $bin.Replace('.exe',''))" -ForegroundColor Green
         } else {
@@ -474,6 +561,7 @@ foreach ($target in $Only) {
         "Lightpanda" { $results += [pscustomobject]@{ name = "Lightpanda"; result = Install-Lightpanda } }
         "Moli"       { $results += [pscustomobject]@{ name = "Moli";       result = Install-Moli } }
         "Obscura"    { $results += [pscustomobject]@{ name = "Obscura";    result = Install-Obscura } }
+        "Blood"      { $results += [pscustomobject]@{ name = "Blood";      result = Install-Blood } }
     }
 }
 

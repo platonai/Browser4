@@ -400,7 +400,7 @@ class SystemToolExecutor(
         private val AVAILABLE_DOCS = listOf(
             "SKILL.md", "quickstart.md", "agent.md", "agent-access.md", "agent-workspace.md",
             "agent-progress.md", "agent-interactive.md",
-            "attach.md", "attach-errors.md", "auth-check.md", "browser-lightpanda.md",
+            "attach.md", "attach-errors.md", "auth-check.md", "browser-blood.md", "browser-lightpanda.md",
             "browser-modes.md", "browser-moli.md", "browser-obscura.md", "browser-state-import.md",
             "bulk-collection.md", "config.md", "crawl-tasks.md", "crawl.md", "css-selector-bridge.md",
             "decision-trees.md", "discover.md", "emulation.md", "eval.md",

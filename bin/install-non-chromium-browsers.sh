@@ -2,16 +2,16 @@
 # =============================================================================
 # 非 Chromium 浏览器一键安装脚本（Linux / macOS）
 #
-# 目标：安装 Lightpanda / Moli / Obscura 三款非 Chromium 内核浏览器，
+# 目标：安装 Lightpanda / Moli / Obscura / Blood 四款非 Chromium 内核浏览器，
 #       供 Browser4 的 NonChromiumBrowserSmokeTest 和日常使用。
 #
-# 支持平台：Linux (x86_64 / aarch64)、macOS (x86_64 / arm64)
-# 依赖：curl, tar/unzip, bash >= 4.x
+# 支持平台：Linux (x86_64 / aarch64)、macOS (x86_64 / arm64；Blood 仅 arm64)
+# 依赖：curl, tar/unzip/gzip, bash >= 4.x
 #
 # 用法：
-#   ./install-non-chromium-browsers.sh                          # 装全部三款
+#   ./install-non-chromium-browsers.sh                          # 装全部四款
 #   ./install-non-chromium-browsers.sh --only Lightpanda        # 只装 Lightpanda
-#   ./install-non-chromium-browsers.sh --only Moli,Obscura
+#   ./install-non-chromium-browsers.sh --only Moli,Obscura,Blood
 #   ./install-non-chromium-browsers.sh --dry-run                # 只打印要做什么
 #   ./install-non-chromium-browsers.sh --verify-only            # 只检查版本，不装
 #   ./install-non-chromium-browsers.sh --force                  # 强制重装
@@ -22,7 +22,7 @@ set -euo pipefail
 # ---------------------------------------------------------------------------
 # 参数解析
 # ---------------------------------------------------------------------------
-ONLY="Lightpanda,Moli,Obscura"
+ONLY="Lightpanda,Moli,Obscura,Blood"
 DRY_RUN=false
 VERIFY_ONLY=false
 FORCE=false
@@ -290,6 +290,68 @@ install_obscura() {
 }
 
 # ---------------------------------------------------------------------------
+# Blood 安装（context-dot-dev 出品）—— 直接下 GitHub release 单文件 gzip
+#   Linux: x64 / arm64；macOS: arm64
+# ---------------------------------------------------------------------------
+install_blood() {
+    echo -e "\n${MAGENTA}== Blood Browser ==${NC}"
+    local binary="blood-browser" target="$INSTALL_BIN_DIR/blood-browser"
+    local blood_only=false
+    if [[ ${#TARGETS[@]} -eq 1 && ( "${TARGETS[0]}" == "Blood" || "${TARGETS[0]}" == "blood" ) ]]; then
+        blood_only=true
+    fi
+
+    if cmd_exists "$binary"; then
+        skip "already installed ($($binary --version 2>&1 | head -1))"
+        return 0
+    fi
+    if [[ "$FORCE" == "true" && -f "$target" ]]; then
+        step "Removing existing $binary (Force)"
+        rm -f "$target"
+    fi
+
+    local asset=""
+    case "$PLATFORM:$ARCH_TAG" in
+        linux:x86_64)  asset="blood-browser-linux-x64.gz" ;;
+        linux:aarch64) asset="blood-browser-linux-arm64.gz" ;;
+        macos:aarch64) asset="blood-browser-macos-arm64.gz" ;;
+        *)
+            if [[ "$blood_only" == "true" ]]; then
+                err "Blood has no release for $PLATFORM/$ARCH_TAG (supported: Linux x86_64/aarch64, macOS arm64)"
+                return 1
+            fi
+            warn "Blood has no release for $PLATFORM/$ARCH_TAG; skipping Blood"
+            return 0
+            ;;
+    esac
+
+    ensure_bin_dir
+    if [[ "$DRY_RUN" == "true" ]]; then step "Would download Blood $asset from GitHub release"; return 0; fi
+
+    local tmpdir="$(mktemp -d)"
+    local url="https://github.com/context-dot-dev/blood-browser/releases/latest/download/$asset"
+    step "Downloading $asset"
+    if ! curl -fsSL -o "$tmpdir/$asset" "$url"; then
+        err "Could not download Blood. Check https://github.com/context-dot-dev/blood-browser/releases"
+        rm -rf "$tmpdir"; return 1
+    fi
+    if ! gzip -dc "$tmpdir/$asset" > "$target"; then
+        err "Failed to decompress $asset"
+        rm -rf "$tmpdir"; rm -f "$target"; return 1
+    fi
+    chmod +x "$target"
+    rm -rf "$tmpdir"
+
+    if [[ -x "$target" ]]; then
+        ok "installed at $target ($($binary --version 2>&1 | head -1))"
+        return 0
+    else
+        err "install failed"
+        return 1
+    fi
+}
+
+# ---------------------------------------------------------------------------
 # VerifyOnly 模式：只打印状态
 # ---------------------------------------------------------------------------
 show_status() {
@@ -303,8 +365,9 @@ show_status() {
     echo "  DryRun:    $DRY_RUN"
     echo "============================================================"
 
-    for name in Lightpanda Moli Obscura; do
+    for name in Lightpanda Moli Obscura Blood; do
         local bin="${name,,}"
+        [[ "$name" == "Blood" ]] && bin="blood-browser"
         if cmd_exists "$bin"; then
             echo -e "  ${OK}✅${NC} $name : $($bin --version 2>&1 | head -1)"
         else
@@ -326,6 +389,7 @@ for t in "${TARGETS[@]}"; do
         Lightpanda|lightpanda) install_lightpanda && PASS=$((PASS+1)) ;;
         Moli|moli)             install_moli       && PASS=$((PASS+1)) ;;
         Obscura|obscura)       install_obscura    && PASS=$((PASS+1)) ;;
+        Blood|blood)           install_blood      && PASS=$((PASS+1)) ;;
         *) echo "Unknown target: $t" ;;
     esac
 done
@@ -339,6 +403,7 @@ for t in "${TARGETS[@]}"; do
         Lightpanda|lightpanda) cmd_exists lightpanda && echo -e "  ${OK}✅${NC} Lightpanda" || echo -e "  ${ERR}❌${NC} Lightpanda" ;;
         Moli|moli)             cmd_exists moli       && echo -e "  ${OK}✅${NC} Moli"       || echo -e "  ${ERR}❌${NC} Moli"       ;;
         Obscura|obscura)       cmd_exists obscura    && echo -e "  ${OK}✅${NC} Obscura"    || echo -e "  ${ERR}❌${NC} Obscura"    ;;
+        Blood|blood)           cmd_exists blood-browser && echo -e "  ${OK}✅${NC} Blood"  || echo -e "  ${ERR}❌${NC} Blood"      ;;
     esac
 done
 echo "------------------------------------------------------------"

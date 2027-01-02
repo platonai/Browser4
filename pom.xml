@@ -690,6 +690,11 @@
             </dependency>
             <dependency>
                 <groupId>ai.platon.pulsar</groupId>
+                <artifactId>browser4-browser-blood</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>ai.platon.pulsar</groupId>
                 <artifactId>browser4-browser-lightpanda</artifactId>
                 <version>${project.version}</version>
             </dependency>

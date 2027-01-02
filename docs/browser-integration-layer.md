@@ -137,8 +137,18 @@ launch?", and that is all.
 | `lightpanda` | `browser4-browser-lightpanda` jar (ServiceLoader) | ✅ | Rust browser (non-Chromium kernel) |
 | `moli` | `browser4-browser-moli` jar (ServiceLoader) | ✅ | Rust browser (non-Chromium kernel) |
 | `obscura` | `browser4-browser-obscura` jar (ServiceLoader) | ❌ | anti-detection built-in; disables stealth.js injection |
+| `blood` | `browser4-browser-blood` jar (ServiceLoader) | ✅ | non-Chromium engine with no built-in stealth; compatibility bridge and limits in [browser-blood.md](../skills/browser4-cli/references/browser-blood.md) |
 | `brave` | `browser4-browser-brave` jar (ServiceLoader) + config optional | ✅ | Chromium fork; install-dirs declared in `application.properties` |
 | `edge`, `vivaldi`, … | config template (commented) | ✅ | drop-in: uncomment the config block, no rebuild |
+
+### Blood's CDP compatibility bridge
+
+The `browser4-browser-blood` plugin answers only exact `Security.enable` locally under
+`ai.platon.pulsar.browser.compat.patch.blood` (Blood rejects it with `-32601`) and registers
+a `CdpBrowserConnector` for Blood's supported browser-level WebSocket. Supported attach
+forms, unsupported-URL behavior, and HTTP-port-only limits are documented in
+[browser-blood.md](../skills/browser4-cli/references/browser-blood.md). No core or
+base-library code is changed and Chrome remains the default browser.
 
 ## Design intent
 

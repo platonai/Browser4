@@ -61,7 +61,7 @@
 
 > **一个 Agent，驱动所有浏览器。** 同一套 Rust CLI、同一套 MCP 工具、同一个 skill —— Browser4 覆盖它能接入的每一种浏览器：
 >
-> - **托管启动** —— Chrome、Brave、ego-lite、CloakBrowser、Lightpanda、Moli、Obscura
+> - **托管启动** —— Chrome、Brave、ego-lite、CloakBrowser、Lightpanda、Moli、Obscura、Blood
 > - **CDP 附加** —— Chrome 与 Edge（stable、beta、dev、canary），Brave（stable、beta），ego-lite，Electron，云浏览器，以及任何已运行的 Chromium 端点
 > - **扩展中继** —— Chrome 与 Edge（stable、beta、dev、canary）
 >

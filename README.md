@@ -57,7 +57,7 @@ English | [简体中文](README.zh.md) | [中国镜像](https://gitee.com/platon
 
 > **One agent that drives every browser.** Same Rust CLI, same MCP tools, same skill — Browser4 covers every browser it knows how to reach:
 
-- **Managed launch** — Chrome, Brave, ego-lite, CloakBrowser, Lightpanda, Moli, Obscura
+- **Managed launch** — Chrome, Brave, ego-lite, CloakBrowser, Lightpanda, Moli, Obscura, Blood
 - **CDP attach** — Chrome and Edge (stable, beta, dev, canary), Brave (stable, beta), ego-lite, Electron, cloud browsers, or any already-running Chromium endpoint
 - **Extension relay** — Chrome and Edge (stable, beta, dev, canary)
 
