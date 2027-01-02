@@ -493,51 +493,59 @@ function Install-Blood {
         return $true
     }
     if ($DryRun) {
-        if ($Force -and (Test-Path $targetPath)) { Write-Step "Would remove existing $name at $targetPath (Force mode)" }
+        if ($Force -and (Test-Path $targetPath)) { Write-Step "Would replace existing $name at $targetPath (Force mode)" }
         Write-Step "Would download Blood $asset from GitHub release"
         return $true
     }
-    if ($Force -and (Test-Path $targetPath)) {
-        Write-Step "Removing existing $name at $targetPath (Force mode)"
-        Remove-Item $targetPath -Force
-    }
 
-    New-InstallDir
-    Ensure-InstallBinDirOnPath
     $url = "https://github.com/context-dot-dev/blood-browser/releases/latest/download/$asset"
-    $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) "blood-browser-install"
-    New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
+    $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("blood-browser-install-" + [guid]::NewGuid().ToString("N"))
     try {
+        New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
         $download = Join-Path $tmpDir $asset
         Write-Step "Downloading $asset"
         Invoke-WebRequest -Uri $url -OutFile $download -UseBasicParsing
+        if (-not (Test-Path $download) -or (Get-Item $download).Length -le 0) {
+            throw "Downloaded $asset is missing or empty"
+        }
+        $staged = $download
         if ($asset.EndsWith(".gz")) {
-            $decompressed = Join-Path $tmpDir $binaryName
+            $staged = Join-Path $tmpDir $binaryName
             $in = [System.IO.File]::OpenRead($download)
             try {
-                $out = [System.IO.File]::Create($decompressed)
+                $out = [System.IO.File]::Create($staged)
                 try {
                     $gzip = New-Object System.IO.Compression.GZipStream($in, [System.IO.Compression.CompressionMode]::Decompress)
                     try { $gzip.CopyTo($out) } finally { $gzip.Dispose() }
                 } finally { $out.Dispose() }
             } finally { $in.Dispose() }
-            Copy-Item $decompressed $targetPath -Force
-        } else {
-            Copy-Item $download $targetPath -Force
         }
-        if ($platform.IsLinux -or $platform.IsMacOS) { chmod +x $targetPath }
+        if (-not (Test-Path $staged) -or (Get-Item $staged).Length -le 0) {
+            throw "$name binary is missing or empty after extraction"
+        }
+        if ($platform.IsLinux -or $platform.IsMacOS) {
+            chmod +x $staged
+            if ($LASTEXITCODE -ne 0) { throw "Failed to make $staged executable" }
+        }
+        $stagedOutput = & $staged --version 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "Downloaded $name binary failed to run (exit $LASTEXITCODE)" }
+        $stagedVersion = ([string](@($stagedOutput) | Select-Object -First 1)).Trim()
+        if ([string]::IsNullOrWhiteSpace($stagedVersion)) { throw "Downloaded $name binary reported no version" }
+        New-InstallDir
+        Ensure-InstallBinDirOnPath
+        Move-Item -Path $staged -Destination $targetPath -Force
     } catch {
-        Write-Err "$name download failed: $($_.Exception.Message)"
+        Write-Err "$name install failed: $($_.Exception.Message)"
         return $false
     } finally {
-        Remove-Item $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+        if (Test-Path $tmpDir) { Remove-Item $tmpDir -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
-    if (Test-Path $targetPath) {
-        Write-Ok "$name installed at $targetPath ($(Get-BinaryVersion $binaryName.Replace('.exe','')))"
+    if ((Test-Path $targetPath) -and ((Get-Item $targetPath).Length -gt 0)) {
+        Write-Ok "$name installed at $targetPath ($stagedVersion)"
         return $true
     } else {
-        Write-Err "$name install failed — binary not found at $targetPath"
+        Write-Err "$name install failed — binary missing or empty at $targetPath"
         return $false
     }
 }

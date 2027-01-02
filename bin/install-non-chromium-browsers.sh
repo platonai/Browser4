@@ -323,34 +323,60 @@ install_blood() {
 
     ensure_bin_dir
     if [[ "$DRY_RUN" == "true" ]]; then
-        if [[ "$FORCE" == "true" && -f "$target" ]]; then step "Would remove existing $binary (Force)"; fi
+        if [[ "$FORCE" == "true" && -f "$target" ]]; then step "Would replace existing $binary (Force)"; fi
         step "Would download Blood $asset from GitHub release"
         return 0
     fi
-    if [[ "$FORCE" == "true" && -f "$target" ]]; then
-        step "Removing existing $binary (Force)"
-        rm -f "$target"
-    fi
 
-    local tmpdir="$(mktemp -d)"
+    local tmpdir
+    if ! tmpdir="$(mktemp -d)"; then
+        err "Could not create temporary directory"
+        return 1
+    fi
     local url="https://github.com/context-dot-dev/blood-browser/releases/latest/download/$asset"
     step "Downloading $asset"
     if ! curl -fsSL -o "$tmpdir/$asset" "$url"; then
         err "Could not download Blood. Check https://github.com/context-dot-dev/blood-browser/releases"
-        rm -rf "$tmpdir"; return 1
+        rm -rf -- "$tmpdir" || true; return 1
     fi
-    if ! gzip -dc "$tmpdir/$asset" > "$target"; then
+    if [[ ! -s "$tmpdir/$asset" ]]; then
+        err "Downloaded Blood archive is missing or empty"
+        rm -rf -- "$tmpdir" || true; return 1
+    fi
+    local staged="$tmpdir/$binary"
+    if ! gzip -dc "$tmpdir/$asset" > "$staged"; then
         err "Failed to decompress $asset"
-        rm -rf "$tmpdir"; rm -f "$target"; return 1
+        rm -rf -- "$tmpdir" || true; return 1
     fi
-    chmod +x "$target"
-    rm -rf "$tmpdir"
+    if [[ ! -s "$staged" ]]; then
+        err "Downloaded Blood binary is missing or empty"
+        rm -rf -- "$tmpdir" || true; return 1
+    fi
+    if ! chmod +x "$staged"; then
+        err "Failed to make Blood executable"
+        rm -rf -- "$tmpdir" || true; return 1
+    fi
+    local version=""
+    if ! version="$("$staged" --version 2>&1)"; then
+        err "Downloaded Blood binary failed to run"
+        rm -rf -- "$tmpdir" || true; return 1
+    fi
+    version="${version%%$'\n'*}"
+    if [[ -z "$version" ]]; then
+        err "Downloaded Blood binary reported no version"
+        rm -rf -- "$tmpdir" || true; return 1
+    fi
+    if ! mv -f "$staged" "$target"; then
+        err "Failed to replace $binary at $target"
+        rm -rf -- "$tmpdir" || true; return 1
+    fi
+    rm -rf -- "$tmpdir" || true
 
-    if [[ -x "$target" ]]; then
-        ok "installed at $target ($($binary --version 2>&1 | head -1))"
+    if [[ -x "$target" && -s "$target" ]]; then
+        ok "installed at $target ($version)"
         return 0
     else
-        err "install failed"
+        err "install failed — binary missing or empty at $target"
         return 1
     fi
 }
